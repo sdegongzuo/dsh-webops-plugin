@@ -25,6 +25,7 @@ import { gunzipSync } from 'node:zlib'
 import { spawnSync } from 'node:child_process'
 import { applySidebarCordis42Compatibility, applySidebarHostCompatibility, SIDEBAR_CORDIS42_PATCH, SIDEBAR_COMPATIBILITY_PATCH } from './sidebar-host-compatibility.mjs'
 import { applyCodingOAuthLibraryCompatibility, applyCodingOAuthPatchCompatibility, CODING_OAUTH_LIBRARY_COMPAT, CODING_OAUTH_PATCH_COMPAT } from './coding-oauth-patch-compat.mjs'
+import { applyWorkbuddyContext300k, WORKBUDDY_CONTEXT_300K_PATCH } from './workbuddy-context-300k.mjs'
 import { materializeVendoredRuntime, readVendoredRuntimeLock } from './vendored-runtime-lock.mjs'
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '..', '..')
@@ -206,6 +207,16 @@ for (const plugin of manifest.plugins) {
     console.log(receipt.unchanged === true
       ? `+ ${plugin.name} 出厂补丁：上游已兼容 dsh-llm 导出，无需改动`
       : `+ ${plugin.name} 出厂补丁：内联 assertUsableApiKey（${receipt.libraryPatch}）`)
+  }
+
+  if (plugin.uiCompatibility !== undefined) {
+    if (plugin.uiCompatibility !== WORKBUDDY_CONTEXT_300K_PATCH) {
+      throw new Error(`未知 UI 补丁：${plugin.uiCompatibility}`)
+    }
+    const receipt = applyWorkbuddyContext300k(pluginDir)
+    console.log(receipt.unchanged === true
+      ? `+ ${plugin.name} UI 补丁：已打过，无需改动`
+      : `+ ${plugin.name} UI 补丁：上下文预算加 300K 档并设为默认（${receipt.uiPatch}）`)
   }
 
   // 该插件声明的运行时依赖，按 npm 嵌套规则落到插件自己的 node_modules 下

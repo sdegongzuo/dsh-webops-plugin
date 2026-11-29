@@ -193,6 +193,22 @@ describe('每次发布的完整便携包', () => {
     // 新插件沿用 workbuddy-runtime.lock.json 的隔离运行时（pi-ai 及其传递依赖）。
     expect(zip.names).toContain('home/profiles/desktop/node_modules/dsh-connect-workbuddy/node_modules/@earendil-works/pi-ai/package.json')
     expect(zip.names).toContain('home/profiles/desktop/node_modules/dsh-connect-workbuddy/node_modules/openai/package.json')
+    // UI 补丁（workbuddy-context-300k-v1）必须真的进包：光有 manifest 登记不算数，
+    // 判据是包内 client bundle 里那段 300K 档，以及物化阶段留下的回执。
+    // 只验「登记了」会让登记与实际脱节的包一路绿到用户机器上。
+    const shippedClient = spawnSync('python', ['-c',
+      'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); '
+        + 'print(z.read("home/profiles/desktop/node_modules/dsh-connect-workbuddy/lib/client.js").decode())', out], { encoding: 'utf8' })
+    expect(shippedClient.status, shippedClient.stderr).toBe(0)
+    expect(shippedClient.stdout).toContain('children: "300K"')
+    expect(shippedClient.stdout).toContain('model.nativeContextWindow > 3e5 ?')
+    // 缺省预算必须已经改成 300K 封顶，而不是仍返回原生窗口。
+    expect(shippedClient.stdout).toContain('const fallback = Math.min(nativeContextWindow, 3e5);')
+    const shippedReceipt = spawnSync('python', ['-c',
+      'import sys,zipfile,json; z=zipfile.ZipFile(sys.argv[1]); '
+        + 'print(z.read("home/profiles/desktop/node_modules/dsh-connect-workbuddy/dsh-host-compatibility.json").decode())', out], { encoding: 'utf8' })
+    expect(shippedReceipt.status, shippedReceipt.stderr).toBe(0)
+    expect(JSON.parse(shippedReceipt.stdout).uiPatch).toBe('workbuddy-context-300k-v1')
     // SDK 含 credential-provider 和 conversations API；用户数据按 home 根目录识别。
     expect(zip.names.some((name: string) => /(?:^|\/)(?:fake-llm|debug\.log)(?:\/|$)/.test(name)
       || /^home\/(?:\.credentials\.yaml|credentials|sessions|storages|conversations)(?:\/|$)/.test(name))).toBe(false)

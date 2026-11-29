@@ -31,7 +31,8 @@
       "integrity": "sha512-77IqYrgKrNisc4dMDabsUi/oLSjuaqrka2LRAa25wLY7gcdN2hF7bi3+m8YlbFGJmwm80yAMNyVPWeI5MxfFcQ==",
       "source": "https://registry.npmjs.org/dsh-connect-workbuddy/-/dsh-connect-workbuddy-5.32.2.tgz",
       "repo": "https://github.com/dingminhua/dsh-connect-workbuddy",
-      "portableNote": "WorkBuddy 模型连接：复用桌面端登录态，含积分/模型管理、生图与视频工具；不改变默认模型。v5.x 的 @deepseek-ai/dsh-* peer 全为范围（>=0.1.7-rc.1 <0.3.0-0），宿主不再需要 compatibility.json 精确版本豁免。隔离运行时（pi-ai 及传递依赖）沿用 workbuddy-runtime.lock.json。",
+      "portableNote": "WorkBuddy 模型连接：复用桌面端登录态，含积分/模型管理、生图与视频工具；不改变默认模型。v5.x 的 @deepseek-ai/dsh-* peer 全为范围（>=0.1.7-rc.1 <0.3.0-0），宿主不再需要 compatibility.json 精确版本豁免。隔离运行时（pi-ai 及传递依赖）沿用 workbuddy-runtime.lock.json。UI：物化阶段把「DSH 上下文预算」下拉加一档 300K 并设为默认（无显式预算时按 min(原生窗口, 300K) 下发），见 scripts/workbuddy-context-300k.mjs。",
+      "uiCompatibility": "workbuddy-context-300k-v1",
       "runtimeLock": "workbuddy-runtime.lock.json"
     },
     {
