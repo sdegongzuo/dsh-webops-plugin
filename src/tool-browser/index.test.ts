@@ -51,6 +51,10 @@ interface Harness {
   failOpen: Error | undefined
   /** 逐步披露：当前被屏蔽的网页工具；`tools.get` 据此模拟宿主可见性。 */
   readonly hidden: Set<string>
+  /** 设置后 `tools.get` 按 alpha.3 语义抛 `TOOL_REGISTRY_UNAVAILABLE`（宿主没有根注册表）。 */
+  registryUnavailable: boolean
+  /** 插件写进 `logger.warn` 的留痕，用来断言兜底不是静默的。 */
+  readonly warnings: string[]
   /** 逐步披露：已存在的对话（插件加载晚于 agent 创建时由 `attachExisting` 接管）。 */
   readonly agents: unknown[]
   /** 新建对话并派发 `agent/created`。 */
@@ -138,6 +142,7 @@ function mount(): Harness {
   /** 逐步披露：已存在的对话（插件加载晚于 agent 创建时由 `attachExisting` 接管）。 */
   const agents: unknown[] = []
   const listeners = new Map<string, ((payload: unknown) => unknown)[]>()
+  const warnings: string[] = []
   const harness: Harness = {
     tools,
     sections,
@@ -164,6 +169,8 @@ function mount(): Harness {
     reobserveRequired: [],
     hidden,
     agents,
+    warnings,
+    registryUnavailable: false,
     /** 新建一个对话并派发 `agent/created`；它的 scoped `restrict` 落在本测试台的 hidden 上。 */
     createAgent(id: string) {
       const agent = {
@@ -199,7 +206,13 @@ function mount(): Harness {
         return () => tools.delete(definition.name)
       },
       // 带 `hidden` 的可见性视图：模拟宿主 `tools.restrict` 之后该对话看到的工具。
-      get: (toolName: string) => hidden.has(toolName) ? undefined : tools.get(toolName),
+      // alpha.3 起没有可用根注册表时 `get` 抛错而不是返回 undefined，用 `registryUnavailable` 切换。
+      get: (toolName: string, _scope?: unknown) => {
+        if (harness.registryUnavailable) {
+          throw new Error('The selected tool registry is unavailable.')
+        }
+        return hidden.has(toolName) ? undefined : tools.get(toolName)
+      },
     },
     systemPrompt: {
       section: (section: { name: string; order: number; text: unknown }) => {
@@ -214,7 +227,7 @@ function mount(): Harness {
     // 本测试台不建对话，所以不会装任何屏蔽（工具保持全可见，旧断言不受影响）。
     on: () => () => undefined,
     get: () => undefined,
-    logger: { warn: () => undefined },
+    logger: { warn: (message: string) => { warnings.push(message) } },
     attachments: {
       saveImage: (input: { data: Uint8Array; mediaType: string; name?: string }) => {
         savedImages.push({
@@ -610,6 +623,32 @@ describe('registration', () => {
     expect(text).toContain('webpage_open')
     expect(text).not.toContain('webpage_snapshot gives a compact accessibility outline')
     expect(text).not.toContain('Looking for a dialog or overlay')
+  })
+
+  // 0.2.3-alpha.3 起 `ctx.tools.get()` 在宿主还没有可用根注册表时**抛** `TOOL_REGISTRY_UNAVAILABLE`
+  // （alpha.2 只返回 undefined）。这段 text 每轮提示词都重算，抛出去会连带打掉整个分段，
+  // 所以兜底必须做到两件事：不抛、留一次痕（每对话一次，不刷日志）。
+  it('宿主没有根注册表时按「不可见」降级，不把分段整个打掉，且每对话只警示一次', () => {
+    const harness = mount()
+    harness.registryUnavailable = true
+    const section = harness.sections[0]
+    const render = section?.text as (context: { scope?: { id: string } }) => string
+    const scope = { id: 'alice' }
+
+    const first = render({ scope })
+    // 降级后仍给出入口与加载办法（这些句子不看可见性）。
+    expect(first).toContain('Webpage tools appear in stages')
+    expect(first).not.toContain('webpage_snapshot gives a compact accessibility outline')
+    expect(harness.warnings).toHaveLength(1)
+    expect(harness.warnings[0]).toContain('tool visibility unavailable')
+
+    // 同一对话再算一次：文本一样，但不再追加警告。
+    expect(render({ scope })).toBe(first)
+    expect(harness.warnings).toHaveLength(1)
+
+    // 另一个对话各自留一次痕。
+    render({ scope: { id: 'bob' } })
+    expect(harness.warnings).toHaveLength(2)
   })
 
   it('can turn individual tools off through config', () => {

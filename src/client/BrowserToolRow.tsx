@@ -9,7 +9,7 @@
  * 组件因此不依赖任何附件展示插件，装不装 ui-attachment 都能看见画面。
  */
 import { useEffect, useState } from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BROWSER_NS } from './locales.ts'
 import { callFromBlock, parseBrowserUrl, type WireImageRef } from './observation.ts'

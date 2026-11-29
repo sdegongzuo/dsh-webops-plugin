@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/README.md b/apps/desktop/README.md
-index af6f44dd17..8305cb88eb 100644
+index c998faaaf00..17b2ce33340 100644
 --- a/apps/desktop/README.md
 +++ b/apps/desktop/README.md
 @@ -6,6 +6,8 @@ description: "Desktop runs the Harness workspace in a native application. This r
@@ -12,7 +12,7 @@ index af6f44dd17..8305cb88eb 100644
  
  Desktop runs the Harness workspace in a native application. This reference covers application behavior, development and integration; the packaging, Windows signing and publication guides own build and release operations.
 diff --git a/apps/desktop/README.zh.md b/apps/desktop/README.zh.md
-index 56161096b2..5c26037a12 100644
+index 926c90c126f..21acb96afc8 100644
 --- a/apps/desktop/README.zh.md
 +++ b/apps/desktop/README.zh.md
 @@ -6,6 +6,8 @@ description: "Desktop 在原生应用中运行 Harness 工作区。本参考文
@@ -25,10 +25,10 @@ index 56161096b2..5c26037a12 100644
  
  Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用行为、开发与集成；打包、Windows 签名和发布指南分别维护构建与发布操作。
 diff --git a/apps/desktop/scripts/electron-builder-config.mjs b/apps/desktop/scripts/electron-builder-config.mjs
-index a777a0582e..e5855a685a 100644
+index 3478a30167f..fbe989d8f63 100644
 --- a/apps/desktop/scripts/electron-builder-config.mjs
 +++ b/apps/desktop/scripts/electron-builder-config.mjs
-@@ -152,13 +152,17 @@ export function createElectronBuilderConfig(
+@@ -158,13 +158,17 @@ export function createElectronBuilderConfig(
        'package.json',
        '!node_modules/**/*.{js,cjs,mjs,ts,cts,mts,css}.map',
        '!node_modules/**/*.tsbuildinfo',
@@ -50,7 +50,7 @@ index a777a0582e..e5855a685a 100644
        // Windows tray bitmaps; macOS keeps the Dock and ships no menu bar icon.
        ...(packagesWindows ? [{ from: fileURLToPath(new URL('../resources/tray-windows.ico', import.meta.url)), to: 'tray.ico' }] : []),
 diff --git a/apps/desktop/scripts/prepare-dsh.ts b/apps/desktop/scripts/prepare-dsh.ts
-index a069888036..5c51b82cad 100644
+index be3c10816d6..5b0ea2f2ac7 100644
 --- a/apps/desktop/scripts/prepare-dsh.ts
 +++ b/apps/desktop/scripts/prepare-dsh.ts
 @@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
@@ -62,7 +62,7 @@ index a069888036..5c51b82cad 100644
  import { desktopNodeEnvironment } from '../src/node-environment.ts'
  import { createRuntimeProjectMetadata } from '../src/project-manager.ts'
  import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
-@@ -47,12 +47,65 @@ const PACKAGE_SET_ROOT = BUILD_PATHS.packageSet
+@@ -48,12 +48,65 @@ const PACKAGE_SET_ROOT = BUILD_PATHS.packageSet
  const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')
  const PNPM = join(RUNTIME_ROOT, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
  
@@ -128,7 +128,7 @@ index a069888036..5c51b82cad 100644
  function desktopRelease(): DesktopRelease {
    const version = manifestVersion(join(APP_ROOT, 'package.json'), 'desktop package')
    const dshVersion = manifestVersion(resolve(APP_ROOT, '..', '..', 'package.json'), 'root dsh package')
-@@ -129,15 +182,54 @@ async function main(): Promise<void> {
+@@ -130,15 +183,54 @@ async function main(): Promise<void> {
        createRuntimeProjectMetadata(BUILD_ROOT, release)
        return prepareRuntimePatches(BUILD_ROOT, resolve(APP_ROOT, '..', '..'))
      })
@@ -184,7 +184,7 @@ index a069888036..5c51b82cad 100644
      const targetName = resolveDesktopBuildTarget()
      const target = desktopTargetPlatform(targetName)
 diff --git a/apps/desktop/scripts/smoke-packaged-runtime.ts b/apps/desktop/scripts/smoke-packaged-runtime.ts
-index 6c3c12c857..dbdb6097ae 100644
+index 6c3c12c8572..dbdb6097ae7 100644
 --- a/apps/desktop/scripts/smoke-packaged-runtime.ts
 +++ b/apps/desktop/scripts/smoke-packaged-runtime.ts
 @@ -1,4 +1,5 @@
@@ -217,7 +217,7 @@ index 6c3c12c857..dbdb6097ae 100644
 +await smokePreparedRuntime(external ? externalRuntime : join(resources, 'app.asar', 'dsh'), executable,
 +  join(resources, 'runtime'), descriptor)
 diff --git a/apps/desktop/scripts/windows-asar-unpack.mjs b/apps/desktop/scripts/windows-asar-unpack.mjs
-index d406c27235..36bb70f4fb 100644
+index d406c272358..36bb70f4fbb 100644
 --- a/apps/desktop/scripts/windows-asar-unpack.mjs
 +++ b/apps/desktop/scripts/windows-asar-unpack.mjs
 @@ -26,6 +26,14 @@ export async function prepareWindowsAsarUnpack(context, sourceRoot) {
@@ -236,10 +236,10 @@ index d406c27235..36bb70f4fb 100644
    if (!inside(appDir, sourceRoot)) {
      // Builder's source matcher slices the appDir prefix even for external FileSets.
 diff --git a/apps/desktop/src/main.ts b/apps/desktop/src/main.ts
-index 291ed08476..8e0701aa16 100644
+index c90a1101df9..e4ce209a3c2 100644
 --- a/apps/desktop/src/main.ts
 +++ b/apps/desktop/src/main.ts
-@@ -7,7 +7,9 @@ import { DesktopUpdateSettings } from './update-settings.ts'
+@@ -7,7 +7,9 @@ import { DesktopUpdateSettings, type DesktopUpdateConfigVersion } from './update
  import { isDesktopUpdateChannel } from './settings-file.ts'
  import type { ProductEventMap, ProductEvent } from '@deepseek-ai/dsh-client-product-analytics/types'
  import { WINDOWS_TITLEBAR_HEIGHT } from './windows-layout.ts'
@@ -249,7 +249,7 @@ index 291ed08476..8e0701aa16 100644
  import { join } from 'node:path'
  import { fileURLToPath } from 'node:url'
  import {
-@@ -26,7 +28,8 @@ import {
+@@ -27,7 +29,8 @@ import {
    type IpcMainInvokeEvent,
    type MenuItemConstructorOptions,
  } from 'electron'
@@ -257,9 +257,9 @@ index 291ed08476..8e0701aa16 100644
 +import { resolveDesktopPaths, resolveInstanceName } from './paths.ts'
 +import { configurePortableData } from './portable-data.ts'
  import { DesktopProjectManager } from './project-manager.ts'
+ import { createDesktopSharedTextures } from './shared-texture/main.ts'
  import { DesktopHostFatalError, DesktopHostProcess, DesktopHostUncleanExitError } from './host-process.ts'
- import { DesktopPlatformView, PLATFORM_IPC, platformBounds } from './platform-view.ts'
-@@ -72,6 +75,77 @@ import { DesktopQuitConfirmation } from './quit-confirmation.ts'
+@@ -73,6 +76,77 @@ import { DesktopQuitConfirmation } from './quit-confirmation.ts'
  import { DesktopTray } from './tray.ts'
  import { DesktopBackgroundNotice } from './background-notice.ts'
  
@@ -337,7 +337,7 @@ index 291ed08476..8e0701aa16 100644
  let focusPrimaryWindow = (): void => {}
  let stopForRecovery = async (): Promise<void> => { await stopOperationReports() }
  let shuttingDown = false
-@@ -92,7 +166,7 @@ const rendererConsole = new RendererConsoleTail()
+@@ -93,7 +167,7 @@ const rendererConsole = new RendererConsoleTail()
  
  // Platform-conventional logs directory (macOS ~/Library/Logs/<name>, otherwise under userData);
  // set before ready so the first fatal report already resolves under it.
@@ -346,7 +346,7 @@ index 291ed08476..8e0701aa16 100644
  
  function currentDesktopLocale(): ReturnType<typeof resolveDesktopLocale> {
    return resolveDesktopLocale(windowsLanguage ?? app.getLocale())
-@@ -212,8 +286,17 @@ function runtimeResources(): RuntimeResources {
+@@ -214,8 +288,17 @@ function runtimeResources(): RuntimeResources {
    const pnpm = (development ? process.env.DSH_DESKTOP_PNPM_ENTRY : undefined)
      ?? (development ? join(app.getAppPath(), 'node_modules', 'pnpm', 'bin', 'pnpm.mjs')
        : join(process.resourcesPath, 'runtime', 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs'))
@@ -362,10 +362,10 @@ index 291ed08476..8e0701aa16 100644
    const dsh = (development ? process.env.DSH_DESKTOP_DSH_DIR : undefined)
 -    ?? (development ? join(app.getAppPath(), '.desktop-build', 'development', 'project') : join(app.getAppPath(), 'dsh'))
 +    ?? (development ? join(app.getAppPath(), '.desktop-build', 'development', 'project') : join(process.resourcesPath, 'dsh'))
-   return { node, nodeBin, pnpm, dsh }
- }
- 
-@@ -299,6 +382,15 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
+   const nativeRoot = development ? app.getAppPath() : join(process.resourcesPath, 'app.asar.unpacked')
+   const frameReceiverPath = join(nativeRoot, 'lib', 'native', `${process.platform}-${process.arch}`, 'frame-forwarding.node')
+   return { node, nodeBin, pnpm, dsh, frameReceiverPath }
+@@ -303,6 +386,15 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
      if (['http:', 'https:'].includes(new URL(url).protocol)) void shell.openExternal(url)
      return { action: 'deny' }
    })
@@ -381,7 +381,7 @@ index 291ed08476..8e0701aa16 100644
    if (process.platform === 'darwin' || process.platform === 'win32') {
      // Fullscreen hides native window controls; overlays drop their caption clearance.
      const sendFullscreen = (): void => {
-@@ -379,6 +471,11 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
+@@ -383,6 +475,11 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
  }
  
  async function main(): Promise<void> {
@@ -393,7 +393,7 @@ index 291ed08476..8e0701aa16 100644
    const desktopSettings = await readDesktopSettings(app.getPath('userData'))
    void pruneCrashReports(app.getPath('logs'))
    const journalDirectory = process.env.DSH_DESKTOP_UPDATE_JOURNAL_DIR
-@@ -395,9 +492,9 @@ async function main(): Promise<void> {
+@@ -399,9 +496,9 @@ async function main(): Promise<void> {
    const loginShellRead = new AbortController()
    // The probe runs in its own process group, which outlives Desktop unless the read is aborted.
    app.on('will-quit', () => { loginShellRead.abort() })
@@ -405,7 +405,7 @@ index 291ed08476..8e0701aa16 100644
      for (const failure of result.failures) console.warn(`desktop login shell: ${failure.shell} failed (${failure.reason})`)
      return result.environment
    })
-@@ -849,6 +946,10 @@ async function main(): Promise<void> {
+@@ -880,6 +977,10 @@ async function main(): Promise<void> {
      return browserGuests.release(event.sender, lease)
    })
  
@@ -416,7 +416,7 @@ index 291ed08476..8e0701aa16 100644
    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] }, (details, callback) => {
      if (hostUrl === undefined || hostCookie === undefined || details.webContentsId !== mainWindow?.webContents.id) {
        callback({})
-@@ -1253,7 +1354,7 @@ async function main(): Promise<void> {
+@@ -1317,7 +1418,7 @@ async function main(): Promise<void> {
    if (process.platform === 'win32') {
      // The tray is the way back to a hidden window; without it, relaunching the application still focuses it.
      try {
@@ -425,7 +425,7 @@ index 291ed08476..8e0701aa16 100644
          open: () => { focusPrimaryWindow() }, quit: () => { app.quit() } })
      } catch (error) { console.warn('desktop tray: unavailable', error) }
    }
-@@ -1496,7 +1597,7 @@ async function main(): Promise<void> {
+@@ -1570,7 +1671,7 @@ async function main(): Promise<void> {
      window.focus()
    }
  
@@ -434,7 +434,7 @@ index 291ed08476..8e0701aa16 100644
    app.on('open-url', (event, url) => {
      event.preventDefault()
      if (url === 'dsh://open' || url === 'dsh://open/') focusPrimaryWindow()
-@@ -1600,9 +1701,8 @@ async function main(): Promise<void> {
+@@ -1674,9 +1775,8 @@ async function main(): Promise<void> {
        },
        download: downloadUpdate, install: version => updates.install(version),
      })
@@ -446,7 +446,7 @@ index 291ed08476..8e0701aa16 100644
    }
    automaticCheck()
    await reconcileBackend().catch(() => undefined)
-@@ -1615,19 +1715,31 @@ async function main(): Promise<void> {
+@@ -1689,19 +1789,31 @@ async function main(): Promise<void> {
    publishUpdate(updateState)
  }
  
@@ -494,7 +494,7 @@ index 291ed08476..8e0701aa16 100644
 +  })
 +}
 diff --git a/apps/desktop/src/paths.ts b/apps/desktop/src/paths.ts
-index cf03e38c36..21e83ab9ea 100644
+index cf03e38c365..21e83ab9ea4 100644
 --- a/apps/desktop/src/paths.ts
 +++ b/apps/desktop/src/paths.ts
 @@ -1,6 +1,7 @@
@@ -544,7 +544,7 @@ index cf03e38c36..21e83ab9ea 100644
 +}
 diff --git a/apps/desktop/src/portable-data.ts b/apps/desktop/src/portable-data.ts
 new file mode 100644
-index 0000000000..e768e62373
+index 00000000000..e768e623735
 --- /dev/null
 +++ b/apps/desktop/src/portable-data.ts
 @@ -0,0 +1,55 @@
@@ -604,7 +604,7 @@ index 0000000000..e768e62373
 +  return home
 +}
 diff --git a/apps/desktop/src/tray.ts b/apps/desktop/src/tray.ts
-index b2ce416bbc..1f6bb1480e 100644
+index b2ce416bbcd..1f6bb1480e9 100644
 --- a/apps/desktop/src/tray.ts
 +++ b/apps/desktop/src/tray.ts
 @@ -7,6 +7,8 @@ import type { DesktopLocale } from './locale.ts'
@@ -629,7 +629,7 @@ index b2ce416bbc..1f6bb1480e 100644
        { type: 'separator' },
 diff --git a/apps/desktop/tests/instance-name.spec.ts b/apps/desktop/tests/instance-name.spec.ts
 new file mode 100644
-index 0000000000..76f0f34808
+index 00000000000..76f0f348082
 --- /dev/null
 +++ b/apps/desktop/tests/instance-name.spec.ts
 @@ -0,0 +1,35 @@
@@ -670,7 +670,7 @@ index 0000000000..76f0f34808
 +})
 diff --git a/apps/desktop/tests/portable-data.spec.ts b/apps/desktop/tests/portable-data.spec.ts
 new file mode 100644
-index 0000000000..28d562118c
+index 00000000000..28d562118cd
 --- /dev/null
 +++ b/apps/desktop/tests/portable-data.spec.ts
 @@ -0,0 +1,152 @@
@@ -827,7 +827,7 @@ index 0000000000..28d562118c
 +  })
 +})
 diff --git a/apps/desktop/tests/tray.spec.ts b/apps/desktop/tests/tray.spec.ts
-index 11c3a48865..e974c17410 100644
+index 11c3a488659..e974c17410a 100644
 --- a/apps/desktop/tests/tray.spec.ts
 +++ b/apps/desktop/tests/tray.spec.ts
 @@ -27,11 +27,11 @@ vi.mock('electron', () => ({
@@ -861,7 +861,7 @@ index 11c3a48865..e974c17410 100644
    f.native.emit('click')
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.i18n.yaml b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.i18n.yaml
 new file mode 100644
-index 0000000000..cb57abea66
+index 00000000000..cb57abea66b
 --- /dev/null
 +++ b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.i18n.yaml
 @@ -0,0 +1,19 @@
@@ -886,7 +886,7 @@ index 0000000000..cb57abea66
 +  zh: 278c7efc5f04fc84
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.md b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.md
 new file mode 100644
-index 0000000000..7752feafab
+index 00000000000..7752feafab6
 --- /dev/null
 +++ b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.md
 @@ -0,0 +1,20 @@
@@ -912,7 +912,7 @@ index 0000000000..7752feafab
 +4. Launch bundles from two different directories, create separate sessions and change configuration in each. Restart and verify that sessions, configuration and `data/electron` remain separate. Launching the same directory again should focus the running window.
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.zh.md b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.zh.md
 new file mode 100644
-index 0000000000..03218a6383
+index 00000000000..03218a6383f
 --- /dev/null
 +++ b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.zh.md
 @@ -0,0 +1,20 @@
@@ -937,7 +937,7 @@ index 0000000000..03218a6383
 +3. 如需原共享智能体配置，将所需文件复制到 `home/.agents`。外部工具继续使用原用户配置，无需迁移 npm 或 Python 配置。
 +4. 启动两个不同目录的便携包，分别建立会话和修改配置。重启后核对各自会话、配置与 `data/electron` 均保持独立。同目录再次启动应聚焦已运行的窗口。
 diff --git a/packages/api/workspace-controller/README.i18n.yaml b/packages/api/workspace-controller/README.i18n.yaml
-index e3cb08a719..652890de9b 100644
+index e3cb08a7193..652890de9bf 100644
 --- a/packages/api/workspace-controller/README.i18n.yaml
 +++ b/packages/api/workspace-controller/README.i18n.yaml
 @@ -18,8 +18,8 @@
@@ -952,7 +952,7 @@ index e3cb08a719..652890de9b 100644
    en: 4f399d6a27daf683
    zh: 13811489fe636127
 diff --git a/packages/api/workspace-controller/README.md b/packages/api/workspace-controller/README.md
-index 27c26c7d9b..5c9f929d93 100644
+index 27c26c7d9b4..5c9f929d93a 100644
 --- a/packages/api/workspace-controller/README.md
 +++ b/packages/api/workspace-controller/README.md
 @@ -40,6 +40,8 @@ The [Workspace registry](../../workspace/workspace/README.md#first-use-workspace
@@ -965,7 +965,7 @@ index 27c26c7d9b..5c9f929d93 100644
  
  Documents lookup holds the registry mutation queue, so other Workspace mutations, including registration of a picked directory, can wait up to `documentsLookupTimeoutMs`. Cancellation can stop the lookup; after resolution succeeds, it does not roll back creation or registration.
 diff --git a/packages/api/workspace-controller/README.zh.md b/packages/api/workspace-controller/README.zh.md
-index 4772d0c9b1..e5a7189faf 100644
+index 4772d0c9b17..e5a7189faf0 100644
 --- a/packages/api/workspace-controller/README.zh.md
 +++ b/packages/api/workspace-controller/README.zh.md
 @@ -40,6 +40,8 @@ Client 入口提供 `ClientWorkspaceModel` 和 `createWorkspaceStateStream()`。
@@ -978,7 +978,7 @@ index 4772d0c9b1..e5a7189faf 100644
  
  Documents 查询占用注册表变更队列，因此其他 Workspace 变更（包括登记已选目录）最多可能等待 `documentsLookupTimeoutMs`。取消可以停止查询；解析成功后，取消不会回滚创建或登记。
 diff --git a/packages/api/workspace-controller/src/default-directory.ts b/packages/api/workspace-controller/src/default-directory.ts
-index b15fea8b94..b17e86b6cc 100644
+index b15fea8b94b..b17e86b6cc2 100644
 --- a/packages/api/workspace-controller/src/default-directory.ts
 +++ b/packages/api/workspace-controller/src/default-directory.ts
 @@ -7,6 +7,7 @@ import { DEFAULT_WORKSPACE_DIRECTORY } from './default-workspace.ts'
@@ -1000,7 +1000,7 @@ index b15fea8b94..b17e86b6cc 100644
      const run = internals.run ?? runNativeCommand
      let stdout: string
 diff --git a/packages/api/workspace-controller/tests/default-directory.host.spec.ts b/packages/api/workspace-controller/tests/default-directory.host.spec.ts
-index c382f410ac..e462edd384 100644
+index c382f410acc..e462edd384f 100644
 --- a/packages/api/workspace-controller/tests/default-directory.host.spec.ts
 +++ b/packages/api/workspace-controller/tests/default-directory.host.spec.ts
 @@ -3,6 +3,16 @@ import type { NativeCommandRunner } from '@deepseek-ai/dsh-native-command'
@@ -1021,11 +1021,11 @@ index c382f410ac..e462edd384 100644
      ['darwin', '/Users/a/文档/\n', '/Users/a/文档/deepseek-harness/default-workspace', 'osascript'],
      ['win32', 'D:\\Redirected Documents\r\n', 'D:\\Redirected Documents\\deepseek-harness\\default-workspace', 'powershell.exe'],
 diff --git a/packages/client/ui-permission-presets/src/client/PermissionRow.tsx b/packages/client/ui-permission-presets/src/client/PermissionRow.tsx
-index 2136974522..dee1281d23 100644
+index 25ffc6c0dfc..5a7361c209c 100644
 --- a/packages/client/ui-permission-presets/src/client/PermissionRow.tsx
 +++ b/packages/client/ui-permission-presets/src/client/PermissionRow.tsx
 @@ -12,7 +12,7 @@ import {
- } from '@deepseek-ai/dsh-client-ui-primitives'
+ } from '@deepseek-ai/dsh-client-ui-primitives/client'
  import type { PermissionSettingsState } from './settings-store.ts'
  import type { PermissionSettingsKey } from './locales.ts'
 -import { displayPermissionPreset, FULL_ACCESS_PRESET } from './presentation.ts'
@@ -1104,7 +1104,7 @@ index 2136974522..dee1281d23 100644
        />
      </>
 diff --git a/packages/client/ui-permission-presets/src/client/locales.ts b/packages/client/ui-permission-presets/src/client/locales.ts
-index 9fe5025f87..841ce17da8 100644
+index 8219060d984..0b42731b1fa 100644
 --- a/packages/client/ui-permission-presets/src/client/locales.ts
 +++ b/packages/client/ui-permission-presets/src/client/locales.ts
 @@ -12,11 +12,16 @@ export const zh = {
@@ -1308,7 +1308,7 @@ index 9fe5025f87..841ce17da8 100644
    'confirm.description': 'O acesso total reduz as etapas de confirmação e permite que o agente execute mais ações diretamente, incluindo operações confidenciais, alterações de arquivos ou comandos externos. Use-o apenas quando confiar na tarefa atual.',
    'confirm.acknowledge': 'Entendo os riscos e quero continuar',
 diff --git a/packages/client/ui-permission-presets/src/client/presentation.ts b/packages/client/ui-permission-presets/src/client/presentation.ts
-index f783c9c027..c13c0dae02 100644
+index f783c9c0278..c13c0dae024 100644
 --- a/packages/client/ui-permission-presets/src/client/presentation.ts
 +++ b/packages/client/ui-permission-presets/src/client/presentation.ts
 @@ -11,17 +11,20 @@ export type PermissionPresetLabelKey =
@@ -1333,7 +1333,7 @@ index f783c9c027..c13c0dae02 100644
  
  /**
 diff --git a/packages/client/ui-permission-presets/src/client/settings-store.ts b/packages/client/ui-permission-presets/src/client/settings-store.ts
-index 12da5f0caf..1675b24259 100644
+index 12da5f0cafa..1675b24259f 100644
 --- a/packages/client/ui-permission-presets/src/client/settings-store.ts
 +++ b/packages/client/ui-permission-presets/src/client/settings-store.ts
 @@ -45,10 +45,16 @@ export function permissionDefaultOf(view: SettingsNamespaceView, catalog: Permis
@@ -1355,7 +1355,7 @@ index 12da5f0caf..1675b24259 100644
    return { currentValue, options }
  }
 diff --git a/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx b/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
-index 869eef7130..30c80f0f60 100644
+index 05509a5c728..401874638a6 100644
 --- a/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
 +++ b/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
 @@ -17,6 +17,12 @@ const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({
@@ -1398,7 +1398,7 @@ index 869eef7130..30c80f0f60 100644
    },
  }
  
-@@ -133,6 +146,31 @@ describe('PermissionRow', () => {
+@@ -134,6 +147,31 @@ describe('PermissionRow', () => {
      expect(dialog.isConnected).toBe(false)
    })
  
@@ -1431,7 +1431,7 @@ index 869eef7130..30c80f0f60 100644
      const absent = derivedController({
        settings: {
 diff --git a/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts b/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
-index 44b8b4a55c..1f3675bc4e 100644
+index 44b8b4a55ca..1f3675bc4e8 100644
 --- a/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
 +++ b/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
 @@ -54,7 +54,12 @@ describe('permission settings store', () => {
@@ -1467,7 +1467,7 @@ index 44b8b4a55c..1f3675bc4e 100644
    const store = createSnapshotStore<{ value: typeof catalog | null }>({ value: null })
    const controller = new PermissionPresetSettingsController(mirror, ctx, { store, load: async () => catalog })
 diff --git a/packages/interaction/permission-presets/src/index.ts b/packages/interaction/permission-presets/src/index.ts
-index bc837f60ba..a8927f34fd 100644
+index bc837f60baf..a8927f34fdf 100644
 --- a/packages/interaction/permission-presets/src/index.ts
 +++ b/packages/interaction/permission-presets/src/index.ts
 @@ -168,7 +168,9 @@ export interface Config {
@@ -1533,7 +1533,7 @@ index bc837f60ba..a8927f34fd 100644
        session.append('permission/preset', { preset: name })
        setSandboxMode(session, spec.sandbox)
 diff --git a/packages/interaction/permission-presets/tests/permission-presets.spec.ts b/packages/interaction/permission-presets/tests/permission-presets.spec.ts
-index 7e3bd2b405..24cd287ab7 100644
+index 7e3bd2b4052..24cd287ab79 100644
 --- a/packages/interaction/permission-presets/tests/permission-presets.spec.ts
 +++ b/packages/interaction/permission-presets/tests/permission-presets.spec.ts
 @@ -462,14 +462,44 @@ describe('new-session default', () => {
@@ -1585,7 +1585,7 @@ index 7e3bd2b405..24cd287ab7 100644
  
  describe('PermissionPresetService.setPreset', () => {
 diff --git a/packages/sandbox/sandbox-local/src/index.ts b/packages/sandbox/sandbox-local/src/index.ts
-index af8dae004f..f8f7f469ce 100644
+index af8dae004f3..f8f7f469ce4 100644
 --- a/packages/sandbox/sandbox-local/src/index.ts
 +++ b/packages/sandbox/sandbox-local/src/index.ts
 @@ -166,6 +166,41 @@ interface AclTempCapability {
@@ -1649,7 +1649,7 @@ index af8dae004f..f8f7f469ce 100644
      const sourceConfig = fileURLToPath(new URL('../../../../tsconfig.base.json', import.meta.url))
      const registration = `import { register } from ${JSON.stringify(import.meta.resolve('tsx/esm/api'))}; register({ tsconfig: ${JSON.stringify(sourceConfig)} });`
 diff --git a/packages/spill/spill-local/README.i18n.yaml b/packages/spill/spill-local/README.i18n.yaml
-index 62cd34b4ae..9c068a87fd 100644
+index 62cd34b4ae5..9c068a87fd6 100644
 --- a/packages/spill/spill-local/README.i18n.yaml
 +++ b/packages/spill/spill-local/README.i18n.yaml
 @@ -3,8 +3,11 @@
@@ -1729,7 +1729,7 @@ index 62cd34b4ae..9c068a87fd 100644
    en: 7cc389241a5b9a4c
    zh: af4b8e65ed565ec6
 diff --git a/packages/spill/spill-local/README.md b/packages/spill/spill-local/README.md
-index 5ebb404f0b..4a58178a5c 100644
+index 5ebb404f0ba..4a58178a5cb 100644
 --- a/packages/spill/spill-local/README.md
 +++ b/packages/spill/spill-local/README.md
 @@ -29,6 +29,8 @@ Mount this backend in a composition that spills text to the local filesystem. It
@@ -1742,7 +1742,7 @@ index 5ebb404f0b..4a58178a5c 100644
  
  ```yaml
 diff --git a/packages/spill/spill-local/README.zh.md b/packages/spill/spill-local/README.zh.md
-index aba434f495..d97799403d 100644
+index aba434f495a..d97799403db 100644
 --- a/packages/spill/spill-local/README.zh.md
 +++ b/packages/spill/spill-local/README.zh.md
 @@ -29,6 +29,8 @@ kind: "package-reference"
@@ -1755,7 +1755,7 @@ index aba434f495..d97799403d 100644
  
  ```yaml
 diff --git a/packages/spill/spill-local/src/index.ts b/packages/spill/spill-local/src/index.ts
-index 7f11bdd997..3a7c868c45 100644
+index 7f11bdd997e..3a7c868c45d 100644
 --- a/packages/spill/spill-local/src/index.ts
 +++ b/packages/spill/spill-local/src/index.ts
 @@ -11,14 +11,13 @@
@@ -1784,7 +1784,7 @@ index 7f11bdd997..3a7c868c45 100644
  
    async saveText(input: SaveTextSpill): Promise<SpillRef> {
 diff --git a/packages/spill/spill-local/src/store.ts b/packages/spill/spill-local/src/store.ts
-index ba518cf035..bfa2ee9d9d 100644
+index ba518cf035f..bfa2ee9d9d9 100644
 --- a/packages/spill/spill-local/src/store.ts
 +++ b/packages/spill/spill-local/src/store.ts
 @@ -34,10 +34,15 @@ let defaultRoot: string | undefined
@@ -1805,7 +1805,7 @@ index ba518cf035..bfa2ee9d9d 100644
  /* jscpd:ignore-start */
  /**
 diff --git a/packages/subprocess/subprocess-local/README.i18n.yaml b/packages/subprocess/subprocess-local/README.i18n.yaml
-index b81bef5b96..1e0feafb02 100644
+index b81bef5b961..1e0feafb026 100644
 --- a/packages/subprocess/subprocess-local/README.i18n.yaml
 +++ b/packages/subprocess/subprocess-local/README.i18n.yaml
 @@ -24,8 +24,8 @@
@@ -1820,7 +1820,7 @@ index b81bef5b96..1e0feafb02 100644
    en: 7f14cd108b614c98
    zh: da54e49e2b1896d2
 diff --git a/packages/subprocess/subprocess-local/README.md b/packages/subprocess/subprocess-local/README.md
-index 6ede37c8d1..ee6caf9c99 100644
+index 6ede37c8d1c..ee6caf9c99b 100644
 --- a/packages/subprocess/subprocess-local/README.md
 +++ b/packages/subprocess/subprocess-local/README.md
 @@ -44,6 +44,8 @@ Windows ordinary subprocesses start the private Job runner with `windowsHide` an
@@ -1833,7 +1833,7 @@ index 6ede37c8d1..ee6caf9c99 100644
  
  The `./output` export shares this collector and retained-spill storage with process adapters. `snapshot()` returns the retained raw bytes and total byte count, allowing remote adapters to preserve offsets without forwarding the complete stream.
 diff --git a/packages/subprocess/subprocess-local/README.zh.md b/packages/subprocess/subprocess-local/README.zh.md
-index 0240ea3c50..248cfa5e12 100644
+index 0240ea3c500..248cfa5e126 100644
 --- a/packages/subprocess/subprocess-local/README.zh.md
 +++ b/packages/subprocess/subprocess-local/README.zh.md
 @@ -44,6 +44,8 @@ Windows 普通子进程通过 `windowsHide` 启动私有 Job runner，并为原
@@ -1846,7 +1846,7 @@ index 0240ea3c50..248cfa5e12 100644
  
  `./output` 导出向进程适配器共享该收集器与保留 spill 的存储。`snapshot()` 返回保留的原始字节及总字节数，使远程适配器能够保留偏移量，而无需转发完整的流。
 diff --git a/packages/subprocess/subprocess-local/src/output.ts b/packages/subprocess/subprocess-local/src/output.ts
-index 1d1a6f19ab..93bb61e3b9 100644
+index 1d1a6f19ab3..93bb61e3b9a 100644
 --- a/packages/subprocess/subprocess-local/src/output.ts
 +++ b/packages/subprocess/subprocess-local/src/output.ts
 @@ -40,7 +40,7 @@ let defaultSpillDir: string | undefined

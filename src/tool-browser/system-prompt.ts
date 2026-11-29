@@ -13,13 +13,64 @@ import { TOOL_BROWSER_SECTION_ORDER, UNTRUSTED_PAGE_CONTENT_NOTICE } from './con
  * 可见性判据只用 `ctx.tools.get(name, scope)` —— 它与模型工具清单、lookup、dispatch
  * 共用宿主的同一可见性解析器：屏蔽一变，下一次请求的提示与工具清单同时变。
  * 各句原文不变，只是按可见性取舍；顺序沿用基线。
+ *
+ * 0.2.3-alpha.3 起 `ctx.tools.get()` 在没有可用根注册表时**抛** `TOOL_REGISTRY_UNAVAILABLE`
+ * （alpha.2 只返回 undefined）。这段 text 每次组装提示词都会跑，抛出去会连带把整个
+ * `tool:browser` 分段打掉 —— 所以这里兜住：抛错按「不可见」处理，并按会话留一次 warn。
+ * 判据仍是同一个解析器，只是把「宿主还没装根注册表」当成「现在没有工具可见」。
  */
+
+/**
+ * 「宿主没有可用根注册表」的留痕闸门：每个对话（scope）只警告一次。
+ *
+ * 提示词每轮都重算，逐次 warn 会把日志刷满；而这个状态是宿主组装问题，留一次痕就够定位。
+ * 闸门在**注册时**建一次（不能在 `text` 里建，否则每次渲染都是新的一份，等于没有去重）。
+ */
+function createUnavailableWarner(ctx: Context): (error: unknown, scope: unknown) => void {
+  const warned = new WeakSet<object>()
+  let warnedUnscoped = false
+  return (error: unknown, scope: unknown): void => {
+    const key = scope !== null && typeof scope === 'object' ? scope as object : undefined
+    if (key === undefined) {
+      if (warnedUnscoped) return
+      warnedUnscoped = true
+    } else {
+      if (warned.has(key)) return
+      warned.add(key)
+    }
+    const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    ctx.logger?.warn?.(`webpage-tools: tool visibility unavailable (host has no root tool registry yet): ${reason}`)
+  }
+}
+
+/**
+ * 造一个「这个名字该对话现在可见吗」的判定函数。
+ *
+ * `ctx.tools.get()` 在 0.2.3-alpha.3 里会抛 `TOOL_REGISTRY_UNAVAILABLE`（选的根注册表缺失或已
+ * 卸载），而 alpha.2 只返回 `undefined`。这里把它折成 `false` 并交给闸门留痕。
+ */
+function visibleResolver(
+  ctx: Context,
+  scope: Parameters<Context['tools']['get']>[1],
+  warnUnavailable: (error: unknown, scope: unknown) => void,
+): (name: string) => boolean {
+  return (name: string): boolean => {
+    try {
+      return ctx.tools.get(name, scope) !== undefined
+    } catch (error: unknown) {
+      warnUnavailable(error, scope)
+      return false
+    }
+  }
+}
+
 export function registerSystemPrompt(ctx: Context): void {
+  const warnUnavailable = createUnavailableWarner(ctx)
   ctx.systemPrompt.section({
     name: 'tool:browser',
     order: TOOL_BROWSER_SECTION_ORDER,
     text: ({ scope }) => {
-      const visible = (name: string): boolean => ctx.tools.get(name, scope) !== undefined
+      const visible = visibleResolver(ctx, scope, warnUnavailable)
       const ownerId = (scope as { readonly id?: unknown } | undefined)?.id
       const handbackTabs = typeof ownerId === 'string' ? ctx.browser.reobserveRequired(ownerId) : []
       return [

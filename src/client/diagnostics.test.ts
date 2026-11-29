@@ -7,7 +7,7 @@
  * 与 `locales.ts` 不一致，断言于是对着过期文案跑绿 —— 报告说假话也测不出来。所以这里直接
  * 从 `locales.ts` 的 zh 取标签：面板填什么，测试就断言什么，不会再漂。
  *
- * `locales.ts` 只有 `import type {} from '@deepseek-ai/dsh-client-ui-slots'`（类型导入在运行时
+ * `locales.ts` 只有 `import type {} from '@deepseek-ai/dsh-client-ui-slots/client'`（类型导入在运行时
  * 被擦除），所以这个 node 环境的纯函数测试不会因此加载任何客户端 UI 运行时。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'

@@ -2,7 +2,7 @@
  * 面板文案。走 dsh 的 locale 服务注册，命名空间合并进 `LocaleNamespaceMap`，
  * 组件侧就能拿到按 key 收窄过的 `t`。
  */
-import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** 本插件的文案命名空间。 */
 export const BROWSER_NS = 'webops-plugin'
@@ -212,7 +212,7 @@ export const en: Record<BrowserKey, string> = {
 /** 本命名空间的文案键。 */
 export type BrowserKey = keyof typeof zh
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** 浏览器观察面板的文案。 */
     'webops-plugin': BrowserKey
