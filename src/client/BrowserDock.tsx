@@ -70,6 +70,36 @@ const PANEL: CSSProperties = {
 }
 
 /**
+ * 遮字底色：面板与按钮共用同一个值，遮住底下的摘要文字后看不出色块边界。
+ * `PANEL` 的 `background` 用的就是这个变量，所以两者必然一致。
+ */
+const COVER_BG = 'var(--dsw-alias-markdown-code-block, #f9fafb)'
+
+/**
+ * 展开面板的高度上限。
+ *
+ * **按「对话区可见跨度」的 80% 算，不是按窗口高度算**。三个候选量过（视口 820px）：
+ * - 窗口 820px 的 80% = 656px：实测把消息区几乎全盖住，等于没留 20% 给对话。
+ * - 消息滚动区 `GDj3va_scrollBody` 704px 的 80% ≈ 563px：滚动区顶在 116px，
+ *   面板从输入框往上长，563px 会顶到 116px 之上、盖住消息区顶部 —— 仍不是「留 20% 可见」。
+ * - **真正可用的是「消息区顶部 → 面板底边」这一段**：面板底板在输入框上方结束，
+ *   所以用户能看见的对话就只剩这段。它的高度 = `100vh - 116(标题+页边) - 输入框高度 - 底部状态栏`。
+ *   这一段在 CSS 里没有可直接引用的长度，只能从 `100vh` 减去固定开销。
+ *
+ * 取 `calc((100vh - 246px) * 0.8 - 32px)`：
+ * - **246px 是「不可用开销」，逐项量出来的**（820px 视口）：消息区顶 116px（标题栏 + 页边）
+ *   + 输入框卡片高 100px + 卡片下方到窗口底 30px（状态栏 + 页边）= 246px。
+ *   所以「对话可用跨度」= `100vh - 246px`，820px 视口下实测 574px。
+ * - 面板取其中的 80% ≈ 459px，剩下的 ~115px（20%）露出对话内容。
+ *   早先误写成 288px（多算 42px），量出来面板只占 74%，已按实测值改正。
+ * - 再减 32px 是面板自己的头部行（24px）与上下外边距（4px+4px）—— 上限是给**整块面板**的，
+ *   不是只给滚动区；不减的话头一行会被挤出可用区。
+ *
+ * 记录少时 `maxHeight` 让面板按内容收缩，不留空白。
+ */
+const PANEL_MAX_HEIGHT = 'calc((100vh - 246px) * 0.8 - 32px)'
+
+/**
  * 订阅对话快照并抽出全部 `webpage_*` 调用。
  * @param useChat - slot 标准件里的 chat 选择器 hook。
  */
@@ -133,6 +163,13 @@ export function BrowserDock(props: BrowserDockProps) {
   const idle = observation.calls === 0
   const [failuresOnly, setFailuresOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  // 单条记录的「复制详情」默认**不显示**，只在鼠标停到这一条、或键盘焦点在这一条里时才露出来：
+  // 常驻显示等于在每行右端挂一个框，把本该留给摘要文字的位置一直占着。
+  // 两个来源分开记，因为「移开鼠标但焦点还在按钮上」必须继续显示 —— 刚点完的「已复制」
+  // 反馈就发生在那一刻，焦点也确实留在按钮上（打包态实测 activeElement 不掉）。
+  // 用记录的 key 而不是行下标：切换「只看失败」会重排列表，下标会指到别的记录上。
+  const [hoveredCall, setHoveredCall] = useState<string | null>(null)
+  const [focusedCall, setFocusedCall] = useState<string | null>(null)
   const recordsId = useId()
   // 访问列表同样只从快照派生：一次遍历得到「本次会话到过的页面」，不新增 state 或请求。
   const visits = useMemo(() => visitedPages(calls), [calls])
@@ -179,6 +216,20 @@ export function BrowserDock(props: BrowserDockProps) {
     failure: t('diagnosticFailed'),
     succeeded: t('diagnosticSucceeded'),
     active: t('diagnosticActive'),
+    // 报告末尾的「修复指引」段：只摘回执原文 + 一段可直接粘给 agent 的 prompt。
+    remediationHeading: t('remediationHeading'),
+    remediationIntro: t('remediationIntro'),
+    remediationCodeUnknown: t('remediationCodeUnknown'),
+    remediationRecoveryLabel: t('remediationRecoveryLabel'),
+    remediationNoRecovery: t('remediationNoRecovery'),
+    remediationDispatchLabel: t('remediationDispatchLabel'),
+    remediationDispatchNone: t('remediationDispatchNone'),
+    remediationLaterLabel: t('remediationLaterLabel'),
+    remediationLaterSuccess: t('remediationLaterSuccess'),
+    remediationLaterHeading: t('remediationLaterHeading'),
+    remediationPromptHeading: t('remediationPromptHeading'),
+    remediationPromptCodes: t('remediationPromptCodes'),
+    remediationPrompt: t('remediationPrompt'),
   }
   /** 会话全量调用始终传给报告：序号与「上一次失败」都要靠它算。 */
   const diagnosticFor = (heading: string): DiagnosticInput => ({
@@ -247,7 +298,13 @@ export function BrowserDock(props: BrowserDockProps) {
         </span>
       </button>
       <div id={recordsId} hidden={!expanded} data-dsh-browser-records style={{ ...PANEL, minWidth: 0 }}>
-        <div style={{ maxHeight: 'min(320px, 40vh)', overflowY: 'auto', padding: '4px 12px 8px' }}>
+        {/* 高度上限的算法见 `PANEL_MAX_HEIGHT`：按「对话区可见跨度」的 80%，不是窗口高度的 80%。
+            `border-box` 让上限是**连内边距在内的总高**；默认 `content-box` 会把上下
+            4/8px 内边距加到上限外面（量到 668px 而不是 656px）。 */}
+        <div style={{
+          boxSizing: 'border-box', maxHeight: PANEL_MAX_HEIGHT,
+          overflowY: 'auto', padding: '4px 12px 8px',
+        }}>
           {idle ? <p data-dsh-browser-hint style={{ margin: '8px 0', opacity: 0.75 }}>{t('idleHint')}</p> : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 0', opacity: 0.8 }}>
               {observation.url === undefined ? null : (
@@ -317,37 +374,82 @@ export function BrowserDock(props: BrowserDockProps) {
             </div>
           )}
           {!idle && visibleCalls.length === 0 ? <p style={{ opacity: 0.75 }}>{t('noRecords')}</p> : null}
-          {visibleCalls.map((call, index) => (
-            <details key={call.callId || `${call.toolName}:${String(index)}`}
-              data-dsh-browser-call-state={!call.settled ? 'running' : call.isError ? 'error' : 'success'}
-              style={{ borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))' }}>
-              <summary style={{ cursor: 'pointer', padding: '6px 0', overflowWrap: 'anywhere' }}>
-                <span style={{ color: call.settled && call.isError ? 'var(--dsw-alias-status-error, #d04444)' : undefined }}>
-                  {!call.settled ? t('active') : call.isError ? t('failure') : t('succeeded')}
-                </span>{' · '}<code>{call.toolName}</code>
-                {call.isError && call.resultText ? <span>{' · '}{failureSummary(call.resultText)}</span> : null}
-              </summary>
-              <div style={{ padding: '4px 0 8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '0 0 4px' }}>
+          {visibleCalls.map((call, index) => {
+            const rowKey = call.callId || `${call.toolName}:${String(index)}`
+            // 鼠标在行里 或 焦点在行里 → 显示这一行的「复制详情」。两个条件分开存，
+            // 见上面 state 处的说明。
+            const copyVisible = hoveredCall === rowKey || focusedCall === rowKey
+            return (
+              <details key={rowKey}
+                data-dsh-browser-call-state={!call.settled ? 'running' : call.isError ? 'error' : 'success'}
+                onMouseEnter={() => setHoveredCall(rowKey)}
+                onMouseLeave={() => setHoveredCall(current => (current === rowKey ? null : current))}
+                // `onFocus` / `onBlur` 在 React 里是 focusin / focusout，会冒泡上来：
+                // 焦点落在这一行里的任何元素（摘要本身或复制按钮）都算「在这一行」。
+                // 移开焦点时先看 relatedTarget 还在不在这一行内——在的话不清，否则点完按钮
+                // 那一下的焦点交接会闪一下。
+                onFocus={() => setFocusedCall(rowKey)}
+                onBlur={event => {
+                  const next = event.relatedTarget
+                  if (next instanceof Node && event.currentTarget.contains(next)) return
+                  setFocusedCall(current => (current === rowKey ? null : current))
+                }}
+                style={{ borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))' }}>
+                {/* 复制按钮在**摘要行**上，收起时也在：用户要复制的那条记录往往正是懒得展开的那条，
+                    藏进折叠体等于要求「先展开才能复制」，纯属多一步。
+                    但它平时**不显示**：每行右端常驻一个带边框的按钮，会把摘要文字的位置一直占着。
+                    现在只有鼠标停在这一行、或键盘焦点在这一行时才露出来。
+                    **按钮压住文字，而不是给它让出位置**：右侧不再留 64px，摘要按整行宽度排；
+                    按钮自己带不透明底色（取面板底色），把底下那截文字遮住。给按钮让位会白白
+                    让每行右端空一截，而摘要本来就只有那么宽。
+                    按钮用绝对定位钉在行尾，而**不是**把 `<summary>` 改成 flex —— 那会让原生 ▶
+                    标记独占一行（实测：标记与文字上下分离，每行凭空多出一行高）。 */}
+                <summary style={{ position: 'relative', cursor: 'pointer', padding: '6px 0', overflowWrap: 'anywhere' }}>
+                  <span style={{ color: call.settled && call.isError ? 'var(--dsw-alias-status-error, #d04444)' : undefined }}>
+                    {!call.settled ? t('active') : call.isError ? t('failure') : t('succeeded')}
+                  </span>{' · '}<code>{call.toolName}</code>
+                  {call.isError && call.resultText ? <span>{' · '}{failureSummary(call.resultText)}</span> : null}
+                  {/* 每条都带复制入口：成功调用的参数/回执同样可能是「结果不对」的证据。
+                      按钮自己 preventDefault + stopPropagation，点它不会把这一条折起来。
+                      隐去时用 `opacity: 0` + `pointer-events: none`，**不用** `visibility: hidden`：
+                      `visibility` 会把按钮移出 Tab 序列与无障碍树（实测 AX 节点变成
+                      `ignored: true / notVisible`），键盘用户就永远够不到它 —— 焦点压根到不了
+                      这一行，hover 也不会发生。`opacity` 只是看不见，按钮仍在 Tab 序列与
+                      无障碍树里，Tab 到它 → 触发 focusin → 这一行转为「显示」；平时
+                      `pointer-events: none` 让点击穿透给 `<summary>`，看不见的按钮也就吃不到
+                      「展开」那一下。
+                      外层这层底色是遮字用的：`padding-left` 让遮罩往左多盖一点，文字不会
+                      紧贴着按钮边框露出半截笔画；底色跟面板一致（`PANEL` 用的就是同一个变量），
+                      遮住之后就看不出一条色块。 */}
+                  <span style={{
+                    position: 'absolute', right: 0, top: 6,
+                    paddingLeft: 8,
+                    background: 'var(--dsw-alias-markdown-code-block, #f9fafb)',
+                    opacity: copyVisible ? 1 : 0,
+                    pointerEvents: copyVisible ? 'auto' : 'none',
+                    transition: 'opacity 120ms ease',
+                  }}>
+                    <CopyButton
+                      label={t('copyCallDetail')}
+                      copiedLabel={t('copied')}
+                      failedLabel={t('copyError')}
+                      title={t('copyCallDetailHint')}
+                      text={() => buildCallDiagnostic(call, diagnosticFor(t('diagnosticCallHeading', { count: 1 })))}
+                      style={{ background: 'var(--dsw-alias-markdown-code-block, #f9fafb)' }}
+                    />
+                  </span>
+                </summary>
+                <div style={{ padding: '4px 0 8px' }}>
                   <strong>{t('arguments')}</strong>
-                  {/* 每条都带复制入口：成功调用的参数/回执同样可能是「结果不对」的证据。 */}
-                  <CopyButton
-                    label={t('copyDiagnostic')}
-                    copiedLabel={t('copied')}
-                    failedLabel={t('copyError')}
-                    title={t('copyDiagnosticHint')}
-                    text={() => buildCallDiagnostic(call, diagnosticFor(t('diagnosticCallHeading', { count: 1 })))}
-                    style={{ marginLeft: 'auto' }}
-                  />
+                  <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0 8px', fontSize: 12 }}>{call.argsRaw || '—'}</pre>
+                  <strong>{t('receipt')}</strong>
+                  <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0', fontSize: 12 }}>
+                    {call.resultText || (!call.settled ? t('active') : call.image ? t('imageReceipt') : t('emptyReceipt'))}
+                  </pre>
                 </div>
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0 8px', fontSize: 12 }}>{call.argsRaw || '—'}</pre>
-                <strong>{t('receipt')}</strong>
-                <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0', fontSize: 12 }}>
-                  {call.resultText || (!call.settled ? t('active') : call.image ? t('imageReceipt') : t('emptyReceipt'))}
-                </pre>
-              </div>
-            </details>
-          ))}
+              </details>
+            )
+          })}
         </div>
       </div>
     </div>

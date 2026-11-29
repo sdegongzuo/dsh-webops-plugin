@@ -944,7 +944,8 @@ async function handle(command) {
           throw new Error(`BROWSER_HUMAN_HOLDING: tab ${entry.id} is under human control`)
         }
         // 真实输入与 bringToFront 是窗口级前台写入：必须带有效输入票（方案 §4）。
-        // 票在「测量 → 派发」之间被撤销 / 代次变化时，这里拒绝派发 —— 零页面副作用。
+        // 票在「测量 → 派发」之间被撤销 / 代次变化时，这里拒绝派发：保证的是**这条命令没发出去**，
+        // 不是页面没变过 —— 父进程在这之前（量落点）已经做过 scrollIntoView。
         const needsTicket = command.method.startsWith('Input.') || command.method === 'Page.bringToFront'
         if (command.ticket !== undefined) {
           const verdict = inputQueue.verifyTicket(command.ticket, command.tabId)

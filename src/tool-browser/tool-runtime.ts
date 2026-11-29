@@ -8,6 +8,12 @@ import {
   type ToolDefinition,
   defineTool as defineHarnessTool,
 } from '@deepseek-ai/dsh-tools'
+import {
+  DISPATCH_NOT_REPLAYED_BLOCK,
+  PROJECTION_INTERACTION_RULE,
+  SNAPSHOT_HEADING,
+  projectionHeaderLine,
+} from '../browser/error-markers.ts'
 import { BrowserError, type BrowserCaller, presentBrowserError } from '../browser/index.ts'
 import { normalizeToolArguments, validateToolArguments } from './parameter-validation.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
@@ -98,11 +104,12 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
       } catch (error) {
         if (error instanceof BrowserError && error.recoverySnapshot !== undefined && recoveryCache !== undefined) {
           const snapshot = rememberBrowserSnapshot(recoveryCache, error.recoverySnapshot)
-          recoveryContent.set(exec.token, `[${error.code}]${error.reason === undefined ? '' : ` reason=${error.reason}`}\n`
-            + 'dispatch_state=not_dispatched. The original action failed and was NOT replayed. '
-            + 'Check the current page below, then use its NEW refs directly; another full snapshot is unnecessary unless details are missing.\n\n'
-            + 'Click/fill/press use [ref=eN] controls only; [anchor=eN] headings are read-only.\n\n'
-            + `Recovery observation:\n${formatSnapshotOutput(snapshot, true)}`)
+          // 这句「未派发」与快照起始行的原文定义在 `browser/error-markers.ts`：
+          // 客户端诊断报告按同一串字面量认它们，抄一份就会漂。
+          recoveryContent.set(exec.token, `${projectionHeaderLine(error.code, error.reason)}\n`
+            + `${DISPATCH_NOT_REPLAYED_BLOCK}\n\n`
+            + `${PROJECTION_INTERACTION_RULE}\n\n`
+            + `${SNAPSHOT_HEADING}\n${formatSnapshotOutput(snapshot, true)}`)
         }
         throw presentBrowserError(error)
       }

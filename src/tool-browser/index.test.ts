@@ -6,6 +6,8 @@ import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { apply, BROWSER_TOOL_CAPABILITIES, name as pluginName, TOOL_BROWSER_SECTION_ORDER } from './index.ts'
 import { WEBPAGE_BASE_KEYS, WEBPAGE_INITIAL_KEYS, WEBPAGE_LOADER_TOOL, webpageToolName } from './disclosure.ts'
 import { BrowserError } from '../browser/index.ts'
+import { projectionHeaderLine } from '../browser/error-markers.ts'
+import { dispatchStateOf, isProjectionReceipt, recoveryOf } from '../client/diagnostics.ts'
 import type {
   BrowserObservation,
   BrowserPageChanged,
@@ -451,6 +453,16 @@ describe('registration', () => {
     expect(JSON.stringify(content)).toContain('[ref=e9]')
     expect(JSON.stringify(content)).toContain('NOT replayed')
     expect(result.isError).toBe(true)
+    // 跨半边对账：客户端按**同一串字面量**认这条标记（`client/diagnostics.ts` 的
+    // `dispatchStateOf`）。写回执的一侧改字而认的一侧不改，这里会红 —— 那正是本仓最怕的
+    // 「静默漂移」。快照形态里 `Recovery observation:` 之后是页面文本，不得当成恢复指导。
+    const projected = (content?.[0] as { text: string }).text
+    // 首行必须是**类型标记**：客户端靠它区分「覆盖正文形态」与「折叠形态」。两种形态都会写
+    // dispatch_state=not_dispatched，靠正文形状猜会把普通执行失败误报成「没派发」（审阅 P1）。
+    expect(projected.split('\n')[0]).toBe(projectionHeaderLine('BROWSER_STALE_REF', undefined))
+    expect(isProjectionReceipt(projected)).toBe(true)
+    expect(dispatchStateOf(projected)).toBe('not_dispatched')
+    expect(recoveryOf(projected)).toBeUndefined()
     const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: '记录 B' }, exec())
     expect(JSON.stringify(found)).toContain('e9')
     // 同一投影不重复保存回执；正常成功与后续调用不会混入上次失败快照。
@@ -1309,6 +1321,12 @@ describe('webpage_console / webpage_network / webpage_execute', () => {
     // 成因说明仍要指向 typeof + Number.isFinite（非有限数的具体修法在页面侧包装器的
     // serialization hint 里，由 execute-script.test.ts 覆盖；这里只管工具层带回执的措辞）。
     expect(failure?.message).toContain('Number.isFinite')
+    // 这条码**不是**「组内自拼、没有 Recovery 段」：抛出点在工具内部，由 defineTool 的 catch
+    // 交给 presentBrowserError，表里的建议照样追加上去（旧记录曾断言相反，见更正 §7.1）。
+    expect(failure?.message).toContain('[BROWSER_EXECUTE_SCRIPT_ERROR]')
+    expect(failure?.message).toContain('Recovery: fix the reported JavaScript syntax or runtime error')
+    // 页面报错原文里出现的标记文本不算「未派发」：这里没有任何派发前守卫，不设 dispatchState。
+    expect(failure?.message).not.toContain('dispatch_state=')
   })
 
   it('reports a compile-phase failure without claiming the body ran', async () => {

@@ -110,6 +110,10 @@ interface WindowInputLease {
  *
  * `dispatched=true` = 撤销时输入可能已落地、结果未知 —— 回执禁止宣称「零副作用」，
  * 也禁止自动重放；`stage` / `reason` 原样带上，供诊断。
+ *
+ * `dispatched=false` 只覆盖宿主收到的 `Input.*` 命令：click/fill/press 的准备动作
+ * （激活、`scrollIntoView`、`focus()`、页面内写值）在撤销检查之前就已经跑过了，
+ * 所以它**只**能读成「这次没替你发出输入」，不能读成「页面没被改过」（2026-11-28 核对）。
  */
 interface WindowInputRevokedFact {
   readonly stage: string
@@ -1217,9 +1221,23 @@ export class CdpBrowserProvider implements BrowserProvider {
    * 派发前的最后一道输入权门：这张票已被撤销（人工接管 / 窗口销毁 / 控制代次变化）
    * 就拒绝派发。撤销时可能已有部分派发、结果未知 —— 不自动重放（方案 §4）。
    *
-   * 回执分两种诚实说法：撤销时未派发（零页面副作用）与已派发 / 状态未知
+   * 回执分两种诚实说法：撤销时未派发与已派发 / 状态未知
    * （`dispatched=true`，可能是 blocked：底层执行无法确认终止）—— 后者不许
    * 宣称「没有输入替你发出」，只提示先观察页面再决定。
+   *
+   * 「未派发」这一支也**不是**零页面副作用（2026-11-28 核对实际顺序）：host 只把
+   * `Input.*` 记为 dispatched，而三条主路径的准备动作排在撤销检查之前 ——
+   * click 在 `:1343` 的 `elementViewportBox`（默认 `scroll=true`）先 `scrollIntoView` 后量
+   * 落点、`fill` 在 `:1476` 的 `Runtime.callFunctionOn`（`FILL_FUNCTION`：input/textarea 已写入值、
+   * contenteditable 已聚焦 + 全选）、`press` 在 `:1526` 先 `focus()`。在这些点之后被撤销，
+   * 页面可能已经滚动 / 焦点已移走 / 值已写进去，回执只能说「输入没发出去」，不许说
+   * 「页面没被改过」。
+   *
+   * 还有两处标它的来源**确实**跑在一切准备动作之前，那两处才是真的零页面副作用：
+   * `mutate()` 入口的 `assertWritable(session, true, …)`（`:746`，取输入权、激活、滚动、
+   * 聚焦都排在它之后）与 `page-nodes` / `refs` 解析 ref 时的拒绝（`resolveObjectId` 只发
+   * `DOM.*` 读命令，滚动 / 聚焦 / 写值都在它之后）。它们与撤销分支的差别只在**时机**、
+   * 不在值域，所以按任务约定不新增字段或分支 —— 报告侧一律按「输入没发出去」读，最保守。
    */
   private assertInputNotRevoked(lease: WindowInputLease | undefined): void {
     if (lease === undefined) return
@@ -1234,7 +1252,14 @@ export class CdpBrowserProvider implements BrowserProvider {
         + `(a human took over, the window was torn down, or the control generation changed; `
         + `stage "${fact.stage}", reason "${fact.reason}"). No input was dispatched on your behalf. `
         + 'Do NOT replay the action blindly — take a fresh webpage_snapshot first.'
-    throw new BrowserError(message, 'BROWSER_WINDOW_INPUT_REVOKED')
+    // 结论先行：未派发就结构化标成 not_dispatched；已派发/结果未知不设，报告侧不得当成未派发。
+    // 注意这个字段的语义只到「输入没有发出去」：准备动作（激活 / 滚动 / 聚焦 / 写值）
+    // 在撤销检查之前就执行完了，页面状态可能已变（2026-11-28 核对三条主路径的实际顺序）。
+    throw new BrowserError(
+      message,
+      'BROWSER_WINDOW_INPUT_REVOKED',
+      fact.dispatched ? undefined : { dispatchState: 'not_dispatched' },
+    )
   }
 
   /** 后台刷新一次端点探测结果。 */
@@ -1333,10 +1358,12 @@ export class CdpBrowserProvider implements BrowserProvider {
           )
         }
         hit = await this.nodes.hitTest(session, objectId, point, signal)
-        // 命中测试证实落点被别的元素盖住 → **派发前拒绝**（2026-10-07 独立验收：零页面
-        // 副作用）。旧实现「事件照发、回执如实」会把鼠标事件实际打到遮罩上 —— 真实对话
-        // 复验里连续三次被盖点击全部 DISPATCHED，页面可能被误触。命中测试查不出来
-        // （`undefined`）不拒绝：无证据不误拒，宁可放过一次遮挡。
+        // 命中测试证实落点被别的元素盖住 → **派发前拒绝**。旧实现「事件照发、回执如实」会
+        // 把鼠标事件实际打到遮罩上 —— 真实对话复验里连续三次被盖点击全部 DISPATCHED，
+        // 页面可能被误触。命中测试查不出来（`undefined`）不拒绝：无证据不误拒，宁可放过
+        // 一次遮挡。
+        // 措辞只说「鼠标事件没发出去」：上面 `:1343` 的量点已经先 `scrollIntoView` 过，
+        // 所以这里**不是**零页面副作用（2026-11-28 核对；回执原文见 {@link occludedMessage}）。
         if (hit?.hit === 'other') {
           throw new BrowserError(this.occludedMessage(hit), 'BROWSER_TARGET_OCCLUDED')
         }
@@ -1344,7 +1371,8 @@ export class CdpBrowserProvider implements BrowserProvider {
         // elementFromPoint 全都正常，但真实鼠标事件派给一个不可见页面后**页面收不到**：
         // 回执 done、页面计数不动（submits=0）。innerWidth>0 与命中测试都判不出这个坑，
         // 所以派发前把本标签切到前台并确认页面真的可见；
-        // 激活后仍不可见就在派发前拒绝，零副作用。
+        // 激活后仍不可见就在派发前拒绝 —— 只保证「没有输入替你发出」，量点时的滚动
+        // 与激活本身可能已经动过页面（2026-11-28 核对）。
         this.assertWritable(session)
         this.assertInputNotRevoked(lease)
         // 量点后若被另一会话切到后台，拒绝而不再次激活，避免恢复滚动后复用旧坐标。
@@ -1394,8 +1422,9 @@ export class CdpBrowserProvider implements BrowserProvider {
 
   /**
    * 锚点只授予**读**权限（项 3 补正，2026-10-08）：click / fill / press 需要可操作元素，
-   * 拿只读锚点（heading 等文本定位锚）就地拒绝 —— 零副作用，也不给「点了但没点在东西上」的
-   * 模糊失败。读取路径（region_ref / locate / 截图 / revalidate / wait）不受影响。
+   * 拿只读锚点（heading 等文本定位锚）就地拒绝 —— 这是三条路径里**唯一**真正零副作用的
+   * 拒绝（它在取输入权、激活、滚动、聚焦之前就抛，页面一条命令都不发），也不给「点了但
+   * 没点在东西上」的模糊失败。读取路径（region_ref / locate / 截图 / revalidate / wait）不受影响。
    */
   private assertInteractive(target: RefTarget, action: string): void {
     if (target.anchor !== true) return
@@ -1658,7 +1687,11 @@ export class CdpBrowserProvider implements BrowserProvider {
    * `hidden` —— 真实鼠标/键盘事件被 Chromium 丢进一个不可见页面后页面收不到（证据
    * session-409fd63d：click/press 均 done，`window.ev.submits=0`，服务端无 /event；
    * `webpage_tabs(action=activate)` 之后再点才生效）。hidden 时激活本标签、短窗重读，
-   * 仍不可见就在派发前拒绝 —— 零副作用，也不给「done 但没效果」的假回执。
+   * 仍不可见就在派发前拒绝，也不给「done 但没效果」的假回执。
+   *
+   * 「拒绝」只保证没有输入替你发出：本函数自己就会切前台（前台的改变、以及调用方在它
+   * 之前/之后做的滚动与聚焦都可能动过页面）。所以注释与回执都不说「零页面副作用」
+   * —— 那是 2026-11-28 核对三条主路径实际顺序后撤销的说法。
    *
    * 边界：不能抢人工持有的标签（hold 门在更早的写入前检查里已拒）；不跨模型调用锁前台
    * （这里只为本一次派发准备，之后的可见性由下一次动作自己重新确认）。

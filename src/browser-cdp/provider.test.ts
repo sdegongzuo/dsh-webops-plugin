@@ -3129,7 +3129,7 @@ describe('P3: locate', () => {
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
   })
 
-  it('refuses to dispatch click into a tab that stays hidden after activation (L2 · 零副作用)', async () => {
+  it('refuses to dispatch click into a tab that stays hidden after activation (L2 · 不派发输入)', async () => {
     // 激活了仍不可见（窗口最小化 / 未显示）：宁可拒绝也不给「done 但没效果」的假回执，
     // 且一条输入事件都不许出去。
     chrome.canActivate = true
@@ -4184,8 +4184,15 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
       })
     }
 
-    await expect(provider.mutate({ kind: 'click', sessionId, ref }))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_WINDOW_INPUT_REVOKED' }))
+    const caught = await provider.mutate({ kind: 'click', sessionId, ref }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(caught).toMatchObject({ code: 'BROWSER_WINDOW_INPUT_REVOKED' })
+    // 未派发分支：结构化标出 not_dispatched，报告侧不必再从文案里猜。
+    // 注意这条标记只说明「输入没发出去」，**不是**零页面副作用：click 的 scrollIntoView
+    // 排在第二次撤销检查之前（见 provider.ts 的 assertInputNotRevoked 注释）。
+    expect((caught as BrowserError).dispatchState).toBe('not_dispatched')
 
     expect(chrome.calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
     // 临界区有界：拒绝也走 finally，票据归还宿主，不占着窗口不放。
@@ -4222,6 +4229,8 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     expect((caught as Error).message).toMatch(/may already have been dispatched/)
     expect((caught as Error).message).toMatch(/effect on the page is unknown/)
     expect((caught as Error).message).not.toMatch(/No input was dispatched/)
+    // 已派发 / 结果未知：不设结构化标记，免得报告把它说成「没有作用到页面」。
+    expect((caught as BrowserError).dispatchState).toBeUndefined()
     expect(chrome.calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
   })
 

@@ -18,7 +18,7 @@ const PLUGIN_ID = 'dsh-webops-plugin'
 
 /**
  * 插件版本。浏览器 bundle 读不到 `package.json`，宿主也不下发插件版本，而面板的
- * 「复制诊断信息」需要它当版本证据 —— 所以在构建期读一次、以字面量注入
+ * 「复制详情」报告需要它当版本证据 —— 所以在构建期读一次、以字面量注入
  * （`src/client/diagnostics.ts` 的 `PLUGIN_VERSION`）。
  */
 const PLUGIN_VERSION = (JSON.parse(

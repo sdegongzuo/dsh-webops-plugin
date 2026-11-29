@@ -10,6 +10,12 @@
  * 「恰好同号」的新元素 —— 那正是「点错元素」这类事故的成因。
  */
 
+import {
+  DISPATCH_NOT_REPLAYED,
+  RECOVERY_ADVICE_PREFIX,
+  RECOVERY_OBSERVATION_MISSING,
+} from './error-markers.ts'
+
 /**
  * 浏览器能力错误的机器可读码。
  *
@@ -132,8 +138,10 @@ export type BrowserErrorCode =
   | 'BROWSER_HANDOFF_INVALID'
   /**
    * 点击落点被其它元素盖住（`elementFromPoint` 命中测试证实事件会打在别人身上），
-   * 事件**没有派发**（2026-10-07 独立验收：派发前拒绝，零页面副作用）。
-   * **不可盲目重试** —— 页面没变，重发还是被拒。恢复路径：关掉浮层或先操作盖在上面的
+   * 事件**没有派发**（2026-10-07 独立验收：派发前拒绝）。**但不是零页面副作用**：
+   * 量落点排在命中测试之前且默认 `scroll=true`，页面可能已经被 `scrollIntoView` 滚过
+   * （2026-11-28 核对，回执原文同样这么说）。
+   * **不可盲目重试** —— 遮罩还在，重发还是被拒。恢复路径：关掉浮层或先操作盖在上面的
    * 控件（它通常不在 ref 表里），然后重拍 snapshot 再点目标。
    */
   | 'BROWSER_TARGET_OCCLUDED'
@@ -187,7 +195,15 @@ export class BrowserError extends Error {
   readonly reason: BrowserStaleRefReason | undefined
   readonly timeoutMs: number | undefined
   readonly method: string | undefined
-  /** 仅由输入派发前的守卫设置；不得从错误文案推断。 */
+  /**
+   * 仅由输入派发前的守卫设置；不得从错误文案推断。
+   *
+   * 语义只到「这次动作的输入没有发出去」为止，**不等于页面一个字节都没变**（2026-11-28 核对）：
+   * 三条主路径的准备动作都排在撤销/派发检查之前 —— click 先激活 + `scrollIntoView` 再量落点，
+   * fill 先执行页面写入函数再查撤销，press 先 `focus()` 再查撤销。所以标了这个字段仍可能
+   * 伴随「页面已经滚动 / 焦点已经移走 / 值已经写进去」。消费方（诊断报告、修复 prompt）
+   * 只许说「输入没发出去」，不许说「零页面副作用」。
+   */
   readonly dispatchState: 'not_dispatched' | undefined
   /** 同一次失败调用附带的观察；原操作仍为失败，不自动重放。 */
   recoverySnapshot?: BrowserSnapshot
@@ -262,6 +278,19 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
 }
 
 /**
+ * 该错误码的权威恢复建议原文；没有条目的码返回 `undefined`。
+ *
+ * 给客户端诊断报告用的**只读查询**，不是第二份文案：返回的就是 `BROWSER_ERROR_RECOVERY`
+ * 里那一句。报告据此判断「这条码本来就没有 Recovery 段」，从而不去正文里认一段长得像的 ——
+ * 例如 `BROWSER_NOT_IMPLEMENTED` 的 message 会把模型给的方法名原样带出，若结尾恰好写成
+ * `Recovery: …`，按位置判也会误把正文当建议。
+ * @param code - 错误码。
+ */
+export function recoveryAdviceOf(code: string): string | undefined {
+  return BROWSER_ERROR_RECOVERY[code as BrowserErrorCode]
+}
+
+/**
  * 统一错误呈现：把 `code` 与恢复建议折进 message（上游 harness 只把 `error.message`
  * 给模型 —— `Error: ${message}` —— 结构化的 code 字段到不了模型）。保持
  * code/status/reason/cause 不变，所以按 code 断言的既有测试与多会话门禁不受影响。
@@ -271,9 +300,11 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
 export function presentBrowserError(error: unknown): unknown {
   if (!(error instanceof BrowserError) || error.message.startsWith(`[${error.code}]`)) return error
   const recovery = BROWSER_ERROR_RECOVERY[error.code]
-  const dispatch = error.dispatchState === 'not_dispatched' ? ' dispatch_state=not_dispatched; the original action was not replayed.' : ''
-  const observation = error.recoveryAttempted && error.recoverySnapshot === undefined ? ' Recovery observation unavailable.' : ''
-  const message = `[${error.code}] ${error.message}${dispatch}${observation}${recovery !== undefined ? ` Recovery: ${recovery}` : ''}`
+  // 这三句的原文定义在 `error-markers.ts`：客户端诊断报告要按同一串字面量摘录，
+  // 在这里再写一份就等于两处各维护一份形状，改一个字报告就静默摘不到。
+  const dispatch = error.dispatchState === 'not_dispatched' ? DISPATCH_NOT_REPLAYED : ''
+  const observation = error.recoveryAttempted && error.recoverySnapshot === undefined ? RECOVERY_OBSERVATION_MISSING : ''
+  const message = `[${error.code}] ${error.message}${dispatch}${observation}${recovery !== undefined ? ` ${RECOVERY_ADVICE_PREFIX}${recovery}` : ''}`
   const presented = new BrowserError(message, error.code, {
     ...error.cause !== undefined ? { cause: error.cause } : {},
     ...error.status !== undefined ? { status: error.status } : {},
