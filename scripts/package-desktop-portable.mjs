@@ -915,7 +915,7 @@ console.log('  + release-manifest.json（与 release 打包路径同款收尾清
 // 压缩级别曾用 Fastest（2026-09 实测，基包较小时 Optimal 收益是个位数 MB、代价是
 // 几分钟 CPU，CI 上这一步要 294s，压缩占绝大部分）。
 // 2026-10-16 起改为 Optimal（.NET 的 Optimal = deflate level 6，非最高档 9）：
-// 基包膨胀到 426.7MB 后重新抽样实测（.probe-ziplevel9.py，alpha.3 包）：Fastest 全包
+// 基包膨胀到 426.7MB 后重新抽样实测（.probes/.probe-ziplevel9.py，alpha.3 包）：Fastest 全包
 // 426.7MB，level 9 外推约 360MB，level 6 与 9 相差通常 <3% —— 折中档，约省 60MB。
 // 产物仍是标准 zip，不影响用户侧解压。两条压缩路径必须同级别：
 // Compress-Archive 的 Optimal 对应 zip-stage.py 的 --level 6，退化产物才等价。

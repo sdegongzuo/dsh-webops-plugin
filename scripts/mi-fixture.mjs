@@ -2,7 +2,7 @@
 /**
  * 多实例对话验收用的**本地夹具服务**（方案 §5「真实对话」的服务端账本）。
  *
- * 与 `.probe-chat-fixture.mjs`（历史一次性探针）的分工：那个管页面形状，这个管
+ * 与 `.probes/.probe-chat-fixture.mjs`（历史一次性探针）的分工：那个管页面形状，这个管
  * **归属判定** —— 每个浏览器 profile 首次访问发一个持久 Cookie `mi-client`，
  * 服务端账本按 `who + client` 记账：
  *   · A/B 若共用同一份浏览器 profile，两条记录的 client 会相同 → 串实例立刻可见；

@@ -26,6 +26,9 @@ coverage/
 .desktop-shot.png
 .smoke-*.png
 .probe-*
+# 本机一次性探针的集中目录（2026-11-28 从仓库根搬进来）。里面的文件仍命中上面的
+# `.probe-*` 规则，这里连目录一起挡：新加的探针不一定带 `.probe-` 前缀。
+.probes/
 .verify-card*.png
 # `verify-browser-host.mjs` 的截图产物（文档里的用法是 `--out dist/verify-browser-host.png`；
 # 不带 --out 跑一次就会落在仓库根 —— 那是运行产物，不入库）。
@@ -53,3 +56,15 @@ scripts/.kill-ports.txt
 
 # 排查用的一次性脚本（_tmp* 前缀）
 _tmp*
+
+# 本机一次性小工具（2026-11-28 整理）：都是仓库根的单点调试脚本，只在本机用，
+# 依赖本机绝对路径或从别的进程里读环境，不具备复用价值，不入库。
+.apply-live.mjs
+.apply-test-instance.mjs
+.check-served.mjs
+.mint-cookie.mjs
+.readenv.mjs
+# `.readenv.mjs` 现场编译出来的 MSVC 目标文件（build 产物，非源码）
+readenv.obj
+# 手工备份的历史 manifest（留着对比用，正式清单是 vendor/plugins/manifest.json）
+vendor/plugins/manifest.json.bak-*
