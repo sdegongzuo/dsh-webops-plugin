@@ -12,7 +12,7 @@
 
 已有便携版完全退出后，先备份 `home` 和 `data`。将整包解压到新目录，再迁移原有会话、配置和浏览器数据。若从 0.2.31 或更早的宿主升级，先阅读 v0.2.32 发布说明中的会话库迁移须知。
 
-宿主已是 __DSH_VERSION__ 时，可以只更新插件。按安装说明覆盖插件目录，将 __PLUGIN_TGZ__ 放入包根 `vendor`，再把 `home/profiles/desktop/package.json` 中本插件的登记改为 `file:../../../vendor/__PLUGIN_TGZ__`，保留其他依赖。包根图形启动器随完整便携包提供。
+宿主已是 __DSH_VERSION__ 时，可以只更新插件。将独立插件 ZIP 解压覆盖到 `home/profiles/desktop/node_modules/dsh-webops-plugin/`，不能直接解压到便携版根目录。将 __PLUGIN_TGZ__ 放入包根 `vendor`，再把 `home/profiles/desktop/package.json` 中本插件的登记改为 `file:../../../vendor/__PLUGIN_TGZ__`，保留其他依赖。包根图形启动器随完整便携包提供。
 
 | 文件 | 大小 | SHA-256 |
 | --- | --- | --- |

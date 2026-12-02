@@ -93,6 +93,16 @@ jobs:
           # 与上游 harness 根 package.json 的 `packageManager: pnpm@11.28.5` 对齐：
           # 版本低于它时 pnpm 会要求 purge 整棵 node_modules（无 TTY 直接 abort）。
           version: 11.28.5
+      - name: 初始化构建临时目录
+        shell: pwsh
+        run: |
+          $buildTemp = Join-Path $env:RUNNER_TEMP 'webops-build-temp'
+          New-Item -ItemType Directory -Path $buildTemp | Out-Null
+          foreach ($name in @('TEMP', 'TMP', 'TMPDIR')) { Add-Content -Path $env:GITHUB_ENV -Value "$name=$buildTemp" }
+          # setup-node 在启动时计算 pnpm 的 store 路径，安装和收尾必须复用同一路径。
+          Add-Content -Path $env:GITHUB_ENV -Value "PNPM_HOME=$(Join-Path $buildTemp 'pnpm-home')"
+          Add-Content -Path $env:GITHUB_ENV -Value "ELECTRON_BUILDER_CACHE=$(Join-Path $buildTemp 'electron-builder-cache')"
+          Add-Content -Path $env:GITHUB_ENV -Value "npm_config_cache=$(Join-Path $buildTemp 'npm-cache')"
       - uses: actions/setup-node@v5
         with:
           # dsh 0.2.2-alpha.2 起 engines.node = ">=24.9.0"（0.2.1-rc.2 还是 ^22.19 || >=24），
@@ -118,18 +128,6 @@ jobs:
           New-Item -ItemType Junction -Path $link -Target $dest | Out-Null
           Add-Content -Path $env:GITHUB_ENV -Value "HARNESS_ROOT=$dest"
           Add-Content -Path $env:GITHUB_ENV -Value "DSH_HARNESS=$dest"
-          $buildTemp = Join-Path $env:RUNNER_TEMP 'webops-build-temp'
-          New-Item -ItemType Directory -Path $buildTemp | Out-Null
-          foreach ($name in @('TEMP', 'TMP', 'TMPDIR')) { Add-Content -Path $env:GITHUB_ENV -Value "$name=$buildTemp" }
-          Add-Content -Path $env:GITHUB_ENV -Value "PNPM_HOME=$(Join-Path $buildTemp 'pnpm-home')"
-          # ⚠️ **不要**改 XDG_CACHE_HOME（2026-11-04 实测踩过）。pnpm 的 store 位置跟着它走，
-          # 而 `actions/setup-node` 的 `cache: pnpm` 在**它自己那一步**用 `pnpm store path`
-          # 算出要缓存的目录（那时还没设这个变量 → 默认位置），post 阶段再拿同一路径去存缓存，
-          # 发现路径不存在 → 整个 run 被标红 `Path Validation Error: Path(s) … do(es) not exist`。
-          # 讽刺的是所有实质步骤都成功了、Release 也发出去了，红的是收尾的缓存保存。
-          # 需要把缓存挪出 C 盘就显式改 `store-dir` **并且**在 setup-node 之前设置，不要用这个变量。
-          Add-Content -Path $env:GITHUB_ENV -Value "ELECTRON_BUILDER_CACHE=$(Join-Path $buildTemp 'electron-builder-cache')"
-          Add-Content -Path $env:GITHUB_ENV -Value "npm_config_cache=$(Join-Path $buildTemp 'npm-cache')"
           Get-Content package.json | Select-Object -First 3
 
       - name: 应用本 tag 的桌面补丁与打包设置

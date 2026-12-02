@@ -707,6 +707,16 @@ describe('发布链的身份契约：签出哪个 ref、版本对不对得上、
 describe('发版工作流的保留式打包（不删除、不覆盖）', () => {
   const workflow = yamlBody(readRepoFile('.github/workflows/release.yml'))
 
+  it('在 setup-node 缓存探测之前固定 pnpm store 的位置', () => {
+    const setupNode = workflow.indexOf('uses: actions/setup-node@')
+    const storePathAssignment = '-Value "PNPM_HOME='
+    const storePath = workflow.indexOf(storePathAssignment)
+    expect(setupNode).toBeGreaterThanOrEqual(0)
+    expect(storePath).toBeGreaterThanOrEqual(0)
+    expect(storePath).toBeLessThan(setupNode)
+    expect(workflow.lastIndexOf(storePathAssignment)).toBe(storePath)
+  })
+
   it('构建显式 tsdown --no-clean，不走默认 clean 的 pnpm build', () => {
     expect(workflow, '发布链没写 --no-clean —— tsdown 第一个 bundle clean: true 会整目录删除 lib/')
       .toContain('tsdown --no-clean')
