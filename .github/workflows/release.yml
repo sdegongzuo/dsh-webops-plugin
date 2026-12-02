@@ -1,4 +1,4 @@
-name: release
+name: release cache verification
 
 # 发版流程：推 `v*` tag 即触发，必须同时产出完整便携包与独立插件包。
 #
@@ -32,7 +32,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 # 理由同 `release-desktop.yml` 的同名块：同一个**要发的 tag**上不并跑两个 run（会同时
 # `gh release upload --clobber` 抢同一份附件）；后来者排队等而不是把前一个打断，
@@ -110,6 +110,15 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: 记录缓存探测时的 pnpm store
+        shell: pwsh
+        run: |
+          $store = pnpm store path
+          if ($LASTEXITCODE -ne 0 -or !$store) { throw 'pnpm 未返回 store 路径' }
+          if (!(($store | Select-Object -Last 1).StartsWith($env:PNPM_HOME, [StringComparison]::OrdinalIgnoreCase))) { throw 'pnpm store 未使用 PNPM_HOME' }
+          Add-Content -Path $env:GITHUB_ENV -Value "EXPECTED_RELEASE_STORE=$($store | Select-Object -Last 1)"
+          Write-Host "缓存探测时的 store：$($store | Select-Object -Last 1)"
+
       - name: 取 deepseek-harness 源码
         shell: pwsh
         run: |
@@ -169,182 +178,10 @@ jobs:
       - name: 装本仓依赖
         run: pnpm install --no-frozen-lockfile
 
-      - name: 完整重编本次 DSH 并记录实际 app 身份
+      - name: 核对依赖安装后的 pnpm store
         shell: pwsh
         run: |
-          node scripts/patch-electron-builder.mjs $env:HARNESS_ROOT
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # 原入口在构建子进程范围关闭删除垫片；所有输出在本作业独立源码与临时目录内。
-          $env:DSH_HARNESS = $env:HARNESS_ROOT
-          # 本机入口固定 TAR_OPTIONS=--force-local，必须给它 GNU tar，不能让 Windows bsdtar 接管。
-          $gitUsrBin = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr/bin'
-          $gnuTar = Join-Path $gitUsrBin 'tar.exe'
-          if (-not (Test-Path $gnuTar) -or ((& $gnuTar --version | Out-String) -notmatch 'GNU tar')) { throw '完整构建需要 Git for Windows 的 GNU tar' }
-          $env:PATH = "$(Join-Path $env:HARNESS_ROOT 'node_modules/.bin');$gitUsrBin;$env:PATH"
-          node scripts/harness-build.mjs --no-mirror
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $app = Join-Path $env:HARNESS_ROOT 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked'
-          $commit = (git -C $env:HARNESS_ROOT rev-parse HEAD).Trim()
-          New-Item -ItemType Directory -Path dist -Force | Out-Null
-          $receipt = Join-Path $env:GITHUB_WORKSPACE 'dist/desktop-build.json'
-          node scripts/desktop-build-identity.mjs --app $app --harness-commit $commit --patch docs/harness-desktop-build.patch --out $receipt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_APP=$app"
-          Add-Content -Path $env:GITHUB_ENV -Value "DESKTOP_BUILD_RECEIPT=$receipt"
-
-      # 插件类型检查与单测仍在推 tag 前本机执行；本作业负责重编、组装和包内运行验证。
-      # 不在发布途中另加开发环境测试门禁，约束见 src/bundle-patch.test.ts。
-      #
-      # ⚠️ 也**故意不走** `pnpm build`：它展开是 `tsdown && node scripts/copy-assets.mjs`，
-      # 而 tsdown 配置里第一个 bundle `clean: true` —— 等于先整目录删除 lib/ 再重建。
-      # 本仓文件规则禁止任何删除分支；这里显式 `--no-clean`（CLI 覆盖配置），产物与
-      # 既有文件并存，chunk 名带内容哈希不会互相覆盖，client 那半本来就是 clean: false。
-      - name: 构建（no-clean，不删除既有产物）
-        run: |
-          pnpm exec tsdown --no-clean
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/copy-assets.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: 打独立插件包（保留安全模式）
-        shell: pwsh
-        run: |
-          $version = $env:TAG -replace '^v', ''
-          $libDir = Join-Path $env:GITHUB_WORKSPACE 'lib'
-          $stageRoot = Join-Path $env:RUNNER_TEMP 'webops-package-stage'
-          $pluginZip = Join-Path dist "dsh-webops-plugin-v$version.zip"
-          node scripts/package-portable.mjs $version --lib-dir $libDir --stage-root $stageRoot --keep-stage --out $pluginZip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path $pluginZip)) { throw "没打出预期的产物：$pluginZip" }
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_ZIP_NAME=$(Split-Path -Leaf $pluginZip)"
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_ZIP_SHA256=$((Get-FileHash $pluginZip -Algorithm SHA256).Hash.ToLower())"
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_ZIP_KB=$([math]::Round((Get-Item $pluginZip).Length / 1KB, 1))"
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_VERSION=$version"
-
-      # 插件 tarball：出厂便携包用它做 file: 登记（本地包不在 registry，精确版本登记会让
-      # install_bundle 全量解析 404）；同时作为 Release 的第三个附件，给已装用户提供
-      # 「换 tgz → install_bundle 指向它」的官方升级通道。
-      - name: 打插件 tarball（保留安全模式）
-        shell: pwsh
-        run: |
-          $version = $env:PLUGIN_VERSION
-          $libDir = Join-Path $env:GITHUB_WORKSPACE 'lib'
-          $stageRoot = Join-Path $env:RUNNER_TEMP 'webops-tarball-stage'
-          $pluginTgz = Join-Path dist "dsh-webops-plugin-$version.tgz"
-          node scripts/package-plugin-tarball.mjs --lib-dir $libDir --version $version --stage-root $stageRoot --out $pluginTgz
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path $pluginTgz)) { throw "没打出预期的产物：$pluginTgz" }
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_NAME=$(Split-Path -Leaf $pluginTgz)"
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_SHA256=$((Get-FileHash $pluginTgz -Algorithm SHA256).Hash.ToLower())"
-          Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_KB=$([math]::Round((Get-Item $pluginTgz).Length / 1KB, 1))"
-
-      - name: 组装并验证本次完整便携包（失败即阻止发布）
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PYTHONUTF8: '1'
-        run: |
-          if (-not $env:RELEASE_APP -or -not $env:DESKTOP_BUILD_RECEIPT) { throw '本次 DSH 构建或身份回执缺失，禁止发布' }
-          $releaseApp = $env:RELEASE_APP
-          $version = $env:PLUGIN_VERSION
-          $portableZip = Join-Path dist "dsh-webops-desktop-v$version-win-x64-portable.zip"
-          $stageRoot = Join-Path $env:RUNNER_TEMP 'webops-full-stage'
-          node scripts/package-release-portable.mjs --app $releaseApp --desktop-build-receipt $env:DESKTOP_BUILD_RECEIPT --plugin-zip (Join-Path dist $env:PLUGIN_ZIP_NAME) --plugin-tgz (Join-Path dist $env:PLUGIN_TGZ_NAME) --version $version --stage-root $stageRoot --out $portableZip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $checkRoot = Join-Path $env:RUNNER_TEMP 'webops-full-check'
-          python scripts/unzip-portable.py --zip $portableZip --dir $checkRoot
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-release-portable.mjs --dir $checkRoot --require-launcher
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $manifest = Get-Content (Join-Path $checkRoot 'release-manifest.json') -Raw | ConvertFrom-Json
-          Add-Content -Path $env:GITHUB_ENV -Value "DSH_VERSION=$($manifest.dshVersion)"
-          Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_NAME=$(Split-Path -Leaf $portableZip)"
-          Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_SHA256=$((Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower())"
-          Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_KB=$([math]::Round((Get-Item $portableZip).Length / 1KB, 1))"
-
-      - name: 写 release 说明
-        shell: pwsh
-        run: |
-          # 说明正文放在仓库里（docs/release-notes.md），每版发布前改它 —— 原来写死在这个
-          # here-string 里，结果 0.2.21~0.2.24 连着四版发的都是 0.2.20 的文案（讲双窗口
-          # 首击、还写「三个插件」），用户完全看不出这一版改了什么。文件缺失直接失败，
-          # 免得又静默发一份过期文案。
-          $notesPath = Join-Path $env:GITHUB_WORKSPACE 'docs/release-notes.md'
-          if (-not (Test-Path $notesPath)) { throw "缺少发版说明 $notesPath —— 每版发布前先更新它（占位符见下方替换表）" }
-          $notes = Get-Content $notesPath -Raw
-          $notes = $notes -replace '__TAG__', $env:TAG `
-                           -replace '__VERSION__', $env:PLUGIN_VERSION `
-                           -replace '__PLUGIN_ZIP__', $env:PLUGIN_ZIP_NAME `
-                           -replace '__PLUGIN_KB__', $env:PLUGIN_ZIP_KB `
-                           -replace '__PLUGIN_SHA__', $env:PLUGIN_ZIP_SHA256 `
-                           -replace '__PLUGIN_TGZ__', $env:PLUGIN_TGZ_NAME `
-                           -replace '__PLUGIN_TGZ_KB__', $env:PLUGIN_TGZ_KB `
-                           -replace '__PLUGIN_TGZ_SHA__', $env:PLUGIN_TGZ_SHA256 `
-                           -replace '__PORTABLE_ZIP__', $env:PORTABLE_ZIP_NAME `
-                           -replace '__PORTABLE_KB__', $env:PORTABLE_ZIP_KB `
-                           -replace '__PORTABLE_SHA__', $env:PORTABLE_ZIP_SHA256 `
-                           -replace '__DSH_VERSION__', $env:DSH_VERSION
-          $notes | Out-File -FilePath dist/notes.md -Encoding utf8
-
-      - name: 发布 Release
-        # 保留式发布：**只在 Release 不存在时新建**。旧写法里「已存在就 upload --clobber
-        # 覆盖附件」的分支已按本仓文件规则移除 —— 覆盖 = 先删旧资产再传新的，属于删除
-        # 分支；且已发布 tag 保持原提交与原附件（docs/打包与发版.md「失败处理」）。撞上同名
-        # Release 说明版本号被复用，明确失败让发版人换新版本号，而不是悄悄替换历史产物。
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # 显式列出插件附件，不用 `dist/*.zip` 通配 —— 万一以后 dist/ 里多出别的 zip，
-          # 通配会把不相干的文件一起传上去。
-          $pluginZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PLUGIN_ZIP_NAME"
-          $pluginTgz = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PLUGIN_TGZ_NAME"
-          if (-not $env:PORTABLE_ZIP_NAME) { throw '完整便携包未通过验证，禁止发布' }
-          $portableZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PORTABLE_ZIP_NAME"
-          foreach ($f in @($pluginZip, $pluginTgz, $portableZip)) {
-            if (-not (Test-Path $f)) { Write-Error "找不到待发布的产物：$f"; exit 1 }
-          }
-
-          gh release view "$env:TAG" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Error "Release $env:TAG 已存在 —— 保留式发布不覆盖既有附件、不重指已发布 tag；请换一个新版本号重新发布。"
-            exit 1
-          }
-          gh release create "$env:TAG" --draft --title "$env:TAG" --notes-file dist/notes.md $pluginZip $pluginTgz $portableZip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $release = gh release view "$env:TAG" --json assets | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($expected in @(
-            @{ name = $env:PLUGIN_ZIP_NAME; digest = "sha256:$env:PLUGIN_ZIP_SHA256" },
-            @{ name = $env:PLUGIN_TGZ_NAME; digest = "sha256:$env:PLUGIN_TGZ_SHA256" },
-            @{ name = $env:PORTABLE_ZIP_NAME; digest = "sha256:$env:PORTABLE_ZIP_SHA256" }
-          )) {
-            $asset = @($release.assets | Where-Object { $_.name -eq $expected.name })
-            if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -ne $expected.digest) { throw "附件缺失或摘要不一致：$($expected.name)；保留草稿，不公开发布" }
-          }
-          gh release edit "$env:TAG" --draft=false
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: 收尾小结（无论成败都写）
-        # 理由同 `release-desktop.yml` 的同名步骤：没有 `upload-artifact` ⇒ 失败的 run
-        # 不留可下载产物，「红」容易被读成「什么都没出」。这里把插件附件的名字与大小写进
-        # run 的 Summary，几 KB 就能把那个错觉消掉。
-        if: always()
-        shell: pwsh
-        run: |
-          $lines = @('## 产物与结论', '')
-          $any = $false
-          foreach ($name in @($env:PLUGIN_ZIP_NAME, $env:PLUGIN_TGZ_NAME, $env:PORTABLE_ZIP_NAME)) {
-            if (-not $name) { continue }
-            $f = Join-Path "$env:GITHUB_WORKSPACE\dist" $name
-            if (Test-Path $f) {
-              $item = Get-Item $f
-              $lines += "- 产物已打好：$($item.Name)（$([math]::Round($item.Length / 1KB, 1)) KB）"
-              $any = $true
-            } else {
-              $lines += "- ⚠️ 缺少产物：$name"
-            }
-          }
-          if (-not $any) { $lines += "- 产物**没产出** —— 失败发生在打包之前，是真失败。" }
-          else { $lines += "> 若这次 run 显示失败，先看**哪一步**红：只有末步「发布 Release」红才是发布动作的问题（见 docs/打包与发版.md「失败处理」）。" }
-          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $store = pnpm store path | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0 -or $store -ne $env:EXPECTED_RELEASE_STORE) { throw "pnpm store 路径已变化：$store" }
+          if (!(Test-Path -LiteralPath $store -PathType Container)) { throw "pnpm store 不存在：$store" }
+          Write-Host "依赖已写到缓存探测时的 store：$store"
