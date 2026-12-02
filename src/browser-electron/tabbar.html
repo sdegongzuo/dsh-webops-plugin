@@ -72,6 +72,27 @@
   }
   #navbar button:hover:not(:disabled) { background: rgba(127,127,127,0.14); color: var(--fg); }
   #navbar button:disabled { opacity: 0.35; cursor: default; }
+  #navbar #download-video {
+    width: auto; padding: 0 7px; font-size: 12px; white-space: nowrap;
+  }
+  #download-panel {
+    display: flex; flex: 0 0 44px; align-items: center; gap: 8px;
+    padding: 0 8px 0 12px; border-bottom: 1px solid var(--line);
+    background: var(--bg-active); font-size: 12px;
+  }
+  #download-panel[hidden] { display: none; }
+  #download-message {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    user-select: text; -webkit-user-select: text;
+  }
+  #download-progress { width: clamp(30px, 15%, 130px); accent-color: var(--accent); }
+  #download-percent { min-width: 3ch; color: var(--fg-dim); }
+  #download-panel button, #download-panel select {
+    flex: 0 0 auto; padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px;
+    color: var(--fg); background: var(--bg); font: inherit; cursor: pointer; white-space: nowrap;
+  }
+  #download-panel button:hover { border-color: var(--accent); }
+  #download-panel #download-hide { background: transparent; border-color: transparent; font-size: 16px; }
   #url {
     flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 8px;
     border: 1px solid var(--line); border-radius: 6px;
@@ -136,6 +157,19 @@
     <button id="forward" title="前进">→</button>
     <button id="reload" title="刷新">⟳</button>
     <input id="url" type="text" spellcheck="false" placeholder="输入网址，回车跳转" />
+    <button id="download-video" type="button" disabled>下载视频</button>
+    <button id="download-panel-toggle" type="button" title="下载状态" aria-label="下载状态" aria-controls="download-panel" aria-expanded="false" hidden>↓</button>
+  </div>
+  <div id="download-panel" aria-label="视频下载" hidden>
+    <span id="download-message" role="status"></span>
+    <progress id="download-progress" max="100" aria-label="下载进度" hidden></progress>
+    <span id="download-percent" aria-hidden="true" hidden></span>
+    <select id="download-choice" aria-label="选择要下载的视频" hidden></select>
+    <button id="download-choose" type="button" hidden>下载</button>
+    <button id="download-cancel" type="button" hidden>取消</button>
+    <button id="download-reveal" type="button" hidden>打开所在文件夹</button>
+    <button id="download-retry" type="button" hidden>重试</button>
+    <button id="download-hide" type="button" title="收起下载面板" aria-label="收起下载面板">×</button>
   </div>
 <script>
   const bar = document.getElementById('bar')
@@ -145,6 +179,7 @@
   const navBack = document.getElementById('back')
   const navForward = document.getElementById('forward')
   const navReload = document.getElementById('reload')
+  const downloadVideo = document.getElementById('download-video')
   document.getElementById('new').addEventListener('click', () => {
     window.dshTabBar?.create()
   })
@@ -205,6 +240,8 @@
     if (document.activeElement !== urlInput) urlInput.value = state.url
     navBack.disabled = !state.canGoBack
     navForward.disabled = !state.canForward
+    downloadVideo.disabled = !state.canDownloadVideo
+    downloadVideo.title = state.canDownloadVideo ? '下载当前视频' : '请先打开 YouTube 视频或 X 视频帖子'
   })
   urlInput.addEventListener('blur', () => {
     if (document.activeElement !== urlInput && urlInput.value !== lastNavState.url) {
@@ -259,6 +296,64 @@
   navBack.addEventListener('click', () => { window.dshTabBar?.nav('back') })
   navForward.addEventListener('click', () => { window.dshTabBar?.nav('forward') })
   navReload.addEventListener('click', () => { window.dshTabBar?.nav('reload') })
+
+  const downloadPanelToggle = document.getElementById('download-panel-toggle')
+  const downloadPanel = document.getElementById('download-panel')
+  const downloadMessage = document.getElementById('download-message')
+  const downloadProgress = document.getElementById('download-progress')
+  const downloadPercent = document.getElementById('download-percent')
+  const downloadChoice = document.getElementById('download-choice')
+  const downloadChoose = document.getElementById('download-choose')
+  const downloadCancel = document.getElementById('download-cancel')
+  const downloadReveal = document.getElementById('download-reveal')
+  const downloadRetry = document.getElementById('download-retry')
+  const downloadHide = document.getElementById('download-hide')
+  const downloadLabels = {
+    idle: '暂无视频下载', identifying: '正在识别视频…', choosing: '请选择视频',
+    downloading: '正在下载…', merging: '正在合并音视频…', saving: '正在保存…',
+    completed: '下载完成', failed: '下载失败', cancelled: '已取消',
+  }
+  const downloadBusy = new Set(['identifying', 'downloading', 'merging', 'saving'])
+
+  function renderDownload(state) {
+    downloadPanel.hidden = !state.open
+    downloadPanelToggle.hidden = state.status === 'idle' && !state.open
+    downloadPanelToggle.setAttribute('aria-expanded', String(Boolean(state.open)))
+    const summary = state.message || downloadLabels[state.status] || ''
+    const message = state.filename ? `${summary} · ${state.filename}` : summary
+    if (downloadMessage.textContent !== message) downloadMessage.textContent = message
+    downloadMessage.title = message
+
+    const busy = downloadBusy.has(state.status)
+    const hasProgress = state.status === 'downloading' && Number.isFinite(state.progress)
+    downloadProgress.hidden = !busy
+    downloadPercent.hidden = !hasProgress
+    if (hasProgress) {
+      downloadProgress.value = Math.min(100, Math.max(0, state.progress))
+      downloadPercent.textContent = `${Math.floor(downloadProgress.value)}%`
+    } else downloadProgress.removeAttribute('value')
+
+    const choosing = state.status === 'choosing' && state.choices?.length > 0
+    if (choosing && downloadChoice.options.length !== state.choices.length) {
+      downloadChoice.replaceChildren(...state.choices.map(index => new Option(`视频 ${index}`, String(index))))
+    } else if (!choosing && downloadChoice.options.length) downloadChoice.replaceChildren()
+    downloadChoice.hidden = !choosing
+    downloadChoose.hidden = !choosing
+    downloadCancel.hidden = (!busy || state.status === 'saving') && !choosing
+    downloadReveal.hidden = !state.canReveal
+    downloadReveal.textContent = state.hasRecovery ? '打开 D 盘文件位置' : '打开所在文件夹'
+    downloadRetry.hidden = !state.canRetry
+    downloadRetry.textContent = state.hasRecovery ? '重试保存' : '重试'
+  }
+
+  window.dshTabBar?.onVideoDownloadState(renderDownload)
+  downloadVideo.addEventListener('click', () => { window.dshTabBar?.videoDownload('start') })
+  downloadPanelToggle.addEventListener('click', () => { window.dshTabBar?.videoDownload('toggle') })
+  downloadChoose.addEventListener('click', () => { window.dshTabBar?.videoDownload('choose', Number(downloadChoice.value)) })
+  downloadCancel.addEventListener('click', () => { window.dshTabBar?.videoDownload('cancel') })
+  downloadReveal.addEventListener('click', () => { window.dshTabBar?.videoDownload('reveal') })
+  downloadRetry.addEventListener('click', () => { window.dshTabBar?.videoDownload('retry') })
+  downloadHide.addEventListener('click', () => { window.dshTabBar?.videoDownload('hide') })
 </script>
 </body>
 </html>

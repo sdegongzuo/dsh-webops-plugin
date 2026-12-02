@@ -125,6 +125,12 @@ dsh --profile <你的 profile 名> --dump-config
 
 2026-10-16 已用真实 Electron 宿主和 localhost 页面验证关标签后 localStorage、持久 Cookie 与 session Cookie 保留，并验证正常退出、重启后 localStorage 和持久 Cookie 读回；session Cookie 是否跨重启保留由 Chromium 策略决定。真实网站账号、验证码、多因素登录和已安装版升级续用尚未验收，不能据此保证网站会话不会到期或要求重新登录。
 
+### 下载网页视频
+
+在完整便携包根目录将 `.env.local.example` 复制为 `.env.local`，填写本机 `yt-dlp`、FFmpeg 和 FFprobe 可执行文件的绝对路径，以及 D 盘下载暂存目录。FFmpeg 和 FFprobe 放在同一目录。YouTube 可在 `DSH_YTDLP_JS_RUNTIME` 中配置兼容运行时，例如 `node:D:/tools/node/node.exe`。开发态在仓库根目录的 `.env.local` 配置相同的键。
+
+在桌面网页窗口打开 YouTube 播放页或 X 视频帖子，点击「下载视频」。文件保存到系统下载目录。遇到需要登录的内容时，下载器独立判断能否访问，浏览器登录态留在网页窗口。下载未完成时，如需检查中间文件，查看配置的 D 盘暂存目录。
+
 ## 六、卸载
 
 ```bat

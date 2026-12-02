@@ -31,6 +31,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseLocalEnv as parse } from '../src/browser-electron/video-download-config.cjs'
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const ENV_FILE = join(ROOT, '.env.local')
@@ -42,6 +43,11 @@ export const KNOWN_KEYS = [
   'DSH_DESKTOP_BUILD_ROOT',
   'DSH_PORTABLE_TEST_DIR',
   'DSH_ELECTRON_BIN',
+  'DSH_YTDLP_BIN',
+  'DSH_FFMPEG_BIN',
+  'DSH_FFPROBE_BIN',
+  'DSH_VIDEO_DOWNLOAD_TEMP_DIR',
+  'DSH_YTDLP_JS_RUNTIME',
   'DSH_NPM_REGISTRY',
   'DSH_ELECTRON_MIRROR',
   'HTTP_PROXY',
@@ -57,26 +63,6 @@ export const DEFAULT_ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
 
 /** 缺键时的统一引导语（每次都要带上，别让用户去猜）。 */
 const HOW_TO_FIX = `在 ${ENV_FILE} 里加上它（模板见 .env.local.example）`
-
-/**
- * 解析 KEY=VALUE 文本。够用就行：支持 `#` 注释、空行、两侧空白、
- * 以及成对的单/双引号（Windows 路径里的反斜杠**不做转义处理**，原样保留）。
- */
-function parse(text) {
-  const entries = []
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim()
-    if (line === '' || line.startsWith('#')) continue
-    const at = line.indexOf('=')
-    if (at <= 0) continue
-    const key = line.slice(0, at).trim()
-    let value = line.slice(at + 1).trim()
-    const quoted = (value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))
-    if (quoted && value.length >= 2) value = value.slice(1, -1)
-    entries.push([key, value])
-  }
-  return entries
-}
 
 let applied
 
@@ -228,6 +214,11 @@ export function describeLocalEnv() {
   const rows = [
     ['DSH_HARNESS', process.env.DSH_HARNESS],
     ['DSH_DESKTOP_BUILD_ROOT', process.env.DSH_DESKTOP_BUILD_ROOT],
+    ['DSH_YTDLP_BIN', process.env.DSH_YTDLP_BIN],
+    ['DSH_FFMPEG_BIN', process.env.DSH_FFMPEG_BIN],
+    ['DSH_FFPROBE_BIN', process.env.DSH_FFPROBE_BIN],
+    ['DSH_VIDEO_DOWNLOAD_TEMP_DIR', process.env.DSH_VIDEO_DOWNLOAD_TEMP_DIR],
+    ['DSH_YTDLP_JS_RUNTIME', process.env.DSH_YTDLP_JS_RUNTIME],
     ['DSH_PORTABLE_TEST_DIR', process.env.DSH_PORTABLE_TEST_DIR],
     ['DSH_ELECTRON_BIN', process.env.DSH_ELECTRON_BIN],
     ['DSH_NPM_REGISTRY', process.env.DSH_NPM_REGISTRY],

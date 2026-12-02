@@ -43,8 +43,9 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       return
     }
     const bounds = parent.getContentBounds()
-    if (bounds.width <= 0 || bounds.height <= topInset) return
-    window.setBounds({ x: bounds.x, y: bounds.y + topInset, width: bounds.width, height: bounds.height - topInset })
+    const inset = typeof topInset === 'function' ? topInset() : topInset
+    if (bounds.width <= 0 || bounds.height <= inset) return
+    window.setBounds({ x: bounds.x, y: bounds.y + inset, width: bounds.width, height: bounds.height - inset })
   }
   window.webContents.on('did-finish-load', () => { ready = true; refreshControl() })
   void window.loadFile(file).catch(() => clear())

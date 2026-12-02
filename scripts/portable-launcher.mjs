@@ -61,5 +61,15 @@ export function writePortableLauncher(stage, desktopExecutable) {
   run(compiler, ['/nologo', '/codepage:65001', '/target:winexe', '/optimize+', '/reference:System.Windows.Forms.dll',
     `/win32icon:${icon}`, `/out:${target}`, source, config], env)
   writeFileSync(compatibility, COMPATIBILITY_COMMAND, { flag: 'wx' })
+  writeFileSync(join(stage, '.env.local.example'), [
+    '# 网页视频下载：复制为 .env.local，填写本机绝对路径。',
+    'DSH_YTDLP_BIN=',
+    'DSH_FFMPEG_BIN=',
+    'DSH_FFPROBE_BIN=',
+    'DSH_VIDEO_DOWNLOAD_TEMP_DIR=',
+    '# YouTube 可指定运行时和路径，如 node:D:/tools/node/node.exe。',
+    'DSH_YTDLP_JS_RUNTIME=',
+    '',
+  ].join('\r\n'), { flag: 'wx' })
   verifyPortableLauncher(stage)
 }

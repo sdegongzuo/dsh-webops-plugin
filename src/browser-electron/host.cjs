@@ -106,11 +106,15 @@
  * @module dsh-webops-plugin/browser-electron/host
  */
 
-const { app, BaseWindow, BrowserWindow, WebContentsView, ipcMain, Menu, nativeImage, session } = require('electron')
+const { app, BaseWindow, BrowserWindow, WebContentsView, ipcMain, Menu, nativeImage, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
+const { getVideoDownloadConfig } = require('./video-download-config.cjs')
+const { createVideoDownloadRunner } = require('./video-download-runner.cjs')
+const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
 const net = require('node:net')
 const path = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 // Electron 默认会在退出时落盘，但关闭宿主后父进程可能立刻重启它。先显式完成
 // Chromium 的会话存储写入，再允许 app.quit() 继续，避免近期 Cookie/Storage 丢失。
@@ -122,6 +126,8 @@ app.on('before-quit', event => {
   if (persistenceFlushStarted) return
   persistenceFlushStarted = true
   void (async () => {
+    downloadIntent = undefined
+    downloadRunner.cancel()
     try {
       const defaultSession = session.defaultSession
       defaultSession.flushStorageData()
@@ -130,6 +136,7 @@ app.on('before-quit', event => {
       process.exitCode = 1
       process.stderr.write(`浏览器会话数据显式落盘失败：${error instanceof Error ? error.message : String(error)}\n`)
     } finally {
+      await downloadRunner.waitForIdle()
       persistenceFlushComplete = true
       app.quit()
     }
@@ -214,6 +221,8 @@ const TAB_STRIP_HEIGHT = 40
 const ADDRESS_BAR_HEIGHT = 36
 /** 顶部两行（标签行 + 地址栏）合计高度；标签内容区从这条线开始。 */
 const TAB_BAR_HEIGHT = TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT
+const DOWNLOAD_PANEL_HEIGHT = 44
+const TAB_BAR_FILE = path.join(__dirname, 'tabbar.html')
 /** 等 `devtools-opened` / `devtools-closed` 落定的上限；超时一律按「没开成」处理。 */
 const DEVTOOLS_SETTLE_TIMEOUT_MS = 3000
 /**
@@ -298,6 +307,114 @@ function clearAction() {
 let activeTabId
 let sequence = 0
 let connection
+let downloadPanelOpen = false
+let downloadIntent
+let downloadSource
+let downloadNotice
+const downloadBusyStates = new Set(['identifying', 'downloading', 'merging', 'saving'])
+const downloadRunner = createVideoDownloadRunner({
+  getConfig: () => getVideoDownloadConfig(app),
+  onUpdate: () => sendVideoDownloadState(),
+})
+
+function tabBarHeight() {
+  return TAB_BAR_HEIGHT + (downloadPanelOpen ? DOWNLOAD_PANEL_HEIGHT : 0)
+}
+
+function sendVideoDownloadState() {
+  if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
+  const state = downloadNotice ?? downloadRunner.getState()
+  tabBar.webContents.send('dsh-video-download-state', {
+    open: downloadPanelOpen,
+    status: state.status,
+    message: state.message,
+    progress: state.progress,
+    filename: state.filePath && path.basename(state.filePath),
+    choices: downloadIntent?.choices?.map((_, index) => index + 1),
+    canReveal: Boolean(state.filePath || state.recoveryPath),
+    hasRecovery: Boolean(state.recoveryPath),
+    canRetry: Boolean(downloadSource && (state.status === 'failed' || state.status === 'cancelled')),
+  })
+}
+
+function setDownloadPanel(open) {
+  void inputQueue.enqueueWindowWrite(() => {
+    if (shell === undefined || shell.isDestroyed()) return
+    if (downloadPanelOpen !== open) {
+      downloadPanelOpen = open
+      clearAction()
+      layout()
+    }
+    sendVideoDownloadState()
+  }, { kind: WRITE_HUMAN })
+}
+
+async function runVideoDownload(target) {
+  downloadIntent = undefined
+  downloadNotice = undefined
+  downloadSource = target
+  try {
+    await downloadRunner.start(target)
+  } catch {
+    downloadNotice = { status: 'failed', message: '无法启动下载任务。' }
+    sendVideoDownloadState()
+  }
+}
+
+async function startVideoDownload() {
+  setDownloadPanel(true)
+  if (downloadIntent || downloadBusyStates.has(downloadRunner.getState().status)) return
+  const contents = tabs.get(activeTabId)?.view.webContents
+  if (!contents || contents.isDestroyed()) return
+  const pageUrl = contents.getURL()
+  const intent = {}
+  downloadIntent = intent
+  downloadSource = undefined
+  downloadNotice = { status: 'identifying', message: '正在识别当前视频…' }
+  sendVideoDownloadState()
+  const result = await identifyVideoTarget(contents, pageUrl)
+  if (downloadIntent !== intent) return
+  if (contents.isDestroyed() || contents.getURL() !== pageUrl) {
+    downloadIntent = undefined
+    downloadNotice = { status: 'failed', message: '识别期间网页已切换，请在目标页面重新点击下载。' }
+  } else if (result.target) {
+    void runVideoDownload(result.target)
+    return
+  } else if (result.choices) {
+    intent.choices = result.choices
+    downloadNotice = { status: 'choosing', message: '这个帖子有多个视频，请选择。' }
+  } else {
+    downloadIntent = undefined
+    downloadNotice = { status: 'failed', message: result.message }
+  }
+  sendVideoDownloadState()
+}
+
+function handleVideoDownload(event, action, mediaIndex) {
+  if (!tabBar || event.sender !== tabBar.webContents || event.senderFrame !== event.sender.mainFrame
+    || event.senderFrame?.url !== pathToFileURL(TAB_BAR_FILE).href) return
+  if (action === 'start') void startVideoDownload()
+  else if (action === 'toggle') setDownloadPanel(!downloadPanelOpen)
+  else if (action === 'hide') setDownloadPanel(false)
+  else if (action === 'choose') {
+    const target = Number.isInteger(mediaIndex) ? downloadIntent?.choices?.[mediaIndex - 1] : undefined
+    if (target) void runVideoDownload(target)
+  } else if (action === 'cancel') {
+    if (downloadIntent) {
+      downloadIntent = undefined
+      downloadNotice = { status: 'cancelled', message: '已取消。' }
+      sendVideoDownloadState()
+    } else downloadRunner.cancel()
+  } else if (action === 'retry') {
+    const state = downloadNotice ?? downloadRunner.getState()
+    if (state.recoveryPath) void downloadRunner.retrySave()
+    else if (downloadSource && (state.status === 'failed' || state.status === 'cancelled')) void runVideoDownload(downloadSource)
+  } else if (action === 'reveal' && !downloadNotice) {
+    const state = downloadRunner.getState()
+    const location = state.filePath ?? state.recoveryPath
+    if (typeof location === 'string' && path.isAbsolute(location)) systemShell.showItemInFolder(location)
+  }
+}
 
 /**
  * 窗口输入权调度器（并发网页操作方案 §4）。
@@ -366,10 +483,12 @@ function sendNavState() {
     return
   }
   const wc = entry.view.webContents
+  const url = wc.getURL()
   tabBar.webContents.send('dsh-nav-state', {
-    url: wc.getURL(),
+    url,
     canGoBack: wc.canGoBack(),
     canForward: wc.canGoForward(),
+    canDownloadVideo: Boolean(classifyVideoPage(url)),
   })
 }
 
@@ -466,7 +585,7 @@ function handleNav(action, url) {
 }
 
 /**
- * 重算所有视图的位置：标签行 + 地址栏占顶部 76px，内容区从这条线开始，只有活动标签可见。
+ * 重算所有视图的位置：网页内容区从标签条和下载面板下方开始，只有活动标签可见。
  *
  * 用 `setVisible` 而不是把非活动标签从视图树上摘下来 —— 摘下来的 `webContents`
  * 尺寸会变成 0，之后再对它 `Page.captureScreenshot` 会拿到空白或报错。
@@ -489,15 +608,19 @@ function layout() {
   if (shell === undefined || shell.isDestroyed()) return
   const bounds = shell.getContentBounds()
   if (shell.isMinimized() || !shell.isVisible() || bounds.width <= 0 || bounds.height <= 0) return
-  const contentHeight = Math.max(0, bounds.height - TAB_BAR_HEIGHT)
-  tabBar.setBounds({ x: 0, y: 0, width: bounds.width, height: TAB_BAR_HEIGHT })
+  const topInset = tabBarHeight()
+  // 面板打开时窗口可能很矮。保留原布局，避免给网页视图 0 高度。
+  if (bounds.height <= topInset) return
+  const contentHeight = bounds.height - topInset
+  tabBar.setBounds({ x: 0, y: 0, width: bounds.width, height: topInset })
   const container = shell.contentView
   container.removeChildView(tabBar)
   container.addChildView(tabBar)
   for (const tab of tabs.values()) {
-    tab.view.setBounds({ x: 0, y: TAB_BAR_HEIGHT, width: bounds.width, height: contentHeight })
+    tab.view.setBounds({ x: 0, y: topInset, width: bounds.width, height: contentHeight })
     if (typeof tab.view.setVisible === 'function') tab.view.setVisible(tab.id === activeTabId)
   }
+  actionOverlay?.layout()
 }
 
 /**
@@ -526,10 +649,14 @@ function ensureShell(size) {
       sandbox: true,
     },
   })
-  actionOverlay = createActionOverlay(BrowserWindow, shell, path.join(__dirname, 'action-overlay.html'), TAB_BAR_HEIGHT)
+  actionOverlay = createActionOverlay(BrowserWindow, shell, path.join(__dirname, 'action-overlay.html'), tabBarHeight)
   shell.contentView.addChildView(tabBar)
   layout()
-  void tabBar.webContents.loadFile(path.join(__dirname, 'tabbar.html'))
+  tabBar.webContents.on('did-finish-load', () => {
+    sendTabBar()
+    sendVideoDownloadState()
+  })
+  void tabBar.webContents.loadFile(TAB_BAR_FILE)
   shell.on('resize', () => { inputQueue.revokeAll('window-resized'); layout() })
   shell.on('minimize', () => { inputQueue.revokeAll('window-minimized') })
   // 恢复 / 重新显示时补跑一次。两道保险各管一类：
@@ -662,7 +789,8 @@ function openTab(url, size, options) {
   tabs.set(id, entry)
   // 新后台视图只设置自己的尺寸，不在 A 测量/派发期间重排所有已有视图。
   const bounds = window.getContentBounds()
-  if (bounds.width > 0 && bounds.height > TAB_BAR_HEIGHT) view.setBounds({ x: 0, y: TAB_BAR_HEIGHT, width: bounds.width, height: bounds.height - TAB_BAR_HEIGHT })
+  const topInset = tabBarHeight()
+  if (bounds.width > 0 && bounds.height > topInset) view.setBounds({ x: 0, y: topInset, width: bounds.width, height: bounds.height - topInset })
   sendTabList()
 
   const registrationReady = options?.openerTabId === undefined ? Promise.resolve(true) : new Promise(resolve => {
@@ -1200,6 +1328,7 @@ app.on('window-all-closed', () => {
 
 app.whenReady().then(() => {
   announce('host-ready')
+  ipcMain.on('dsh-video-download', handleVideoDownload)
   // 人工切标签：更新选择代次（迟到自动展示据此取消），切换本身进写队列 ——
   // 在输入临界区结束后应用，且连续多次只保留最后一次明确选择（方案 §6）。
   let selectTarget
