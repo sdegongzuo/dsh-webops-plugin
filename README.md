@@ -12,7 +12,7 @@
 
 | 使用方式 | 产物 | 操作 |
 |---|---|---|
-| 首次使用桌面端 | dsh-webops-desktop-v&lt;插件发布版本&gt;-win-x64-portable.zip | 解压后运行启动.cmd |
+| 首次使用桌面端 | dsh-webops-desktop-v&lt;插件发布版本&gt;-win-x64-portable.zip | 解压后双击包根目录的 `DeepSeek Harness.exe` |
 | 更新已有插件 | dsh-webops-plugin-v&lt;版本&gt;.zip + dsh-webops-plugin-&lt;版本&gt;.tgz | 覆盖插件目录、把 tgz 放进 `vendor\`、改 profile 登记、再重启 |
 | 已有自己的 dsh | dsh-webops-plugin-v&lt;版本&gt;.zip | 按 [插件安装说明](docs/portable-install.md) 装入 profile |
 

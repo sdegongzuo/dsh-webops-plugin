@@ -9,7 +9,8 @@ import { planSlimAppCopy } from './slim-portable-app.mjs'
 import { verifyDesktopBuildIdentity } from './desktop-build-identity.mjs'
 import { writeProfileExemptions } from './vendor-compatibility.mjs'
 import { appendFactoryDefaultModel, formatFactoryDefaultModel } from './factory-default-model.mjs'
-import { DOMESTIC_DIRECT_HOSTS, launcherNoProxyLines, writeFactoryProxy } from './factory-proxy.mjs'
+import { DOMESTIC_DIRECT_HOSTS, writeFactoryProxy } from './factory-proxy.mjs'
+import { writePortableLauncher } from './portable-launcher.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -100,43 +101,17 @@ try {
     runtimeVersion: runtime.release.version,
     names: [pkg.name, ...vendor.plugins.map(p => p.name)],
   })
-  writeFileSync(join(stage, '启动.cmd'), [
-    '@echo off',
-    'setlocal',
-    'set "PATH=%SystemRoot%\\System32;%PATH%"',
-    'set "DSH_HOME=%~dp0home"',
-    'rem Node ignores the Windows system proxy; pass the WinINET proxy to dsh.',
-    'rem Only a simple host:port value is used; per-protocol values are left alone.',
-    'set "PROXY_ENABLE="',
-    'set "PROXY_SERVER="',
-    'for /f "tokens=3" %%A in (\'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable 2^>nul ^| findstr /i "ProxyEnable"\') do set "PROXY_ENABLE=%%A"',
-    'if "%PROXY_ENABLE%"=="0x1" for /f "tokens=3" %%A in (\'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer 2^>nul ^| findstr /i "ProxyServer"\') do set "PROXY_SERVER=%%A"',
-    'echo %PROXY_SERVER%| findstr "=" >nul && set "PROXY_SERVER="',
-    'if defined PROXY_SERVER set "HTTPS_PROXY=http://%PROXY_SERVER%"',
-    'if defined PROXY_SERVER set "HTTP_PROXY=http://%PROXY_SERVER%"',
-    'rem Optional override: put one proxy URL on the first line of proxy.txt.',
-    'if exist "%~dp0proxy.txt" for /f "usebackq delims=" %%P in ("%~dp0proxy.txt") do (set "HTTPS_PROXY=%%P" & set "HTTP_PROXY=%%P")',
-    'if defined HTTPS_PROXY echo [dsh] proxy: %HTTPS_PROXY%  (edit proxy.txt at package root to change/remove)',
-    ...launcherNoProxyLines(),
-    'rem Grok subscription plugin: upstream cli-chat-proxy rejects CLI builds below 1.0.13',
-    'rem (the plugin hardcodes 0.1.220). Its own escape hatch overrides that constant.',
-    'set "GROK_BUILD_CLIENT_VERSION=1.0.13"',
-    `start "" "%~dp0app\\${exe}" %*`,
-    '',
-  ].join('\r\n'))
+  writePortableLauncher(stage, exe)
   const factoryProxy = writeFactoryProxy(stage)
   writeFileSync(join(stage, '使用说明.txt'), [
     `插件发布版本：${version}；DSH 本体：${runtime.release.version}；Windows x64 完整便携包。`,
     factoryDefault === undefined
-      ? '解压到较短路径，双击启动.cmd。出厂不预置默认模型：请在设置→模型选择或添加自己的提供商；包内不含凭据或用户会话。'
-      : `解压到较短路径，双击启动.cmd。本构建默认 ${formatFactoryDefaultModel(factoryDefault)}：首次启动复用本机登录态，没有则按插件引导完成设备码登录（约 10 分钟内完成，不要关掉引导页 —— 期间宿主可能长时间未就绪）；包内不含凭据或用户会话。`,
+      ? '解压到较短路径，双击包根目录的 DeepSeek Harness.exe。出厂不预置默认模型：请在设置→模型选择或添加自己的提供商；包内不含凭据或用户会话。'
+      : `解压到较短路径，双击包根目录的 DeepSeek Harness.exe。本构建默认 ${formatFactoryDefaultModel(factoryDefault)}：首次启动复用本机登录态，没有则按插件引导完成设备码登录（约 10 分钟内完成，不要关掉引导页 —— 期间宿主可能长时间未就绪）；包内不含凭据或用户会话。`,
     factoryProxy === undefined
-      ? '启动脚本会自动读取 Windows 系统代理；也可在包根 proxy.txt 第一行写完整代理地址覆盖。'
+      ? '启动器会自动读取 Windows 系统代理；也可在包根 proxy.txt 第一行写完整代理地址覆盖。'
       : `本包已预置代理 ${factoryProxy}；端口不同请改包根 proxy.txt 第一行。`,
-    `国内 ${DOMESTIC_DIRECT_HOSTS.join(' / ')} 走直连（启动脚本已设 NO_PROXY），代理只用于其余域名（如 Grok）。`,
-    ...(factoryDefault === undefined
-      ? ['直接双击 app 下的 exe 不会带代理；需要出网的功能会失败，请优先用启动.cmd。']
-      : ['直接双击 app 下的 exe 不会带代理；本包默认模型依赖代理出网，会导致模型请求失败，请用启动.cmd。']),
+    `国内 ${DOMESTIC_DIRECT_HOSTS.join(' / ')} 走直连（启动器已设 NO_PROXY），代理只用于其余域名（如 Grok）。`,
     '已有用户请先备份原 home 与 data。不要用出厂 home 覆盖自己的会话、设置和凭据。',
     `插件以 file: 相对路径登记到包内 vendor\\${tarballName}（不可变 tarball，供插件管理器解析）；升级请用同版新 tgz，见安装说明。`,
     '只换插件要求插件 peer 仍匹配当前宿主版本（插件的 package.json 会写明）；DSH 本体升级时请用整包。',

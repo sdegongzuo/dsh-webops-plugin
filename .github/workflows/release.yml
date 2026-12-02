@@ -256,7 +256,7 @@ jobs:
           $checkRoot = Join-Path $env:RUNNER_TEMP 'webops-full-check'
           python scripts/unzip-portable.py --zip $portableZip --dir $checkRoot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-release-portable.mjs --dir $checkRoot
+          node scripts/verify-release-portable.mjs --dir $checkRoot --require-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $manifest = Get-Content (Join-Path $checkRoot 'release-manifest.json') -Raw | ConvertFrom-Json
           Add-Content -Path $env:GITHUB_ENV -Value "DSH_VERSION=$($manifest.dshVersion)"

@@ -1,7 +1,7 @@
 /** 保留式打包实跑：只创建唯一测试目录，保留全部文件，不调用删除分支。 */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -15,11 +15,10 @@ const releasePortableScript = fileURLToPath(new URL('../scripts/package-release-
 const verifyReleaseScript = fileURLToPath(new URL('../scripts/verify-release-portable.mjs', import.meta.url))
 
 describe('便携实例的构建接线', () => {
-  it('两个出货入口都限定环境作用域并转发 exe 参数，构建补丁包含全局目录隔离', () => {
+  it('两个出货入口共用桌面启动器，构建补丁包含全局目录隔离', () => {
     for (const file of ['package-desktop-portable.mjs', 'package-release-portable.mjs']) {
       const source = readFileSync(new URL(`../scripts/${file}`, import.meta.url), 'utf8')
-      expect(source).toContain("'setlocal'")
-      expect(source).toContain(' %*')
+      expect(source).toMatch(/writePortableLauncher\((?:stage|STAGE), exe\)/u)
     }
     const patch = readFileSync(new URL('../docs/harness-desktop-build.patch', import.meta.url), 'utf8')
     expect(patch).toContain('configurePortableData(app, process.execPath, process.env)')
@@ -89,7 +88,19 @@ describe('每次发布的完整便携包', () => {
     expect(credentials.status).toBe(1)
     expect(credentials.stderr).toContain('出厂包含用户数据')
   })
-  it('真实组装生产插件和出厂 home，拒绝覆盖与宿主版本不匹配', () => {
+
+  it('发布门禁拒绝缺少启动器或启动器损坏的解压目录', () => {
+    const data = fixture()
+    const run = () => spawnSync(process.execPath, [verifyReleaseScript, '--dir', data.root, '--require-launcher'], { encoding: 'utf8' })
+    const missing = run()
+    expect(missing.status).toBe(1)
+    expect(missing.stderr).toContain('便携包缺少启动器')
+    writeFileSync(join(data.root, 'DeepSeek Harness.exe'), '损坏的启动器')
+    const corrupt = run()
+    expect(corrupt.status).toBe(1)
+    expect(corrupt.stderr).toContain('便携启动器不是 Windows 图形程序')
+  })
+  it('真实组装生产插件和出厂 home，拒绝覆盖与宿主版本不匹配', async () => {
     const data = fixture()
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     const pluginZip = join(data.root, 'current-plugin.zip')
@@ -114,7 +125,7 @@ describe('每次发布的完整便携包', () => {
     // 打包脚本会拿这个版本去比对插件声明的 peerDependencies（package-release-portable.mjs），
     // 所以夹具必须跟 package.json 的 DSH peer 同源；升上游时这两处一起改。
     writeFileSync(descriptor, JSON.stringify({ release: { version: '0.2.3-alpha.3' } }))
-    writeFileSync(join(app, 'DeepSeek Harness.exe'), '测试本体')
+    copyFileSync(process.execPath, join(app, 'DeepSeek Harness.exe'))
     writeFileSync(join(app, 'debug.log'), '运行时日志不出货')
     const preservedInputs = ['locales/en-US.pak', 'locales/zh-CN.pak', 'locales/ja.pak',
       'resources/runtime/pnpm/index.js', 'resources/runtime/primary-runtime/dependencies/pnpm/index.js']
@@ -139,6 +150,36 @@ describe('每次发布的完整便携包', () => {
     expect(inspected.status, inspected.stderr).toBe(0)
     const zip = JSON.parse(inspected.stdout)
     expect(zip.bad).toBeNull()
+    expect(zip.names).toContain('DeepSeek Harness.exe')
+    expect(zip.names).toContain('启动.cmd')
+    const extractLauncher = spawnSync('python', ['-c',
+      'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extract("DeepSeek Harness.exe",sys.argv[2])', out, data.root], { encoding: 'utf8' })
+    expect(extractLauncher.status, extractLauncher.stderr).toBe(0)
+    const report = join(data.root, 'launcher-report.json')
+    const probe = join(app, 'launch probe.cjs')
+    writeFileSync(join(data.root, 'proxy.txt'), 'http://127.0.0.1:7890\n忽略第二行\n')
+    writeFileSync(probe, `const fs = require('node:fs')
+      const keys = ['DSH_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'GROK_BUILD_CLIENT_VERSION', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']
+      fs.writeFileSync(${JSON.stringify(`${report}.pending`)}, JSON.stringify({
+        args: process.argv.slice(2), cwd: process.cwd(), env: Object.fromEntries(keys.map(key => [key, process.env[key]])),
+      }))
+      fs.renameSync(${JSON.stringify(`${report}.pending`)}, ${JSON.stringify(report)})`)
+    const forwardedArgs = ['', '带空格的路径\\', '含有"引号', '反斜杠\\\n']
+    const launch = spawnSync(join(data.root, 'DeepSeek Harness.exe'), [probe, ...forwardedArgs], {
+      cwd: data.stage, timeout: 15_000, encoding: 'utf8',
+      env: { ...process.env, DSH_HOME: data.stage, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--invalid-launch-test-option' },
+    })
+    expect(launch.status, launch.error?.message ?? launch.stderr).toBe(0)
+    await expect.poll(() => existsSync(report), { timeout: 10_000 }).toBe(true)
+    expect(JSON.parse(readFileSync(report, 'utf8'))).toEqual({
+      args: forwardedArgs,
+      cwd: app,
+      env: {
+        DSH_HOME: join(data.root, 'home'), HTTPS_PROXY: 'http://127.0.0.1:7890', HTTP_PROXY: 'http://127.0.0.1:7890',
+        NO_PROXY: 'localhost,127.0.0.1,::1,deepseek.com,copilot.tencent.com,tencentbuddy.com,workbuddy.cn,codebuddy.cn',
+        GROK_BUILD_CLIENT_VERSION: '1.0.13',
+      },
+    })
     for (const path of preservedInputs) expect(readFileSync(join(app, path), 'utf8')).toBe('只读输入')
     expect(zip.names).toContain('app/locales/en-US.pak')
     expect(zip.names).toContain('app/locales/zh-CN.pak')

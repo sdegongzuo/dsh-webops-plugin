@@ -6,7 +6,7 @@
  *
  *   DSH_FACTORY_PROXY=http://127.0.0.1:7890
  *
- * 只有显式设置该环境变量才会生成 proxy.txt；文件格式与 `启动.cmd` 的读取约定一致：
+ * 只有显式设置该环境变量才会生成 proxy.txt；文件格式与 便携启动器 的读取约定一致：
  * 第一行一个完整代理 URL。
  */
 import { writeFileSync } from 'node:fs'
@@ -50,20 +50,6 @@ export function renderNoProxyValue(hosts = [...LOOPBACK_DIRECT_HOSTS, ...DOMESTI
   const bad = entries.find((entry) => /[\s,]/.test(entry))
   if (bad !== undefined) throw new Error(`NO_PROXY 条目不能含分隔符：${bad}`)
   return entries.join(',')
-}
-
-/**
- * 写进 `启动.cmd` 的代理分流片段（两个打包脚本共用，别各写一份）。
- *
- * 位置必须在设置 `HTTP(S)_PROXY` 之后、`start` 之前：宿主只在启动时读一次 env。
- */
-export function launcherNoProxyLines() {
-  return [
-    'rem Domestic endpoints stay direct: the proxy is only for hosts unreachable from here',
-    'rem (cli-chat-proxy.grok.com and friends). undici treats a bare domain as itself plus',
-    'rem every subdomain, so the apex entries below also cover api./wb./www.',
-    `set "NO_PROXY=${renderNoProxyValue()}"`,
-  ]
 }
 
 export function normalizeFactoryProxy(raw) {

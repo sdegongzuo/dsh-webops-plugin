@@ -64,7 +64,8 @@ import { verifyDesktopBuildIdentity } from './desktop-build-identity.mjs'
 import { slimApp } from './slim-portable-app.mjs'
 import { writeProfileExemptions } from './vendor-compatibility.mjs'
 import { appendFactoryDefaultModel, formatFactoryDefaultModel } from './factory-default-model.mjs'
-import { DOMESTIC_DIRECT_HOSTS, launcherNoProxyLines, writeFactoryProxy } from './factory-proxy.mjs'
+import { DOMESTIC_DIRECT_HOSTS, writeFactoryProxy } from './factory-proxy.mjs'
+import { writePortableLauncher } from './portable-launcher.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DIST = join(ROOT, 'dist')
@@ -760,44 +761,8 @@ await writeProfileExemptions({
   names: [pluginName, ...vendoredPlugins.map((plugin) => plugin.name)],
 })
 
-// 4) 启动器：把 DSH_HOME 指到包内，配置就随包走
-//    （apps/desktop/src/paths.ts:26 默认参数 resolveDshHome() 读 $DSH_HOME）
-//
-//    从 v0.2.2 起**这个脚本不再是唯一入口**：harness 补丁在 main.ts 顶层加了便携兜底 ——
-//    若 `process.execPath` 的上一级存在 `home/`，数据与 Electron 单实例锁都归属该包目录。
-//    于是直接双击 `app\<exe>` 与走本脚本等价（判定逻辑见 harness 的 `resolvePortableDshHome`，
-//    由 `verify:portable` 在真解压目录上正反两向验证）。
-//    保留本脚本：它把「配置随包走」写死成显式动作，不依赖 exe 的摆放位置。
-writeFileSync(
-  join(STAGE, '启动.cmd'),
-  [
-    '@echo off',
-    'setlocal',
-    'set "PATH=%SystemRoot%\\System32;%PATH%"',
-    'set "ROOT=%~dp0"',
-    'set "DSH_HOME=%ROOT%home"',
-    'if not exist "%DSH_HOME%" mkdir "%DSH_HOME%"',
-    'rem Node ignores the Windows system proxy; pass the WinINET proxy to dsh.',
-    'rem Only a simple host:port value is used; per-protocol values are left alone.',
-    'set "PROXY_ENABLE="',
-    'set "PROXY_SERVER="',
-    'for /f "tokens=3" %%A in (\'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyEnable 2^>nul ^| findstr /i "ProxyEnable"\') do set "PROXY_ENABLE=%%A"',
-    'if "%PROXY_ENABLE%"=="0x1" for /f "tokens=3" %%A in (\'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings" /v ProxyServer 2^>nul ^| findstr /i "ProxyServer"\') do set "PROXY_SERVER=%%A"',
-    'echo %PROXY_SERVER%| findstr "=" >nul && set "PROXY_SERVER="',
-    'if defined PROXY_SERVER set "HTTPS_PROXY=http://%PROXY_SERVER%"',
-    'if defined PROXY_SERVER set "HTTP_PROXY=http://%PROXY_SERVER%"',
-    'rem Optional override: put one proxy URL on the first line of proxy.txt.',
-    'if exist "%ROOT%proxy.txt" for /f "usebackq delims=" %%P in ("%ROOT%proxy.txt") do (set "HTTPS_PROXY=%%P" & set "HTTP_PROXY=%%P")',
-    'if defined HTTPS_PROXY echo [dsh] proxy: %HTTPS_PROXY%  (edit proxy.txt at package root to change/remove)',
-    ...launcherNoProxyLines(),
-    'rem Grok subscription plugin: upstream cli-chat-proxy rejects CLI builds below 1.0.13',
-    'rem (the plugin hardcodes 0.1.220). Its own escape hatch overrides that constant.',
-    'set "GROK_BUILD_CLIENT_VERSION=1.0.13"',
-    `start "" "%ROOT%app\\${exe}" %*`,
-    '',
-  ].join('\r\n'),
-)
-console.log('  + 启动.cmd')
+writePortableLauncher(STAGE, exe)
+console.log('  + DeepSeek Harness.exe（兼容入口：启动.cmd）')
 const factoryProxy = writeFactoryProxy(STAGE)
 console.log(factoryProxy === undefined
   ? '  + 不预置 proxy.txt（启动时读系统代理或包根 proxy.txt）'
@@ -810,13 +775,8 @@ writeFileSync(
     `dsh 桌面端便携版 v${version}（Windows x64，已内置 ${pluginName} 插件）`,
     '',
     '【运行】',
-    '  推荐双击根目录的「启动.cmd」。',
-    `  直接双击 app 目录里的 ${exe} 也能启动，但不会带上代理`,
-    ...(factoryDefault === undefined
-      ? ['  （Node 不读系统代理，需要出网的功能会失败）。']
-      : ['  （本包默认模型依赖代理出网，直接双击会导致模型请求失败）。']),
-    '  数据目录仍按便携模式认「exe 上一级的 home\\ 目录」；',
-    '  只要 home\\ 与 app\\ 还保持同层，配置与插件就随包走。',
+    '  双击包根目录的 DeepSeek Harness.exe。',
+    '  启动器会使用包根目录的 home\\，配置与插件随包走。',
     '  ⚠️ 唯一的例外：把 exe 单独挪出 app\\ 目录，就会落回用户目录 ~/.dsh，',
     '     那里没有本插件，表现是「状态条不见了」。',
     '',
@@ -851,12 +811,11 @@ writeFileSync(
     '',
     '【代理】',
     ...(factoryProxy === undefined
-      ? ['  本包未预置 proxy.txt；启动脚本会读取 Windows 系统代理。']
+      ? ['  本包未预置 proxy.txt；启动器会读取 Windows 系统代理。']
       : [`  本包已预置 proxy.txt：${factoryProxy}；端口不同请改第一行。`]),
-    '  启动脚本会自动读取 Windows 系统代理（仅支持简单的 host:port）；',
+    '  启动器会自动读取 Windows 系统代理（仅支持简单的 host:port）；',
     '  也可在包根新建/修改 proxy.txt，第一行写一个完整代理地址（如 http://127.0.0.1:7890）覆盖它。',
-    `  国内 ${DOMESTIC_DIRECT_HOSTS.join(' / ')} 走直连（启动脚本已设 NO_PROXY），代理只用于其余域名（如 Grok）。`,
-    '  直接双击 app 下的 exe 不会带上代理，Node 也不读系统代理 —— 请优先用「启动.cmd」。',
+    `  国内 ${DOMESTIC_DIRECT_HOSTS.join(' / ')} 走直连（启动器已设 NO_PROXY），代理只用于其余域名（如 Grok）。`,
     '',
     '【验证插件生效】',
     '  1) 先「选择工作区」，然后新建一个会话。',

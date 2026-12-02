@@ -98,6 +98,7 @@ import { harnessRoot } from './local-env.mjs'
 import { fetchHostPath, startPackagedDesktopHost } from './run-packaged-host.mjs'
 import { verifyMaterializedRuntime } from './vendored-runtime-lock.mjs'
 import { checkPluginRegistration } from './plugin-registration.mjs'
+import { verifyPortableLauncher } from './portable-launcher.mjs'
 
 /* ---------- 参数 ---------- */
 
@@ -112,6 +113,7 @@ function parseArgs(argv) {
     if (flag === '--') continue
     if (flag === '--keep-home') { options.keepHome = true; continue }
     if (flag === '--keep-temp') { options.keepTemp = true; options.keepHome = true; continue }
+    if (flag === '--require-launcher') { options.requireLauncher = true; continue }
     if (!FLAGS.has(flag)) throw new Error(`verify-portable: 未知参数 ${JSON.stringify(flag)}`)
     const value = argv[i + 1]
     if (value === undefined) throw new Error(`verify-portable: ${flag} 缺值`)
@@ -141,12 +143,13 @@ try {
   if (!existsSync(appRoot)) {
     throw new Error(`${appRoot} 不存在 —— --dir 要指到解压后的便携版根目录（里面有 app/）`)
   }
+  if (options.requireLauncher) verifyPortableLauncher(packageRoot)
 } catch (error) {
   const reason = error instanceof Error ? error.message : String(error)
   // parseArgs 自己的消息已经带过前缀，别打成「verify-portable: verify-portable: …」。
   console.error(`verify-portable: ${reason.replace(/^verify-portable:\s*/u, '')}`)
   console.error('用法：node scripts/verify-portable.mjs --dir <解压后的便携版根目录> '
-    + '[--harness <deepseek-harness 源根目录>] [--profile <名>] [--port <端口>] [--cdp-port <端口>] [--keep-home] [--keep-temp]')
+    + '[--harness <deepseek-harness 源根目录>] [--profile <名>] [--port <端口>] [--cdp-port <端口>] [--keep-home] [--keep-temp] [--require-launcher]')
   process.exit(2)
 }
 const profileDir = join(packageRoot, 'home', 'profiles', options.profile)

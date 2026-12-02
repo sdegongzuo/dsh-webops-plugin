@@ -27,14 +27,15 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildRoot, describeLocalEnv } from './local-env.mjs'
 import {
-  ARTIFACT_MANIFEST, INSTANCE_MANIFEST,
+  ARTIFACT_MANIFEST, INSTANCE_EXE, INSTANCE_MANIFEST,
   artifactDir, artifactsRoot, assembleInstance, buildArtifactManifest,
   discoverInstanceEndpoints, evidenceRoot, findInstanceProcesses, findPortListener,
   gitState, hashTree, injectCredentials, instanceDir, instancesRoot,
-  listProcesses,   materializeSource, productionPackageJson, readManifest,
+  materializeSource, productionPackageJson, readManifest,
   sha256Bytes, sha256File, stageRoot, treeDigest, verifyInstanceForLaunch,
   writeCompletion,
 } from './local-multi-instance-lib.mjs'
+import { assertPortableCallerHome, launchPortableProcess, portableRootForExecutable } from './portable-process.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_PACKAGE = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
@@ -302,13 +303,11 @@ function assemble() {
 
 /* ---------------------------------------------------------------- launch / endpoint / stop（阶段 B） */
 
-/** WMI 创建进程：脱离本 shell 的 job object 才能跨工具调用存活（portable-dev.mjs 同款判据）。 */
-function wmiLaunch(commandLine, cwd) {
-  const script = `([wmiclass]"Win32_Process").Create('${commandLine.replace(/'/g, "''")}', '${cwd.replace(/'/g, "''")}')`
-  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true })
-  if (result.status !== 0) {
-    fail(`WMI 创建进程失败：${(result.stderr ?? '').trim().slice(0, 300) || `exit ${String(result.status)}`}`)
-  }
+/** 操作目标来自 --instance 对应目录，避免清单里的绝对路径指向另一份实例。 */
+function executableForInstance(dir) {
+  const root = portableRootForExecutable(join(dir, 'app', INSTANCE_EXE))
+  assertPortableCallerHome(root)
+  return join(root, 'app', INSTANCE_EXE)
 }
 
 async function launch() {
@@ -317,11 +316,12 @@ async function launch() {
   if (instanceId === undefined) fail('需要 --instance <实例id>')
   const dir = instanceDir(root, instanceId)
   if (!existsSync(dir)) fail(`实例目录不存在：${dir}（先 assemble）`)
+  const exePath = executableForInstance(dir)
   const { instance, problems } = verifyInstanceForLaunch(dir)
   if (problems.length > 0) fail(`实例 ${instanceId} 门禁不通过，拒绝启动：\n  - ${problems.join('\n  - ')}`)
 
   // 重复启动：同目录会聚焦已有窗口（单实例锁按 realpath 归属），不再起第二份。
-  const existing = findInstanceProcesses(instance.app.exe)
+  const existing = findInstanceProcesses(exePath)
   if (existing.main !== undefined) {
     console.log(`实例 ${instanceId} 已在运行（PID ${String(existing.main.pid)}）—— 同目录重复启动只会聚焦已有窗口，未再启动。`)
     console.log(`  查端点：node scripts/local-multi-instance.mjs endpoint --instance ${instanceId}`)
@@ -345,20 +345,20 @@ async function launch() {
     evidenceDir = join(evidenceRoot(root), runId)
   }
   mkdirSync(evidenceDir, { recursive: true })
-  const appDir = join(dir, 'app')
-  const commandLine = `"${instance.app.exe}" --remote-debugging-port=${String(cdpPort)}`
-  console.log(`启动（WMI，脱离 job；cwd ${appDir}）：\n  ${commandLine}`)
-  wmiLaunch(commandLine, appDir)
+  const cdpArg = `--remote-debugging-port=${String(cdpPort)}`
+  const commandLine = `"${exePath}" ${cdpArg}`
+  const entryPid = launchPortableProcess(exePath, [cdpArg])
+  console.log(`启动（WMI，入口 PID ${String(entryPid)}）：\n  ${commandLine}`)
 
   const discovery = await discoverInstanceEndpoints({
-    exePath: instance.app.exe,
+    exePath,
     cdpPort,
     timeoutMs: Number(readArg('timeout') ?? 150_000),
     log: (line) => console.log(`  · ${line}`),
   })
   const record = {
     runId, instanceId, at: new Date().toISOString(),
-    exe: instance.app.exe, commandLine,
+    exe: exePath, commandLine, entryPid,
     exePid: discovery.exePid ?? null, hostPid: discovery.hostPid ?? null,
     hostPort: discovery.hostPort ?? null, endpoint: discovery.endpoint ?? null,
     cdpPort, cdpReady: discovery.cdpReady,
@@ -416,57 +416,122 @@ async function stop() {
   const dir = instanceDir(root, instanceId)
   const instance = readManifest(dir, INSTANCE_MANIFEST)
   if (instance === undefined) fail(`实例清单缺失：${dir}`)
-  const processes = findInstanceProcesses(instance.app.exe)
+  const exePath = executableForInstance(dir)
+  const processes = findInstanceProcesses(exePath)
+  if (processes.mains.length > 1) fail(`实例 ${instanceId} 对应多个主进程，无法唯一定位退出目标：${processes.mains.map(({ pid }) => pid).join(', ')}`)
   if (processes.main === undefined) {
     console.log(`实例 ${instanceId} 没有在跑（主进程不存在）。`)
     if (processes.host !== undefined) console.log(`  但其 desktop-host 子进程还在（PID ${String(processes.host.pid)}）—— 异常，请人工核对后处理。`)
     return
   }
-  const pid = processes.main.pid
-  console.log(`优雅退出实例 ${instanceId}：taskkill /PID ${String(pid)}（不带 /F，等价于关窗口）`)
-  const killed = spawnSync('taskkill', ['/PID', String(pid)], { encoding: 'utf8', windowsHide: true })
-  if (killed.status !== 0) console.error(`  taskkill 输出：${(killed.stderr ?? killed.stdout ?? '').trim().slice(0, 200)}`)
-  if (await waitUntilGone(instance.app.exe, 15_000)) return settled(instanceId)
-  // taskkill 不带 /F 只发 WM_CLOSE：窗口被隐藏/子进程持有时不生效。第二级仍然优雅 ——
-  // 走 CDP Browser.close（浏览器自己的关闭流程，不是杀进程）。
+  const target = processes.main
+  if (!Number.isSafeInteger(target.createdAt) || target.createdAt <= 0) fail(`无法核验退出目标的创建时间：PID ${String(target.pid)}`)
+  const audit = (phase, method) => appendRun(dir, { at: new Date().toISOString(), action: 'stop', phase, method, pid: target.pid, createdAt: target.createdAt, exe: target.exePath })
+  const settled = (method) => {
+    audit('exited', method)
+    console.log(`实例 ${instanceId} 已退出；home/data 保留（重启可读回）。`)
+  }
+  console.log(`请求关闭实例 ${instanceId} 的主窗口（PID ${String(target.pid)}）`)
+  audit('requested', 'CloseMainWindow')
+  const requested = nativeStop(target, false)
+  if (await waitUntilGone(exePath, target, requested ? 15_000 : 0)) return settled('CloseMainWindow')
+
+  // DSH 普通关窗可以只隐藏到托盘。CDP 启用时，核验监听归属后请求应用退出。
   const cdpPort = processes.cdpPort
   if (cdpPort !== undefined) {
-    console.log(`  15s 后仍在 —— 改用 CDP Browser.close（仍是优雅关闭，不是杀进程）`)
+    console.log('  主进程仍在，尝试经 CDP 请求退出')
     try {
-      const version = await (await fetch(`http://127.0.0.1:${String(cdpPort)}/json/version`)).json()
-      const socket = new WebSocket(version.webSocketDebuggerUrl)
-      await new Promise((resolvePromise, reject) => { socket.onopen = resolvePromise; socket.onerror = reject })
-      socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 2000))
-      socket.close()
+      await closeViaCdp(exePath, target, cdpPort, () => audit('requested', 'Browser.close'))
     } catch (error) {
       console.log(`  Browser.close 失败：${error.message}`)
     }
-    if (await waitUntilGone(instance.app.exe, 20_000)) return settled(instanceId)
+    if (await waitUntilGone(exePath, target, 20_000)) return settled('Browser.close')
   }
-  const still = findInstanceProcesses(instance.app.exe)
-  console.log(`  仍未退出（PID ${String(still.main?.pid ?? pid)}）。不强杀 —— 请人工确认窗口状态后处理。`)
-  console.log(`  记录之间的差异（如团队/终端仍在跑任务）会让优雅关闭被拦住；确认后可带上 --force 退出该测试实例。`)
-  if (has('force')) {
-    const forced = spawnSync('taskkill', ['/PID', String(pid), '/F'], { encoding: 'utf8', windowsHide: true })
-    console.log(`  --force 强杀：${forced.status === 0 ? '已执行' : (forced.stderr ?? '').trim().slice(0, 120)}`)
-    if (await waitUntilGone(instance.app.exe, 10_000)) settled(instanceId)
+  if (!has('force')) fail(`实例仍未退出（PID ${String(target.pid)}）。请从该实例托盘退出，或确认后使用 --force。`)
+  audit('requested', 'force')
+  nativeStop(target, true)
+  if (await waitUntilGone(exePath, target, 10_000)) return settled('force')
+  fail(`强制请求后实例仍未退出：PID ${String(target.pid)}`)
+}
+
+/** 同一个 Process 持有句柄，先核验映像与创建时间，再发送关窗请求或执行明确授权的强退。 */
+function nativeStop(target, force) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    '$target = Get-Process -Id ([int]$env:MI_TARGET_PID) -ErrorAction SilentlyContinue',
+    'if ($null -eq $target) { [Console]::WriteLine($false); exit 0 }',
+    'try {',
+    '  $null = $target.Handle',
+    '  if ($target.HasExited) { [Console]::WriteLine($false); exit 0 }',
+    '  if (![string]::Equals($target.Path, $env:MI_TARGET_EXE, [StringComparison]::OrdinalIgnoreCase) -or',
+    '      ([DateTimeOffset]$target.StartTime).ToUnixTimeMilliseconds() -ne [long]$env:MI_TARGET_CREATED_AT) {',
+    '    throw "退出目标身份已变化（PID $($target.Id)，当前映像 $($target.Path)），拒绝操作"',
+    '  }',
+    force ? '  $target.Kill(); [Console]::WriteLine($true)' : '  [Console]::WriteLine($target.CloseMainWindow())',
+    '} finally { $target.Dispose() }',
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, MI_TARGET_PID: String(target.pid), MI_TARGET_EXE: target.exePath, MI_TARGET_CREATED_AT: String(target.createdAt) },
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw Error(`退出请求失败：${result.stderr.trim() || `exit=${result.status}`}`)
+  return result.stdout.trim() === 'True'
+}
+
+function findOriginalMain(exePath, target) {
+  const { main, mains } = findInstanceProcesses(exePath)
+  if (mains.length > 1 || (main !== undefined && (main.pid !== target.pid || main.createdAt !== target.createdAt))) {
+    throw Error(`实例主进程已变化（原 PID ${String(target.pid)}，当前候选 ${mains.map(({ pid }) => pid).join(', ')}），拒绝继续退出`)
+  }
+  return main
+}
+
+async function closeViaCdp(exePath, target, port, onRequest) {
+  function assertCdpOwner() {
+    if (findOriginalMain(exePath, target) === undefined || findPortListener(port)?.pid !== target.pid) {
+      throw Error(`无法核验 CDP 端口 ${String(port)} 归属 PID ${String(target.pid)}，拒绝发送退出请求`)
+    }
+  }
+  assertCdpOwner()
+  const base = `127.0.0.1:${String(port)}`
+  const response = await fetch(`http://${base}/json/version`, { redirect: 'error', signal: AbortSignal.timeout(5_000) })
+  if (!response.ok) throw Error(`CDP /json/version 返回 HTTP ${String(response.status)}`)
+  const version = await response.json()
+  const debuggerUrl = new URL(version.webSocketDebuggerUrl)
+  if (debuggerUrl.protocol !== 'ws:' || debuggerUrl.host !== base || !debuggerUrl.pathname.startsWith('/devtools/browser/')) {
+    throw Error('CDP 返回的 WebSocket 地址不属于目标实例')
+  }
+  assertCdpOwner()
+  const socket = new WebSocket(debuggerUrl)
+  let timer
+  try {
+    await new Promise((resolvePromise, reject) => {
+      timer = setTimeout(() => reject(Error('CDP WebSocket 连接超时')), 5_000)
+      socket.onopen = resolvePromise
+      socket.onerror = () => reject(Error('CDP WebSocket 连接失败'))
+    })
+    assertCdpOwner()
+    onRequest()
+    socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+  } finally {
+    clearTimeout(timer)
+    socket.close()
   }
 }
 
-/** 轮询到该实例主进程消失（true=已退出）；只按本实例 exe 路径计数，不猜 PID。 */
-async function waitUntilGone(exePath, timeoutMs) {
+/** 等待本次定位的进程退出，遇到替代进程时立即停止操作。 */
+async function waitUntilGone(exePath, target, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    if (findInstanceProcesses(exePath).main === undefined) return true
+    if (findOriginalMain(exePath, target) === undefined) return true
     if (Date.now() >= deadline) return false
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 1000))
   }
 }
 
-function settled(instanceId) {
-  console.log(`实例 ${instanceId} 已退出；home/data 保留（重启可读回）。`)
-}
 /* ---------------------------------------------------------------- chat（阶段 B：真实对话） */
 
 async function chat() {
@@ -564,7 +629,7 @@ async function chat() {
     const state = await evalJs('document.visibilityState')
     if (state === 'visible') return false
     console.log(`  · 目标窗口不可见（${String(state)}）—— 用单实例锁把它提到前台`)
-    wmiLaunch(`"${instance.app.exe}"`, dirname(instance.app.exe))
+    launchPortableProcess(executableForInstance(dir))
     const deadline = Date.now() + 30_000
     for (;;) {
       await wait(1500)
@@ -700,7 +765,7 @@ if (command === undefined || !(command in commands)) {
                                        经渲染页 UI 发真实 prompt / 只读对话尾部
                                        （自动处理：提前台、选工作区、注入后回读校验）
   status  [--instance <id>]           实例清单、完成标记与运行状态
-  stop    --instance <id> [--force]   优雅退出：taskkill → CDP Browser.close；--force 才强杀
+  stop    --instance <id> [--force]   核验归属后关窗或经 CDP 退出；--force 才强杀
   list                                列出全部产物与实例
 
 布局根: ${join(buildRoot(), 'local-tests')}`)

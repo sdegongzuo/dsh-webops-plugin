@@ -19,8 +19,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { findPortListener } from './run-packaged-host.mjs'
 import { prepareInstanceWritableDirectories } from './instance-workspace-acl.mjs'
 
@@ -402,56 +401,64 @@ export function injectCredentials(dir, credentialsPath) {
 /* ------------------------------------------------------------------ Windows 进程清单 */
 
 /**
- * 全机进程清单（含命令行）。走 PowerShell CIM 落盘再读 ——
- * 本机 spawnSync 的 powershell stdout 可能恒空（portable-dev.mjs 同款坑），
- * 且 Windows PowerShell 5.1 的 `Set-Content -Encoding utf8` 带 BOM，读前剥掉。
+ * 获取 DSH 进程的实际映像路径、创建时间与命令行。直接读取 UTF-8 输出，
+ * 避免在系统临时目录留下包含命令行的文件。
  *
- * @returns {Array<{ pid: number, ppid: number, name: string, commandLine: string }>}
+ * @returns {Array<{ pid: number, ppid: number, exePath: string, createdAt: number, commandLine: string }>}
  */
 export function listProcesses() {
   if (process.platform !== 'win32') throw new Error('listProcesses 只在 Windows 上实现（CIM Win32_Process）')
-  const out = join(tmpdir(), `mi-procs-${String(process.pid)}-${String(Date.now())}.json`)
-  const script = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress | Set-Content -Path ' + JSON.stringify(out) + ' -Encoding utf8'
-  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true })
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    '$processes = @(Get-CimInstance Win32_Process -Filter "Name = \'DeepSeek Harness.exe\'" |',
+    "  Select-Object ProcessId,ParentProcessId,ExecutablePath,CommandLine,@{Name='CreatedAt';Expression={([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}})",
+    '[Console]::WriteLine((ConvertTo-Json -Compress -InputObject $processes))',
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const result = spawnSync(systemExe('powershell.exe', 'WindowsPowerShell', 'v1.0'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', windowsHide: true })
   if (result.status !== 0) {
     throw new Error(`PowerShell 进程清单失败：${(result.stderr ?? '').trim().slice(0, 200) || `exit ${String(result.status)}`}`)
   }
-  const raw = readFileSync(out, 'utf8').replace(/^\uFEFF/, '')
-  const data = JSON.parse(raw)
-  const list = Array.isArray(data) ? data : [data]
-  // 临时 JSON 不主动删除（AGENTS.md 删除红线），由系统临时目录管理。
+  const list = JSON.parse(result.stdout)
+  if (!Array.isArray(list)) throw new Error('PowerShell 进程清单格式错误')
   return list.map((entry) => ({
     pid: Number(entry.ProcessId),
     ppid: Number(entry.ParentProcessId),
-    name: String(entry.Name ?? ''),
+    exePath: String(entry.ExecutablePath ?? ''),
+    createdAt: Number(entry.CreatedAt),
     commandLine: String(entry.CommandLine ?? ''),
-  })).filter((entry) => Number.isFinite(entry.pid))
+  })).filter((entry) => Number.isSafeInteger(entry.pid) && entry.pid > 0)
 }
 
 /**
- * 按 exe 绝对路径找实例进程。命令行匹配带引号的 exe 路径，并区分三类：
- * - main：主 GUI（无 --type= / --expose-internals 参数），同时解析出 --remote-debugging-port；
+ * 按实际映像路径找实例进程，命令行仅用于区分角色：
+ * - main：主 GUI，解析 --remote-debugging-port；
  * - host：`--expose-internals <runtimeDir>/…/dsh-desktop-host/lib/index.js` 子进程；
  * - others：同实例的渲染/GPU 等子进程。
  */
 export function findInstanceProcesses(exePath, processes = listProcesses()) {
-  const quoted = `"${exePath}"`
-  const belongs = (commandLine) => commandLine.includes(quoted) || commandLine.includes(` ${exePath} `) || commandLine.startsWith(`${exePath} `)
-  const own = processes.filter((entry) => belongs(entry.commandLine))
-  const main = own.find((entry) => !entry.commandLine.includes('--type=') && !entry.commandLine.includes('--expose-internals'))
-  const host = own.find((entry) => entry.commandLine.includes('dsh-desktop-host'))
-  const cdpMatch = main?.commandLine.match(/--remote-debugging-port=(\d+)/)
+  const pathKey = (path) => win32.normalize(path).toLowerCase()
+  const expectedPath = pathKey(exePath)
+  const own = processes.filter((entry) => entry.exePath && pathKey(entry.exePath) === expectedPath)
+  const mains = own.filter(({ commandLine }) => commandLine !== ''
+    && !/(?:^|\s)"?--(?:type|expose-internals|user-data-dir)(?:[="\s]|$)|[\\/]runner\.js(?:["\s]|$)/iu.test(commandLine))
+  const [main] = mains
+  const host = own.find(({ commandLine }) => commandLine.includes('--expose-internals') && commandLine.includes('dsh-desktop-host'))
+  const cdpMatch = main?.commandLine.match(/(?:^|\s)(?:"--remote-debugging-port=(\d+)"|--remote-debugging-port=(\d+))(?=\s|$)/u)
+  const cdpPort = Number(cdpMatch?.[1] ?? cdpMatch?.[2])
   return {
     main,
+    mains,
     host,
     others: own.filter((entry) => entry !== main && entry !== host),
-    cdpPort: cdpMatch === null || cdpMatch === undefined ? undefined : Number(cdpMatch[1]),
+    cdpPort: cdpPort >= 1 && cdpPort <= 65_535 ? cdpPort : undefined,
   }
 }
 
 /** 平台系统目录里的 exe —— 不靠 PATH（调用方可能改过 cwd/PATH）。 */
-function systemExe(name) {
-  return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', name)
+function systemExe(name, ...directories) {
+  return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...directories, name)
 }
 
 /**

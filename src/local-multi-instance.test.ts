@@ -39,7 +39,7 @@ const lib = await import(new URL('../scripts/local-multi-instance-lib.mjs', impo
   gitState(repoRoot: string): { commit: string, dirty: Array<{ path: string, status: string, sha256: string | null }> }
   productionPackageJson(pkg: Record<string, any>, version: string): Record<string, any>
   materializeSource(source: { kind: string, path: string }, targetDir: string, prefix: string, scriptsRoot: string): void
-  findInstanceProcesses(exePath: string, processes?: Array<{ pid: number, ppid: number, name: string, commandLine: string }>): {
+  findInstanceProcesses(exePath: string, processes?: Array<{ pid: number, ppid: number, name: string, commandLine: string, exePath?: string }>): {
     main?: { pid: number, commandLine: string }
     host?: { pid: number, commandLine: string }
     others: Array<{ pid: number }>
@@ -315,17 +315,18 @@ describe('进程与端口解析', () => {
 
   it('按 exe 路径区分主进程/宿主子进程/其他，并解析 CDP 端口', () => {
     const processes = [
-      { pid: 10, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: `"${exe}" --remote-debugging-port=9333` },
-      { pid: 11, ppid: 10, name: 'DeepSeek Harness.exe', commandLine: `"${exe}" --type=gpu-process --user-data-dir="D:/instances/A/data/electron"` },
-      { pid: 12, ppid: 10, name: 'DeepSeek Harness.exe', commandLine: `"${exe}" --expose-internals D:/instances/A/app/resources/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js D:/instances/A/app/resources/dsh D:/instances/A/home/profiles/desktop` },
-      { pid: 99, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: '"D:/instances/B/app/DeepSeek Harness.exe" --remote-debugging-port=9334' },
-      { pid: 98, ppid: 1, name: 'node.exe', commandLine: 'node something' },
+      { pid: 99, ppid: 1, name: 'DeepSeek Harness.exe', exePath: 'D:/instances/B/app/DeepSeek Harness.exe', commandLine: `"${exe}" --remote-debugging-port=9334` },
+      { pid: 98, ppid: 1, name: 'node.exe', commandLine: `node "${exe}"` },
+      { pid: 13, ppid: 12, name: 'DeepSeek Harness.exe', exePath: exe, commandLine: `"${exe}" "D:/instances/A/app/resources/dsh/node_modules/dsh-subprocess-local/lib/runner.js"` },
+      { pid: 10, ppid: 1, name: 'DeepSeek Harness.exe', exePath: exe.toUpperCase().replaceAll('/', '\\'), commandLine: `"${exe}" --other=--remote-debugging-port=9331 --remote-debugging-port=9332x "--remote-debugging-port=9333"` },
+      { pid: 11, ppid: 10, name: 'DeepSeek Harness.exe', exePath: exe, commandLine: `"${exe}" --type=gpu-process --user-data-dir="D:/instances/A/data/electron"` },
+      { pid: 12, ppid: 10, name: 'DeepSeek Harness.exe', exePath: exe, commandLine: `"${exe}" --expose-internals D:/instances/A/app/resources/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js D:/instances/A/app/resources/dsh D:/instances/A/home/profiles/desktop` },
     ]
     const found = lib.findInstanceProcesses(exe, processes)
     expect(found.main?.pid).toBe(10)
     expect(found.host?.pid).toBe(12)
     expect(found.cdpPort).toBe(9333)
-    expect(found.others.map((entry) => entry.pid)).toEqual([11])
+    expect(found.others.map((entry) => entry.pid)).toEqual([13, 11])
   })
 
   it('netstat LISTENING 行解析出 PID→端口，忽略非 LISTENING 与 IPv6 之外的噪声', () => {
@@ -346,16 +347,15 @@ describe('端点发现与归属核验', () => {
   const exe = 'D:/instances/A/app/DeepSeek Harness.exe'
   const hostCommand = `"${exe}" --expose-internals D:/instances/A/app/resources/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js`
   const mainCommand = `"${exe}" --remote-debugging-port=9333`
+  const mainProcess = { pid: 100, ppid: 1, exePath: exe, commandLine: mainCommand }
+  const hostProcess = { pid: 101, ppid: 100, exePath: exe, commandLine: hostCommand }
 
   it('宿主动态端口按子进程归属发现，CDP 监听者必须是主 exe', async () => {
     const discovery = await lib.discoverInstanceEndpoints({
       exePath: exe,
       cdpPort: 9333,
       timeoutMs: 8000,
-      listProcesses: () => [
-        { pid: 100, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: mainCommand },
-        { pid: 101, ppid: 100, name: 'DeepSeek Harness.exe', commandLine: hostCommand },
-      ],
+      listProcesses: () => [mainProcess, hostProcess],
       listenPortsOf: (pid: number) => (pid === 101 ? [50158] : []),
       probeHttp: async (port: number) => port === 50158,
       portListener: (port: number) => (port === 9333 ? { pid: 100, name: 'DeepSeek Harness.exe' } : undefined),
@@ -374,10 +374,7 @@ describe('端点发现与归属核验', () => {
       exePath: exe,
       cdpPort: 9333,
       timeoutMs: 8000,
-      listProcesses: () => [
-        { pid: 100, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: mainCommand },
-        { pid: 101, ppid: 100, name: 'DeepSeek Harness.exe', commandLine: hostCommand },
-      ],
+      listProcesses: () => [mainProcess, hostProcess],
       listenPortsOf: (pid: number) => (pid === 101 ? [50158] : []),
       probeHttp: async () => true,
       portListener: (port: number) => (port === 9333 ? { pid: 999, name: 'other.exe' } : undefined),
@@ -394,7 +391,7 @@ describe('端点发现与归属核验', () => {
     const noHost = await lib.discoverInstanceEndpoints({
       exePath: exe,
       timeoutMs: 1200,
-      listProcesses: () => [{ pid: 100, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: mainCommand }],
+      listProcesses: () => [mainProcess],
       listenPortsOf: () => [],
       probeHttp: async () => false,
     })
@@ -404,10 +401,7 @@ describe('端点发现与归属核验', () => {
     const noPort = await lib.discoverInstanceEndpoints({
       exePath: exe,
       timeoutMs: 1200,
-      listProcesses: () => [
-        { pid: 100, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: mainCommand },
-        { pid: 101, ppid: 100, name: 'DeepSeek Harness.exe', commandLine: hostCommand },
-      ],
+      listProcesses: () => [mainProcess, hostProcess],
       listenPortsOf: () => [],
       probeHttp: async () => false,
     })
@@ -417,10 +411,7 @@ describe('端点发现与归属核验', () => {
     const deadPort = await lib.discoverInstanceEndpoints({
       exePath: exe,
       timeoutMs: 1200,
-      listProcesses: () => [
-        { pid: 100, ppid: 1, name: 'DeepSeek Harness.exe', commandLine: mainCommand },
-        { pid: 101, ppid: 100, name: 'DeepSeek Harness.exe', commandLine: hostCommand },
-      ],
+      listProcesses: () => [mainProcess, hostProcess],
       listenPortsOf: (pid: number) => (pid === 101 ? [50158] : []),
       probeHttp: async () => false,
     })
@@ -470,10 +461,10 @@ describe('来源物化', () => {
 })
 
 describe('CLI 端到端（artifact → assemble → status，DSH_DESKTOP_BUILD_ROOT 指到临时目录）', () => {
-  function runCli(buildRootDir: string, cliArgs: string[]) {
+  function runCli(buildRootDir: string, cliArgs: string[], callerHome?: string) {
     return spawnSync(process.execPath, [cliScript, ...cliArgs], {
       encoding: 'utf8',
-      env: { ...process.env, DSH_DESKTOP_BUILD_ROOT: buildRootDir },
+      env: { ...process.env, DSH_DESKTOP_BUILD_ROOT: buildRootDir, DSH_HOME: callerHome },
     })
   }
 
@@ -560,7 +551,7 @@ describe('CLI 端到端（artifact → assemble → status，DSH_DESKTOP_BUILD_R
     expect(status.stdout).toContain('B')
   }, 30_000)
 
-  it('launch 对未装配实例与 CDP 占用分别明确拒绝', async () => {
+  it('launch 对未装配实例与 CDP 占用明确拒绝，launch/stop 对跨实例调用明确拒绝', async () => {
     const root = fixtureRoot()
     const missing = runCli(root, ['launch', '--instance', 'NOPE'])
     expect(missing.status).toBe(1)
@@ -570,6 +561,9 @@ describe('CLI 端到端（artifact → assemble → status，DSH_DESKTOP_BUILD_R
     const { source, libDir } = makeSourceAndLib(root)
     expect(runCli(root, ['artifact', '--id', 't1', '--source', source, '--lib-dir', libDir]).status).toBe(0)
     expect(runCli(root, ['assemble', '--artifact', 't1', '--instance', 'A']).status).toBe(0)
+    expect(runCli(root, ['assemble', '--artifact', 't1', '--instance', 'B']).status).toBe(0)
+    const targetHome = join(lib.instanceDir(root, 'A'), 'home')
+    const callerHome = join(lib.instanceDir(root, 'B'), 'home')
     const server = createServer()
     await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen))
     const port = (server.address() as { port: number }).port
@@ -577,6 +571,14 @@ describe('CLI 端到端（artifact → assemble → status，DSH_DESKTOP_BUILD_R
       const blocked = runCli(root, ['launch', '--instance', 'A', '--cdp', String(port)])
       expect(blocked.status).toBe(1)
       expect(blocked.stderr).toContain('已被占用')
+      for (const command of ['launch', 'stop']) {
+        const crossInstance = runCli(root, [command, '--instance', 'A', '--cdp', String(port)], callerHome)
+        expect(crossInstance.status).toBe(1)
+        expect(crossInstance.stderr.trim()).toBe(`local-multi-instance: 拒绝跨实例停启：调用者 DSH_HOME=${callerHome}，目标 home=${targetHome}。请在独立终端操作目标实例。`)
+      }
+      const own = runCli(root, ['stop', '--instance', 'A'], targetHome)
+      expect(own.status, own.stderr).toBe(0)
+      expect(own.stdout).toContain('实例 A 没有在跑')
       // 被拒后没有起任何进程：实例目录里没有 runs.jsonl。
       expect(() => readFileSync(join(lib.instanceDir(root, 'A'), 'runs.jsonl'), 'utf8')).toThrow()
     } finally {

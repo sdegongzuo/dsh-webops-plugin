@@ -510,7 +510,7 @@ jobs:
           $dest = Join-Path "$env:GITHUB_WORKSPACE" ".desktop-verify"
           Write-Host "解压后再自检: $zip -> $dest"
           Expand-Archive -LiteralPath $zip -DestinationPath $dest -Force
-          node "$env:GITHUB_WORKSPACE/scripts/verify-portable.mjs" --dir "$dest" --harness "$env:HARNESS_ROOT"
+          node "$env:GITHUB_WORKSPACE/scripts/verify-portable.mjs" --dir "$dest" --harness "$env:HARNESS_ROOT" --require-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node "$env:GITHUB_WORKSPACE/scripts/verify-ptc.mjs" --dir "$dest"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -559,8 +559,7 @@ jobs:
 
           1. 解压到**不含中文和空格**的路径（也**别太深**：文档转 PDF 走的是 LibreOffice，
              它是不认长路径的原生程序 —— 解压目标路径过长时「转 PDF」会失败）
-          2. 双击 **启动.cmd**；直接双击 `app\` 里的 exe 也一样 —— 从 v0.2.2 起 exe 会自己
-             认出旁边的 `home\`（`resolvePortableDshHome`），配置照样随包走
+          2. 双击包根目录的 **DeepSeek Harness.exe**，启动器会加载包内数据和代理设置
           3. 首次运行会被 SmartScreen 拦，点「更多信息」→「仍要运行」
 
           ### 第一次打开：添加你自己的模型提供商

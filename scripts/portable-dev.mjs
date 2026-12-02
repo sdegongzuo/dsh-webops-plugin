@@ -49,6 +49,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, s
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildRoot, describeLocalEnv, portableTestDir } from './local-env.mjs'
+import { PORTABLE_LAUNCHER_NAME } from './portable-launcher.mjs'
+import { launchPortableProcess } from './portable-process.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DIST = join(ROOT, 'dist')
@@ -68,6 +70,8 @@ const has = (name) => args.includes(`--${name}`)
 const testDir = resolve(readArg('dir') ?? portableTestDir())
 const appDir = join(testDir, 'app')
 const exePath = join(appDir, EXE_NAME)
+const launcherPath = join(testDir, PORTABLE_LAUNCHER_NAME)
+const manualLaunchPath = () => existsSync(launcherPath) ? launcherPath : join(testDir, '启动.cmd')
 const homeDir = join(testDir, 'home')
 const profileDir = join(homeDir, 'profiles', 'desktop')
 const pluginDir = join(profileDir, 'node_modules', PLUGIN_NAME)
@@ -304,7 +308,7 @@ function reportAppSwap(pluginBefore) {
   console.log(`插件版本：${pluginBefore ?? '(无)'} → ${pluginAfter ?? '(无)'}${pluginBefore === pluginAfter ? '（未变 —— 换 app 本就不该动 home/）' : '  ⚠ 变了，检查是不是误删了 home/'}`)
   console.log(`
 下一步：
-  手动测   双击 ${join(testDir, '启动.cmd')}
+  手动测   双击 ${manualLaunchPath()}
   真机自检 node scripts/portable-dev.mjs verify
   CDP 观测 node scripts/portable-dev.mjs launch --cdp 9333`)
 }
@@ -353,7 +357,7 @@ function refresh() {
 
   console.log(`
 下一步：
-  手动测   双击 ${join(testDir, '启动.cmd')}
+  手动测   双击 ${manualLaunchPath()}
   真机自检 node scripts/portable-dev.mjs verify
   CDP 观测 node scripts/portable-dev.mjs launch --cdp 9333`)
 }
@@ -376,20 +380,21 @@ function verify() {
 function launch() {
   requireSeeded()
   const cdpPort = readArg('cdp')
-  const commandLine = cdpPort === undefined ? `"${exePath}"` : `"${exePath}" --remote-debugging-port=${cdpPort}`
-  // 走 WMI 而不是 spawn：见文件头「为什么 launch 走 WMI」。
-  const script = `([wmiclass]"Win32_Process").Create('${commandLine}', '${appDir}')`
-  console.log(`启动（WMI，脱离 job）：\n  ${commandLine}\n  cwd ${appDir}`)
-  const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' })
-  if (result.status !== 0) {
-    console.error((result.stderr ?? '').trim() || '(无 stderr)')
-    fail('WMI 创建进程失败')
+  if (has('cdp') && (cdpPort === undefined || !/^\d{1,5}$/u.test(cdpPort) || +cdpPort < 1 || +cdpPort > 65535)) {
+    fail('--cdp 需要 1 到 65535 之间的端口号')
   }
-  // 本机 pwsh 的 stdout 恒为空（拿不到 WMI 的 ReturnValue），所以不去读它，只给验证手段。
+  try {
+    const flags = cdpPort === undefined ? [] : [`--remote-debugging-port=${cdpPort}`]
+    const pid = launchPortableProcess(exePath, flags)
+    console.log(`WMI 已创建启动入口（PID ${pid}），目标实例：${testDir}`)
+  } catch (error) {
+    fail(error.message)
+  }
+  // WMI 回执只代表启动入口已创建，桌面进程和调试端点需要跨调用确认。
   console.log(`
-验证（换个工具调用再跑，别在本调用里睡 —— 那样证明不了它活过了 job 回收）：
-  netstat -ano | grep LISTENING | grep 19387
-  ${cdpPort === undefined ? '（想开 CDP 就下次加 --cdp 9333）' : `curl http://127.0.0.1:${cdpPort}/json/list`}`)
+在下一次工具调用中核对桌面进程的实际路径：
+  Get-Process -Name 'DeepSeek Harness' | Where-Object Path -eq '${exePath.replaceAll("'", "''")}'${
+    cdpPort === undefined ? '' : `\n  Invoke-RestMethod http://127.0.0.1:${cdpPort}/json/list`}`)
 }
 
 /* ---------- clean ---------- */

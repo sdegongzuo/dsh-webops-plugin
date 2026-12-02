@@ -9,11 +9,16 @@ import { assertDesktopBuildIdentity } from './desktop-build-identity.mjs'
 import { verifyMaterializedRuntime } from './vendored-runtime-lock.mjs'
 import { COMPATIBILITY_FILE, loadHostCompatibility } from './vendor-compatibility.mjs'
 import { checkPluginRegistration } from './plugin-registration.mjs'
+import { verifyPortableLauncher } from './portable-launcher.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const argv = process.argv.slice(2)
-if (argv.length !== 2 || argv[0] !== '--dir') throw Error('用法：node scripts/verify-release-portable.mjs --dir <最终 ZIP 解压目录>')
+const requireLauncher = argv[2] === '--require-launcher'
+if (argv.length !== (requireLauncher ? 3 : 2) || argv[0] !== '--dir') {
+  throw Error('用法：node scripts/verify-release-portable.mjs --dir <最终 ZIP 解压目录> [--require-launcher]')
+}
 const dir = resolve(argv[1])
+if (requireLauncher) verifyPortableLauncher(dir)
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const assert = (ok, message) => { if (!ok) throw Error(message) }
 const pkg = json(join(ROOT, 'package.json'))

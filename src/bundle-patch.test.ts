@@ -363,13 +363,10 @@ describe('便携版使用说明（scripts/package-desktop-portable.mjs）', () =
     expect(script, '说明没告诉用户可以不外接 Chrome').toContain('不需要外接 Chrome')
   })
 
-  it('说明推荐启动.cmd，并写明直接双击 exe 不带代理的后果', () => {
-    // 2026-11-19 评审（P1-5）：旧文案「二选一，效果相同」与「直接双击不带代理」自相矛盾，
-    // 改为明确口径 —— 推荐启动.cmd；直接双击不带代理，默认模型依赖代理出网会请求失败。
-    expect(script).toContain('推荐双击根目录的「启动.cmd」')
-    expect(script).toContain('直接双击 app 目录里的')
-    expect(script).toContain('不会带上代理')
-    expect(script, '「效果相同」的旧口径必须删掉').not.toContain('效果相同')
+  it('说明明确使用包根启动器，并说明如何覆盖其代理', () => {
+    expect(script).toContain('双击包根目录的 DeepSeek Harness.exe')
+    expect(script).toContain('在包根新建/修改 proxy.txt')
+    expect(script).not.toContain('直接双击 app 目录里的')
   })
 
   it('不把本机 .credentials.yaml 拷进便携包', () => {
