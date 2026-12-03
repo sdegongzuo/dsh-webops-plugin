@@ -127,7 +127,9 @@ dsh --profile <你的 profile 名> --dump-config
 
 ### 下载网页视频
 
-在完整便携包根目录将 `.env.local.example` 复制为 `.env.local`，填写本机 `yt-dlp`、FFmpeg 和 FFprobe 可执行文件的绝对路径，以及 D 盘下载暂存目录。FFmpeg 和 FFprobe 放在同一目录。YouTube 可在 `DSH_YTDLP_JS_RUNTIME` 中配置兼容运行时，例如 `node:D:/tools/node/node.exe`。开发态在仓库根目录的 `.env.local` 配置相同的键。
+首次下载时，如果工具未配置，下载弹窗会打开「下载配置」。可从里面打开 [yt-dlp 下载页](https://github.com/yt-dlp/yt-dlp/releases) 和 [FFmpeg 下载页](https://ffmpeg.org/download.html)。选择已安装的 yt-dlp、FFmpeg 和 FFprobe 可执行文件，以及 D 盘上的可写暂存目录。FFmpeg 和 FFprobe 须放在同一目录。YouTube 提示需要 JavaScript 运行时时，可用「浏览」选择本机 Node.js。点「保存并继续」后回到当前视频的确认卡。以后可从下载弹窗右上角的「下载配置」更改。
+
+面板配置随当前浏览器资料保存。环境变量优先，面板配置覆盖同名的 `.env.local` 设置。也可以手工配置，将完整便携包根目录的 `.env.local.example` 复制为 `.env.local` 后填写绝对路径。开发态在仓库根目录的 `.env.local` 配置相同的键。兼容运行时的示例为 `DSH_YTDLP_JS_RUNTIME=node:D:/tools/node/node.exe`。
 
 在桌面网页窗口打开 YouTube 播放页或 X 视频帖子，点击「下载视频」。右上方弹窗显示识别到的标题、时长、清晰度、格式和保存位置。站点提供足够信息时还会显示文件大小或估算值。有多个视频时先选一个，等待对应信息更新，再点「确认下载」。
 

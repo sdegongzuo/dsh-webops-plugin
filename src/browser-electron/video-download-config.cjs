@@ -1,5 +1,14 @@
-const { readFileSync, writeFileSync } = require('node:fs')
+const { randomUUID } = require('node:crypto')
+const { readFileSync, renameSync, writeFileSync } = require('node:fs')
 const { basename, dirname, isAbsolute, join, normalize } = require('node:path')
+
+const toolKeys = {
+  ytDlpBin: 'DSH_YTDLP_BIN',
+  ffmpegBin: 'DSH_FFMPEG_BIN',
+  ffprobeBin: 'DSH_FFPROBE_BIN',
+  tempDir: 'DSH_VIDEO_DOWNLOAD_TEMP_DIR',
+  jsRuntime: 'DSH_YTDLP_JS_RUNTIME',
+}
 
 function videoDownloadPreferences(app) {
   return join(app.getPath('userData'), 'video-download-preferences.json')
@@ -35,8 +44,24 @@ function parseLocalEnv(text) {
   return entries
 }
 
+function toolSettingsPath(app) {
+  return join(app.getPath('userData'), 'video-download-tools.json')
+}
+
+function readToolSettings(app) {
+  try {
+    const saved = JSON.parse(readFileSync(toolSettingsPath(app), 'utf8'))
+    return Object.fromEntries(Object.keys(toolKeys)
+      .filter(field => typeof saved?.[field] === 'string')
+      .map(field => [field, saved[field]]))
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === 'ENOENT') return {}
+    throw error
+  }
+}
+
 // 便携启动器位于包根，真正执行浏览器宿主的桌面程序位于 app/。
-function getVideoDownloadConfig(app, { env = process.env, execPath = process.execPath } = {}) {
+function readToolSetup(app, { env = process.env, execPath = process.execPath } = {}) {
   const appDir = dirname(execPath)
   const configPath = env.DSH_BROWSER_ELECTRON_HOST && basename(appDir).toLowerCase() === 'app'
     ? join(dirname(appDir), '.env.local')
@@ -50,21 +75,47 @@ function getVideoDownloadConfig(app, { env = process.env, execPath = process.exe
     }
   }
 
-  const value = key => (env[key] ?? portable[key])?.trim() || undefined
-  const required = key => {
-    const result = value(key)
-    if (!result) throw Error(`请在 ${configPath ?? '项目根目录的 .env.local'} 配置 ${key}（参见 .env.local.example）`)
-    return result
+  const saved = readToolSettings(app)
+  const locked = []
+  const values = {}
+  for (const [field, key] of Object.entries(toolKeys)) {
+    if (env[key] !== undefined) locked.push(field)
+    values[field] = (env[key] ?? saved[field] ?? portable[key])?.trim() ?? ''
   }
-
-  return {
-    ytDlpBin: required('DSH_YTDLP_BIN'),
-    ffmpegBin: required('DSH_FFMPEG_BIN'),
-    ffprobeBin: required('DSH_FFPROBE_BIN'),
-    tempDir: required('DSH_VIDEO_DOWNLOAD_TEMP_DIR'),
-    jsRuntime: value('DSH_YTDLP_JS_RUNTIME'),
-    downloadsDir: getVideoDownloadDirectory(app),
-  }
+  return { values, locked, configPath }
 }
 
-module.exports = { getVideoDownloadConfig, parseLocalEnv, rememberVideoDownloadDirectory }
+function buildToolConfig(app, values) {
+  return { ...values, jsRuntime: values.jsRuntime || undefined, downloadsDir: getVideoDownloadDirectory(app) }
+}
+
+function getVideoDownloadConfig(app, options) {
+  const { values, configPath } = readToolSetup(app, options)
+  for (const [field, key] of Object.entries(toolKeys)) {
+    if (field !== 'jsRuntime' && !values[field]) {
+      throw Error(`请打开下载配置，或在 ${configPath ?? '项目根目录的 .env.local'} 填写 ${key}。`)
+    }
+  }
+  return buildToolConfig(app, values)
+}
+
+async function configureVideoDownloadTools(app, changes, validate, options) {
+  const { values, locked } = readToolSetup(app, options)
+  const updates = {}
+  for (const field of Object.keys(toolKeys)) {
+    if (!locked.includes(field) && typeof changes?.[field] === 'string') {
+      const value = changes[field].trim()
+      if (value !== values[field]) updates[field] = value
+    }
+  }
+  const config = buildToolConfig(app, { ...values, ...updates })
+  await validate(config)
+  if (!Object.keys(updates).length) return config
+  const target = toolSettingsPath(app)
+  const pending = `${target}.${randomUUID()}.tmp`
+  writeFileSync(pending, JSON.stringify({ ...readToolSettings(app), ...updates }, null, 2) + '\n', { flag: 'wx' })
+  renameSync(pending, target)
+  return config
+}
+
+module.exports = { configureVideoDownloadTools, getVideoDownloadConfig, parseLocalEnv, readToolSetup, rememberVideoDownloadDirectory }
