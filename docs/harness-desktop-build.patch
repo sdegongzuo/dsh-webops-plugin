@@ -1466,6 +1466,52 @@ index 44b8b4a55ca..1f3675bc4e8 100644
    const mirror = new SettingsDescribeMirror(ctx)
    const store = createSnapshotStore<{ value: typeof catalog | null }>({ value: null })
    const controller = new PermissionPresetSettingsController(mirror, ctx, { store, load: async () => catalog })
+diff --git a/packages/fs/fs-local/src/fsio.ts b/packages/fs/fs-local/src/fsio.ts
+index 9cbe538622b..d21f1e2db9f 100644
+--- a/packages/fs/fs-local/src/fsio.ts
++++ b/packages/fs/fs-local/src/fsio.ts
+@@ -161,11 +161,15 @@ export function expandHomePrefix(path: string): string {
+  * @returns absolute display spelling shared by target resolution and no-follow metadata.
+  */
+ export function localDisplayPath(cwd: string, path: string): string {
++  // `/C:/x` and `\C:\x` are Windows drive paths with a redundant leading separator
++  // (authored Markdown copied from a POSIX example). Native resolution would read the
++  // drive letter as a directory under the current root and fail; drop the extra run.
++  const spelled = /^[/\\]+[A-Za-z]:[/\\]/u.test(path) ? path.replace(/^[/\\]+/u, '') : path
+   const absoluteCwd = isAbsolute(cwd) ? cwd : `${process.cwd()}${sep}${cwd}`
+-  const raw = isAbsolute(path) ? path : `${absoluteCwd}${sep}${path}`
++  const raw = isAbsolute(spelled) ? spelled : `${absoluteCwd}${sep}${spelled}`
+   const physicalSpelling = /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(raw) ? raw : resolve(cwd, path)
+   /* v8 ignore next -- Native Windows tests cover DOS drive-relative resolution; POSIX preserves physical traversal. */
+-  return process.platform === 'win32' ? resolve(cwd, path) : physicalSpelling
++  return process.platform === 'win32' ? resolve(cwd, spelled) : physicalSpelling
+ }
+ 
+ /**
+diff --git a/packages/fs/fs-local/tests/fsio.spec.ts b/packages/fs/fs-local/tests/fsio.spec.ts
+index c416d34137f..15850d6c155 100644
+--- a/packages/fs/fs-local/tests/fsio.spec.ts
++++ b/packages/fs/fs-local/tests/fsio.spec.ts
+@@ -127,6 +127,19 @@ describe('resolveLocalTarget', () => {
+     expect(missing.targetKey).toBe(join(await realpath(dir), 'missing', 'created.txt'))
+   })
+ 
++  it.skipIf(process.platform !== 'win32')('reads a drive path that carries a redundant leading separator', async () => {
++    await writeFile(join(dir, 'notes.srt'), 'subs')
++    const drive = parse(dir).root.slice(0, 2)
++    // Authored Markdown copied from a POSIX example spells an absolute Windows path
++    // as `/D:/…`; native resolution would read `D:` as a directory under the root.
++    const spelled = `/${dir.replace(/\\/g, '/')}/notes.srt`
++    const target = await resolveLocalTarget(dir, spelled)
++    expect(target.displayPath).toBe(join(dir, 'notes.srt'))
++    expect(target.targetKey).toBe(await realpath(join(dir, 'notes.srt')))
++    expect(target.displayPath.startsWith(drive)).toBe(true)
++    expect(target.displayPath).not.toMatch(/^.[\\/][A-Za-z]:/)
++  })
++
+   it.skipIf(process.platform === 'win32')('resolves parent traversal after a symlink in the provider filesystem', async () => {
+     const physical = join(dir, 'physical')
+     await mkdir(join(physical, 'nested'), { recursive: true })
 diff --git a/packages/interaction/permission-presets/src/index.ts b/packages/interaction/permission-presets/src/index.ts
 index bc837f60baf..a8927f34fdf 100644
 --- a/packages/interaction/permission-presets/src/index.ts
@@ -1867,3 +1913,206 @@ index 1d1a6f19ab3..93bb61e3b9a 100644
    try { rmdirSync(defaultSpillDir) } catch (_spillDirKept) { /* ENOENT, ENOTEMPTY, EBUSY, or EPERM keeps the directory; exit continues. */ }
  })
  
+diff --git a/packages/util/workspace-path/README.i18n.yaml b/packages/util/workspace-path/README.i18n.yaml
+index cc284db4ec4..341115e4174 100644
+--- a/packages/util/workspace-path/README.i18n.yaml
++++ b/packages/util/workspace-path/README.i18n.yaml
+@@ -15,8 +15,8 @@
+   en: e8236aa6cbcb7dca
+   zh: 500e57982344c0fa
+ /dsh-util-workspace-path/file-addresses:
+-  en: a9967c61d751bd70
+-  zh: d3b538b85bb64731
++  en: f8d83422f594ea47
++  zh: c789524de900553b
+ /dsh-util-workspace-path/known-limitations-and-deferred-work:
+   en: 1e6d448f4f0030c4
+   zh: c050dd5e470fe47b
+diff --git a/packages/util/workspace-path/README.md b/packages/util/workspace-path/README.md
+index cceb50db44c..6df2a0cd2cb 100644
+--- a/packages/util/workspace-path/README.md
++++ b/packages/util/workspace-path/README.md
+@@ -24,7 +24,7 @@ Browser-safe path helpers shared by Workspace-facing client and controller packa
+ 
+ A resource address is `dsh-resource://<type>/…`, and the type — the URI host — is the resource protocol key (`file`, or one a plugin declares in `ResourceProtocolMap`); any other scheme is a navigation protocol, defined elsewhere. `dsh-resource://file/session/<sessionId>/<path>` names the Session that authorizes the Host read and a workspace-relative or absolute path. Leading slashes remain part of the path: `/etc/hosts` is `dsh-resource://file/session/s//etc/hosts`, a Windows drive is `dsh-resource://file/session/s/C:/x/y.txt`, and UNC is `dsh-resource://file/session/s///server/share/y.txt`. The Host resolves paths and enforces access. The `absolute/<path>` form remains parseable but carries no authorizing Session, so the file provider cannot read it and Preview does not claim it; neither current nor Tab Session is borrowed. The grammar lives in [`src/file-address.ts`](src/file-address.ts); the path helpers stay in [`src/index.ts`](src/index.ts), which re-exports it.
+ 
+-`sessionFileAddress(sessionId, path)` normalizes `\` to `/` and drops leading `./`, but preserves leading `/` characters. Every id and path segment is component-encoded with `:` kept literal. `fileAddressFor(sessionId, cwd, path)` always builds a Session address and puts the absolute path in it whenever one is known, so the address names the same file after the Session's directory moves: an absolute path is kept, and a relative path is joined to `cwd`. A relative path stays relative only while `cwd` is unknown; the Host then resolves it against the Session's directory at each read. `absoluteFileAddress(absolutePath)` builds only the Session-less form. `parseFileAddress(address)` checks the exact file-address prefix, ignores query and fragment suffixes, decodes each segment, and returns `{ scope, sessionId, path }` for a Session address or `{ scope, path }` for the Session-less form. Another type or scheme, an unknown scope, a missing id or path, or a malformed escape returns `undefined`.
++`sessionFileAddress(sessionId, path)` normalizes `\` to `/` and drops leading `./`, but preserves leading `/` characters. A drive path written with a redundant leading separator (`/D:/x`, the spelling a model produces when it copies the POSIX prompt example onto Windows) loses that separator, so it names the same file as `D:/x`; `resolveWorkspacePath`, `isAbsoluteWorkspacePath`, and `fileMediaUrl` apply the same normalization. Every id and path segment is component-encoded with `:` kept literal. `fileAddressFor(sessionId, cwd, path)` always builds a Session address and puts the absolute path in it whenever one is known, so the address names the same file after the Session's directory moves: an absolute path is kept, and a relative path is joined to `cwd`. A relative path stays relative only while `cwd` is unknown; the Host then resolves it against the Session's directory at each read. `absoluteFileAddress(absolutePath)` builds only the Session-less form. `parseFileAddress(address)` checks the exact file-address prefix, ignores query and fragment suffixes, decodes each segment, and returns `{ scope, sessionId, path }` for a Session address or `{ scope, path }` for the Session-less form. Another type or scheme, an unknown scope, a missing id or path, or a malformed escape returns `undefined`.
+ 
+ `fileMediaUrl(base, path)` builds an authenticated file-route URL from an already-decoded absolute path. It accepts HTTP(S) application bases and the Desktop `dsh-app://app/` origin, preserves literal percent signs and deployment prefixes, and rejects other application bases, relative paths, network-path prefixes, and control characters. Markdown owners decode authored URLs before calling it; native file-card paths are passed unchanged.
+ 
+diff --git a/packages/util/workspace-path/README.zh.md b/packages/util/workspace-path/README.zh.md
+index 1150e4a52d7..07d624dd483 100644
+--- a/packages/util/workspace-path/README.zh.md
++++ b/packages/util/workspace-path/README.zh.md
+@@ -24,7 +24,7 @@ kind: "package-library"
+ 
+ 资源地址 = `dsh-resource://<type>/…`，type（URI 的 host）即资源协议键（`file`，或插件在 `ResourceProtocolMap` 中声明的键）；其他 scheme 属导航协议，另行定义。`dsh-resource://file/session/<sessionId>/<path>` 指定授权 Host 读取的 Session，以及工作区相对或绝对路径。前导斜杠保留在路径中：`/etc/hosts` 对应 `dsh-resource://file/session/s//etc/hosts`，Windows 盘符对应 `dsh-resource://file/session/s/C:/x/y.txt`，UNC 对应 `dsh-resource://file/session/s///server/share/y.txt`。Host 解析路径并执行访问检查。`absolute/<path>` 形式仍可解析，但不携带授权 Session，因此 file 提供方不能读取，Preview 也不认领；两者均不借用当前或 Tab Session。语法住在 [`src/file-address.ts`](src/file-address.ts)；路径辅助函数留在 [`src/index.ts`](src/index.ts) 并再导出它。
+ 
+-`sessionFileAddress(sessionId, path)` 将 `\` 归一为 `/`，去掉前导 `./`，但保留前导 `/` 字符。id 和每个路径段都做组件编码，`:` 保持字面。`fileAddressFor(sessionId, cwd, path)` 始终构造 Session 地址，并在能得到绝对路径时把它写进地址，因此 Session 的目录移动后该地址仍指向同一个文件：绝对路径原样保留，相对路径与 `cwd` 拼接。只有 `cwd` 未知时相对路径才保持相对，此时 Host 在每次读取时按 Session 的目录解析它。`absoluteFileAddress(absolutePath)` 只构造不带 Session 的形式。`parseFileAddress(address)` 检查精确的文件地址前缀、忽略查询与片段后缀、逐段解码，并为 Session 地址返回 `{ scope, sessionId, path }`，为不带 Session 的形式返回 `{ scope, path }`。其他 type 或 scheme、未知作用域、缺 id 或路径，或错误转义都返回 `undefined`。
++`sessionFileAddress(sessionId, path)` 将 `\` 归一为 `/`，去掉前导 `./`，但保留前导 `/` 字符。带多余前导分隔符的盘符路径（`/D:/x`，模型照抄 POSIX 提示词示例时在 Windows 上写出的拼写）会去掉该分隔符，因此与 `D:/x` 指向同一个文件；`resolveWorkspacePath`、`isAbsoluteWorkspacePath` 和 `fileMediaUrl` 使用同一条归一化。id 和每个路径段都做组件编码，`:` 保持字面。`fileAddressFor(sessionId, cwd, path)` 始终构造 Session 地址，并在能得到绝对路径时把它写进地址，因此 Session 的目录移动后该地址仍指向同一个文件：绝对路径原样保留，相对路径与 `cwd` 拼接。只有 `cwd` 未知时相对路径才保持相对，此时 Host 在每次读取时按 Session 的目录解析它。`absoluteFileAddress(absolutePath)` 只构造不带 Session 的形式。`parseFileAddress(address)` 检查精确的文件地址前缀、忽略查询与片段后缀、逐段解码，并为 Session 地址返回 `{ scope, sessionId, path }`，为不带 Session 的形式返回 `{ scope, path }`。其他 type 或 scheme、未知作用域、缺 id 或路径，或错误转义都返回 `undefined`。
+ 
+ `fileMediaUrl(base, path)` 从已解码的绝对路径生成带认证文件路由的 URL，支持 HTTP(S) 应用基址与桌面端 `dsh-app://app/` 来源，保留字面量百分号与部署前缀，并拒绝其他应用基址、相对路径、网络路径前缀和控制字符。Markdown 调用方先解码所写 URL；原生文件卡片路径原样传入。
+ 
+diff --git a/packages/util/workspace-path/src/file-address.ts b/packages/util/workspace-path/src/file-address.ts
+index a5ddad2cfc1..aece79c1ed8 100644
+--- a/packages/util/workspace-path/src/file-address.ts
++++ b/packages/util/workspace-path/src/file-address.ts
+@@ -56,6 +56,19 @@ function isDriveSegment(segment: string | undefined): boolean {
+   return segment !== undefined && /^[A-Za-z]:$/.test(segment)
+ }
+ 
++/**
++ * Drop redundant leading separators written before a Windows drive, the spelling a
++ * model emits when it copies a POSIX example onto Windows (`/D:/app/x`, `\D:\app\x`).
++ * A drive segment names a volume, never a directory below `/`, so this is the same
++ * rule {@link parseFileAddress} already applies to the Session-less scope; keeping
++ * both sides identical makes an address round-trip unchanged.
++ * @param path - caller-supplied path in either separator spelling.
++ * @returns the path with a redundant leading separator run removed, otherwise unchanged.
++ */
++export function stripRedundantDrivePrefix(path: string): string {
++  return path.replace(/^[/\\]+(?=[A-Za-z]:[/\\])/u, '')
++}
++
+ /**
+  * Build the address of a file read through one Session.
+  * @param sessionId - the Session whose Host workspace resolves the path.
+@@ -63,7 +76,7 @@ function isDriveSegment(segment: string | undefined): boolean {
+  * @returns the `dsh-resource://file/session/<sessionId>/<path>` address.
+  */
+ export function sessionFileAddress(sessionId: string, path: string): string {
+-  const normalized = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
++  const normalized = stripRedundantDrivePrefix(path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, ''))
+   return `${FILE_ADDRESS_PREFIX}session/${encodeSegment(sessionId)}/${encodePath(normalized)}`
+ }
+ 
+diff --git a/packages/util/workspace-path/src/index.ts b/packages/util/workspace-path/src/index.ts
+index 95b6cc93dbd..ed7afa4acba 100644
+--- a/packages/util/workspace-path/src/index.ts
++++ b/packages/util/workspace-path/src/index.ts
+@@ -2,7 +2,7 @@
+  * Browser-safe Workspace path and display helpers.
+  * @module @deepseek-ai/dsh-util-workspace-path
+  */
+-import { sessionFileAddress } from './file-address.ts'
++import { sessionFileAddress, stripRedundantDrivePrefix } from './file-address.ts'
+ 
+ /** Whether a path uses a Windows drive or UNC prefix. */
+ function isWindowsStylePath(value: string): boolean {
+@@ -15,7 +15,8 @@ function isWindowsStylePath(value: string): boolean {
+  * @returns `true` for an absolute path; `false` for a Workspace-relative one.
+  */
+ export function isAbsoluteWorkspacePath(path: string): boolean {
+-  return path.startsWith('/') || isWindowsStylePath(path)
++  const spelled = stripRedundantDrivePrefix(path)
++  return spelled.startsWith('/') || isWindowsStylePath(spelled)
+ }
+ 
+ /**
+@@ -25,6 +26,11 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
+  * @returns an absolute path when a Workspace root is available, otherwise the original path.
+  */
+ export function resolveWorkspacePath(cwd: string | undefined, path: string): string {
++  // `/C:/x` and `\C:\x` are the drive spelling with a redundant leading separator:
++  // a model copying the POSIX example onto Windows writes these, and the Host's
++  // Windows resolution would read the drive letter as a directory under the root.
++  const spelled = stripRedundantDrivePrefix(path)
++  if (spelled !== path) return spelled
+   if (isAbsoluteWorkspacePath(path)) return path
+   if (cwd === undefined || cwd === '') return path
+   const separator = isWindowsStylePath(cwd) && cwd.includes('\\') ? '\\' : '/'
+@@ -114,7 +120,10 @@ export function relativizeToCwd(text: string, cwd: string | undefined): string {
+  * @returns File URL, or undefined for unsupported transports and non-absolute paths.
+  */
+ export function fileMediaUrl(base: string, path: string): string | undefined {
+-  if ((!/^https?:/u.test(base) && !base.startsWith('dsh-app://app/')) || !isAbsoluteWorkspacePath(path)
+-    || /^[/\\]{2}/u.test(path) || /[\u0000-\u001f\u007f]/u.test(path)) return undefined
+-  return new URL(`api/file?path=${encodeURIComponent(path)}`, base).href
++  // The file route resolves the value natively, so the redundant drive separator
++  // that {@link resolveWorkspacePath} drops must not reach it either.
++  const spelled = stripRedundantDrivePrefix(path)
++  if ((!/^https?:/u.test(base) && !base.startsWith('dsh-app://app/')) || !isAbsoluteWorkspacePath(spelled)
++    || /^[/\\]{2}/u.test(spelled) || /[\u0000-\u001f\u007f]/u.test(spelled)) return undefined
++  return new URL(`api/file?path=${encodeURIComponent(spelled)}`, base).href
+ }
+diff --git a/packages/util/workspace-path/tests/file-address.spec.ts b/packages/util/workspace-path/tests/file-address.spec.ts
+index 28b0fc26fa7..4733d31b79a 100644
+--- a/packages/util/workspace-path/tests/file-address.spec.ts
++++ b/packages/util/workspace-path/tests/file-address.spec.ts
+@@ -33,6 +33,16 @@ describe('file addresses', () => {
+     expect(sessionFileAddress('s2', '/etc/hosts')).toBe('dsh-resource://file/session/s2//etc/hosts')
+   })
+ 
++  it.each([
++    ['/D:/app/x.srt', 'D:/app/x.srt'],
++    ['\\D:\\app\\x.srt', 'D:/app/x.srt'],
++    ['//D:/app/x.srt', 'D:/app/x.srt'],
++  ])('drops the redundant drive separator in %s so the Host does not read the drive as a directory', (input, path) => {
++    const address = sessionFileAddress('s', input)
++    expect(address).toBe('dsh-resource://file/session/s/D:/app/x.srt')
++    expect(parseFileAddress(address)).toEqual({ scope: 'session', sessionId: 's', path })
++  })
++
+   it.each([
+     '../outside/a.txt',
+     'dir/../outside/a.txt',
+diff --git a/packages/util/workspace-path/tests/file-media-url.spec.ts b/packages/util/workspace-path/tests/file-media-url.spec.ts
+index d9a03dff39a..b74298236b2 100644
+--- a/packages/util/workspace-path/tests/file-media-url.spec.ts
++++ b/packages/util/workspace-path/tests/file-media-url.spec.ts
+@@ -14,6 +14,13 @@ describe('fileMediaUrl', () => {
+       expect(fileMediaUrl('https://host/', path)).toBeUndefined()
+     },
+   )
++  it.each([
++    ['/D:/work/图.png', 'D:/work/图.png'],
++    ['\\D:\\work\\图.png', 'D:\\work\\图.png'],
++  ])('drops the redundant drive separator in %s before the file route resolves it natively', (path, native) => {
++    const url = new URL(fileMediaUrl('https://host/', path)!)
++    expect(url.searchParams.get('path')).toBe(native)
++  })
+   it.each(['dsh-app://app/', 'dsh-app://app/index.html'])(
+     'serves decoded native paths through the Desktop application %s', (base) => {
+       for (const path of ['/work/测试 文件#100%.png', 'C:\\work\\测试 文件.png']) {
+diff --git a/packages/util/workspace-path/tests/index.spec.ts b/packages/util/workspace-path/tests/index.spec.ts
+index 307371d7918..c9b8b9b56b9 100644
+--- a/packages/util/workspace-path/tests/index.spec.ts
++++ b/packages/util/workspace-path/tests/index.spec.ts
+@@ -15,6 +15,10 @@ describe('Workspace path helpers', () => {
+     expect(fileAddressFor('s', 'C:\\w', 'x.ts')).toBe('dsh-resource://file/session/s/C:/w/x.ts')
+     expect(fileAddressFor('s', 'C:\\w', 'C:\\w\\x.ts')).toBe('dsh-resource://file/session/s/C:/w/x.ts')
+     expect(fileAddressFor('s', 'C:\\w', 'D:\\x.ts')).toBe('dsh-resource://file/session/s/D:/x.ts')
++    // The same drive with the redundant leading separator a POSIX example produces
++    // addresses the same file, so the round trip cannot name a `\D:\…`-style path.
++    expect(fileAddressFor('s', 'C:\\w', '/D:/x.ts')).toBe('dsh-resource://file/session/s/D:/x.ts')
++    expect(fileAddressFor('s', 'C:\\w', '/D:\\x.ts')).toBe('dsh-resource://file/session/s/D:/x.ts')
+     expect(fileAddressFor('s', '\\\\server\\share', 'x.ts')).toBe('dsh-resource://file/session/s///server/share/x.ts')
+     expect(fileAddressFor('s', '\\\\server\\share', '\\\\server\\share\\x.ts')).toBe('dsh-resource://file/session/s///server/share/x.ts')
+     expect(fileAddressFor('s', undefined, '\\\\server\\share\\x.ts')).toBe('dsh-resource://file/session/s///server/share/x.ts')
+@@ -61,6 +65,25 @@ describe('Workspace path helpers', () => {
+     expect(resolveWorkspacePath('C:/work/', 'src/a.ts')).toBe('C:/work/src/a.ts')
+   })
+ 
++  it('drops a redundant separator before a Windows drive instead of keeping it as a rooted POSIX path', () => {
++    // A model copying the POSIX prompt example onto Windows writes `/D:/…`; the Host
++    // would then read `D:` as a directory below the root and fail to find the file.
++    expect(resolveWorkspacePath('C:\\w', '/D:/app/x.srt')).toBe('D:/app/x.srt')
++    expect(resolveWorkspacePath('C:\\w', '\\D:\\app\\x.srt')).toBe('D:\\app\\x.srt')
++    expect(resolveWorkspacePath(undefined, '//D:/app/x.srt')).toBe('D:/app/x.srt')
++    expect(resolveWorkspacePath('/w', 'src/a.ts')).toBe('/w/src/a.ts')
++    // A separator run without a drive keeps its existing meaning.
++    expect(resolveWorkspacePath('/w', '/abs/a.ts')).toBe('/abs/a.ts')
++    expect(resolveWorkspacePath('/w', 'a/b')).toBe('/w/a/b')
++  })
++
++  it('classifies a separator-prefixed drive path as absolute, not as a root path with a drive segment', () => {
++    expect(isAbsoluteWorkspacePath('/C:/x/a.ts')).toBe(true)
++    expect(isAbsoluteWorkspacePath('\\C:\\x\\a.ts')).toBe(true)
++    expect(isAbsoluteWorkspacePath('/')).toBe(true)
++    expect(isAbsoluteWorkspacePath('a/b')).toBe(false)
++  })
++
+   it('abbreviates only descendants of a POSIX home', () => {
+     expect(abbreviateHomePath('/Users/u', '/Users/u')).toBe('~')
+     expect(abbreviateHomePath('/Users/u/', '/Users/u')).toBe('~')
