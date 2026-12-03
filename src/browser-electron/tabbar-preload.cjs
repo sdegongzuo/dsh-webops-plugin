@@ -23,6 +23,7 @@ let latestNavState = { url: '', canGoBack: false, canForward: false }
  * `tabId` 为空串表示当前没有前台标签（按钮据此置灰）。
  */
 let latestControlState = { tabId: '', holder: 'agent' }
+let latestDownloadState = { open: false, status: 'idle' }
 
 contextBridge.exposeInMainWorld('dshTabBar', {
   /**
@@ -50,6 +51,17 @@ contextBridge.exposeInMainWorld('dshTabBar', {
    * `navigate` 时带 `url`（页面侧已做过最小规范化，主进程会再兜底一次）。
    */
   nav: (action, url) => { ipcRenderer.send('dsh-nav', { action, url }) },
+  /** 下载操作不接收网页地址或本机路径，目标由窗口宿主决定。 */
+  videoDownload: (action, mediaIndex) => { ipcRenderer.send('dsh-video-download', action, mediaIndex) },
+  onVideoDownloadState: (listener) => {
+    const handler = (_event, state) => {
+      latestDownloadState = state
+      listener(state)
+    }
+    ipcRenderer.on('dsh-video-download-state', handler)
+    listener(latestDownloadState)
+    return () => { ipcRenderer.removeListener('dsh-video-download-state', handler) }
+  },
   /**
    * 订阅地址栏状态变化（`{ url, canGoBack, canForward }`）；注册时会立刻用
    * 最近一次快照回调一次，模式与 `onTabs` 相同。

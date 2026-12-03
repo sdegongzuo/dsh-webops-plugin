@@ -72,6 +72,9 @@
   }
   #navbar button:hover:not(:disabled) { background: rgba(127,127,127,0.14); color: var(--fg); }
   #navbar button:disabled { opacity: 0.35; cursor: default; }
+  #navbar #download-video {
+    width: auto; padding: 0 7px; font-size: 12px; white-space: nowrap;
+  }
   #url {
     flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 8px;
     border: 1px solid var(--line); border-radius: 6px;
@@ -136,6 +139,8 @@
     <button id="forward" title="前进">→</button>
     <button id="reload" title="刷新">⟳</button>
     <input id="url" type="text" spellcheck="false" placeholder="输入网址，回车跳转" />
+    <button id="download-video" type="button" disabled>下载视频</button>
+    <button id="download-panel-toggle" type="button" title="下载" aria-label="下载" aria-expanded="false">↓</button>
   </div>
 <script>
   const bar = document.getElementById('bar')
@@ -145,6 +150,7 @@
   const navBack = document.getElementById('back')
   const navForward = document.getElementById('forward')
   const navReload = document.getElementById('reload')
+  const downloadVideo = document.getElementById('download-video')
   document.getElementById('new').addEventListener('click', () => {
     window.dshTabBar?.create()
   })
@@ -205,6 +211,8 @@
     if (document.activeElement !== urlInput) urlInput.value = state.url
     navBack.disabled = !state.canGoBack
     navForward.disabled = !state.canForward
+    downloadVideo.disabled = !state.canDownloadVideo
+    downloadVideo.title = state.canDownloadVideo ? '下载当前视频' : '请先打开 YouTube 视频或 X 视频帖子'
   })
   urlInput.addEventListener('blur', () => {
     if (document.activeElement !== urlInput && urlInput.value !== lastNavState.url) {
@@ -259,6 +267,13 @@
   navBack.addEventListener('click', () => { window.dshTabBar?.nav('back') })
   navForward.addEventListener('click', () => { window.dshTabBar?.nav('forward') })
   navReload.addEventListener('click', () => { window.dshTabBar?.nav('reload') })
+
+  const downloadPanelToggle = document.getElementById('download-panel-toggle')
+  window.dshTabBar?.onVideoDownloadState(state => {
+    downloadPanelToggle.setAttribute('aria-expanded', String(Boolean(state.open)))
+  })
+  downloadVideo.addEventListener('click', () => { window.dshTabBar?.videoDownload('start') })
+  downloadPanelToggle.addEventListener('click', () => { window.dshTabBar?.videoDownload('toggle') })
 </script>
 </body>
 </html>
