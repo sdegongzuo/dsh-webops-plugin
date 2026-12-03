@@ -1,11 +1,19 @@
-import { mkdtempSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 
-const { existingDownload, loadVideoDownloadHistory, rememberVideoDownload, sameSavedVideo } =
-  createRequire(import.meta.url)('./video-download-history.cjs')
+const {
+  createTaskId,
+  existingDownload,
+  inspectTaskRecovery,
+  loadVideoDownloadHistory,
+  loadVideoDownloadTasks,
+  rememberVideoDownload,
+  sameSavedVideo,
+  saveVideoDownloadTasks,
+} = createRequire(import.meta.url)('./video-download-history.cjs')
 
 describe('视频下载记录', () => {
   it('记住完成后的文件，移走后提示，重启后仍能读回', () => {
@@ -36,5 +44,67 @@ describe('视频下载记录', () => {
     expect(sameSavedVideo({ url: post }, { ...media, url: saved })).toBe(false)
     expect(sameSavedVideo({ url: saved }, { ...media, url: saved })).toBe(true)
     expect(sameSavedVideo({ url: saved, mediaId: media.mediaId }, { ...media, url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' })).toBe(false)
+  })
+
+  it('持久化每条任务的 ID、媒体 ID、阶段和文件位置，并在重启后区分暂存可保存、可续传与需重试', () => {
+    const root = mkdtempSync(join(tmpdir(), 'video-tasks-'))
+    const app = { getPath: () => root }
+
+    // 1. 完整文件留在暂存区的任务 A
+    const stagedA = join(root, 'staged-a.mp4')
+    writeFileSync(stagedA, 'complete-video-a')
+    // 2. 已完成的任务 B
+    const savedB = join(root, 'saved-b.mp4')
+    writeFileSync(savedB, 'complete-video-b')
+    // 3. 中断且暂存区有 .part 分片的任务 C（可续传）
+    const wsC = join(root, 'ws-c')
+    mkdirSync(join(wsC, 'video'), { recursive: true })
+    writeFileSync(join(wsC, 'video', 'clip.mp4.part'), 'partial-bytes')
+    // 4. 中断且暂存区为空的任务 D（需重试）
+    const wsD = join(root, 'ws-d')
+    mkdirSync(wsD, { recursive: true })
+
+    const idA = createTaskId()
+    const idB = createTaskId()
+    const idC = createTaskId()
+    const idD = createTaskId()
+
+    saveVideoDownloadTasks(app, [
+      {
+        id: idB, mediaId: 'media-b', url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb',
+        title: '视频 B', stage: 'completed', filePath: savedB, downloadsDir: root, size: 16,
+      },
+      {
+        id: idA, mediaId: 'media-a', url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa',
+        title: '视频 A', stage: 'saving', stagedFilePath: stagedA, downloadsDir: join(root, 'bad'),
+      },
+      {
+        id: idC, mediaId: 'media-c', url: 'https://www.youtube.com/watch?v=ccccccccccc',
+        title: '视频 C', stage: 'downloading', workspaceDir: wsC,
+        tracks: [{ id: '137', kind: 'video' }, { id: '140', kind: 'audio' }],
+      },
+      {
+        id: idD, mediaId: 'media-d', url: 'https://www.youtube.com/watch?v=ddddddddddd',
+        title: '视频 D', stage: 'downloading', workspaceDir: wsD,
+      },
+    ])
+
+    const reloaded = loadVideoDownloadTasks(app)
+    const byId = new Map(reloaded.map((t: { id: string }) => [t.id, t]))
+
+    expect(byId.get(idB)).toMatchObject({ id: idB, mediaId: 'media-b', stage: 'completed', filePath: savedB })
+    expect(byId.get(idA)).toMatchObject({
+      id: idA, mediaId: 'media-a', stage: 'failed', stagedFilePath: stagedA, resumeHint: 'staged', resumable: false,
+    })
+    expect(byId.get(idC)).toMatchObject({
+      id: idC, mediaId: 'media-c', stage: 'failed', workspaceDir: wsC, resumeHint: 'resumable', resumable: true,
+    })
+    expect(byId.get(idD)).toMatchObject({
+      id: idD, mediaId: 'media-d', stage: 'failed', workspaceDir: wsD, resumeHint: 'retry', resumable: false,
+    })
+
+    // 若暂存文件被移走，恢复检查应立即降级为需重试
+    renameSync(stagedA, join(root, 'staged-a-moved.mp4'))
+    expect(inspectTaskRecovery(byId.get(idA))).toMatchObject({ hint: 'retry', hasStagedFile: false, resumable: false })
   })
 })

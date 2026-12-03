@@ -36,8 +36,12 @@
   .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
   .details { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; }
   .speed { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .metadata { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+  .metadata { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
   .metadata span { border-radius: 6px; padding: 2px 6px; background: var(--hover); color: var(--fg); font-size: 11px; }
+  .quality-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .quality-row label { flex: none; }
+  .quality-choice { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  .quality-single { color: var(--fg); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .destination, .source, .transfer, .tracks { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
   .destination, .source { display: flex; align-items: center; gap: 5px; }
   .destination-path, .source-url { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -46,7 +50,7 @@
   .message { margin: 5px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   li[data-status="failed"] .message { color: var(--error); }
   progress { display: block; margin-top: 7px; width: 100%; height: 6px; accent-color: var(--accent); }
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
   button, select { color: var(--fg); background: var(--surface); font: inherit; }
   button { border: 0; border-radius: 6px; padding: 4px 7px; cursor: pointer; font-size: 12px; }
   button:hover { background: var(--hover); }
@@ -71,14 +75,19 @@
     <div class="title"></div>
     <div class="details"><span class="status"></span><span class="speed" hidden></span></div>
     <div class="metadata" hidden></div>
-    <p class="destination" hidden><span class="destination-path"></span><button type="button" class="change-directory" aria-label="更改保存位置">更改</button></p>
+    <div class="quality-row" hidden>
+      <label class="quality-label">画质</label>
+      <select class="quality-choice" aria-label="选择画质" hidden></select>
+      <span class="quality-single" hidden></span>
+    </div>
+    <p class="destination" hidden><span class="destination-path"></span><button type="button" class="change-directory" aria-label="更改保存位置" hidden>更改</button></p>
     <p class="source" hidden><span class="source-url"></span><button type="button" class="open-source">打开来源帖子</button></p>
     <progress max="100" aria-label="下载进度" hidden></progress>
     <p class="transfer" hidden></p>
     <p class="tracks" hidden></p>
     <p class="message" hidden></p>
     <div class="actions" hidden>
-      <select aria-label="选择视频" hidden></select>
+      <select class="video-choice" aria-label="选择视频" hidden></select>
       <button type="button" class="primary confirm" hidden>确认下载</button>
       <button type="button" class="primary redownload" hidden>重新下载</button>
       <button type="button" class="cancel" hidden>取消</button>
@@ -91,7 +100,8 @@
 </template>
 <script>
   const labels = {
-    identifying: '正在识别视频', confirming: '等待确认', preparing: '正在准备下载', downloading: '正在下载',
+    identifying: '正在识别视频', confirming: '等待确认', queued: '等待中',
+    preparing: '正在准备下载', downloading: '正在下载',
     merging: '正在合并音视频', saving: '正在保存', completed: '下载完成',
     failed: '下载失败', cancelled: '已取消',
   }
@@ -100,7 +110,7 @@
   const empty = document.getElementById('empty')
   const heading = document.querySelector('header')
   const template = document.getElementById('row-template')
-  const send = (action, choice) => window.dshTabBar?.videoDownload(action, choice)
+  const send = (action, payload) => window.dshTabBar?.videoDownload(action, payload)
   let measuredHeight
   let frame
 
@@ -108,7 +118,7 @@
     if (frame !== undefined) return
     frame = requestAnimationFrame(() => {
       frame = undefined
-      const height = Math.min(418, heading.offsetHeight + list.scrollHeight + empty.offsetHeight + 13)
+      const height = Math.min(520, heading.offsetHeight + list.scrollHeight + empty.offsetHeight + 13)
       if (height === measuredHeight) return
       measuredHeight = height
       send('panel-size', height)
@@ -133,15 +143,54 @@
     return minutes < 60 ? `${minutes}:${rest}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${rest}`
   }
 
+  function resolutionText(details) {
+    if (!details) return undefined
+    const base = details.resolutionLabel
+      || (details.width > 0 && details.height > 0 && details.height > details.width
+        ? `${details.width}×${details.height}`
+        : details.height > 0 ? `${details.height}p` : undefined)
+    if (!base) return undefined
+    return details.fps > 30 ? `${base} · ${Math.round(details.fps)} fps` : base
+  }
+
   function mediaLabels(details) {
     return [
       details.site,
       details.duration > 0 ? timeLabel(details.duration) : undefined,
-      details.height > 0 ? `${details.height}p${details.fps > 30 ? ` · ${Math.round(details.fps)} fps` : ''}` : undefined,
+      resolutionText(details),
       details.ext?.toUpperCase(),
       details.size > 0 ? (details.estimatedSize ? '约 ' : '') + bytesLabel(details.size) : undefined,
       details.parallel ? '音视频同时下载' : details.audio === false ? '无音轨' : undefined,
     ].filter(Boolean)
+  }
+
+  function formatQualityOptionText(option) {
+    const sizeText = option.size > 0 ? `${option.estimatedSize ? '约 ' : ''}${bytesLabel(option.size)}` : ''
+    return sizeText ? `${option.label} · ${sizeText}` : option.label
+  }
+
+  function statusText(item, percent) {
+    if (percent !== undefined) return `${labels[item.status]} · ${percent}%`
+    if (item.status === 'queued') {
+      return item.queuePosition > 0 ? `等待中 · 队列第 ${item.queuePosition} 位` : '等待中'
+    }
+    if (item.status === 'failed') {
+      if (item.failedStage === 'identify') return '识别失败'
+      if (item.resumeHint === 'staged' || item.hasRecovery) return '保存失败 · 暂存区已有完整视频'
+      if (item.resumeHint === 'resumable' || item.resumable) return '已中断 · 可续传'
+      return '下载失败 · 需重试'
+    }
+    if (item.status === 'cancelled') {
+      if (item.resumeHint === 'staged' || item.hasRecovery) return '已取消保存 · 暂存区已有完整视频'
+      if (item.resumeHint === 'resumable' || item.resumable) return '已中断 · 可续传'
+      return '已取消 · 需重试'
+    }
+    const parts = [
+      labels[item.status] || item.status,
+      item.status === 'completed' && item.size > 0 ? bytesLabel(item.size) : undefined,
+      item.status === 'completed' && item.details?.resolutionLabel ? item.details.resolutionLabel : undefined,
+    ].filter(Boolean)
+    return parts.join(' · ')
   }
 
   function getRow(id) {
@@ -151,22 +200,27 @@
     const row = {
       node, title: find('.title'), status: find('.status'), speed: find('.speed'),
       progress: find('progress'), message: find('.message'), actions: find('.actions'),
-      metadata: find('.metadata'), destination: find('.destination'), transfer: find('.transfer'), tracks: find('.tracks'),
+      metadata: find('.metadata'),
+      qualityRow: find('.quality-row'), qualityChoice: find('.quality-choice'), qualitySingle: find('.quality-single'),
+      destination: find('.destination'), transfer: find('.transfer'), tracks: find('.tracks'),
       destinationPath: find('.destination-path'), directory: find('.change-directory'),
       source: find('.source'), sourceUrl: find('.source-url'), openSource: find('.open-source'),
-      choice: find('select'), confirm: find('.confirm'), redownload: find('.redownload'), cancel: find('.cancel'), open: find('.open-file'),
+      choice: find('.video-choice'), confirm: find('.confirm'), redownload: find('.redownload'),
+      cancel: find('.cancel'), open: find('.open-file'),
       reveal: find('.reveal'), retry: find('.retry'), recover: find('.recover-directory'),
     }
+    row.node.dataset.taskId = String(id)
     row.confirm.onclick = () => send('confirm', Number(row.choice.value || 1))
     row.redownload.onclick = row.confirm.onclick
     row.choice.onchange = () => send('preview', Number(row.choice.value))
+    row.qualityChoice.onchange = () => send('select-quality', row.qualityChoice.value)
     row.directory.onclick = () => send('choose-directory')
-    row.openSource.onclick = () => send('open-source')
-    row.recover.onclick = () => send('choose-recovery-directory')
-    row.cancel.onclick = () => send('cancel')
+    row.openSource.onclick = () => send('open-source', id)
+    row.recover.onclick = () => send('choose-recovery-directory', id)
+    row.cancel.onclick = () => send('cancel', id)
     row.reveal.onclick = () => send('reveal', id)
-      row.open.onclick = () => send(row.node.dataset.existing === '1' ? 'open-existing' : 'open-file', id)
-    row.retry.onclick = () => send('retry')
+    row.open.onclick = () => send(row.node.dataset.existing === '1' ? 'open-existing' : 'open-file', id)
+    row.retry.onclick = () => send('retry', id)
     rows.set(id, row)
     return row
   }
@@ -174,20 +228,19 @@
   function renderRow(item) {
     const row = getRow(item.id)
     row.node.dataset.status = item.status
+    row.node.dataset.resumeHint = item.resumeHint || ''
     row.node.dataset.existing = item.existingFile ? '1' : ''
     row.title.title = row.title.textContent = item.title || '视频'
     const downloading = item.status === 'downloading'
     const confirming = item.status === 'confirming'
     const percent = downloading && Number.isFinite(item.progress) ? Math.floor(item.progress) : undefined
-    row.status.textContent = percent === undefined
-      ? [item.failedStage === 'identify' ? '识别失败' : labels[item.status],
-        item.status === 'completed' && item.size > 0 ? bytesLabel(item.size) : undefined].filter(Boolean).join(' · ')
-      : `${labels[item.status]} · ${percent}%`
+    row.status.textContent = statusText(item, percent)
     row.speed.hidden = !downloading
     row.speed.textContent = Number.isFinite(item.speed) ? speedLabel(item.speed) : '正在测速…'
     row.progress.hidden = !downloading
     if (percent === undefined) row.progress.removeAttribute('value')
     else row.progress.value = item.progress
+
     const tags = confirming && item.details ? mediaLabels(item.details) : []
     const tagsKey = tags.join('|')
     if (row.metadata.dataset.tags !== tagsKey) {
@@ -199,14 +252,42 @@
       row.metadata.dataset.tags = tagsKey
     }
     row.metadata.hidden = tags.length === 0
-    row.destination.hidden = !confirming || !item.details?.downloadsDir
-    row.destinationPath.title = row.destinationPath.textContent = row.destination.hidden ? '' : '保存到 ' + item.details.downloadsDir
+
+    const qualityOptions = confirming && Array.isArray(item.qualityOptions) ? item.qualityOptions : []
+    row.qualityRow.hidden = qualityOptions.length === 0
+    if (qualityOptions.length > 1) {
+      const qKey = qualityOptions.map(opt => `${opt.id}:${formatQualityOptionText(opt)}`).join('\n')
+      if (row.qualityChoice.dataset.options !== qKey) {
+        row.qualityChoice.replaceChildren(...qualityOptions.map(opt => new Option(formatQualityOptionText(opt), opt.id)))
+        row.qualityChoice.dataset.options = qKey
+      }
+      const selectedId = item.selectedQualityId || 'auto'
+      if (row.qualityChoice.value !== selectedId) row.qualityChoice.value = selectedId
+      row.qualityChoice.hidden = false
+      row.qualityChoice.disabled = item.checking || item.pickingDirectory
+      row.qualitySingle.hidden = true
+    } else if (qualityOptions.length === 1) {
+      row.qualityChoice.hidden = true
+      row.qualitySingle.hidden = false
+      row.qualitySingle.textContent = formatQualityOptionText(qualityOptions[0])
+    } else {
+      row.qualityChoice.hidden = true
+      row.qualitySingle.hidden = true
+    }
+
+    const showDestination = Boolean(item.details?.downloadsDir)
+      && (confirming || item.status === 'queued' || item.status === 'preparing' || downloading || item.status === 'merging' || item.status === 'saving' || item.hasRecovery)
+    row.destination.hidden = !showDestination
+    row.destinationPath.title = row.destinationPath.textContent = showDestination ? '保存到 ' + item.details.downloadsDir : ''
+    row.directory.hidden = !confirming
     row.directory.disabled = item.checking || item.pickingDirectory
+
     const sourceUrl = confirming ? item.details?.sourceUrl : ''
     row.source.hidden = !sourceUrl
     row.sourceUrl.title = row.sourceUrl.textContent = sourceUrl || ''
     row.openSource.textContent = item.details?.site === 'X' ? '打开来源帖子' : '打开视频页面'
     row.openSource.disabled = item.checking || item.pickingDirectory
+
     const bytes = item.received > 0 ? bytesLabel(item.received) + (item.total > 0 ? ' / ' + bytesLabel(item.total) : '') : ''
     const eta = item.eta > 0 ? '约剩 ' + timeLabel(item.eta) : ''
     row.transfer.textContent = downloading ? [bytes, eta].filter(Boolean).join(' · ') : ''
@@ -216,8 +297,10 @@
       return label + (track.done ? ' 已完成' : Number.isFinite(track.progress) ? ' ' + Math.floor(track.progress) + '%' : ' 下载中')
     }).join(' · ') : ''
     row.tracks.hidden = !row.tracks.textContent
+
     row.message.textContent = item.message || ''
     row.message.hidden = !item.message
+
     const choices = item.choices ?? []
     const key = choices.join(',')
     if (row.choice.dataset.choices !== key) {
@@ -225,20 +308,27 @@
       row.choice.dataset.choices = key
     }
     if (item.selection && row.choice.value !== String(item.selection)) row.choice.value = String(item.selection)
-    row.choice.hidden = choices.length < 2
+    row.choice.hidden = !confirming || choices.length < 2
     row.choice.disabled = item.checking || item.pickingDirectory
+
     row.confirm.hidden = !confirming || Boolean(item.existingFile)
     row.confirm.disabled = item.checking || item.pickingDirectory
     row.confirm.textContent = item.checking ? '正在核对视频…' : '确认下载'
     row.redownload.hidden = !confirming || !item.existingFile
     row.redownload.disabled = item.checking || item.pickingDirectory
     row.redownload.textContent = item.checking ? '正在核对视频…' : '重新下载'
-    row.cancel.hidden = !item.canDismiss && !['identifying', 'confirming', 'preparing', 'downloading', 'merging'].includes(item.status)
+    row.cancel.hidden = !item.canCancel && !item.canDismiss
     row.open.hidden = !item.canOpen && !item.existingFile
     row.reveal.hidden = !item.canReveal
     row.reveal.textContent = item.hasRecovery ? '打开 D 盘文件位置' : '打开所在文件夹'
     row.retry.hidden = !item.canRetry
-    row.retry.textContent = item.hasRecovery ? '重试保存' : item.failedStage === 'identify' ? '重新识别' : '重试下载'
+    row.retry.textContent = item.hasRecovery
+      ? '重试保存'
+      : item.failedStage === 'identify'
+        ? '重新识别'
+        : (item.resumable || item.resumeHint === 'resumable')
+          ? '继续下载'
+          : '重试下载'
     row.recover.hidden = !item.canRecover
     row.recover.disabled = item.pickingDirectory
     row.recover.textContent = item.pickingDirectory ? '正在选择目录…' : '换个目录保存'

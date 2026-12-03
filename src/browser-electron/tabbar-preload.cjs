@@ -52,7 +52,7 @@ contextBridge.exposeInMainWorld('dshTabBar', {
    */
   nav: (action, url) => { ipcRenderer.send('dsh-nav', { action, url }) },
   /** 下载操作不接收网页地址或本机路径，目标由窗口宿主决定。 */
-  videoDownload: (action, mediaIndex) => { ipcRenderer.send('dsh-video-download', action, mediaIndex) },
+  videoDownload: (action, payload) => { ipcRenderer.send('dsh-video-download', action, payload) },
   onVideoDownloadState: (listener) => {
     const handler = (_event, state) => {
       latestDownloadState = state

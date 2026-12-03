@@ -49,7 +49,7 @@ function fixture(skipAsset?: string) {
   mkdirSync(join(lib, 'fake-llm'), { recursive: true })
   for (const name of ['index.js', 'client.js']) writeFileSync(join(lib, name), `// ${name}\n`)
   for (const name of ['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
-    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']) {
+    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-manager.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']) {
     if (name === skipAsset) continue
     writeFileSync(join(lib, 'browser-electron', name), `测试资产 ${name}`)
   }
@@ -315,7 +315,7 @@ describe('纯插件包保留模式的真实 ZIP', () => {
   })
 
   it.each(['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
-    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs'])
+    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-manager.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs'])
   ('缺少 %s 时在打包前拒绝', (asset) => {
     const data = fixture(asset)
     const result = pack(data.lib, data.stage, join(data.root, 'incomplete.zip'))

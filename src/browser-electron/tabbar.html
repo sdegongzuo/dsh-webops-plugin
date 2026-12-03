@@ -271,6 +271,10 @@
   const downloadPanelToggle = document.getElementById('download-panel-toggle')
   window.dshTabBar?.onVideoDownloadState(state => {
     downloadPanelToggle.setAttribute('aria-expanded', String(Boolean(state.open)))
+    const parts = []
+    if (state.activeCount > 0) parts.push(`${state.activeCount} 进行中`)
+    if (state.queuedCount > 0) parts.push(`${state.queuedCount} 排队中`)
+    downloadPanelToggle.title = parts.length ? `下载（${parts.join('，')}）` : '下载'
   })
   downloadVideo.addEventListener('click', () => { window.dshTabBar?.videoDownload('start') })
   downloadPanelToggle.addEventListener('click', () => { window.dshTabBar?.videoDownload('toggle') })
