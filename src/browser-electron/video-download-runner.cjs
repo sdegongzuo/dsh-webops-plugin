@@ -8,6 +8,7 @@ const { pipeline } = require('node:stream/promises')
 const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'])
 const xHosts = new Set(['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'])
 const isWindows = process.platform === 'win32'
+const preferredFormat = 'bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1]/bv*+ba/b'
 
 function resolveTarget(rawUrl, mediaIndex) {
   const url = typeof rawUrl === 'string' ? URL.parse(rawUrl) : null
@@ -74,16 +75,17 @@ function toolArgs(config, ffmpegDir) {
   return args
 }
 
-function downloadArgs(config, target, ffmpegDir, workspace) {
+function downloadArgs(config, target, ffmpegDir, workspace, format = preferredFormat) {
   return [
     ...toolArgs(config, ffmpegDir),
     '--no-playlist', '--playlist-items', String(target.item), '--concat-playlist', 'never',
     '--match-filters', '!is_live & !is_upcoming', '--abort-on-unavailable-fragments',
     '--windows-filenames', '--no-overwrites', '--keep-video', '--keep-fragments',
     '--paths', workspace, '--output', '%(title).120B [%(id).36B].%(ext)s',
-    '--format', 'bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1]/bv*+ba/b',
+    '--format', format,
     '--merge-output-format', 'mp4/mkv',
-    '--newline', '--progress', '--progress-template', 'download:DSH_PROGRESS:%(progress._percent_str)s',
+    '--newline', '--progress', '--progress-template',
+    'download:DSH_PROGRESS:%(progress._percent_str)s|%(progress.speed)j|%(progress.downloaded_bytes)j|%(progress.total_bytes)j|%(progress.total_bytes_estimate)j|%(progress.eta)j',
     '--progress-template', 'postprocess:DSH_POSTPROCESS:%(progress.status)s',
     '--print', 'after_move:DSH_FILE:%(filepath)j', '--no-simulate', '--', target.url,
   ]
@@ -97,22 +99,25 @@ function startChild(file, args, workspace, job) {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
-  job.child = child
+  job.children.add(child)
+  child.once('close', () => job.children.delete(child))
   return child
 }
 
-function verifySingleMedia(config, target, ffmpegDir, workspace, job) {
+function probeMedia(config, target, ffmpegDir, workspace, job, requireSingleMedia) {
   return new Promise((resolve, reject) => {
     const child = startChild(config.ytDlpBin, [
-      ...toolArgs(config, ffmpegDir), '--yes-playlist', '--playlist-end', '2',
-      '--flat-playlist', '--skip-download', '--dump-single-json', '--', target.url,
+      ...toolArgs(config, ffmpegDir),
+      ...(requireSingleMedia ? ['--yes-playlist', '--playlist-end', '2'] : ['--no-playlist', '--playlist-items', String(target.item)]),
+      '--format', preferredFormat, '--merge-output-format', 'mp4/mkv',
+      '--skip-download', '--dump-single-json', '--', target.url,
     ], workspace, job)
     let output = ''
     let diagnostic = ''
     let limitExceeded = false
     child.stdout.setEncoding('utf8').on('data', chunk => {
       if (limitExceeded) return
-      if (output.length + chunk.length <= 2_000_000) output += chunk
+      if (output.length + chunk.length <= 8_000_000) output += chunk
       else {
         limitExceeded = true
         stopChild(child)
@@ -122,15 +127,75 @@ function verifySingleMedia(config, target, ffmpegDir, workspace, job) {
     child.once('error', () => reject(new Error('无法启动 yt-dlp，请检查配置的可执行文件。')))
     child.once('close', code => {
       if (code !== 0 && !limitExceeded) return reject(new Error(downloadFailure(diagnostic)))
+      if (limitExceeded) return reject(new Error('视频格式信息过多，请尝试打开具体的视频详情。'))
       let details
-      try { details = JSON.parse(output) } catch { /* 交给下方的明确视频链接提示。 */ }
-      const single = details?.entries === undefined
-        ? details?.id && !['playlist', 'multi_video'].includes(details._type)
-        : Array.isArray(details.entries) && details.entries.length === 1 && details.entries[0]
-      if (!limitExceeded && single) resolve()
-      else reject(new Error('无法确认帖子只含一条视频。请打开要下载的视频详情，再点击下载。'))
+      try { details = JSON.parse(output) } catch {
+        return reject(new Error('未能读取视频信息，请重试。'))
+      }
+      const entries = Array.isArray(details?.entries) ? details.entries : [details]
+      if (entries.length !== 1) {
+        return reject(new Error('无法确认具体视频。请打开要下载的视频详情，再点击下载。'))
+      }
+      const info = entries[0]
+      if (!info?.id || info.vcodec === 'none') return reject(new Error('当前链接没有可下载的视频。'))
+      if (info.is_live || info.is_upcoming || info.live_status === 'is_upcoming') {
+        return reject(new Error('当前内容尚未形成点播视频。'))
+      }
+      resolve(info)
     })
-  }).finally(() => { job.child = undefined })
+  })
+}
+
+function mediaNumber(value) {
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value
+  return Number.isFinite(number) && number >= 0 ? number : undefined
+}
+
+function mediaSize(format) {
+  return mediaNumber(format.filesize) || mediaNumber(format.filesize_approx)
+}
+
+function safeFormatId(value) {
+  return typeof value === 'string' && /^[a-z0-9_.-]{1,100}$/i.test(value) ? value : undefined
+}
+
+function describeMedia(info, normalized, downloadsDir) {
+  const streams = Array.isArray(info.requested_formats) ? info.requested_formats : []
+  const video = streams.find(stream => stream.acodec === 'none' && stream.vcodec !== 'none' && (stream.vcodec || stream.height))
+  // HLS 的独立音轨可能没有声明编码，按没有画面且未明确标为无音轨识别。
+  const audio = streams.find(stream => stream.vcodec === 'none' && stream.acodec !== 'none')
+  const videoId = safeFormatId(video?.format_id)
+  const audioId = safeFormatId(audio?.format_id)
+  const parallel = streams.length === 2 && videoId && audioId && videoId !== audioId
+  const tracks = parallel ? [
+    { id: videoId, kind: 'video', total: mediaSize(video) },
+    { id: audioId, kind: 'audio', total: mediaSize(audio) },
+  ] : undefined
+  const ext = parallel
+    ? (video.ext === 'mp4' && ['m4a', 'mp4'].includes(audio.ext) ? 'mp4' : 'mkv')
+    : typeof info.ext === 'string' && /^[a-z0-9]{2,8}$/i.test(info.ext) ? info.ext : undefined
+  const duration = mediaNumber(info.duration)
+  const videoRate = mediaNumber(video?.vbr ?? video?.tbr)
+  const audioRate = mediaNumber(audio?.abr ?? audio?.tbr)
+  const bitrate = parallel ? (videoRate && audioRate ? videoRate + audioRate : undefined) : mediaNumber(info.tbr)
+  const size = mediaSize(info)
+    || (tracks?.every(track => track.total) ? tracks.reduce((sum, track) => sum + track.total, 0) : undefined)
+    || (duration && bitrate ? duration * bitrate * 125 : undefined)
+  return {
+    format: safeFormatId(info.format_id),
+    tracks,
+    details: {
+      title: typeof info.title === 'string' ? info.title : undefined,
+      site: normalized.url.startsWith('https://www.youtube.com/') ? 'YouTube' : 'X',
+      duration,
+      height: mediaNumber(video?.height ?? info.height),
+      fps: mediaNumber(video?.fps ?? info.fps),
+      ext, size, estimatedSize: Boolean(size && !info.filesize),
+      audio: audio ? true : info.acodec === 'none' ? false : Boolean(info.acodec) || undefined,
+      parallel: Boolean(parallel),
+      downloadsDir,
+    },
+  }
 }
 
 function runDownload(config, args, workspace, job, onProgress) {
@@ -139,10 +204,16 @@ function runDownload(config, args, workspace, job, onProgress) {
     const files = new Set()
     let diagnostic = ''
     const onLine = line => {
-      const progress = /^DSH_PROGRESS:\s*([\d.]+)\s*%/.exec(line)
-      if (progress) onProgress('downloading', Math.min(100, Number(progress[1])))
-      else if (line.startsWith('DSH_PROGRESS:')) onProgress('downloading')
-      else if (line.startsWith('DSH_POSTPROCESS:')) onProgress('merging')
+      if (line.startsWith('DSH_PROGRESS:')) {
+        const [percent, rate, received, total, estimate, eta] = line.slice('DSH_PROGRESS:'.length).split('|')
+        const progress = /^\s*(\d+(?:\.\d+)?)\s*%/.exec(percent)
+        onProgress({
+          status: 'downloading', progress: progress ? Math.min(100, Number(progress[1])) : undefined,
+          speed: mediaNumber(rate), received: mediaNumber(received),
+          total: mediaNumber(total) || mediaNumber(estimate), eta: mediaNumber(eta),
+        })
+      }
+      else if (line.startsWith('DSH_POSTPROCESS:')) onProgress({ status: 'merging' })
       else if (line.startsWith('DSH_FILE:')) {
         try { files.add(JSON.parse(line.slice('DSH_FILE:'.length))) } catch { /* 缺少有效输出时统一报错。 */ }
       } else diagnostic = `${diagnostic}\n${line}`.slice(-6000)
@@ -155,7 +226,7 @@ function runDownload(config, args, workspace, job, onProgress) {
       if (code !== 0 || files.size !== 1) reject(new Error(downloadFailure(diagnostic)))
       else resolve(files.values().next().value)
     })
-  }).finally(() => { job.child = undefined })
+  })
 }
 
 function downloadFailure(diagnostic) {
@@ -177,17 +248,22 @@ function downloadFailure(diagnostic) {
   return '未能取得可保存的视频。请确认该条视频可以公开访问，并检查 yt-dlp 版本。'
 }
 
-async function verifiedOutput(ffprobeBin, workspace, result, job) {
+async function localOutput(workspace, result) {
   if (typeof result !== 'string') throw new Error('下载器没有返回有效的视频路径。')
   const fullPath = path.resolve(workspace, result)
   const file = path.relative(workspace, fullPath)
   if (!file || path.basename(file) !== file) throw new Error('下载器返回了临时目录之外的路径。')
   const data = await lstat(fullPath).catch(() => null)
   if (!data?.isFile() || data.size === 0) throw new Error('下载器没有生成有效的视频文件。')
+  return { fullPath, size: data.size }
+}
+
+async function verifiedOutput(ffprobeBin, workspace, result, job, expectAudio) {
+  const { fullPath } = await localOutput(workspace, result)
   if (job.cancelled) return fullPath
   await new Promise((resolve, reject) => {
     const child = startChild(ffprobeBin, [
-      '-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0',
+      '-v', 'error', '-protocol_whitelist', 'file',
       '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', '-i', fullPath,
     ], workspace, job)
     let output = ''
@@ -197,10 +273,11 @@ async function verifiedOutput(ffprobeBin, workspace, result, job) {
     child.once('error', () => reject(new Error('无法启动 FFprobe，请检查配置的可执行文件。')))
     child.once('close', code => {
       clearTimeout(timeLimit)
-      if (code === 0 && output.trim() === 'video') resolve()
-      else reject(new Error('FFprobe 未能确认文件含有有效的视频轨道。'))
+      const types = output.trim().split(/\r?\n/u)
+      if (code === 0 && types.includes('video') && (!expectAudio || types.includes('audio'))) resolve()
+      else reject(new Error('FFprobe 未能确认文件含有所需的音视频轨道。'))
     })
-  }).finally(() => { job.child = undefined })
+  })
   return fullPath
 }
 
@@ -244,6 +321,100 @@ function stopChild(child) {
   }
 }
 
+function stopJob(job) {
+  for (const child of job.children) stopChild(child)
+}
+
+function mergeTracks(config, workspace, video, audio, extension, job) {
+  const destination = path.join(workspace, path.parse(video).name + '.' + extension)
+  return new Promise((resolve, reject) => {
+    const child = startChild(config.ffmpegBin, [
+      '-nostdin', '-hide_banner', '-loglevel', 'error', '-n',
+      '-protocol_whitelist', 'file', '-i', video, '-protocol_whitelist', 'file', '-i', audio,
+      '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', destination,
+    ], workspace, job)
+    child.stdout.resume()
+    child.stderr.resume()
+    child.once('error', () => reject(new Error('无法启动 FFmpeg，请检查配置的可执行文件。')))
+    child.once('close', code => {
+      if (code === 0) resolve(destination)
+      else reject(new Error('音视频合并失败。'))
+    })
+  })
+}
+
+function combinedTransfer(tracks) {
+  const active = tracks.filter(track => !track.done)
+  const received = tracks.reduce((sum, track) => sum + (track.received || 0), 0)
+  const total = tracks.every(track => track.total) ? tracks.reduce((sum, track) => sum + track.total, 0) : undefined
+  const rates = active.map(track => track.speed).filter(Number.isFinite)
+  return {
+    status: 'downloading',
+    progress: total ? Math.min(100, received / total * 100) : undefined,
+    received,
+    total,
+    speed: rates.length ? rates.reduce((sum, rate) => sum + rate, 0) : undefined,
+    eta: active.length && active.every(track => Number.isFinite(track.eta)) ? Math.max(...active.map(track => track.eta)) : undefined,
+    tracks: tracks.map(({ kind, progress, done }) => ({ kind, progress, done })),
+  }
+}
+
+async function downloadTracks(config, target, ffmpegDir, workspace, job, prepared, publish) {
+  const tracks = prepared.tracks.map(track => ({ ...track, done: false }))
+  const directories = tracks.map(track => path.join(workspace, track.kind))
+  await Promise.all(directories.map(directory => mkdir(directory)))
+  if (job.cancelled) return
+  publish(combinedTransfer(tracks))
+  const downloads = tracks.map(async (track, index) => {
+    const directory = directories[index]
+    const result = await runDownload(config, downloadArgs(config, target, ffmpegDir, directory, track.id), directory, job, update => {
+      if (update.status !== 'downloading' || job.cancelled) return
+      Object.assign(track, { ...update, total: update.total || track.total })
+      publish(combinedTransfer(tracks))
+    })
+    const { fullPath, size } = await localOutput(directory, result)
+    Object.assign(track, { done: true, progress: 100, received: size, total: size })
+    if (!job.cancelled) publish(combinedTransfer(tracks))
+    return fullPath
+  })
+  let files
+  try {
+    files = await Promise.all(downloads)
+  } catch (error) {
+    stopJob(job)
+    await Promise.allSettled(downloads)
+    throw error
+  }
+  if (job.cancelled) return
+  publish({ status: 'merging' })
+  return mergeTracks(config, workspace, files[0], files[1], prepared.details.ext, job)
+}
+
+async function prepareVideoDownload(config, target, signal) {
+  signal.throwIfAborted()
+  const normalized = resolveTarget(target.url, target.mediaIndex)
+  const ffmpegDir = await validateConfig(config)
+  signal.throwIfAborted()
+  await mkdir(config.tempDir, { recursive: true })
+  const workspace = await mkdtemp(path.join(config.tempDir, 'video-identify-'))
+  signal.throwIfAborted()
+  const job = { children: new Set() }
+  const cancel = () => stopJob(job)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const info = await probeMedia(config, normalized, ffmpegDir, workspace, job, target.requireSingleMedia)
+    signal.throwIfAborted()
+    return {
+      ...target,
+      requireSingleMedia: false,
+      verifiedSingleMedia: target.requireSingleMedia === true,
+      prepared: describeMedia(info, normalized, config.downloadsDir),
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 function createVideoDownloadRunner({ getConfig, onUpdate }) {
   let active
   let state = { status: 'idle' }
@@ -252,16 +423,19 @@ function createVideoDownloadRunner({ getConfig, onUpdate }) {
     onUpdate({ ...next })
   }
 
-  async function run({ url, mediaIndex, requireSingleMedia }, pendingSave) {
+  async function run({ url, mediaIndex, requireSingleMedia, prepared }, pendingSave) {
     if (active) return false
     const { promise, resolve } = Promise.withResolvers()
-    const job = { cancelled: false, settled: promise }
+    const job = { cancelled: false, settled: promise, children: new Set() }
     active = job
-    let recoveryPath = pendingSave
+    let recoveryPath = pendingSave?.path
+    let downloadsDir = pendingSave?.downloadsDir ?? prepared?.details.downloadsDir
     let finalState
     try {
-      publish({ status: pendingSave ? 'saving' : 'identifying' })
+      publish({ status: pendingSave ? 'saving' : 'preparing' })
       const config = await getConfig()
+      downloadsDir ??= config.downloadsDir
+      if (typeof downloadsDir !== 'string' || !path.isAbsolute(downloadsDir)) throw new Error('保存目录无效，请重新选择。')
       if (!pendingSave) {
         const target = resolveTarget(url, mediaIndex)
         const ffmpegDir = await validateConfig(config)
@@ -269,22 +443,24 @@ function createVideoDownloadRunner({ getConfig, onUpdate }) {
         await mkdir(config.tempDir, { recursive: true })
         const workspace = await mkdtemp(path.join(config.tempDir, 'video-'))
         if (job.cancelled) return true
-        if (requireSingleMedia) await verifySingleMedia(config, target, ffmpegDir, workspace, job)
+        if (requireSingleMedia) await probeMedia(config, target, ffmpegDir, workspace, job, true)
         if (job.cancelled) return true
-        const result = await runDownload(config, downloadArgs(config, target, ffmpegDir, workspace), workspace, job,
-          (status, progress) => { if (!job.cancelled) publish({ status, progress }) })
+        const report = update => { if (!job.cancelled) publish(update) }
+        const result = prepared?.tracks
+          ? await downloadTracks(config, target, ffmpegDir, workspace, job, prepared, report)
+          : await runDownload(config, downloadArgs(config, target, ffmpegDir, workspace, prepared?.format), workspace, job, report)
         if (job.cancelled) return true
-        recoveryPath = await verifiedOutput(config.ffprobeBin, workspace, result, job)
+        recoveryPath = await verifiedOutput(config.ffprobeBin, workspace, result, job, prepared?.details.audio)
         if (job.cancelled) return true
         publish({ status: 'saving' })
       }
-      const filePath = await saveVideo(recoveryPath, config.downloadsDir)
-      finalState = { status: 'completed', filePath, progress: 100 }
+      const filePath = await saveVideo(recoveryPath, downloadsDir)
+      finalState = { status: 'completed', filePath, progress: 100, size: (await stat(filePath).catch(() => null))?.size }
     } catch (error) {
       finalState = recoveryPath
         ? { status: 'failed', message: error.partialPath
           ? `保存未完成：${error.partialPath}。已在 D 盘保留完整视频。`
-          : '无法写入下载文件夹，已在 D 盘保留完整视频。', recoveryPath }
+          : '无法写入下载文件夹，已在 D 盘保留完整视频。', recoveryPath, downloadsDir }
         : { status: 'failed', message: error.message }
     } finally {
       active = undefined
@@ -297,17 +473,19 @@ function createVideoDownloadRunner({ getConfig, onUpdate }) {
   function cancel() {
     if (!active || active.cancelled || state.status === 'saving') return false
     active.cancelled = true
-    stopChild(active.child)
+    stopJob(active)
     return true
   }
 
   return {
     start: target => run(target),
-    retrySave: () => state.recoveryPath ? run({}, state.recoveryPath) : Promise.resolve(false),
+    retrySave: () => state.recoveryPath
+      ? run({}, { path: state.recoveryPath, downloadsDir: state.downloadsDir })
+      : Promise.resolve(false),
     cancel,
     getState: () => ({ ...state }),
     waitForIdle: () => active?.settled ?? Promise.resolve(),
   }
 }
 
-module.exports = { createVideoDownloadRunner }
+module.exports = { prepareVideoDownload, createVideoDownloadRunner }

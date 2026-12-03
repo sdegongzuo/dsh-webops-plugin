@@ -25,6 +25,7 @@ const ASSETS = [
   ['src/browser-electron/tabbar.html', 'lib/browser-electron/tabbar.html'],
   ['src/browser-electron/tabbar-preload.cjs', 'lib/browser-electron/tabbar-preload.cjs'],
   ['src/browser-electron/video-download-config.cjs', 'lib/browser-electron/video-download-config.cjs'],
+  ['src/browser-electron/video-download-panel.html', 'lib/browser-electron/video-download-panel.html'],
   ['src/browser-electron/video-download-runner.cjs', 'lib/browser-electron/video-download-runner.cjs'],
   ['src/browser-electron/video-download-target.cjs', 'lib/browser-electron/video-download-target.cjs'],
   // 窗口输入权调度器（方案 §4）：host.cjs 的兄弟模块，漏搬 = 打包态 require 失败、

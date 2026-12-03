@@ -106,11 +106,11 @@
  * @module dsh-webops-plugin/browser-electron/host
  */
 
-const { app, BaseWindow, BrowserWindow, WebContentsView, ipcMain, Menu, nativeImage, session, shell: systemShell } = require('electron')
+const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
-const { getVideoDownloadConfig } = require('./video-download-config.cjs')
-const { createVideoDownloadRunner } = require('./video-download-runner.cjs')
-const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
+const { getVideoDownloadConfig, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
+const { prepareVideoDownload, createVideoDownloadRunner } = require('./video-download-runner.cjs')
+const { classifyVideoPage, identifyVideoTarget, matchesPreparedVideo } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
 const net = require('node:net')
 const path = require('node:path')
@@ -126,6 +126,7 @@ app.on('before-quit', event => {
   if (persistenceFlushStarted) return
   persistenceFlushStarted = true
   void (async () => {
+    downloadIntent?.controller.abort()
     downloadIntent = undefined
     downloadRunner.cancel()
     try {
@@ -221,8 +222,8 @@ const TAB_STRIP_HEIGHT = 40
 const ADDRESS_BAR_HEIGHT = 36
 /** 顶部两行（标签行 + 地址栏）合计高度；标签内容区从这条线开始。 */
 const TAB_BAR_HEIGHT = TAB_STRIP_HEIGHT + ADDRESS_BAR_HEIGHT
-const DOWNLOAD_PANEL_HEIGHT = 44
 const TAB_BAR_FILE = path.join(__dirname, 'tabbar.html')
+const DOWNLOAD_PANEL_FILE = path.join(__dirname, 'video-download-panel.html')
 /** 等 `devtools-opened` / `devtools-closed` 落定的上限；超时一律按「没开成」处理。 */
 const DEVTOOLS_SETTLE_TIMEOUT_MS = 3000
 /**
@@ -308,33 +309,96 @@ let activeTabId
 let sequence = 0
 let connection
 let downloadPanelOpen = false
+let downloadPanel
+let downloadPanelHeight
 let downloadIntent
+let downloadPage
 let downloadSource
 let downloadNotice
-const downloadBusyStates = new Set(['identifying', 'downloading', 'merging', 'saving'])
+let downloadId = 0
+let downloadTitle
+let downloadDetails
+const downloadHistory = []
+const downloadBusyStates = new Set(['preparing', 'downloading', 'merging', 'saving'])
+const playableVideoExtensions = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.ts'])
 const downloadRunner = createVideoDownloadRunner({
   getConfig: () => getVideoDownloadConfig(app),
   onUpdate: () => sendVideoDownloadState(),
 })
 
 function tabBarHeight() {
-  return TAB_BAR_HEIGHT + (downloadPanelOpen ? DOWNLOAD_PANEL_HEIGHT : 0)
+  return TAB_BAR_HEIGHT
 }
 
-function sendVideoDownloadState() {
-  if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
-  const state = downloadNotice ?? downloadRunner.getState()
-  tabBar.webContents.send('dsh-video-download-state', {
-    open: downloadPanelOpen,
+function currentDownload() {
+  return downloadNotice ?? downloadRunner.getState()
+}
+
+function playableDownload(state) {
+  return state?.status === 'completed' && typeof state.filePath === 'string' && path.isAbsolute(state.filePath)
+    && playableVideoExtensions.has(path.extname(state.filePath).toLowerCase())
+}
+
+function downloadRow(state, id, title, details) {
+  return {
+    id,
+    title: state.filePath ? path.basename(state.filePath) : title,
     status: state.status,
     message: state.message,
     progress: state.progress,
-    filename: state.filePath && path.basename(state.filePath),
-    choices: downloadIntent?.choices?.map((_, index) => index + 1),
+    speed: state.speed,
+    received: state.received,
+    total: state.total,
+    eta: state.eta,
+    failedStage: state.failedStage,
+    tracks: state.tracks,
+    size: state.size,
+    details,
+    canOpen: playableDownload(state),
     canReveal: Boolean(state.filePath || state.recoveryPath),
     hasRecovery: Boolean(state.recoveryPath),
-    canRetry: Boolean(downloadSource && (state.status === 'failed' || state.status === 'cancelled')),
-  })
+  }
+}
+
+function sendVideoDownloadState() {
+  const state = currentDownload()
+  if (tabBar && !tabBar.webContents.isDestroyed()) {
+    tabBar.webContents.send('dsh-video-download-state', { open: downloadPanelOpen, status: state.status })
+  }
+  if (downloadPanel && !downloadPanel.webContents.isDestroyed()) {
+    if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
+    const items = downloadHistory.map(item => downloadRow(item.state, item.id, item.title, item.details))
+    if (state.status !== 'idle') items.unshift({
+      ...downloadRow(state, downloadId, downloadTitle, downloadDetails),
+      choices: downloadIntent?.choices?.map((_, index) => index + 1),
+      selection: downloadIntent?.selection,
+      checking: Boolean(downloadIntent?.checking),
+      pickingDirectory: Boolean(downloadIntent?.pickingDirectory),
+      canDismiss: Boolean(downloadIntent),
+      canRetry: state.status === 'failed' && state.failedStage === 'identify'
+        ? Boolean(downloadPage && isCurrentDownloadPage(downloadPage))
+        : Boolean(downloadSource && (state.status === 'failed' || state.status === 'cancelled')),
+    })
+    downloadPanel.webContents.send('dsh-video-download-state', { items })
+  }
+}
+
+function layoutDownloadPanel(bounds) {
+  if (!downloadPanel) return
+  const width = Math.min(420, bounds.width - 16)
+  const current = currentDownload()
+  const rows = downloadHistory.length + Number(current.status !== 'idle')
+  const detailsHeight = current.status === 'confirming' ? 135 : current.status === 'downloading' ? 71 : current.message ? 40 : 0
+  const height = Math.min(418, downloadPanelHeight ?? Math.max(112, 57 + rows * 82 + detailsHeight), bounds.height - TAB_BAR_HEIGHT - 8)
+  const visible = downloadPanelOpen && width > 0 && height > 0
+  downloadPanel.setVisible(visible)
+  if (visible) {
+    const x = bounds.width - width - 8
+    const currentBounds = downloadPanel.getBounds()
+    if (currentBounds.x !== x || currentBounds.y !== TAB_BAR_HEIGHT || currentBounds.width !== width || currentBounds.height !== height) {
+      downloadPanel.setBounds({ x, y: TAB_BAR_HEIGHT, width, height })
+    }
+  }
 }
 
 function setDownloadPanel(open) {
@@ -342,8 +406,8 @@ function setDownloadPanel(open) {
     if (shell === undefined || shell.isDestroyed()) return
     if (downloadPanelOpen !== open) {
       downloadPanelOpen = open
-      clearAction()
-      layout()
+      layoutDownloadPanel(shell.getContentBounds())
+      if (open && downloadPanel) downloadPanel.webContents.focus()
     }
     sendVideoDownloadState()
   }, { kind: WRITE_HUMAN })
@@ -361,59 +425,193 @@ async function runVideoDownload(target) {
   }
 }
 
-async function startVideoDownload() {
-  setDownloadPanel(true)
-  if (downloadIntent || downloadBusyStates.has(downloadRunner.getState().status)) return
-  const contents = tabs.get(activeTabId)?.view.webContents
-  if (!contents || contents.isDestroyed()) return
-  const pageUrl = contents.getURL()
-  const intent = {}
-  downloadIntent = intent
-  downloadSource = undefined
-  downloadNotice = { status: 'identifying', message: '正在识别当前视频…' }
+function isCurrentDownloadPage(intent) {
+  return !intent.contents.isDestroyed() && intent.contents === tabs.get(activeTabId)?.view.webContents
+    && intent.contents.getURL() === intent.pageUrl
+}
+
+async function previewDownloadChoice(intent, index) {
+  const target = Number.isInteger(index) ? intent?.choices?.[index - 1] : undefined
+  if (!target || !isCurrentDownloadPage(intent)) return
+  intent.controller.abort()
+  const controller = new AbortController()
+  intent.controller = controller
+  intent.selection = index
+  intent.checking = false
+  intent.prepared = undefined
+  downloadTitle = intent.pageTitle
+  downloadDetails = undefined
+  downloadNotice = { status: 'identifying', message: '正在读取视频信息…' }
   sendVideoDownloadState()
-  const result = await identifyVideoTarget(contents, pageUrl)
-  if (downloadIntent !== intent) return
-  if (contents.isDestroyed() || contents.getURL() !== pageUrl) {
-    downloadIntent = undefined
-    downloadNotice = { status: 'failed', message: '识别期间网页已切换，请在目标页面重新点击下载。' }
-  } else if (result.target) {
-    void runVideoDownload(result.target)
-    return
-  } else if (result.choices) {
-    intent.choices = result.choices
-    downloadNotice = { status: 'choosing', message: '这个帖子有多个视频，请选择。' }
-  } else {
-    downloadIntent = undefined
-    downloadNotice = { status: 'failed', message: result.message }
+  try {
+    const prepared = await prepareVideoDownload(getVideoDownloadConfig(app), target, controller.signal)
+    if (downloadIntent !== intent || controller.signal.aborted) return
+    if (!isCurrentDownloadPage(intent)) throw new Error('网页已切换，请在目标页面重新识别视频。')
+    intent.prepared = prepared
+    downloadDetails = prepared.prepared.details
+    downloadTitle = downloadDetails.title || intent.pageTitle
+    downloadNotice = { status: 'confirming', message: intent.changed ? '当前视频已切换，请重新确认。' : undefined }
+    intent.changed = false
+  } catch (error) {
+    if (downloadIntent !== intent || controller.signal.aborted) return
+    if (intent.choices.length < 2 || !isCurrentDownloadPage(intent)) downloadIntent = undefined
+    downloadNotice = { status: 'failed', failedStage: 'identify', message: error.message }
   }
   sendVideoDownloadState()
 }
 
+async function applyDownloadTargets(intent, result) {
+  if (downloadIntent !== intent) return
+  if (!isCurrentDownloadPage(intent)) {
+    downloadIntent = undefined
+    downloadNotice = { status: 'failed', failedStage: 'identify', message: '识别期间网页已切换，请在目标页面重新点击下载。' }
+  } else if (result.target || result.choices) {
+    intent.choices = result.choices ?? [result.target]
+    await previewDownloadChoice(intent, 1)
+    return
+  } else {
+    downloadIntent = undefined
+    downloadNotice = { status: 'failed', failedStage: 'identify', message: result.message }
+  }
+  sendVideoDownloadState()
+}
+
+async function startVideoDownload(retry = false) {
+  setDownloadPanel(true)
+  if (downloadBusyStates.has(downloadRunner.getState().status)) return
+  const contents = tabs.get(activeTabId)?.view.webContents
+  if (!contents || contents.isDestroyed()) return
+  const pageUrl = contents.getURL()
+  if (downloadIntent?.pickingDirectory) return
+  const previous = currentDownload()
+  if (!retry && ['completed', 'failed', 'cancelled'].includes(previous.status)) {
+    downloadHistory.unshift({ id: downloadId, title: downloadTitle, state: previous, details: downloadDetails })
+    if (downloadHistory.length > 29) downloadHistory.pop()
+  }
+  if (!retry) downloadId++
+  downloadTitle = contents.getTitle() || pageUrl
+  downloadDetails = undefined
+  downloadIntent?.controller.abort()
+  const intent = { contents, pageUrl, pageTitle: downloadTitle, controller: new AbortController() }
+  downloadIntent = intent
+  downloadPage = { contents, pageUrl }
+  downloadSource = undefined
+  downloadNotice = { status: 'identifying', message: '正在识别当前视频…' }
+  sendVideoDownloadState()
+  await applyDownloadTargets(intent, await identifyVideoTarget(contents, pageUrl))
+}
+
+async function confirmCurrentVideo(index) {
+  const intent = downloadIntent
+  const prepared = intent?.prepared
+  if (!prepared || index !== intent.selection || intent.checking || intent.pickingDirectory) return
+  if (!isCurrentDownloadPage(intent)) {
+    await startVideoDownload()
+    return
+  }
+  intent.checking = true
+  sendVideoDownloadState()
+  const current = await identifyVideoTarget(intent.contents, intent.pageUrl)
+  if (downloadIntent !== intent || intent.prepared !== prepared) return
+  intent.checking = false
+  if (!isCurrentDownloadPage(intent)) {
+    await startVideoDownload()
+    return
+  }
+  const choices = current.choices ?? (current.target ? [current.target] : [])
+  if (choices.some(target => matchesPreparedVideo(target, prepared))) {
+    await runVideoDownload(prepared)
+  } else {
+    intent.changed = true
+    await applyDownloadTargets(intent, current)
+  }
+}
+
+async function chooseVideoDownloadDirectory() {
+  const intent = downloadIntent
+  const prepared = intent?.prepared
+  if (!prepared || intent.pickingDirectory || intent.checking || !shell || shell.isDestroyed()) return
+  intent.pickingDirectory = true
+  sendVideoDownloadState()
+  try {
+    const result = await dialog.showOpenDialog(shell, {
+      title: '选择视频保存位置',
+      buttonLabel: '选择文件夹',
+      defaultPath: prepared.prepared.details.downloadsDir,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    const directory = result.filePaths[0]
+    if (downloadIntent !== intent || intent.prepared !== prepared || result.canceled || !directory || !path.isAbsolute(directory)) return
+    prepared.prepared.details.downloadsDir = path.normalize(directory)
+    try {
+      rememberVideoDownloadDirectory(app, directory)
+      downloadNotice = { status: 'confirming' }
+    } catch {
+      downloadNotice = { status: 'confirming', message: '保存位置已更改，本次下载有效。无法记住该目录。' }
+    }
+  } catch {
+    if (downloadIntent === intent) downloadNotice = { status: 'confirming', message: '无法打开文件夹选择窗口，请重试。' }
+  } finally {
+    intent.pickingDirectory = false
+    if (downloadIntent === intent) setDownloadPanel(true)
+  }
+}
+
 function handleVideoDownload(event, action, mediaIndex) {
-  if (!tabBar || event.sender !== tabBar.webContents || event.senderFrame !== event.sender.mainFrame
-    || event.senderFrame?.url !== pathToFileURL(TAB_BAR_FILE).href) return
+  const toolbarAction = action === 'start' || action === 'toggle'
+  const source = toolbarAction ? tabBar : downloadPanel
+  const file = toolbarAction ? TAB_BAR_FILE : DOWNLOAD_PANEL_FILE
+  if (!source || event.sender !== source.webContents || event.senderFrame !== event.sender.mainFrame
+    || event.senderFrame?.url !== pathToFileURL(file).href) return
   if (action === 'start') void startVideoDownload()
   else if (action === 'toggle') setDownloadPanel(!downloadPanelOpen)
   else if (action === 'hide') setDownloadPanel(false)
-  else if (action === 'choose') {
-    const target = Number.isInteger(mediaIndex) ? downloadIntent?.choices?.[mediaIndex - 1] : undefined
-    if (target) void runVideoDownload(target)
-  } else if (action === 'cancel') {
+  else if (action === 'panel-size') {
+    if (!Number.isInteger(mediaIndex) || mediaIndex < 50 || mediaIndex > 10000) return
+    const height = Math.min(mediaIndex, 418)
+    if (downloadPanelHeight === height) return
+    downloadPanelHeight = height
+    if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
+  }
+  else if (action === 'preview' && !downloadIntent?.pickingDirectory) void previewDownloadChoice(downloadIntent, mediaIndex)
+  else if (action === 'confirm') void confirmCurrentVideo(mediaIndex)
+  else if (action === 'choose-directory') void chooseVideoDownloadDirectory()
+  else if (action === 'cancel') {
     if (downloadIntent) {
+      downloadIntent.controller.abort()
       downloadIntent = undefined
-      downloadNotice = { status: 'cancelled', message: '已取消。' }
+      downloadNotice = { status: 'cancelled' }
       sendVideoDownloadState()
     } else downloadRunner.cancel()
   } else if (action === 'retry') {
     const state = downloadNotice ?? downloadRunner.getState()
     if (state.recoveryPath) void downloadRunner.retrySave()
+    else if (state.failedStage === 'identify' && downloadPage && isCurrentDownloadPage(downloadPage)) {
+      if (downloadIntent?.selection) void previewDownloadChoice(downloadIntent, downloadIntent.selection)
+      else void startVideoDownload(true)
+    }
     else if (downloadSource && (state.status === 'failed' || state.status === 'cancelled')) void runVideoDownload(downloadSource)
-  } else if (action === 'reveal' && !downloadNotice) {
-    const state = downloadRunner.getState()
-    const location = state.filePath ?? state.recoveryPath
-    if (typeof location === 'string' && path.isAbsolute(location)) systemShell.showItemInFolder(location)
+  } else if (action === 'reveal' || action === 'open-file') {
+    const state = mediaIndex === downloadId ? currentDownload() : downloadHistory.find(item => item.id === mediaIndex)?.state
+    const location = state?.filePath ?? state?.recoveryPath
+    if (action === 'open-file' && playableDownload(state)) {
+      void systemShell.openPath(location).then(error => {
+        if (error) reportOpenDownloadFailure(mediaIndex)
+      }, () => reportOpenDownloadFailure(mediaIndex))
+    } else if (action === 'reveal' && typeof location === 'string' && path.isAbsolute(location)) {
+      systemShell.showItemInFolder(location)
+    }
   }
+}
+
+function reportOpenDownloadFailure(id) {
+  const message = '无法打开视频。请在所在文件夹中检查文件或系统播放器。'
+  if (id === downloadId && currentDownload().status === 'completed') downloadNotice = { ...currentDownload(), message }
+  else {
+    const archived = downloadHistory.find(item => item.id === id)
+    if (archived) archived.state = { ...archived.state, message }
+  }
+  sendVideoDownloadState()
 }
 
 /**
@@ -616,11 +814,13 @@ function layout() {
   const container = shell.contentView
   container.removeChildView(tabBar)
   container.addChildView(tabBar)
+  if (downloadPanel) container.addChildView(downloadPanel)
   for (const tab of tabs.values()) {
     tab.view.setBounds({ x: 0, y: topInset, width: bounds.width, height: contentHeight })
     if (typeof tab.view.setVisible === 'function') tab.view.setVisible(tab.id === activeTabId)
   }
   actionOverlay?.layout()
+  layoutDownloadPanel(bounds)
 }
 
 /**
@@ -651,6 +851,18 @@ function ensureShell(size) {
   })
   actionOverlay = createActionOverlay(BrowserWindow, shell, path.join(__dirname, 'action-overlay.html'), tabBarHeight)
   shell.contentView.addChildView(tabBar)
+  downloadPanel = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'tabbar-preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  })
+  downloadPanel.setVisible(false)
+  downloadPanel.setBackgroundColor('#00000000')
+  shell.contentView.addChildView(downloadPanel)
+  downloadPanel.webContents.on('did-finish-load', sendVideoDownloadState)
+  void downloadPanel.webContents.loadFile(DOWNLOAD_PANEL_FILE)
   layout()
   tabBar.webContents.on('did-finish-load', () => {
     sendTabBar()
@@ -669,6 +881,10 @@ function ensureShell(size) {
   shell.on('closed', () => {
     clearAction()
     actionOverlay = undefined
+    downloadPanel?.webContents.close()
+    downloadPanel = undefined
+    downloadPanelOpen = false
+    downloadPanelHeight = undefined
     shell = undefined
     // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
     inputQueue.bumpWindowEpoch()
@@ -700,7 +916,8 @@ function openTab(url, size, options) {
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   })
   view.setVisible(false)
-  window.contentView.addChildView(view)
+  window.contentView.addChildView(view, 0)
+  view.webContents.on('focus', () => { if (downloadPanelOpen) setDownloadPanel(false) })
 
   const entry = {
     id,

@@ -1,5 +1,22 @@
-const { readFileSync } = require('node:fs')
-const { basename, dirname, join } = require('node:path')
+const { readFileSync, writeFileSync } = require('node:fs')
+const { basename, dirname, isAbsolute, join, normalize } = require('node:path')
+
+function videoDownloadPreferences(app) {
+  return join(app.getPath('userData'), 'video-download-preferences.json')
+}
+
+function getVideoDownloadDirectory(app) {
+  try {
+    const directory = JSON.parse(readFileSync(videoDownloadPreferences(app), 'utf8')).directory
+    if (typeof directory === 'string' && isAbsolute(directory)) return directory
+  } catch { /* 首次使用、旧配置或损坏的配置均回到系统下载目录。 */ }
+  return app.getPath('downloads')
+}
+
+function rememberVideoDownloadDirectory(app, directory) {
+  if (typeof directory !== 'string' || !isAbsolute(directory)) throw Error('请选择一个有效的保存目录。')
+  writeFileSync(videoDownloadPreferences(app), JSON.stringify({ directory: normalize(directory) }) + '\n', 'utf8')
+}
 
 // 引号用于包裹值，Windows 路径中的反斜杠按原样保留。
 function parseLocalEnv(text) {
@@ -46,8 +63,8 @@ function getVideoDownloadConfig(app, { env = process.env, execPath = process.exe
     ffprobeBin: required('DSH_FFPROBE_BIN'),
     tempDir: required('DSH_VIDEO_DOWNLOAD_TEMP_DIR'),
     jsRuntime: value('DSH_YTDLP_JS_RUNTIME'),
-    downloadsDir: app.getPath('downloads'),
+    downloadsDir: getVideoDownloadDirectory(app),
   }
 }
 
-module.exports = { getVideoDownloadConfig, parseLocalEnv }
+module.exports = { getVideoDownloadConfig, parseLocalEnv, rememberVideoDownloadDirectory }

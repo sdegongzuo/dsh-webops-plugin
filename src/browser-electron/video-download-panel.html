@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>下载</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --surface: #fff; --fg: #202124; --muted: #5f6368; --line: #dfe3ea;
+    --hover: #eef2f7; --accent: #165ed0; --error: #ab2922;
+    font: 13px system-ui, "Microsoft YaHei UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #25272d; --fg: #edf0f5; --muted: #aeb5c2; --line: #434854;
+      --hover: #323743; --accent: #8ab4ff; --error: #ffaaa4;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 3px 5px 8px; background: transparent; color: var(--fg); }
+  #panel {
+    display: flex; flex-direction: column; max-height: calc(100dvh - 11px);
+    border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); box-shadow: 0 3px 7px #0003; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 43px; padding: 0 10px 0 15px; border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 14px; font-weight: 650; margin: 0; }
+  #empty { margin: 0; padding: 17px 15px; color: var(--muted); }
+  #list { list-style: none; padding: 0; margin: 0; overflow: auto; }
+  li { padding: 10px 13px; }
+  li + li { border-top: 1px solid var(--line); }
+  .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+  .details { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .speed { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .metadata { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+  .metadata span { border-radius: 6px; padding: 2px 6px; background: var(--hover); color: var(--fg); font-size: 11px; }
+  .destination, .transfer, .tracks { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+  .destination { display: flex; align-items: center; gap: 5px; }
+  .destination-path { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .change-directory { flex: none; color: var(--accent); }
+  .transfer, .tracks { font-variant-numeric: tabular-nums; }
+  .message { margin: 5px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  li[data-status="failed"] .message { color: var(--error); }
+  progress { display: block; margin-top: 7px; width: 100%; height: 6px; accent-color: var(--accent); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; }
+  button, select { color: var(--fg); background: var(--surface); font: inherit; }
+  button { border: 0; border-radius: 6px; padding: 4px 7px; cursor: pointer; font-size: 12px; }
+  button:hover { background: var(--hover); }
+  button:disabled, select:disabled { cursor: default; opacity: .55; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #close { width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; }
+  .primary { color: var(--accent); font-weight: 650; }
+  .confirm { background: var(--accent); color: var(--surface); padding-inline: 10px; }
+  .confirm:hover { background: var(--accent); opacity: .88; }
+  select { border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<section id="panel" aria-labelledby="heading">
+  <header><h1 id="heading">下载</h1><button id="close" type="button" aria-label="关闭下载面板">×</button></header>
+  <p id="empty">暂无下载</p>
+  <ul id="list" aria-label="下载任务"></ul>
+</section>
+<template id="row-template">
+  <li>
+    <div class="title"></div>
+    <div class="details"><span class="status"></span><span class="speed" hidden></span></div>
+    <div class="metadata" hidden></div>
+    <p class="destination" hidden><span class="destination-path"></span><button type="button" class="change-directory" aria-label="更改保存位置">更改</button></p>
+    <progress max="100" aria-label="下载进度" hidden></progress>
+    <p class="transfer" hidden></p>
+    <p class="tracks" hidden></p>
+    <p class="message" hidden></p>
+    <div class="actions" hidden>
+      <select aria-label="选择视频" hidden></select>
+      <button type="button" class="primary confirm" hidden>确认下载</button>
+      <button type="button" class="cancel" hidden>取消</button>
+      <button type="button" class="primary open-file" hidden>打开视频</button>
+      <button type="button" class="reveal" hidden>打开所在文件夹</button>
+      <button type="button" class="retry" hidden>重试</button>
+    </div>
+  </li>
+</template>
+<script>
+  const labels = {
+    identifying: '正在识别视频', confirming: '等待确认', preparing: '正在准备下载', downloading: '正在下载',
+    merging: '正在合并音视频', saving: '正在保存', completed: '下载完成',
+    failed: '下载失败', cancelled: '已取消',
+  }
+  const rows = new Map()
+  const list = document.getElementById('list')
+  const empty = document.getElementById('empty')
+  const heading = document.querySelector('header')
+  const template = document.getElementById('row-template')
+  const send = (action, choice) => window.dshTabBar?.videoDownload(action, choice)
+  let measuredHeight
+  let frame
+
+  function reportHeight() {
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      const height = Math.min(418, heading.offsetHeight + list.scrollHeight + empty.offsetHeight + 13)
+      if (height === measuredHeight) return
+      measuredHeight = height
+      send('panel-size', height)
+    })
+  }
+
+  function bytesLabel(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    let unit = 0
+    while (bytes >= 1024 && unit < units.length - 1) {
+      bytes /= 1024
+      unit++
+    }
+    return `${bytes.toFixed(unit && bytes < 10 ? 1 : 0)} ${units[unit]}`
+  }
+
+  function speedLabel(bytes) { return bytesLabel(bytes) + '/s' }
+
+  function timeLabel(seconds) {
+    const minutes = Math.floor(seconds / 60)
+    const rest = String(Math.floor(seconds % 60)).padStart(2, '0')
+    return minutes < 60 ? `${minutes}:${rest}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${rest}`
+  }
+
+  function mediaLabels(details) {
+    return [
+      details.site,
+      details.duration > 0 ? timeLabel(details.duration) : undefined,
+      details.height > 0 ? `${details.height}p${details.fps > 30 ? ` · ${Math.round(details.fps)} fps` : ''}` : undefined,
+      details.ext?.toUpperCase(),
+      details.size > 0 ? (details.estimatedSize ? '约 ' : '') + bytesLabel(details.size) : undefined,
+      details.parallel ? '音视频同时下载' : details.audio === false ? '无音轨' : undefined,
+    ].filter(Boolean)
+  }
+
+  function getRow(id) {
+    if (rows.has(id)) return rows.get(id)
+    const node = template.content.firstElementChild.cloneNode(true)
+    const find = selector => node.querySelector(selector)
+    const row = {
+      node, title: find('.title'), status: find('.status'), speed: find('.speed'),
+      progress: find('progress'), message: find('.message'), actions: find('.actions'),
+      metadata: find('.metadata'), destination: find('.destination'), transfer: find('.transfer'), tracks: find('.tracks'),
+      destinationPath: find('.destination-path'), directory: find('.change-directory'),
+      choice: find('select'), confirm: find('.confirm'), cancel: find('.cancel'), open: find('.open-file'),
+      reveal: find('.reveal'), retry: find('.retry'),
+    }
+    row.confirm.onclick = () => send('confirm', Number(row.choice.value || 1))
+    row.choice.onchange = () => send('preview', Number(row.choice.value))
+    row.directory.onclick = () => send('choose-directory')
+    row.cancel.onclick = () => send('cancel')
+    row.reveal.onclick = () => send('reveal', id)
+    row.open.onclick = () => send('open-file', id)
+    row.retry.onclick = () => send('retry')
+    rows.set(id, row)
+    return row
+  }
+
+  function renderRow(item) {
+    const row = getRow(item.id)
+    row.node.dataset.status = item.status
+    row.title.title = row.title.textContent = item.title || '视频'
+    const downloading = item.status === 'downloading'
+    const confirming = item.status === 'confirming'
+    const percent = downloading && Number.isFinite(item.progress) ? Math.floor(item.progress) : undefined
+    row.status.textContent = percent === undefined
+      ? [item.failedStage === 'identify' ? '识别失败' : labels[item.status],
+        item.status === 'completed' && item.size > 0 ? bytesLabel(item.size) : undefined].filter(Boolean).join(' · ')
+      : `${labels[item.status]} · ${percent}%`
+    row.speed.hidden = !downloading
+    row.speed.textContent = Number.isFinite(item.speed) ? speedLabel(item.speed) : '正在测速…'
+    row.progress.hidden = !downloading
+    if (percent === undefined) row.progress.removeAttribute('value')
+    else row.progress.value = item.progress
+    const tags = confirming && item.details ? mediaLabels(item.details) : []
+    const tagsKey = tags.join('|')
+    if (row.metadata.dataset.tags !== tagsKey) {
+      row.metadata.replaceChildren(...tags.map(label => {
+        const tag = document.createElement('span')
+        tag.textContent = label
+        return tag
+      }))
+      row.metadata.dataset.tags = tagsKey
+    }
+    row.metadata.hidden = tags.length === 0
+    row.destination.hidden = !confirming || !item.details?.downloadsDir
+    row.destinationPath.title = row.destinationPath.textContent = row.destination.hidden ? '' : '保存到 ' + item.details.downloadsDir
+    row.directory.disabled = item.checking || item.pickingDirectory
+    const bytes = item.received > 0 ? bytesLabel(item.received) + (item.total > 0 ? ' / ' + bytesLabel(item.total) : '') : ''
+    const eta = item.eta > 0 ? '约剩 ' + timeLabel(item.eta) : ''
+    row.transfer.textContent = downloading ? [bytes, eta].filter(Boolean).join(' · ') : ''
+    row.transfer.hidden = !row.transfer.textContent
+    row.tracks.textContent = downloading && item.tracks ? item.tracks.map(track => {
+      const label = track.kind === 'video' ? '画面' : '声音'
+      return label + (track.done ? ' 已完成' : Number.isFinite(track.progress) ? ' ' + Math.floor(track.progress) + '%' : ' 下载中')
+    }).join(' · ') : ''
+    row.tracks.hidden = !row.tracks.textContent
+    row.message.textContent = item.message || ''
+    row.message.hidden = !item.message
+    const choices = item.choices ?? []
+    const key = choices.join(',')
+    if (row.choice.dataset.choices !== key) {
+      row.choice.replaceChildren(...choices.map(index => new Option(`视频 ${index}`, String(index))))
+      row.choice.dataset.choices = key
+    }
+    if (item.selection && row.choice.value !== String(item.selection)) row.choice.value = String(item.selection)
+    row.choice.hidden = choices.length < 2
+    row.choice.disabled = item.checking || item.pickingDirectory
+    row.confirm.hidden = !confirming
+    row.confirm.disabled = item.checking || item.pickingDirectory
+    row.confirm.textContent = item.checking ? '正在核对视频…' : '确认下载'
+    row.cancel.hidden = !item.canDismiss && !['identifying', 'confirming', 'preparing', 'downloading', 'merging'].includes(item.status)
+    row.open.hidden = !item.canOpen
+    row.reveal.hidden = !item.canReveal
+    row.reveal.textContent = item.hasRecovery ? '打开 D 盘文件位置' : '打开所在文件夹'
+    row.retry.hidden = !item.canRetry
+    row.retry.textContent = item.hasRecovery ? '重试保存' : item.failedStage === 'identify' ? '重新识别' : '重试下载'
+    row.actions.hidden = [row.choice, row.confirm, row.cancel, row.open, row.reveal, row.retry].every(control => control.hidden)
+    return row.node
+  }
+
+  window.dshTabBar?.onVideoDownloadState(({ items = [] }) => {
+    empty.hidden = items.length > 0
+    const visibleRows = items.map(renderRow)
+    for (const [id, row] of rows) {
+      if (visibleRows.includes(row.node)) continue
+      row.node.remove()
+      rows.delete(id)
+    }
+    for (const [index, row] of visibleRows.entries()) {
+      if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null)
+    }
+    reportHeight()
+  })
+  new ResizeObserver(reportHeight).observe(document.body)
+  document.getElementById('close').onclick = () => send('hide')
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') send('hide')
+  })
+</script>
+</body>
+</html>
