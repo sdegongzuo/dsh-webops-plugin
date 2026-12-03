@@ -67,6 +67,52 @@ describe('桌面视频下载目标识别', () => {
     ])).toEqual({ target: { url: 'https://x.com/i/web/status/200', requireSingleMedia: true } })
   })
 
+  it('地址栏停在原帖时，画面中的回复视频使用回复自己的附件', () => {
+    const replyLink = { href: 'https://x.com/friend/status/300/video/1' }
+    const reply = {}
+    const parentLink = { href: 'https://x.com/user/status/100/video/1' }
+    const parent = {}
+    const make = (link: object, root: object, top: number) => ({
+      paused: true,
+      getBoundingClientRect: () => ({ left: 20, top, right: 400, bottom: top + 180, width: 380, height: 180 }),
+      closest: (selector: string) => selector.includes('/video/') ? link : selector.startsWith('article') ? root : null,
+      parentElement: null,
+    })
+    const snapshot = runInNewContext('(' + collectXVideoPosts.toString() + ')()', {
+      document: { querySelectorAll: (selector: string) => selector === 'video'
+        ? [make(parentLink, parent, -420), make(replyLink, reply, 160)] : [] },
+      innerWidth: 1187,
+      innerHeight: 723,
+      URL,
+    })
+    expect(resolveVideoTarget('https://x.com/user/status/100', snapshot)).toEqual({
+      target: { url: 'https://x.com/i/web/status/300/video/1' },
+    })
+  })
+
+  it('同一帖子里的多个附件分别保留自己的视频链接', () => {
+    const article = {}
+    const make = (index: number, top: number) => {
+      const link = { href: `https://x.com/user/status/100/video/${index}` }
+      return {
+        paused: true,
+        getBoundingClientRect: () => ({ left: 20, top, right: 400, bottom: top + 160, width: 380, height: 160 }),
+        closest: (selector: string) => selector.includes('/video/') ? link : selector.startsWith('article') ? article : null,
+        parentElement: null,
+      }
+    }
+    const snapshot = runInNewContext('(' + collectXVideoPosts.toString() + ')()', {
+      document: { querySelectorAll: (selector: string) => selector === 'video' ? [make(1, 240), make(2, 400)] : [] },
+      innerWidth: 1187,
+      innerHeight: 800,
+      URL,
+    })
+    expect(resolveVideoTarget('https://x.com/user/status/100', snapshot)).toEqual({ choices: [
+      { url: 'https://x.com/i/web/status/100/video/1' },
+      { url: 'https://x.com/i/web/status/100/video/2' },
+    ] })
+  })
+
   it('X 引用帖里的独立附件优先于已经滚出屏幕的原帖附件', () => {
     expect(resolveVideoTarget('https://x.com/MunTheShinobi/status/1600009574919962625', [
       { href: 'https://x.com/MunTheShinobi/status/1600009574919962625/video/1', videos: [

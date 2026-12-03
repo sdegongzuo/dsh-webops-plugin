@@ -38,10 +38,10 @@
   .speed { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .metadata { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
   .metadata span { border-radius: 6px; padding: 2px 6px; background: var(--hover); color: var(--fg); font-size: 11px; }
-  .destination, .transfer, .tracks { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
-  .destination { display: flex; align-items: center; gap: 5px; }
-  .destination-path { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .change-directory { flex: none; color: var(--accent); }
+  .destination, .source, .transfer, .tracks { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+  .destination, .source { display: flex; align-items: center; gap: 5px; }
+  .destination-path, .source-url { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .change-directory, .open-source { flex: none; color: var(--accent); }
   .transfer, .tracks { font-variant-numeric: tabular-nums; }
   .message { margin: 5px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   li[data-status="failed"] .message { color: var(--error); }
@@ -72,6 +72,7 @@
     <div class="details"><span class="status"></span><span class="speed" hidden></span></div>
     <div class="metadata" hidden></div>
     <p class="destination" hidden><span class="destination-path"></span><button type="button" class="change-directory" aria-label="更改保存位置">更改</button></p>
+    <p class="source" hidden><span class="source-url"></span><button type="button" class="open-source">打开来源帖子</button></p>
     <progress max="100" aria-label="下载进度" hidden></progress>
     <p class="transfer" hidden></p>
     <p class="tracks" hidden></p>
@@ -79,10 +80,12 @@
     <div class="actions" hidden>
       <select aria-label="选择视频" hidden></select>
       <button type="button" class="primary confirm" hidden>确认下载</button>
+      <button type="button" class="primary redownload" hidden>重新下载</button>
       <button type="button" class="cancel" hidden>取消</button>
       <button type="button" class="primary open-file" hidden>打开视频</button>
       <button type="button" class="reveal" hidden>打开所在文件夹</button>
       <button type="button" class="retry" hidden>重试</button>
+      <button type="button" class="recover-directory" hidden>换个目录保存</button>
     </div>
   </li>
 </template>
@@ -150,15 +153,19 @@
       progress: find('progress'), message: find('.message'), actions: find('.actions'),
       metadata: find('.metadata'), destination: find('.destination'), transfer: find('.transfer'), tracks: find('.tracks'),
       destinationPath: find('.destination-path'), directory: find('.change-directory'),
-      choice: find('select'), confirm: find('.confirm'), cancel: find('.cancel'), open: find('.open-file'),
-      reveal: find('.reveal'), retry: find('.retry'),
+      source: find('.source'), sourceUrl: find('.source-url'), openSource: find('.open-source'),
+      choice: find('select'), confirm: find('.confirm'), redownload: find('.redownload'), cancel: find('.cancel'), open: find('.open-file'),
+      reveal: find('.reveal'), retry: find('.retry'), recover: find('.recover-directory'),
     }
     row.confirm.onclick = () => send('confirm', Number(row.choice.value || 1))
+    row.redownload.onclick = row.confirm.onclick
     row.choice.onchange = () => send('preview', Number(row.choice.value))
     row.directory.onclick = () => send('choose-directory')
+    row.openSource.onclick = () => send('open-source')
+    row.recover.onclick = () => send('choose-recovery-directory')
     row.cancel.onclick = () => send('cancel')
     row.reveal.onclick = () => send('reveal', id)
-    row.open.onclick = () => send('open-file', id)
+      row.open.onclick = () => send(row.node.dataset.existing === '1' ? 'open-existing' : 'open-file', id)
     row.retry.onclick = () => send('retry')
     rows.set(id, row)
     return row
@@ -167,6 +174,7 @@
   function renderRow(item) {
     const row = getRow(item.id)
     row.node.dataset.status = item.status
+    row.node.dataset.existing = item.existingFile ? '1' : ''
     row.title.title = row.title.textContent = item.title || '视频'
     const downloading = item.status === 'downloading'
     const confirming = item.status === 'confirming'
@@ -194,6 +202,11 @@
     row.destination.hidden = !confirming || !item.details?.downloadsDir
     row.destinationPath.title = row.destinationPath.textContent = row.destination.hidden ? '' : '保存到 ' + item.details.downloadsDir
     row.directory.disabled = item.checking || item.pickingDirectory
+    const sourceUrl = confirming ? item.details?.sourceUrl : ''
+    row.source.hidden = !sourceUrl
+    row.sourceUrl.title = row.sourceUrl.textContent = sourceUrl || ''
+    row.openSource.textContent = item.details?.site === 'X' ? '打开来源帖子' : '打开视频页面'
+    row.openSource.disabled = item.checking || item.pickingDirectory
     const bytes = item.received > 0 ? bytesLabel(item.received) + (item.total > 0 ? ' / ' + bytesLabel(item.total) : '') : ''
     const eta = item.eta > 0 ? '约剩 ' + timeLabel(item.eta) : ''
     row.transfer.textContent = downloading ? [bytes, eta].filter(Boolean).join(' · ') : ''
@@ -214,16 +227,22 @@
     if (item.selection && row.choice.value !== String(item.selection)) row.choice.value = String(item.selection)
     row.choice.hidden = choices.length < 2
     row.choice.disabled = item.checking || item.pickingDirectory
-    row.confirm.hidden = !confirming
+    row.confirm.hidden = !confirming || Boolean(item.existingFile)
     row.confirm.disabled = item.checking || item.pickingDirectory
     row.confirm.textContent = item.checking ? '正在核对视频…' : '确认下载'
+    row.redownload.hidden = !confirming || !item.existingFile
+    row.redownload.disabled = item.checking || item.pickingDirectory
+    row.redownload.textContent = item.checking ? '正在核对视频…' : '重新下载'
     row.cancel.hidden = !item.canDismiss && !['identifying', 'confirming', 'preparing', 'downloading', 'merging'].includes(item.status)
-    row.open.hidden = !item.canOpen
+    row.open.hidden = !item.canOpen && !item.existingFile
     row.reveal.hidden = !item.canReveal
     row.reveal.textContent = item.hasRecovery ? '打开 D 盘文件位置' : '打开所在文件夹'
     row.retry.hidden = !item.canRetry
     row.retry.textContent = item.hasRecovery ? '重试保存' : item.failedStage === 'identify' ? '重新识别' : '重试下载'
-    row.actions.hidden = [row.choice, row.confirm, row.cancel, row.open, row.reveal, row.retry].every(control => control.hidden)
+    row.recover.hidden = !item.canRecover
+    row.recover.disabled = item.pickingDirectory
+    row.recover.textContent = item.pickingDirectory ? '正在选择目录…' : '换个目录保存'
+    row.actions.hidden = [row.choice, row.confirm, row.redownload, row.cancel, row.open, row.reveal, row.retry, row.recover].every(control => control.hidden)
     return row.node
   }
 

@@ -9,6 +9,9 @@ const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com',
 const xHosts = new Set(['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'])
 const isWindows = process.platform === 'win32'
 const preferredFormat = 'bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1]/bv*+ba/b'
+// 每条媒体只回传确认卡和下载需要的字段，避免把 DASH/HLS 分片清单也送进宿主。
+const probeTemplate = '{"media":%(.{id,title,format_id,ext,duration,height,fps,filesize,filesize_approx,tbr,acodec,vcodec,is_live,is_upcoming,live_status})j,'
+  + '"requested_formats":%(requested_formats.:.{format_id,ext,height,fps,filesize,filesize_approx,vbr,tbr,abr,acodec,vcodec}|[])j}'
 
 function resolveTarget(rawUrl, mediaIndex) {
   const url = typeof rawUrl === 'string' ? URL.parse(rawUrl) : null
@@ -110,7 +113,7 @@ function probeMedia(config, target, ffmpegDir, workspace, job, requireSingleMedi
       ...toolArgs(config, ffmpegDir),
       ...(requireSingleMedia ? ['--yes-playlist', '--playlist-end', '2'] : ['--no-playlist', '--playlist-items', String(target.item)]),
       '--format', preferredFormat, '--merge-output-format', 'mp4/mkv',
-      '--skip-download', '--dump-single-json', '--', target.url,
+      '--abort-on-error', '--skip-download', '--print', probeTemplate, '--', target.url,
     ], workspace, job)
     let output = ''
     let diagnostic = ''
@@ -128,22 +131,28 @@ function probeMedia(config, target, ffmpegDir, workspace, job, requireSingleMedi
     child.once('close', code => {
       if (code !== 0 && !limitExceeded) return reject(new Error(downloadFailure(diagnostic)))
       if (limitExceeded) return reject(new Error('视频格式信息过多，请尝试打开具体的视频详情。'))
-      let details
-      try { details = JSON.parse(output) } catch {
-        return reject(new Error('未能读取视频信息，请重试。'))
+      try {
+        resolve(parseMediaProbe(output))
+      } catch (error) {
+        reject(error)
       }
-      const entries = Array.isArray(details?.entries) ? details.entries : [details]
-      if (entries.length !== 1) {
-        return reject(new Error('无法确认具体视频。请打开要下载的视频详情，再点击下载。'))
-      }
-      const info = entries[0]
-      if (!info?.id || info.vcodec === 'none') return reject(new Error('当前链接没有可下载的视频。'))
-      if (info.is_live || info.is_upcoming || info.live_status === 'is_upcoming') {
-        return reject(new Error('当前内容尚未形成点播视频。'))
-      }
-      resolve(info)
     })
   })
+}
+
+function parseMediaProbe(output) {
+  const entries = output.trim().split(/\r?\n/)
+  if (entries.length !== 1) throw new Error('无法确认具体视频。请打开要下载的视频详情，再点击下载。')
+  let result
+  try { result = JSON.parse(entries[0]) } catch {
+    throw new Error('未能读取视频信息，请重试。')
+  }
+  const info = result?.media
+  if (!info?.id || info.vcodec === 'none') throw new Error('当前链接没有可下载的视频。')
+  if (info.is_live || info.is_upcoming || info.live_status === 'is_upcoming') {
+    throw new Error('当前内容尚未形成点播视频。')
+  }
+  return { ...info, requested_formats: result.requested_formats }
 }
 
 function mediaNumber(value) {
@@ -182,6 +191,7 @@ function describeMedia(info, normalized, downloadsDir) {
     || (tracks?.every(track => track.total) ? tracks.reduce((sum, track) => sum + track.total, 0) : undefined)
     || (duration && bitrate ? duration * bitrate * 125 : undefined)
   return {
+    mediaId: String(info.id),
     format: safeFormatId(info.format_id),
     tracks,
     details: {
@@ -194,6 +204,7 @@ function describeMedia(info, normalized, downloadsDir) {
       audio: audio ? true : info.acodec === 'none' ? false : Boolean(info.acodec) || undefined,
       parallel: Boolean(parallel),
       downloadsDir,
+      sourceUrl: normalized.url,
     },
   }
 }
@@ -415,9 +426,16 @@ async function prepareVideoDownload(config, target, signal) {
   }
 }
 
-function createVideoDownloadRunner({ getConfig, onUpdate }) {
+function createVideoDownloadRunner({ getConfig, onUpdate, recovered }) {
   let active
-  let state = { status: 'idle' }
+  let state = typeof recovered?.path === 'string'
+    ? {
+      status: 'failed',
+      recoveryPath: recovered.path,
+      downloadsDir: recovered.downloadsDir,
+      message: '无法写入下载文件夹，已在 D 盘保留完整视频。',
+    }
+    : { status: 'idle' }
   const publish = next => {
     state = next
     onUpdate({ ...next })
@@ -479,13 +497,16 @@ function createVideoDownloadRunner({ getConfig, onUpdate }) {
 
   return {
     start: target => run(target),
-    retrySave: () => state.recoveryPath
-      ? run({}, { path: state.recoveryPath, downloadsDir: state.downloadsDir })
-      : Promise.resolve(false),
+    retrySave: downloadsDir => {
+      if (typeof state.recoveryPath !== 'string') return Promise.resolve(false)
+      const directory = downloadsDir ?? state.downloadsDir
+      if (typeof directory !== 'string' || !path.isAbsolute(directory)) return Promise.resolve(false)
+      return run({}, { path: state.recoveryPath, downloadsDir: directory })
+    },
     cancel,
     getState: () => ({ ...state }),
     waitForIdle: () => active?.settled ?? Promise.resolve(),
   }
 }
 
-module.exports = { prepareVideoDownload, createVideoDownloadRunner }
+module.exports = { describeMedia, parseMediaProbe, prepareVideoDownload, createVideoDownloadRunner, saveVideo }

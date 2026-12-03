@@ -1,9 +1,10 @@
 /** 保留式打包实跑：只创建唯一测试目录，保留全部文件，不调用删除分支。 */
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 
 const script = fileURLToPath(new URL('../scripts/package-portable.mjs', import.meta.url))
@@ -13,6 +14,7 @@ const zipper = fileURLToPath(new URL('../scripts/zip-stage.py', import.meta.url)
 const desktopVersionScript = fileURLToPath(new URL('../scripts/desktop-release-version.mjs', import.meta.url))
 const releasePortableScript = fileURLToPath(new URL('../scripts/package-release-portable.mjs', import.meta.url))
 const verifyReleaseScript = fileURLToPath(new URL('../scripts/verify-release-portable.mjs', import.meta.url))
+const execFileAsync = promisify(execFile)
 
 describe('便携实例的构建接线', () => {
   it('两个出货入口共用桌面启动器，构建补丁包含全局目录隔离', () => {
@@ -47,7 +49,7 @@ function fixture(skipAsset?: string) {
   mkdirSync(join(lib, 'fake-llm'), { recursive: true })
   for (const name of ['index.js', 'client.js']) writeFileSync(join(lib, name), `// ${name}\n`)
   for (const name of ['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
-    'video-download-config.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']) {
+    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']) {
     if (name === skipAsset) continue
     writeFileSync(join(lib, 'browser-electron', name), `测试资产 ${name}`)
   }
@@ -141,11 +143,11 @@ describe('每次发布的完整便携包', () => {
     const tarball = spawnSync(process.execPath, [tarballScript, '--lib-dir', data.lib,
       '--version', pkg.version, '--stage-root', data.stage, '--out', sourceTgz], { encoding: 'utf8' })
     expect(tarball.status, tarball.stderr).toBe(0)
-    const run = (target: string) => spawnSync(process.execPath, [releasePortableScript,
+    // 完整装配可能超过一分钟，等待子进程时保留测试 worker 的消息循环。
+    const run = (target: string) => execFileAsync(process.execPath, [releasePortableScript,
       '--app', app, '--plugin-zip', pluginZip, '--plugin-tgz', sourceTgz, '--version', pkg.version,
-      '--stage-root', data.stage, '--out', target], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
-    const result = run(out)
-    expect(result.status, result.stderr).toBe(0)
+      '--stage-root', data.stage, '--out', target], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, timeout: 165_000 })
+    await run(out)
     const inspected = spawnSync('python', ['-c',
       'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({"bad":z.testzip(),"names":z.namelist(),"manifest":json.loads(z.read("release-manifest.json")),"profile":json.loads(z.read("home/profiles/desktop/package.json"))}))', out], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     expect(inspected.status, inspected.stderr).toBe(0)
@@ -153,6 +155,8 @@ describe('每次发布的完整便携包', () => {
     expect(zip.bad).toBeNull()
     expect(zip.names).toContain('DeepSeek Harness.exe')
     expect(zip.names).toContain('启动.cmd')
+    expect(zip.names).toContain('.env.local.example')
+    expect(zip.names).not.toContain('.env.local')
     const extractLauncher = spawnSync('python', ['-c',
       'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extract("DeepSeek Harness.exe",sys.argv[2])', out, data.root], { encoding: 'utf8' })
     expect(extractLauncher.status, extractLauncher.stderr).toBe(0)
@@ -256,12 +260,12 @@ describe('每次发布的完整便携包', () => {
       || /^home\/(?:\.credentials\.yaml|credentials|sessions|storages|conversations)(?:\/|$)/.test(name))).toBe(false)
     const digest = () => createHash('sha256').update(readFileSync(out)).digest('hex')
     const before = digest()
-    expect(run(out).status).toBe(1)
+    await expect(run(out)).rejects.toMatchObject({ code: 1 })
     expect(digest()).toBe(before)
     writeFileSync(descriptor, JSON.stringify({ release: { version: '0.2.1-alpha.1' } }))
-    const wrong = run(join(data.root, 'incompatible.zip'))
-    expect(wrong.status).toBe(1)
-    expect(wrong.stderr).toContain('peerDependencies')
+    await expect(run(join(data.root, 'incompatible.zip'))).rejects.toMatchObject({
+      code: 1, stderr: expect.stringContaining('peerDependencies'),
+    })
     expect(readdirSync(data.root)).not.toContain('incompatible.zip')
     // 2026-11-19：随包 Grok 插件换成 dsh-coding-subscription-oauth（0.8.8）后本用例从
     // 约 40s 涨到约 74s，越过原 60_000ms。这是真实体量差而非逻辑变慢：旧插件
@@ -311,7 +315,7 @@ describe('纯插件包保留模式的真实 ZIP', () => {
   })
 
   it.each(['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
-    'video-download-config.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs'])
+    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs'])
   ('缺少 %s 时在打包前拒绝', (asset) => {
     const data = fixture(asset)
     const result = pack(data.lib, data.stage, join(data.root, 'incomplete.zip'))

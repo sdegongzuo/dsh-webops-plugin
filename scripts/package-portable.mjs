@@ -124,7 +124,7 @@ for (const [from] of PAYLOAD) {
 }
 for (const file of ['index.js', 'client.js',
   ...['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
-    'video-download-config.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']
+    'video-download-config.cjs', 'video-download-history.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']
     .map(name => join('browser-electron', name))]) {
   if (!existsSync(join(libDir, file))) {
     fail(`缺少 ${join(libDir, file)} —— lib-dir 不是完整运行时，先构建并运行 copy-assets`)

@@ -109,6 +109,7 @@
 const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
 const { getVideoDownloadConfig, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
+const { existingDownload, loadVideoDownloadHistory, rememberVideoDownload, sameSavedVideo } = require('./video-download-history.cjs')
 const { prepareVideoDownload, createVideoDownloadRunner } = require('./video-download-runner.cjs')
 const { classifyVideoPage, identifyVideoTarget, matchesPreparedVideo } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
@@ -318,12 +319,25 @@ let downloadNotice
 let downloadId = 0
 let downloadTitle
 let downloadDetails
+let downloadExistingFile
+let recoveryPicking = false
+let savedHistoryReady = false
 const downloadHistory = []
 const downloadBusyStates = new Set(['preparing', 'downloading', 'merging', 'saving'])
 const playableVideoExtensions = new Set(['.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi', '.ts'])
 const downloadRunner = createVideoDownloadRunner({
   getConfig: () => getVideoDownloadConfig(app),
-  onUpdate: () => sendVideoDownloadState(),
+  onUpdate: state => {
+    if (state.status === 'completed' && state.filePath && downloadDetails?.sourceUrl) {
+      try {
+        rememberVideoDownload(app, {
+          url: downloadDetails.sourceUrl, filePath: state.filePath, title: downloadTitle,
+          mediaId: downloadSource?.prepared.mediaId, verifiedSingleMedia: downloadSource?.verifiedSingleMedia,
+        })
+      } catch { /* 记录失败不影响已经保存的文件。 */ }
+    }
+    sendVideoDownloadState()
+  },
 })
 
 function tabBarHeight() {
@@ -360,7 +374,21 @@ function downloadRow(state, id, title, details) {
   }
 }
 
+function ensureSavedDownloads() {
+  if (savedHistoryReady) return
+  savedHistoryReady = true
+  for (const record of loadVideoDownloadHistory(app)) {
+    downloadHistory.push({
+      id: `saved-${downloadHistory.length + 1}`,
+      title: record.title || record.filePath,
+      state: { status: 'completed', filePath: record.filePath },
+      details: { sourceUrl: record.url },
+    })
+  }
+}
+
 function sendVideoDownloadState() {
+  ensureSavedDownloads()
   const state = currentDownload()
   if (tabBar && !tabBar.webContents.isDestroyed()) {
     tabBar.webContents.send('dsh-video-download-state', { open: downloadPanelOpen, status: state.status })
@@ -373,8 +401,10 @@ function sendVideoDownloadState() {
       choices: downloadIntent?.choices?.map((_, index) => index + 1),
       selection: downloadIntent?.selection,
       checking: Boolean(downloadIntent?.checking),
-      pickingDirectory: Boolean(downloadIntent?.pickingDirectory),
+      pickingDirectory: Boolean(downloadIntent?.pickingDirectory || recoveryPicking),
+      existingFile: Boolean(downloadExistingFile),
       canDismiss: Boolean(downloadIntent),
+      canRecover: Boolean(state.recoveryPath),
       canRetry: state.status === 'failed' && state.failedStage === 'identify'
         ? Boolean(downloadPage && isCurrentDownloadPage(downloadPage))
         : Boolean(downloadSource && (state.status === 'failed' || state.status === 'cancelled')),
@@ -441,6 +471,7 @@ async function previewDownloadChoice(intent, index) {
   intent.prepared = undefined
   downloadTitle = intent.pageTitle
   downloadDetails = undefined
+  downloadExistingFile = undefined
   downloadNotice = { status: 'identifying', message: '正在读取视频信息…' }
   sendVideoDownloadState()
   try {
@@ -450,7 +481,14 @@ async function previewDownloadChoice(intent, index) {
     intent.prepared = prepared
     downloadDetails = prepared.prepared.details
     downloadTitle = downloadDetails.title || intent.pageTitle
-    downloadNotice = { status: 'confirming', message: intent.changed ? '当前视频已切换，请重新确认。' : undefined }
+    const media = {
+      url: downloadDetails.sourceUrl, mediaId: prepared.prepared.mediaId, verifiedSingleMedia: prepared.verifiedSingleMedia,
+    }
+    const known = loadVideoDownloadHistory(app).find(record => sameSavedVideo(record, media))
+    const existing = existingDownload(known)
+    downloadExistingFile = existing?.existingFile
+    const messages = [intent.changed ? '当前视频已切换，请重新确认。' : undefined, existing?.message].filter(Boolean)
+    downloadNotice = { status: 'confirming', message: messages.join(' ') || undefined }
     intent.changed = false
   } catch (error) {
     if (downloadIntent !== intent || controller.signal.aborted) return
@@ -478,7 +516,7 @@ async function applyDownloadTargets(intent, result) {
 
 async function startVideoDownload(retry = false) {
   setDownloadPanel(true)
-  if (downloadBusyStates.has(downloadRunner.getState().status)) return
+  if (recoveryPicking || downloadBusyStates.has(downloadRunner.getState().status)) return
   const contents = tabs.get(activeTabId)?.view.webContents
   if (!contents || contents.isDestroyed()) return
   const pageUrl = contents.getURL()
@@ -491,6 +529,7 @@ async function startVideoDownload(retry = false) {
   if (!retry) downloadId++
   downloadTitle = contents.getTitle() || pageUrl
   downloadDetails = undefined
+  downloadExistingFile = undefined
   downloadIntent?.controller.abort()
   const intent = { contents, pageUrl, pageTitle: downloadTitle, controller: new AbortController() }
   downloadIntent = intent
@@ -524,6 +563,50 @@ async function confirmCurrentVideo(index) {
   } else {
     intent.changed = true
     await applyDownloadTargets(intent, current)
+  }
+}
+
+function currentVideoSource() {
+  const page = classifyVideoPage(downloadDetails?.sourceUrl)
+  if (page?.site === 'youtube') return page.url
+  if (page?.site === 'x' && page.post) return page.post.url
+  return undefined
+}
+
+function openVideoSource() {
+  const sourceUrl = currentVideoSource()
+  if (!sourceUrl) return
+  const entry = openTab(sourceUrl, undefined, { foreground: false, announce: true })
+  activateTab(entry.id)
+}
+
+async function chooseRecoveryDirectory() {
+  const state = downloadRunner.getState()
+  if (recoveryPicking || !state.recoveryPath || downloadBusyStates.has(state.status) || !shell || shell.isDestroyed()) return
+  recoveryPicking = true
+  sendVideoDownloadState()
+  try {
+    const result = await dialog.showOpenDialog(shell, {
+      title: '选择另一个目录保存视频',
+      buttonLabel: '保存到这里',
+      defaultPath: typeof state.downloadsDir === 'string' ? state.downloadsDir : undefined,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    const directory = result.filePaths[0]
+    if (result.canceled || !directory || !path.isAbsolute(directory)) return
+    const normalized = path.normalize(directory)
+    downloadNotice = undefined
+    try { rememberVideoDownloadDirectory(app, normalized) } catch { /* 记住失败不影响本次复制。 */ }
+    await downloadRunner.retrySave(normalized)
+  } catch {
+    const current = downloadRunner.getState()
+    if (current.recoveryPath) {
+      downloadNotice = { ...current, message: '无法打开文件夹选择窗口。完整视频仍在 D 盘。' }
+      sendVideoDownloadState()
+    }
+  } finally {
+    recoveryPicking = false
+    if (shell && !shell.isDestroyed()) setDownloadPanel(true)
   }
 }
 
@@ -575,7 +658,15 @@ function handleVideoDownload(event, action, mediaIndex) {
   }
   else if (action === 'preview' && !downloadIntent?.pickingDirectory) void previewDownloadChoice(downloadIntent, mediaIndex)
   else if (action === 'confirm') void confirmCurrentVideo(mediaIndex)
+  else if (action === 'open-existing' && typeof downloadExistingFile === 'string') {
+    const id = downloadId
+    void systemShell.openPath(downloadExistingFile).then(error => {
+      if (error) reportOpenDownloadFailure(id)
+    }, () => reportOpenDownloadFailure(id))
+  }
   else if (action === 'choose-directory') void chooseVideoDownloadDirectory()
+  else if (action === 'choose-recovery-directory') void chooseRecoveryDirectory()
+  else if (action === 'open-source') openVideoSource()
   else if (action === 'cancel') {
     if (downloadIntent) {
       downloadIntent.controller.abort()
@@ -585,7 +676,8 @@ function handleVideoDownload(event, action, mediaIndex) {
     } else downloadRunner.cancel()
   } else if (action === 'retry') {
     const state = downloadNotice ?? downloadRunner.getState()
-    if (state.recoveryPath) void downloadRunner.retrySave()
+    if (state.recoveryPath && !recoveryPicking) void downloadRunner.retrySave()
+    else if (recoveryPicking) return
     else if (state.failedStage === 'identify' && downloadPage && isCurrentDownloadPage(downloadPage)) {
       if (downloadIntent?.selection) void previewDownloadChoice(downloadIntent, downloadIntent.selection)
       else void startVideoDownload(true)
@@ -606,7 +698,7 @@ function handleVideoDownload(event, action, mediaIndex) {
 
 function reportOpenDownloadFailure(id) {
   const message = '无法打开视频。请在所在文件夹中检查文件或系统播放器。'
-  if (id === downloadId && currentDownload().status === 'completed') downloadNotice = { ...currentDownload(), message }
+  if (id === downloadId && ['completed', 'confirming'].includes(currentDownload().status)) downloadNotice = { ...currentDownload(), message }
   else {
     const archived = downloadHistory.find(item => item.id === id)
     if (archived) archived.state = { ...archived.state, message }
