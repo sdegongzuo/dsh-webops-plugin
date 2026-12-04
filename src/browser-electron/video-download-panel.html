@@ -29,7 +29,20 @@
     min-height: 43px; padding: 0 10px 0 15px; border-bottom: 1px solid var(--line);
   }
   h1 { font-size: 14px; font-weight: 650; margin: 0; }
+  .header-actions { display: flex; align-items: center; gap: 3px; }
   #empty { margin: 0; padding: 17px 15px; color: var(--muted); }
+  #setup-notice { margin: 0; padding: 9px 13px; color: var(--muted); overflow-wrap: anywhere; }
+  #setup { min-height: 0; overflow: auto; padding: 10px 13px 12px; }
+  #setup fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .setup-intro, #setup-env, #setup-message { margin: 0 0 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #setup-message { color: var(--error); margin-top: 8px; }
+  .setup-links { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+  .setup-label { display: block; font-size: 12px; margin: 6px 0 2px; }
+  .setup-field { display: flex; gap: 5px; }
+  .setup-field input {
+    min-width: 0; flex: 1; padding: 4px 6px; font: inherit; color: var(--fg);
+    background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  }
   #list { list-style: none; padding: 0; margin: 0; overflow: auto; }
   li { padding: 10px 13px; }
   li + li { border-top: 1px solid var(--line); }
@@ -66,7 +79,30 @@
 </head>
 <body>
 <section id="panel" aria-labelledby="heading">
-  <header><h1 id="heading">下载</h1><button id="close" type="button" aria-label="关闭下载面板">×</button></header>
+  <header><h1 id="heading">下载</h1><div class="header-actions"><button id="open-setup" type="button">下载配置</button><button id="close" type="button" aria-label="关闭下载面板">×</button></div></header>
+  <p id="setup-notice" role="status" hidden></p>
+  <form id="setup" aria-label="配置视频下载" hidden>
+    <p class="setup-intro">选择本机的下载工具。FFmpeg 和 FFprobe 须在同一目录。暂存目录用于下载和合并，最终保存位置仍可在确认卡更改。</p>
+    <div class="setup-links">
+      <button type="button" class="primary" data-download-tool="ytDlpBin">获取 yt-dlp</button>
+      <button type="button" class="primary" data-download-tool="ffmpegBin">获取 FFmpeg</button>
+    </div>
+    <p id="setup-env" hidden>锁定项来自环境变量，可在启动环境中修改。</p>
+    <fieldset id="setup-fields">
+      <label class="setup-label" for="setup-ytdlp">yt-dlp</label>
+      <div class="setup-field"><input id="setup-ytdlp" name="ytDlpBin" spellcheck="false"><button type="button" data-choose="ytDlpBin" aria-label="选择 yt-dlp">浏览</button></div>
+      <label class="setup-label" for="setup-ffmpeg">FFmpeg</label>
+      <div class="setup-field"><input id="setup-ffmpeg" name="ffmpegBin" spellcheck="false"><button type="button" data-choose="ffmpegBin" aria-label="选择 FFmpeg">浏览</button></div>
+      <label class="setup-label" for="setup-ffprobe">FFprobe</label>
+      <div class="setup-field"><input id="setup-ffprobe" name="ffprobeBin" spellcheck="false"><button type="button" data-choose="ffprobeBin" aria-label="选择 FFprobe">浏览</button></div>
+      <label class="setup-label" for="setup-temp">D 盘暂存目录</label>
+      <div class="setup-field"><input id="setup-temp" name="tempDir" spellcheck="false" placeholder="D:\video-temp"><button type="button" data-choose="tempDir" aria-label="选择暂存目录">浏览</button></div>
+      <label class="setup-label" for="setup-runtime">YouTube 的 JavaScript 运行时（按需）</label>
+      <div class="setup-field"><input id="setup-runtime" name="jsRuntime" spellcheck="false" placeholder="node:D:\tools\node.exe"><button type="button" data-choose="jsRuntime" aria-label="选择 Node.js">浏览</button></div>
+    </fieldset>
+    <p id="setup-message" role="status" hidden></p>
+    <div class="actions"><button id="save-setup" type="submit" class="confirm">保存</button><button id="close-setup" type="button">返回</button></div>
+  </form>
   <p id="empty">暂无下载</p>
   <ul id="list" aria-label="下载任务"></ul>
 </section>
@@ -111,14 +147,63 @@
   const heading = document.querySelector('header')
   const template = document.getElementById('row-template')
   const send = (action, payload) => window.dshTabBar?.videoDownload(action, payload)
+  const setup = document.getElementById('setup')
+  const setupNotice = document.getElementById('setup-notice')
+  const setupButton = document.getElementById('open-setup')
+  const setupFields = document.getElementById('setup-fields')
+  const setupInputs = Array.from(setup.querySelectorAll('input[name]'))
+  const setupChoosers = Array.from(setup.querySelectorAll('[data-choose]'))
+  const setupMessage = document.getElementById('setup-message')
+  const setupEnvironment = document.getElementById('setup-env')
+  const setupSave = document.getElementById('save-setup')
+  const setupClose = document.getElementById('close-setup')
   let measuredHeight
   let frame
+  let setupRevision
+
+  const readSetupValues = () => Object.fromEntries(setupInputs.map(input => [input.name, input.value]))
+
+  setupButton.onclick = () => send('open-setup')
+  setupClose.onclick = () => send('close-setup')
+  setup.onsubmit = event => {
+    event.preventDefault()
+    send('save-setup', readSetupValues())
+  }
+  for (const button of setupChoosers) {
+    button.onclick = () => send('choose-setup-path', { field: button.dataset.choose, values: readSetupValues() })
+  }
+  for (const button of setup.querySelectorAll('[data-download-tool]')) {
+    button.onclick = () => send('download-tool-site', button.dataset.downloadTool)
+  }
+
+  function renderSetup(state) {
+    setup.hidden = !state
+    setupButton.hidden = Boolean(state)
+    if (!state) {
+      setupRevision = undefined
+      return
+    }
+    if (setupRevision !== state.revision) {
+      setupRevision = state.revision
+      for (const input of setupInputs) input.value = state.values[input.name] ?? ''
+    }
+    const locked = new Set(state.locked)
+    for (const input of setupInputs) input.readOnly = locked.has(input.name)
+    for (const button of setupChoosers) button.disabled = locked.has(button.dataset.choose)
+    setupFields.disabled = Boolean(state.busy)
+    setupEnvironment.hidden = locked.size === 0
+    setupSave.disabled = setupClose.disabled = Boolean(state.busy)
+    setupSave.textContent = state.pending ? '保存并继续' : '保存'
+    setupMessage.textContent = state.message ?? ''
+    setupMessage.hidden = !state.message
+  }
 
   function reportHeight() {
     if (frame !== undefined) return
     frame = requestAnimationFrame(() => {
       frame = undefined
-      const height = Math.min(520, heading.offsetHeight + list.scrollHeight + empty.offsetHeight + 13)
+      const bodyHeight = setup.hidden ? list.scrollHeight + empty.offsetHeight + setupNotice.offsetHeight : setup.scrollHeight
+      const height = Math.min(520, heading.offsetHeight + bodyHeight + 13)
       if (height === measuredHeight) return
       measuredHeight = height
       send('panel-size', height)
@@ -336,8 +421,12 @@
     return row.node
   }
 
-  window.dshTabBar?.onVideoDownloadState(({ items = [] }) => {
-    empty.hidden = items.length > 0
+  window.dshTabBar?.onVideoDownloadState(({ items = [], setup: setupState, setupNotice: notice }) => {
+    renderSetup(setupState)
+    setupNotice.textContent = notice || ''
+    setupNotice.hidden = !notice || Boolean(setupState)
+    list.hidden = Boolean(setupState)
+    empty.hidden = items.length > 0 || Boolean(setupState) || Boolean(notice)
     const visibleRows = items.map(renderRow)
     for (const [id, row] of rows) {
       if (visibleRows.includes(row.node)) continue

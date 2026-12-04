@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('dshTabBar', {
    * `navigate` 时带 `url`（页面侧已做过最小规范化，主进程会再兜底一次）。
    */
   nav: (action, url) => { ipcRenderer.send('dsh-nav', { action, url }) },
-  /** 下载操作不接收网页地址或本机路径，目标由窗口宿主决定。 */
+  /** 视频目标由窗口宿主决定；下载面板可单独提交本机工具配置。 */
   videoDownload: (action, payload) => { ipcRenderer.send('dsh-video-download', action, payload) },
   onVideoDownloadState: (listener) => {
     const handler = (_event, state) => {

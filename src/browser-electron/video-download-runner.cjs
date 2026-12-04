@@ -943,4 +943,5 @@ module.exports = {
   parseMediaProbe,
   prepareVideoDownload,
   saveVideo,
+  validateVideoDownloadTools: validateConfig,
 }

@@ -108,12 +108,15 @@
 
 const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
-const { getVideoDownloadConfig, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
+const { configureVideoDownloadTools, getVideoDownloadConfig, readToolSetup, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
 const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manager.cjs')
+const { validateVideoDownloadTools } = require('./video-download-runner.cjs')
 const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
 const net = require('node:net')
 const path = require('node:path')
+const { constants: fsConstants } = require('node:fs')
+const { access, mkdir } = require('node:fs/promises')
 const { pathToFileURL } = require('node:url')
 
 // Electron 默认会在退出时落盘，但关闭宿主后父进程可能立刻重启它。先显式完成
@@ -310,6 +313,21 @@ let downloadPanelOpen = false
 let downloadPanel
 let downloadPanelHeight
 let pickingDirectory = false
+let downloadSetup
+let downloadSetupNotice
+let checkingDownloadTools = false
+
+const setupPathTitles = {
+  ytDlpBin: '选择 yt-dlp 可执行文件',
+  ffmpegBin: '选择 FFmpeg 可执行文件',
+  ffprobeBin: '选择 FFprobe 可执行文件',
+  tempDir: '选择 D 盘下载暂存目录',
+  jsRuntime: '选择 Node.js 可执行文件',
+}
+const downloadToolSites = {
+  ytDlpBin: 'https://github.com/yt-dlp/yt-dlp/releases',
+  ffmpegBin: 'https://ffmpeg.org/download.html',
+}
 
 function getActiveDownloadPage() {
   const contents = tabs.get(activeTabId)?.view.webContents
@@ -342,7 +360,15 @@ function sendVideoDownloadState() {
   if (downloadPanel && !downloadPanel.webContents.isDestroyed()) {
     const panelState = downloadManager.getPanelState(getActiveDownloadPage)
     if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-    downloadPanel.webContents.send('dsh-video-download-state', panelState)
+    const setup = downloadSetup
+    downloadPanel.webContents.send('dsh-video-download-state', {
+      ...panelState,
+      setup: setup && {
+        values: setup.values, locked: setup.locked, pending: Boolean(setup.page),
+        busy: setup.busy, message: setup.message, revision: setup.revision,
+      },
+      setupNotice: downloadSetupNotice,
+    })
   }
 }
 
@@ -375,6 +401,119 @@ function setDownloadPanel(open) {
     }
     sendVideoDownloadState()
   }, { kind: WRITE_HUMAN })
+}
+
+function isDownloadPageCurrent(page) {
+  const active = getActiveDownloadPage()
+  return Boolean(page && active && active.contents === page.contents && active.pageUrl === page.pageUrl)
+}
+
+function openVideoDownloadSetup(page, message) {
+  if (downloadSetup) return
+  downloadSetupNotice = undefined
+  try {
+    const { values, locked } = readToolSetup(app)
+    const hasTools = Boolean(values.ytDlpBin || values.ffmpegBin || values.ffprobeBin || values.tempDir)
+    downloadSetup = { values, locked, page, message: hasTools || locked.length ? message : undefined, revision: 0 }
+  } catch (error) {
+    downloadSetupNotice = `无法读取视频下载配置。请检查配置文件后重试。(${error.message})`
+  }
+  sendVideoDownloadState()
+}
+
+async function startVideoDownload() {
+  setDownloadPanel(true)
+  if (downloadSetup || checkingDownloadTools) return
+  downloadSetupNotice = undefined
+  const page = getActiveDownloadPage()
+  if (!classifyVideoPage(page?.pageUrl)) return downloadManager.startIdentify(getActiveDownloadPage)
+  checkingDownloadTools = true
+  try {
+    await validateVideoDownloadTools(getVideoDownloadConfig(app))
+  } catch (error) {
+    if (isDownloadPageCurrent(page)) openVideoDownloadSetup(page, error.message)
+    return
+  } finally {
+    checkingDownloadTools = false
+  }
+  if (!downloadSetup && isDownloadPageCurrent(page)) await downloadManager.startIdentify(getActiveDownloadPage)
+}
+
+function updateDownloadSetupValues(setup, values) {
+  for (const field of Object.keys(setupPathTitles)) {
+    if (!setup.locked.includes(field) && typeof values?.[field] === 'string') {
+      setup.values[field] = values[field]
+    }
+  }
+}
+
+async function chooseVideoDownloadTool(payload) {
+  const setup = downloadSetup
+  const field = payload?.field
+  if (!setup || setup.busy || pickingDirectory || typeof field !== 'string' || !Object.hasOwn(setupPathTitles, field)
+    || setup.locked.includes(field) || !shell || shell.isDestroyed()) return
+  updateDownloadSetupValues(setup, payload.values)
+  setup.busy = true
+  pickingDirectory = true
+  sendVideoDownloadState()
+  try {
+    const chosen = setup.values[field]
+    const defaultPath = field === 'jsRuntime' ? /^node:(.+)$/u.exec(chosen)?.[1] : chosen
+    const result = await dialog.showOpenDialog(shell, {
+      title: setupPathTitles[field],
+      defaultPath: defaultPath && path.isAbsolute(defaultPath) ? defaultPath : undefined,
+      ...(field === 'tempDir'
+        ? { properties: ['openDirectory', 'createDirectory'] }
+        : { properties: ['openFile'], filters: [{ name: '可执行文件', extensions: ['exe'] }] }),
+    })
+    const location = result.filePaths[0]
+    if (downloadSetup !== setup || result.canceled || !location || !path.isAbsolute(location)) return
+    setup.values[field] = field === 'jsRuntime' ? `node:${location}` : location
+    if (field === 'ffmpegBin' && !setup.values.ffprobeBin && !setup.locked.includes('ffprobeBin')) {
+      setup.values.ffprobeBin = path.join(path.dirname(location), 'ffprobe.exe')
+    }
+    setup.message = undefined
+  } catch {
+    setup.message = '无法打开文件选择窗口，请重试或手动填写路径。'
+  } finally {
+    pickingDirectory = false
+    setup.busy = false
+    setup.revision++
+    if (downloadSetup === setup && shell && !shell.isDestroyed()) setDownloadPanel(true)
+  }
+}
+
+async function saveVideoDownloadSetup(values) {
+  const setup = downloadSetup
+  if (!setup || setup.busy || pickingDirectory) return
+  updateDownloadSetupValues(setup, values)
+  setup.busy = true
+  setup.message = undefined
+  setup.revision++
+  sendVideoDownloadState()
+  try {
+    await configureVideoDownloadTools(app, setup.values, async config => {
+      await validateVideoDownloadTools(config)
+      try {
+        await mkdir(config.tempDir, { recursive: true })
+        await access(config.tempDir, fsConstants.W_OK)
+      } catch {
+        throw Error('暂存目录不可写，请选择 D 盘上有写入权限的目录。')
+      }
+    })
+  } catch (error) {
+    setup.busy = false
+    setup.message = error.message
+    if (downloadSetup === setup) sendVideoDownloadState()
+    return
+  }
+  if (downloadSetup !== setup) return
+  downloadSetup = undefined
+  if (setup.page && !isDownloadPageCurrent(setup.page)) {
+    downloadSetupNotice = '下载配置已保存。网页已切换，请在目标视频页重新点击下载。'
+  }
+  sendVideoDownloadState()
+  if (setup.page && isDownloadPageCurrent(setup.page)) await downloadManager.startIdentify(getActiveDownloadPage)
 }
 
 function openVideoSource(taskId) {
@@ -453,11 +592,24 @@ function handleVideoDownload(event, action, payload) {
   if (!source || event.sender !== source.webContents || event.senderFrame !== event.sender.mainFrame
     || event.senderFrame?.url !== pathToFileURL(file).href) return
   if (action === 'start') {
-    setDownloadPanel(true)
-    void downloadManager.startIdentify(getActiveDownloadPage)
+    void startVideoDownload()
   }
   else if (action === 'toggle') setDownloadPanel(!downloadPanelOpen)
   else if (action === 'hide') setDownloadPanel(false)
+  else if (action === 'open-setup') openVideoDownloadSetup()
+  else if (action === 'close-setup' && !downloadSetup?.busy) {
+    downloadSetup = undefined
+    sendVideoDownloadState()
+  }
+  else if (action === 'choose-setup-path') void chooseVideoDownloadTool(payload)
+  else if (action === 'save-setup') void saveVideoDownloadSetup(payload)
+  else if (action === 'download-tool-site' && typeof payload === 'string' && Object.hasOwn(downloadToolSites, payload)) {
+    void systemShell.openExternal(downloadToolSites[payload]).catch(() => {
+      if (!downloadSetup) return
+      downloadSetup.message = '无法打开工具下载页面，请检查默认浏览器。'
+      sendVideoDownloadState()
+    })
+  }
   else if (action === 'panel-size') {
     if (!Number.isInteger(payload) || payload < 50 || payload > 10000) return
     const height = Math.min(payload, 520)
@@ -772,6 +924,8 @@ function ensureShell(size) {
     downloadPanel = undefined
     downloadPanelOpen = false
     downloadPanelHeight = undefined
+    downloadSetup = undefined
+    downloadSetupNotice = undefined
     shell = undefined
     // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
     inputQueue.bumpWindowEpoch()
