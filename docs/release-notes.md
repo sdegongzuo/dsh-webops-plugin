@@ -7,6 +7,10 @@
 - 保存失败时，如果完整视频仍在暂存目录，重启后可从下载历史选择新目录继续保存。
 - 修复桌面对话中的盘符路径带多余前导分隔符时无法打开文件的问题。
 
+### Windows 自动电脑操作
+
+需要「自动电脑操作」时，请另外下载同页的 __CUA_HELPER_ZIP__，完整解压到固定目录，再按安装说明为桌面实例配置 `helperPath`。同一台电脑上的多个 DSH 实例可以共用这一份 helper。ZIP 自带运行时，使用时无需安装 .NET SDK。 [外置 helper 配置](https://github.com/sdegongzuo/dsh-webops-plugin/blob/__TAG__/docs/portable-install.md#自动电脑操作windows-x64)
+
 ### 安装与升级
 
 首次安装时，将 __PORTABLE_ZIP__ 解压到较短的目录，双击包根目录的 `DeepSeek Harness.exe`。包内含 dsh-webops-plugin __VERSION__、dsh-context、dsh-better-sidebar、dsh-connect-workbuddy 与 dsh-coding-subscription-oauth。公开包不携带用户凭据或会话。
@@ -20,3 +24,4 @@
 | __PLUGIN_TGZ__ | __PLUGIN_TGZ_KB__ KB | __PLUGIN_TGZ_SHA__ |
 | __PLUGIN_ZIP__ | __PLUGIN_KB__ KB | __PLUGIN_SHA__ |
 | __PORTABLE_ZIP__ | __PORTABLE_KB__ KB | __PORTABLE_SHA__ |
+| __CUA_HELPER_ZIP__ | __CUA_HELPER_KB__ KB | __CUA_HELPER_SHA__ |

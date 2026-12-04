@@ -139,6 +139,21 @@ dsh --profile <你的 profile 名> --dump-config
 
 遇到需要登录的内容时，下载器独立判断能否访问，浏览器登录态留在网页窗口。下载未完成时，如需检查中间文件，查看配置的 D 盘暂存目录。
 
+### 自动电脑操作（Windows x64）
+
+1. 从同一版本的发布页下载 `dsh-cua-windows-helper-v<版本>-win-x64.zip`，完整解压到独立目录，例如 `D:\tools\dsh-cua\0.2.34`。保留 EXE 旁边的运行时文件。使用时无需安装 .NET SDK。
+2. 退出目标桌面实例，在包根目录下打开 `home/profiles/desktop/cordis.patch.yml`，加入下方配置。已有 `id: cua-windows` 条目时，在其 `config` 下设置 `helperPath` 并保留现有字段。
+
+```yaml
+- id: cua-windows
+  name: '@deepseek-ai/dsh-cua-windows'
+  config:
+    agentPreset: ptc
+    helperPath: 'D:/tools/dsh-cua/0.2.34/dsh-cua-windows.exe'
+```
+
+3. 将示例替换成实际 EXE 的绝对路径。重开桌面客户端，在「插件 → 实验性插件 → 更多」中启用「自动电脑操作」，打开详情确认「Windows 自动电脑操作后端」为「运行中」。同机其他实例可填同一个路径。
+
 ## 六、卸载
 
 ```bat

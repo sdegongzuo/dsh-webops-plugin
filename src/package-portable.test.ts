@@ -63,7 +63,7 @@ function pack(lib: string, stage: string, out: string) {
 }
 
 describe('每次发布的完整便携包', () => {
-  it('发布门禁实际拒绝错版本、损坏运行时和出厂用户凭据', () => {
+  it('发布门禁实际拒绝错版本、损坏运行时、出厂用户凭据和包内 Windows helper', () => {
     const data = fixture()
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     const runtime = join(data.root, 'app', 'resources', 'dsh')
@@ -90,6 +90,10 @@ describe('每次发布的完整便携包', () => {
     const credentials = run()
     expect(credentials.status).toBe(1)
     expect(credentials.stderr).toContain('出厂包含用户数据')
+    mkdirSync(join(runtime, 'node_modules', '@deepseek-ai', 'dsh-cua-windows', 'native', 'bin', 'win-x64'), { recursive: true })
+    const bundledHelper = run()
+    expect(bundledHelper.status).toBe(1)
+    expect(bundledHelper.stderr).toContain('包含了单独发布的 Windows 自动电脑操作 helper')
   })
 
   it('发布门禁拒绝缺少启动器或启动器损坏的解压目录', () => {

@@ -29,6 +29,8 @@ assert(manifest.pluginVersion === pkg.version, '便携包插件版本与发布�
 assert(manifest.dshVersion === runtime.release.version, '便携包 DSH 版本与实际运行时不一致')
 if (manifest.desktopBuild !== undefined) assertDesktopBuildIdentity(join(dir, 'app'), manifest.desktopBuild)
 assert(runtime.platform === 'win32' && runtime.arch === 'x64', '便携包平台必须为 Windows x64')
+assert(!existsSync(join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh-cua-windows', 'native', 'bin', 'win-x64')),
+  '完整便携包包含了单独发布的 Windows 自动电脑操作 helper')
 assert(runtime.files?.length > 0, '缺少运行时完整性清单')
 for (const file of runtime.files) {
   const target = resolve(runtimeDir, file.path)

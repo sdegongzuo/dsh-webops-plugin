@@ -262,6 +262,24 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_SHA256=$((Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower())"
           Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_KB=$([math]::Round((Get-Item $portableZip).Length / 1KB, 1))"
 
+      - name: 准备 Windows helper 构建 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 构建独立的 Windows 自动电脑操作 helper
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $helper = Join-Path $env:GITHUB_WORKSPACE "dist/dsh-cua-windows-helper-v$env:PLUGIN_VERSION-win-x64.zip"
+          $receipt = Get-Content -LiteralPath $env:DESKTOP_BUILD_RECEIPT -Raw | ConvertFrom-Json
+          pwsh -NoProfile -File scripts/package-cua-windows-helper.ps1 -HarnessRoot $env:HARNESS_ROOT -HarnessCommit $receipt.harnessCommit -Stage (Join-Path $env:RUNNER_TEMP 'cua-windows-helper') -Out $helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Value "CUA_HELPER_ZIP_NAME=$(Split-Path -Leaf $helper)"
+          Add-Content -Path $env:GITHUB_ENV -Value "CUA_HELPER_SHA256=$((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLower())"
+          Add-Content -Path $env:GITHUB_ENV -Value "CUA_HELPER_KB=$([math]::Round((Get-Item -LiteralPath $helper).Length / 1KB, 1))"
+
       - name: 写 release 说明
         shell: pwsh
         run: |
@@ -283,6 +301,9 @@ jobs:
                            -replace '__PORTABLE_ZIP__', $env:PORTABLE_ZIP_NAME `
                            -replace '__PORTABLE_KB__', $env:PORTABLE_ZIP_KB `
                            -replace '__PORTABLE_SHA__', $env:PORTABLE_ZIP_SHA256 `
+                           -replace '__CUA_HELPER_ZIP__', $env:CUA_HELPER_ZIP_NAME `
+                           -replace '__CUA_HELPER_KB__', $env:CUA_HELPER_KB `
+                           -replace '__CUA_HELPER_SHA__', $env:CUA_HELPER_SHA256 `
                            -replace '__DSH_VERSION__', $env:DSH_VERSION
           $notes | Out-File -FilePath dist/notes.md -Encoding utf8
 
@@ -300,8 +321,10 @@ jobs:
           $pluginZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PLUGIN_ZIP_NAME"
           $pluginTgz = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PLUGIN_TGZ_NAME"
           if (-not $env:PORTABLE_ZIP_NAME) { throw '完整便携包未通过验证，禁止发布' }
+          if (-not $env:CUA_HELPER_ZIP_NAME) { throw '独立 Windows helper 未通过验证，禁止发布' }
           $portableZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PORTABLE_ZIP_NAME"
-          foreach ($f in @($pluginZip, $pluginTgz, $portableZip)) {
+          $cuaHelperZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:CUA_HELPER_ZIP_NAME"
+          foreach ($f in @($pluginZip, $pluginTgz, $portableZip, $cuaHelperZip)) {
             if (-not (Test-Path $f)) { Write-Error "找不到待发布的产物：$f"; exit 1 }
           }
 
@@ -310,14 +333,15 @@ jobs:
             Write-Error "Release $env:TAG 已存在 —— 保留式发布不覆盖既有附件、不重指已发布 tag；请换一个新版本号重新发布。"
             exit 1
           }
-          gh release create "$env:TAG" --draft --title "$env:TAG" --notes-file dist/notes.md $pluginZip $pluginTgz $portableZip
+          gh release create "$env:TAG" --draft --title "$env:TAG" --notes-file dist/notes.md $pluginZip $pluginTgz $portableZip $cuaHelperZip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $release = gh release view "$env:TAG" --json assets | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($expected in @(
             @{ name = $env:PLUGIN_ZIP_NAME; digest = "sha256:$env:PLUGIN_ZIP_SHA256" },
             @{ name = $env:PLUGIN_TGZ_NAME; digest = "sha256:$env:PLUGIN_TGZ_SHA256" },
-            @{ name = $env:PORTABLE_ZIP_NAME; digest = "sha256:$env:PORTABLE_ZIP_SHA256" }
+            @{ name = $env:PORTABLE_ZIP_NAME; digest = "sha256:$env:PORTABLE_ZIP_SHA256" },
+            @{ name = $env:CUA_HELPER_ZIP_NAME; digest = "sha256:$env:CUA_HELPER_SHA256" }
           )) {
             $asset = @($release.assets | Where-Object { $_.name -eq $expected.name })
             if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -ne $expected.digest) { throw "附件缺失或摘要不一致：$($expected.name)；保留草稿，不公开发布" }
@@ -334,7 +358,7 @@ jobs:
         run: |
           $lines = @('## 产物与结论', '')
           $any = $false
-          foreach ($name in @($env:PLUGIN_ZIP_NAME, $env:PLUGIN_TGZ_NAME, $env:PORTABLE_ZIP_NAME)) {
+          foreach ($name in @($env:PLUGIN_ZIP_NAME, $env:PLUGIN_TGZ_NAME, $env:PORTABLE_ZIP_NAME, $env:CUA_HELPER_ZIP_NAME)) {
             if (-not $name) { continue }
             $f = Join-Path "$env:GITHUB_WORKSPACE\dist" $name
             if (Test-Path $f) {
