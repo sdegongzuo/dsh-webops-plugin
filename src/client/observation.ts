@@ -277,7 +277,7 @@ export function observedPage(call: BrowserCall): PageObservation | undefined {
 /**
  * 把一个工具调用切片（运行中或已结算）收窄成 {@link BrowserCall}。
  * @param block - `ToolCallBlock`：有 `kind` 为已结算，否则为运行中。
- * @param toolName - 分发用的 wire 工具名，运行中节点自己不带。
+ * @param toolName - 分发用的 wire 工具名。
  */
 export function callFromBlock(block: unknown, toolName: string): BrowserCall {
   const record = asRecord(block) ?? {}
@@ -297,30 +297,43 @@ export function callFromBlock(block: unknown, toolName: string): BrowserCall {
 /**
  * 从对话快照里抽出全部 `webpage_*` 调用。
  *
- * 取的是 `legacy.nodes`（已结算，按日志顺序）与 `legacy.runningCalls`（运行中），
- * 保持原顺序追加：已结算的在前、在跑的在后，于是「最后一项」天然就是最新的那次调用。
- * 截断过的历史节点 `call` 会是 `null`，此时认不出工具名，只能跳过。
+ * 保留 `legacy.nodes` 与 `legacy.runningCalls` 的根调用顺序，再按宿主提供的 `subCalls`
+ * 顺序逐层展开。子调用各自判断状态，运行中的根也可能已有结算的子调用。
+ * 截断的历史节点若缺少 `call`，仍继续查看它的子调用。
  * @param chatSnapshot - `ui-chat` 的 `ChatSnapshot`；形状不符时返回空列表。
  */
 export function browserCallsFrom(chatSnapshot: unknown): readonly BrowserCall[] {
   const legacy = asRecord(asRecord(chatSnapshot)?.legacy)
   if (legacy === undefined) return []
   const calls: BrowserCall[] = []
+  const visited = new WeakSet<object>()
+  const callIndices = new Map<string, number>()
+
+  function visit(node: unknown): void {
+    const record = asRecord(node)
+    if (record === undefined || visited.has(record)) return
+    visited.add(record)
+
+    const name = record.kind === 'tool-result' ? asRecord(record.call)?.name : record.name
+    if (isBrowserToolName(name)) {
+      const call = callFromBlock(record, name)
+      const index = callIndices.get(call.callId)
+      if (index === undefined) {
+        if (call.callId !== '') callIndices.set(call.callId, calls.length)
+        calls.push(call)
+      } else if (call.settled && !calls[index]?.settled) {
+        // 同一调用出现两种状态时，用回执更新原位置。
+        calls[index] = call
+      }
+    }
+
+    for (const child of asArray(record.subCalls)) visit(child)
+  }
+
   for (const node of asArray(legacy.nodes)) {
-    const record = asRecord(node)
-    if (record === undefined || record.kind !== 'tool-result') continue
-    const call = asRecord(record.call)
-    const name = call === undefined ? undefined : asString(call.name)
-    if (!isBrowserToolName(name)) continue
-    calls.push(callFromBlock(record, name))
+    if (asRecord(node)?.kind === 'tool-result') visit(node)
   }
-  for (const node of asArray(legacy.runningCalls)) {
-    const record = asRecord(node)
-    if (record === undefined) continue
-    const name = asString(record.name)
-    if (!isBrowserToolName(name)) continue
-    calls.push(callFromBlock(record, name))
-  }
+  for (const node of asArray(legacy.runningCalls)) visit(node)
   return calls
 }
 
