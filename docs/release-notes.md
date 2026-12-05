@@ -1,11 +1,16 @@
-## dsh-webops-plugin __TAG__ · 网页视频一键下载
+## dsh-webops-plugin __TAG__ · 网页操作与便携启动
 
-内置 DSH 继续使用 __DSH_VERSION__。在桌面网页窗口打开公开的 X 或 YouTube 视频，可从工具栏进入下载确认。
+内置 DSH 继续使用 __DSH_VERSION__。
 
+- 对话输入框上方的「网页操作」状态栏新增「打开网页窗口」，可打开空白标签页或唤回已有窗口。
+- 在桌面网页窗口打开公开的 X 或 YouTube 视频，可从工具栏进入下载确认。
 - 首次下载可在弹窗配置已安装的 yt-dlp、FFmpeg、FFprobe 和 D 盘上的可写暂存目录。YouTube 需要 JavaScript 运行时时，可配置本机 Node.js。站点要求登录或验证时，匿名下载可能无法完成。[配置说明](https://github.com/sdegongzuo/dsh-webops-plugin/blob/__TAG__/docs/portable-install.md)
 - 在确认卡选择视频实际提供的画质和保存目录。已确认的任务依次下载，可按条取消或重试。
 - 保存失败时，如果完整视频仍在暂存目录，重启后可从下载历史选择新目录继续保存。
 - 修复桌面对话中的盘符路径带多余前导分隔符时无法打开文件的问题。
+- 从资源管理器双击包根目录的 `DeepSeek Harness.exe` 即可启动。便携包只提供这个入口，由它为当前包设置 `DSH_HOME`、代理和运行环境。
+- 仓库里的 `portable:launch` 和 `mi:launch` 通过 Windows WMI 创建目标实例，使它能在发起启动的工具调用结束后继续运行。有 `DSH_HOME` 的调用者尝试跨实例停启时，脚本会拒绝并打印两边的路径。
+- `mi:stop` 核验目标的实际 exe 路径、PID 和创建时间，再请求退出。启用了调试端口时，还会核验端口属于该进程后再发送退出请求。
 
 ### 安装与升级
 

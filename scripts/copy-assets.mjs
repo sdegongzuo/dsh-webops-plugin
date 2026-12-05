@@ -21,6 +21,9 @@ const outDir = resolve(at === -1 ? join(ROOT, 'lib') : process.argv[at + 1])
 const ASSETS = [
   ['src/browser-electron/action-overlay.cjs', 'lib/browser-electron/action-overlay.cjs'],
   ['src/browser-electron/action-overlay.html', 'lib/browser-electron/action-overlay.html'],
+  // 外部工具子进程的 Windows 系统变量补全：bridge.ts 与 video-download-runner.cjs 都 require 它，
+  // 漏搬 = 打包态宿主启动即 require 失败。
+  ['src/browser-electron/child-environment.cjs', 'lib/browser-electron/child-environment.cjs'],
   ['src/browser-electron/host.cjs', 'lib/browser-electron/host.cjs'],
   ['src/browser-electron/tabbar.html', 'lib/browser-electron/tabbar.html'],
   ['src/browser-electron/tabbar-preload.cjs', 'lib/browser-electron/tabbar-preload.cjs'],

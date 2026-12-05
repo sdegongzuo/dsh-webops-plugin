@@ -762,7 +762,7 @@ await writeProfileExemptions({
 })
 
 writePortableLauncher(STAGE, exe)
-console.log('  + DeepSeek Harness.exe（兼容入口：启动.cmd）')
+console.log('  + DeepSeek Harness.exe')
 const factoryProxy = writeFactoryProxy(STAGE)
 console.log(factoryProxy === undefined
   ? '  + 不预置 proxy.txt（启动时读系统代理或包根 proxy.txt）'

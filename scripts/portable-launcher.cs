@@ -23,7 +23,18 @@ internal static partial class PortableLauncher
                 UseShellExecute = false,
                 WorkingDirectory = app,
             };
+            // .NET Framework 会在首次读取 EnvironmentVariables 时添加继承项，遇到大小写重复键会抛异常。
+            // 先在启动器进程内移除重复项，再把 Windows 原本查到的值交给子进程。
+            var duplicates = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .GroupBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Skip(1).Any())
+                .ToArray();
+            var inheritedValues = duplicates.ToDictionary(group => group.Key,
+                group => Environment.GetEnvironmentVariable(group.Key) ?? "");
+            foreach (var name in duplicates.SelectMany(group => group))
+                Environment.SetEnvironmentVariable(name, null);
             var env = start.EnvironmentVariables;
+            foreach (var entry in inheritedValues) env[entry.Key] = entry.Value;
             env.Remove("ELECTRON_RUN_AS_NODE");
             env.Remove("NODE_OPTIONS");
             env["PATH"] = Environment.SystemDirectory + ";" + env["PATH"];

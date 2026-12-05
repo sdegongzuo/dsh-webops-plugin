@@ -30,12 +30,14 @@
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '../browser/index.ts'
 import { DEFAULT_SNAPSHOT_LIMITS } from '../browser-cdp/snapshot.ts'
 import { DEFAULT_BRIDGE_COMMAND_TIMEOUT_MS, DEFAULT_BRIDGE_HANDSHAKE_TIMEOUT_MS } from './bridge.ts'
 import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
+import { BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
 export { APP_HOST_ENV, BridgeError, ElectronWindowBridge } from './bridge.ts'
@@ -134,6 +136,25 @@ export function apply(ctx: Context, config: Config = {}): void {
     settings.enabled,
   )
   ctx.browser.registerProvider(provider)
+  if (settings.enabled) {
+    ctx.inject(['connection', 'webServer'], (scope) => {
+      scope.connection.rpc.handle(BROWSER_WINDOW_CHANNEL, async (method, payload, signal, peer) => {
+        if (peer.principal.kind !== 'owner' || method !== SHOW_BROWSER_WINDOW || payload !== null) {
+          return { ok: false, error: { code: 'webops/invalid-window-request', message: '无权执行或请求无效', details: {} } }
+        }
+        signal.throwIfAborted()
+        try {
+          await provider.showWindow()
+          return { ok: true, value: null }
+        } catch (error) {
+          return {
+            ok: false,
+            error: { code: 'webops/window-open-failed', message: error instanceof Error ? error.message : String(error), details: {} },
+          }
+        }
+      })
+    })
+  }
   ctx.effect(function* () {
     yield () => {
       void provider.dispose().catch(() => undefined)

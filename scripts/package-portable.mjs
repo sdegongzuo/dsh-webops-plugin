@@ -123,7 +123,7 @@ for (const [from] of PAYLOAD) {
   if (!existsSync(src)) fail(`缺少 ${src}（${from === 'lib' ? '先构建，或用 --lib-dir 指到本轮构建目录' : '仓库文件缺失'}）`)
 }
 for (const file of ['index.js', 'client.js',
-  ...['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
+  ...['host.cjs', 'child-environment.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
     'video-download-config.cjs', 'video-download-history.cjs', 'video-download-manager.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']
     .map(name => join('browser-electron', name))]) {
   if (!existsSync(join(libDir, file))) {

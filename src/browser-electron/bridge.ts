@@ -13,12 +13,22 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import type { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { noteLoaded } from '../debug.ts'
 import { connectLoopback, loopbackCandidates } from '../loopback.ts'
 import { BrowserError } from '../browser/types.ts'
+
+// 子进程环境补全是随包出货的 CJS（与 host.cjs 同目录、不经打包器转换），用 createRequire 加载。
+// 其签名与 `child-environment.cjs` 的 JSDoc 一致；类型在此声明而不开 allowJs。
+interface ChildEnvironmentCompleter {
+  (env: NodeJS.ProcessEnv, options?: { platform?: NodeJS.Platform }): NodeJS.ProcessEnv
+}
+const { completeChildEnvironment } = createRequire(import.meta.url)('./child-environment.cjs') as {
+  completeChildEnvironment: ChildEnvironmentCompleter
+}
 
 /**
  * 宿主脚本路径的传递变量（打包应用模式专用）。
@@ -126,6 +136,10 @@ export function resolveHostLaunch(options: BridgeOptions): {
   const environment: NodeJS.ProcessEnv = { ...process.env }
   // 宿主必须是**真的 Electron 应用**：带这个变量它会退化成纯 Node，`app` 就不存在了。
   delete environment['ELECTRON_RUN_AS_NODE']
+  // 宿主原样继承父进程 env；父进程若来自被白名单裁剪的执行体（run_code 只保留 6 个键），
+  // SystemDrive/ProgramData 缺失会让 Win32 把注册表里 %SystemDrive%\ProgramData 的路径当相对路径落到 cwd，
+  // 在工作区留下字面量目录（2026-12-04 实证）。只补缺不覆盖。
+  completeChildEnvironment(environment)
   const userDataDir = hostUserDataDir()
   const userDataSource = process.env.DSH_BROWSER_USER_DATA_DIR?.trim() ? 'DSH_BROWSER_USER_DATA_DIR 环境变量' : '系统临时目录兼容回退'
   noteLoaded('browser-electron', `浏览器数据目录=${userDataDir} 来源=${userDataSource} 共享范围=本实例全部网页标签与对话`)
@@ -281,6 +295,8 @@ export interface TabHostChannel {
   readonly isClosed: boolean
   /** 让宿主开一个标签页。 */
   open: (url: string, options?: { readonly keepAlive?: boolean }) => Promise<BridgeTab>
+  /** 显示窗口，首次打开时创建空白页。 */
+  showWindow: () => Promise<void>
   /** 列出现有标签页。 */
   list: () => Promise<readonly BridgeTab[]>
   /**
@@ -620,6 +636,11 @@ export class ElectronWindowBridge implements TabHostChannel {
         active: record['active'] === true,
       }
     })
+  }
+
+  /** 显示窗口，并使用配置中的首次开窗尺寸。 */
+  async showWindow(): Promise<void> {
+    await this.request({ op: 'show-window', size: this.windowSize })
   }
 
   /**

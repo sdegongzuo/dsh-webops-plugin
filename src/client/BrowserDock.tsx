@@ -14,8 +14,7 @@
  * 虽然在浏览器模块表里，但本仓没有把它列为依赖 —— 为一个行高去改 peerDependencies
  * 会牵动打包门禁（peer 版本必须与运行时同源），不值得。变量是稳定的公开面。
  *
- * 数据全部派生自对话快照（`ui-chat` 的 `ChatSnapshot`），**不新增任何 RPC**：
- * 浏览器调用本来就以工具调用节点的形式流经客户端，客户端收得到，面板跟着它走即可。
+ * 状态与操作记录从对话快照派生。打开网页窗口的动作由桌面客户端注入。
  *
  * `useChat` 由 ui-chat 通过 `SessionStandardProps` 合并进来。为了让「ui-chat 没被组合」
  * 时面板退化成不显示而不是崩掉，这里把 hook 的调用点固定在一个函数上（`readChat`），
@@ -39,7 +38,9 @@ import {
 import { CopyButton } from './CopyButton.tsx'
 
 /** 面板的完整 props：input.dock 的 owner + Session 标准件（含 `useChat`）+ 文案。 */
-export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS>
+export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
+  readonly showWindow: (() => Promise<void>) | undefined
+}
 
 /** 选择器形状，与 `ui-chat` 的 `UseChat` 结构一致。 */
 type ChatSelector = (selector: (state: unknown) => unknown) => unknown
@@ -156,13 +157,24 @@ function Chevron({ open }: { readonly open: boolean }): ReactNode {
  * @param props - slot 运行时下发的 owner、Session 标准件与本地化。
  */
 export function BrowserDock(props: BrowserDockProps) {
-  const { useChat, t } = props
+  const { useChat, t, showWindow } = props
   const calls = useBrowserCalls(useChat)
   const observation = observeBrowser(calls)
   const state = observation.running ? 'running' : observation.failures > 0 ? 'error' : 'idle'
   const idle = observation.calls === 0
   const [failuresOnly, setFailuresOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [windowRequest, setWindowRequest] = useState<'idle' | 'opening' | 'failed'>('idle')
+  async function openWindow() {
+    if (showWindow === undefined || windowRequest === 'opening') return
+    setWindowRequest('opening')
+    try {
+      await showWindow()
+      setWindowRequest('idle')
+    } catch {
+      setWindowRequest('failed')
+    }
+  }
   // 单条记录的「复制详情」默认**不显示**，只在鼠标停到这一条、或键盘焦点在这一条里时才露出来：
   // 常驻显示等于在每行右端挂一个框，把本该留给摘要文字的位置一直占着。
   // 两个来源分开记，因为「移开鼠标但焦点还在按钮上」必须继续显示 —— 刚点完的「已复制」
@@ -260,43 +272,68 @@ export function BrowserDock(props: BrowserDockProps) {
         transition: 'color 100ms ease',
       }}
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={recordsId}
-        data-dsh-browser-header=""
-        onClick={() => {
-          if (!expanded) setFailuresOnly(observation.failures > 0)
-          setExpanded(value => !value)
-        }}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 6,
-          cursor: 'pointer', border: 0, padding: 0, background: 'transparent',
-          color: 'inherit', font: 'inherit', textAlign: 'left', width: '100%', minWidth: 0,
-          // 8px 圆角与对话里的折叠行一致：它没有可见底色时看不出来，但一旦 hover/聚焦
-          // 有了背景，圆角就是那条行唯一能跟周围区分开的形状信息。
-          borderRadius: 8,
-        }}
-      >
-        <span style={{ width: LEADING_SIZE, height: LEADING_SIZE, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          <BrowserGlyph />
-        </span>
-        <span style={{ flexShrink: 0 }}>{t('title')}</span>
-        {/* 摘要段：等宽 gap 之后，允许被挤压省略；chevron 永不被裁掉。
-            刻意**不加**右侧独立计数 —— 任务行是「任务 10 已完成」这种单段摘要，
-            多挂一个右对齐数字就变成两种视觉。调用次数已经在摘要里。 */}
-        <span data-dsh-browser-failures={!observation.running && observation.failures > 0 ? '' : undefined}
-          title={summary}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={recordsId}
+          data-dsh-browser-header=""
+          onClick={() => {
+            if (!expanded) setFailuresOnly(observation.failures > 0)
+            setExpanded(value => !value)
+          }}
           style={{
-            marginLeft: 8, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            color: state === 'error' ? 'var(--dsw-alias-status-error, #d04444)' : 'inherit',
-          }}>
-          {summary}
-        </span>
-        <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'inline-flex' }}>
-          <Chevron open={expanded} />
-        </span>
-      </button>
+            display: 'flex', alignItems: 'center', gap: 6,
+            cursor: 'pointer', border: 0, padding: 0, background: 'transparent',
+            color: 'inherit', font: 'inherit', textAlign: 'left', width: '100%', minWidth: 0,
+            // 8px 圆角与对话里的折叠行一致：它没有可见底色时看不出来，但一旦 hover/聚焦
+            // 有了背景，圆角就是那条行唯一能跟周围区分开的形状信息。
+            borderRadius: 8,
+          }}
+        >
+          <span style={{ width: LEADING_SIZE, height: LEADING_SIZE, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+            <BrowserGlyph />
+          </span>
+          <span style={{ flexShrink: 0 }}>{t('title')}</span>
+          {/* 摘要段：等宽 gap 之后，允许被挤压省略；chevron 永不被裁掉。
+              刻意**不加**右侧独立计数 —— 任务行是「任务 10 已完成」这种单段摘要，
+              多挂一个右对齐数字就变成两种视觉。调用次数已经在摘要里。 */}
+          <span data-dsh-browser-failures={!observation.running && observation.failures > 0 ? '' : undefined}
+            title={summary}
+            style={{
+              marginLeft: 8, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              color: state === 'error' ? 'var(--dsw-alias-status-error, #d04444)' : 'inherit',
+            }}>
+            {summary}
+          </span>
+          <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'inline-flex' }}>
+            <Chevron open={expanded} />
+          </span>
+        </button>
+        {showWindow === undefined ? null : (
+          <>
+            {windowRequest === 'failed' ? (
+              <span role="status" style={{ color: 'var(--dsw-alias-status-error, #d04444)' }}>
+                {t('openWindowError')}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              data-dsh-browser-open-window=""
+              disabled={windowRequest === 'opening'}
+              onClick={() => { void openWindow() }}
+              style={{
+                flexShrink: 0, whiteSpace: 'nowrap', padding: '0 8px',
+                border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6,
+                cursor: windowRequest === 'opening' ? 'wait' : 'pointer', background: 'transparent',
+                color: 'var(--dsw-alias-label-secondary, inherit)', font: 'inherit', lineHeight: 'inherit',
+              }}
+            >
+              {windowRequest === 'opening' ? t('openingWindow') : t('openWindow')}
+            </button>
+          </>
+        )}
+      </div>
       <div id={recordsId} hidden={!expanded} data-dsh-browser-records style={{ ...PANEL, minWidth: 0 }}>
         {/* 高度上限的算法见 `PANEL_MAX_HEIGHT`：按「对话区可见跨度」的 80%，不是窗口高度的 80%。
             `border-box` 让上限是**连内边距在内的总高**；默认 `content-box` 会把上下

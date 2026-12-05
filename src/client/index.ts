@@ -1,10 +1,10 @@
 /**
  * 浏览器插件的**浏览器半边**（`dsh.client` 双面包的 client face）。
  *
- * 它做两件事，都只读、都不新增基础设施：
+ * 它提供状态条和工具卡片：
  *
  * 1. `conversation.input.dock` —— 常驻状态条；数据来自对话快照里已有的 `webpage_*`
- *    工具调用节点，因此天然「跟随 agent 操作」，无需新增 RPC。
+ *    工具调用节点。桌面客户端可从状态条打开本实例的网页窗口。
  * 2. `tool.call.toolview` 的四个 key —— 让 `webpage_open / navigate / snapshot /
  *    screenshot` 各自有专属卡片（地址、大纲、截图），而不是落进通用兜底卡片。
  *
@@ -12,6 +12,7 @@
  * 直接从外部 `register` 会因加载顺序抛「slot is not declared」。
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -20,9 +21,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BrowserDock } from './BrowserDock.tsx'
 import { BrowserToolRow } from './BrowserToolRow.tsx'
 import { BROWSER_NS, en, zh } from './locales.ts'
+import { BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 
 /** 需要浏览器服务、slot 注册表与文案。 */
-export const inject = ['slots', 'locale']
+export const inject = ['slots', 'locale', 'connection']
 
 /** 本插件认领的 16 个公开网页工具，与服务端能力清单保持一致（含加载入口 `webpage_tools`）。 */
 export const BROWSER_TOOLS = [
@@ -79,10 +81,21 @@ function markRegistered(face: string, count: number): void {
 export function apply(ctx: ClientContext): void {
   markLoaded()
   ctx.effect(() => ctx.locale.register(BROWSER_NS, { zh, en }), 'webops-plugin: dictionaries')
+  // Host 与客户端共用 Cordis 的服务名，此入口只在客户端运行。
+  const connection = ctx.get('connection') as unknown as ConnectionHandle
+  const showWindow = globalThis.location?.protocol === 'dsh-app:'
+    ? async () => {
+      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW, null)
+      if (!result.ok) throw new Error(result.error.message)
+    }
+    : undefined
 
   ctx.slots.inject('conversation.input.dock', () => {
     const dispose = ctx.slots.register(
-      { name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS },
+      {
+        name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS,
+        inject: () => ({ showWindow }),
+      },
       BrowserDock,
     )
     markRegistered('Dock', 1)

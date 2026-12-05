@@ -114,6 +114,12 @@ export class ElectronWindowTransport implements CdpTransport {
     await bridge.closeTab(targetId)
   }
 
+  /** 显示本实例的网页窗口。 */
+  async showWindow(): Promise<void> {
+    const bridge = await this.requireBridge()
+    await bridge.showWindow()
+  }
+
   /**
    * 报告标签条状态（宿主自己画的那条），用于自检与诊断。
    * @returns 标签条状态。

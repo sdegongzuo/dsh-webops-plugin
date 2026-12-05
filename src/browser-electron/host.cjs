@@ -1298,6 +1298,24 @@ async function finishBlockedInput(ticketId) {
 /** 处理一条来自父进程的命令。 */
 async function handle(command) {
   switch (command.op) {
+    case 'show-window': {
+      try {
+        const window = ensureShell(command.size)
+        if (window.isMinimized()) window.restore()
+        window.show()
+        window.focus()
+        if (tabs.size === 0) {
+          const entry = openTab('about:blank', command.size, { announce: true })
+          await entry.ready
+          await entry.foregroundReady
+          if (window.isDestroyed() || !tabs.has(entry.id)) throw new Error('网页窗口已关闭')
+        }
+        send({ type: 'window-shown', id: command.id })
+      } catch (error) {
+        send({ type: 'window-shown', id: command.id, error: { message: String(error?.message ?? error) } })
+      }
+      return
+    }
     case 'open': {
       if (command.keepAlive === true) keepAlive = true
       const entry = openTab(command.url, command.size, {

@@ -77,6 +77,20 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     return session
   }
 
+  /** 从桌面状态栏显示窗口，并接收人工创建的标签。 */
+  async showWindow(): Promise<void> {
+    const transport = this.windowTransport
+    if (transport === undefined) {
+      throw new BrowserError('网页窗口宿主不可用', 'BROWSER_TARGET_NOT_FOUND')
+    }
+    // 等宿主握手成功再订阅。首次启动失败时，下一次点击可重新建立通道。
+    await transport.version()
+    this.ensureTabOpenedChannel()
+    this.ensureControlChannel()
+    this.ensureTakeoverChannel()
+    await transport.showWindow()
+  }
+
   /**
    * 订阅「宿主自己开的新标签」通报（只挂一次）。
    *

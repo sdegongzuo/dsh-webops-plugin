@@ -42,8 +42,7 @@
  *   6. `--browser` 给了 Chrome 时，再验客户端半边真的在浏览器里注册成功
  *      （`<html>` 上的信标：`dshBrowserPlugin` / `Dock` / `ToolViews`）；
  *   7. 便携 home 兜底成立：exe 与 `home/` 同级（打包脚本决定的布局），且 harness 的
- *      `resolvePortableDshHome` 在那个 exe 上真的命中它 —— 正反两向都验，这条保证
- *      「双击 `app\<exe>`」与「走 启动.cmd」等价。本地 harness 没打
+ *      `resolvePortableDshHome` 在那个 exe 上真的命中它 —— 正反两向都验。本地 harness 没打
  *      `docs/harness-desktop-build.patch` 时跳过（CI 是先打补丁再跑本脚本，必跑）；
  *   8. `app/resources/app.asar` 的主进程代码里真的含 harness 补丁注入的那几处
  *      （主 exe 路径、便携 home 兜底、窗口宿主早期分支）—— 光验 profile 看不出这些，
@@ -536,7 +535,7 @@ if (check(existsSync(asarPath), 'app/resources/app.asar 在包里')) {
     'app.asar 里没有 DSH_DESKTOP_ 前缀的变量名（host 子进程会把该前缀全过滤掉）')
 }
 
-/* ---------- 3.5 便携 home 兜底：双击 exe 与走 启动.cmd 等价 ---------- */
+/* ---------- 3.5 从 app 内直接启动时的便携 home 兜底 ---------- */
 
 // 兜底要成立，两个前提一个都不能少：
 //   1) 布局确实是 `<root>\app\<exe>` + `<root>\home` —— 打包脚本决定的，这里拿真目录验；

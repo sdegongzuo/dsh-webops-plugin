@@ -5,6 +5,7 @@ const path = require('node:path')
 const { createInterface } = require('node:readline')
 const { pipeline } = require('node:stream/promises')
 const { inspectWorkspaceResume } = require('./video-download-history.cjs')
+const { completeChildEnvironment } = require('./child-environment.cjs')
 
 const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'])
 const xHosts = new Set(['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'])
@@ -97,9 +98,13 @@ function downloadArgs(config, target, ffmpegDir, workspace, format = preferredFo
 }
 
 function startChild(file, args, workspace, job) {
+  // yt-dlp 是 Python 系 exe，缺 SystemDrive/ProgramData 时 Win32 会把注册表里的 %SystemDrive%\ProgramData
+  // 当相对路径落到 cwd；浏览器宿主若从 run_code 这类被白名单裁剪的父进程起，继承到的 env 就没有它们。
+  // TEMP→workspace 的语义保留，系统变量只补缺不覆盖。
+  const environment = completeChildEnvironment({ ...process.env, TEMP: workspace, TMP: workspace, TMPDIR: workspace })
   const child = spawn(file, args, {
     cwd: workspace,
-    env: { ...process.env, TEMP: workspace, TMP: workspace, TMPDIR: workspace },
+    env: environment,
     detached: !isWindows,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,

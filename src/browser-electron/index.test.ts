@@ -83,6 +83,10 @@ class FakeHost implements TabHostChannel {
     return Promise.resolve({ id, url, title: '', active: true })
   }
 
+  async showWindow(): Promise<void> {
+    if (this.opened.length === 0) await this.open('about:blank')
+  }
+
   list(): Promise<readonly BridgeTab[]> {
     if (this.isClosed) return Promise.reject(new Error('the window host channel closed'))
     const last = this.opened.length
@@ -1106,6 +1110,33 @@ describe('resolveHostLaunch（宿主启动参数）', () => {
     try {
       expect(resolveHostLaunch(base).environment.ELECTRON_RUN_AS_NODE).toBeUndefined()
       expect(resolveHostLaunch({ ...base, appMode: true }).environment.ELECTRON_RUN_AS_NODE).toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('宿主环境补全 Windows 系统变量：缺 SystemDrive/ProgramData 时补出，已有值不覆盖（2026-12-04 字面量目录防御）', () => {
+    vi.stubEnv('SystemDrive', '')
+    vi.stubEnv('ProgramData', '')
+    vi.stubEnv('SystemRoot', 'E:\\Windows')
+    vi.stubEnv('windir', 'E:\\Windows')
+    try {
+      const { environment } = resolveHostLaunch(base)
+      // Windows 上 process.env 的键名大小写以实际存储为准（如 SYSTEMROOT），按不区分大小写取值。
+      const pick = (name: string) => environment[Object.keys(environment).find(key => key.toUpperCase() === name) ?? name]
+      expect(pick('SYSTEMDRIVE')).toBe('E:')
+      expect(pick('PROGRAMDATA')).toBe('E:\\ProgramData')
+      expect(pick('SYSTEMROOT')).toBe('E:\\Windows')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    vi.stubEnv('SystemDrive', 'Z:')
+    vi.stubEnv('ProgramData', 'Z:\\Custom')
+    try {
+      const { environment } = resolveHostLaunch({ ...base, appMode: true })
+      const pick = (name: string) => environment[Object.keys(environment).find(key => key.toUpperCase() === name) ?? name]
+      expect(pick('SYSTEMDRIVE')).toBe('Z:')
+      expect(pick('PROGRAMDATA')).toBe('Z:\\Custom')
     } finally {
       vi.unstubAllEnvs()
     }

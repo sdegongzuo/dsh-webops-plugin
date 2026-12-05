@@ -48,7 +48,7 @@ function fixture(skipAsset?: string) {
   mkdirSync(join(lib, 'browser-electron'), { recursive: true })
   mkdirSync(join(lib, 'fake-llm'), { recursive: true })
   for (const name of ['index.js', 'client.js']) writeFileSync(join(lib, name), `// ${name}\n`)
-  for (const name of ['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
+  for (const name of ['host.cjs', 'child-environment.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
     'video-download-config.cjs', 'video-download-history.cjs', 'video-download-manager.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs']) {
     if (name === skipAsset) continue
     writeFileSync(join(lib, 'browser-electron', name), `测试资产 ${name}`)
@@ -154,7 +154,7 @@ describe('每次发布的完整便携包', () => {
     const zip = JSON.parse(inspected.stdout)
     expect(zip.bad).toBeNull()
     expect(zip.names).toContain('DeepSeek Harness.exe')
-    expect(zip.names).toContain('启动.cmd')
+    expect(zip.names).not.toContain('启动.cmd')
     expect(zip.names).toContain('.env.local.example')
     expect(zip.names).not.toContain('.env.local')
     const extractLauncher = spawnSync('python', ['-c',
@@ -314,7 +314,7 @@ describe('纯插件包保留模式的真实 ZIP', () => {
     expect(readFileSync(out, 'utf8')).toBe('既有产物不能被动')
   })
 
-  it.each(['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
+  it.each(['host.cjs', 'child-environment.cjs', 'action-overlay.cjs', 'action-overlay.html', 'tabbar.html', 'tabbar-preload.cjs',
     'video-download-config.cjs', 'video-download-history.cjs', 'video-download-manager.cjs', 'video-download-panel.html', 'video-download-runner.cjs', 'video-download-target.cjs'])
   ('缺少 %s 时在打包前拒绝', (asset) => {
     const data = fixture(asset)
