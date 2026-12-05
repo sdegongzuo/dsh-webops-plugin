@@ -9,13 +9,13 @@ import {
 } from './observation.ts'
 
 /** 造一个已结算的工具结果节点。 */
-function settled(toolName: string, argsRaw: string, content: readonly unknown[] = [], isError = false): unknown {
+function settled(toolName: string, argsRaw: string, content: readonly unknown[] = [], isError = false) {
   return { kind: 'tool-result', seq: 1, callId: `call-${toolName}`, call: { name: toolName, argsRaw }, content, isError }
 }
 
 /** 造一个运行中的工具调用。 */
-function running(toolName: string, argsRaw: string): unknown {
-  return { callId: `live-${toolName}`, name: toolName, argsRaw }
+function running(toolName: string, argsRaw: string) {
+  return { phase: 'start', callId: `live-${toolName}`, name: toolName, argsRaw }
 }
 
 function snapshot(nodes: readonly unknown[], runningCalls: readonly unknown[] = []): unknown {
@@ -78,6 +78,82 @@ describe('browserCallsFrom', () => {
     ))
     expect(calls.map(entry => entry.toolName)).toEqual(['webpage_open', 'webpage_screenshot'])
     expect(calls.at(-1)?.settled).toBe(false)
+  })
+
+  it('已结算的 PTC 根调用提供网页子调用及其参数、回执', () => {
+    const argsRaw = '{"url":"https://nested.test"}'
+    const resultText = receipt('https://nested.test', '嵌套页', 't1')
+    const calls = browserCallsFrom(snapshot([{
+      ...settled('run_code', '{}'),
+      subCalls: [settled('webpage_open', argsRaw, [{ type: 'text', text: resultText }])],
+    }]))
+
+    expect(calls).toEqual([call({ callId: 'call-webpage_open', toolName: 'webpage_open', argsRaw, resultText })])
+    expect(observeBrowser(calls)).toMatchObject({ calls: 1, running: false, url: 'https://nested.test', title: '嵌套页' })
+  })
+
+  it('运行中的 PTC 根调用保留多层子调用的派发顺序及各自状态', () => {
+    const image = { attachmentId: 'a1', mediaType: 'image/png', bytes: 12, width: 800, height: 600, name: 'shot.png' }
+    const openReceipt = receipt('https://running.test', '运行中打开的页面', 't1')
+    const calls = browserCallsFrom(snapshot(
+      [settled('webpage_tabs', '{}')],
+      [{
+        ...running('run_code', '{}'),
+        subCalls: [
+          settled('webpage_open', '{"url":"https://running.test"}', [{ type: 'text', text: openReceipt }]),
+          {
+            ...running('other_tool', '{}'),
+            subCalls: [settled('webpage_screenshot', '{"session_id":"t1"}', [{ type: 'image', attachment: image }])],
+          },
+          settled('webpage_click', '{"ref":"e1"}', [{ type: 'text', text: '[NOT_FOUND] 未找到元素' }], true),
+          running('webpage_snapshot', '{"session_id":"t1"}'),
+        ],
+      }],
+    ))
+
+    expect(calls).toEqual([
+      call({ callId: 'call-webpage_tabs', toolName: 'webpage_tabs', argsRaw: '{}' }),
+      call({ callId: 'call-webpage_open', toolName: 'webpage_open', argsRaw: '{"url":"https://running.test"}', resultText: openReceipt }),
+      call({ callId: 'call-webpage_screenshot', toolName: 'webpage_screenshot', argsRaw: '{"session_id":"t1"}', image }),
+      call({ callId: 'call-webpage_click', toolName: 'webpage_click', isError: true, argsRaw: '{"ref":"e1"}', resultText: '[NOT_FOUND] 未找到元素' }),
+      call({ callId: 'live-webpage_snapshot', toolName: 'webpage_snapshot', settled: false, argsRaw: '{"session_id":"t1"}' }),
+    ])
+    expect(observeBrowser(calls)).toMatchObject({ calls: 5, running: true, failures: 1, screenshots: 1, snapshots: 1 })
+  })
+
+  it('同一调用只记一次，已结算回执覆盖运行中的记录并保留原位置', () => {
+    const argsRaw = '{"session_id":"t1"}'
+    const pending = running('webpage_snapshot', argsRaw)
+    const finished = { ...settled('webpage_snapshot', argsRaw, [{ type: 'text', text: '已完成' }]), callId: pending.callId }
+    const calls = browserCallsFrom(snapshot([
+      {
+        ...settled('run_code', '{}'),
+        subCalls: [pending, settled('webpage_tabs', '{}'), finished],
+      },
+      finished,
+    ], [pending]))
+
+    expect(calls).toEqual([
+      call({ callId: pending.callId, toolName: 'webpage_snapshot', argsRaw, resultText: '已完成' }),
+      call({ callId: 'call-webpage_tabs', toolName: 'webpage_tabs', argsRaw: '{}' }),
+    ])
+    expect(observeBrowser(calls)).toMatchObject({ running: false, snapshots: 1 })
+  })
+
+  it('父调用缺工具名或子列表有异常值时，仍提取可识别的子调用', () => {
+    const calls = browserCallsFrom(snapshot([{
+      kind: 'tool-result', callId: 'truncated', call: null,
+      subCalls: [
+        null,
+        { kind: 'tool-result', call: { name: 'webpage_open' }, subCalls: '无效' },
+        { name: 'webpage_snapshot' },
+      ],
+    }]))
+
+    expect(calls).toEqual([
+      call({ callId: '', toolName: 'webpage_open' }),
+      call({ callId: '', toolName: 'webpage_snapshot', settled: false }),
+    ])
   })
 
   it('抽得出结果正文与图片附件引用', () => {
