@@ -346,17 +346,27 @@ describe('ElectronWindowTransport', () => {
      * 造一对本机 socket：server 侧可编程回包，client 侧交给真桥。
      * 回包 handler 必须在连接发生**之前**就位（传给 createServer）——
      * Node 的 'connection' 事件不排队，事后挂监听会静默丢连接。
+     *
+     * 另外必须等 server 侧 accept 完成再返回：client 的 'connect' 早于
+     * server 的 'connection' 回调（本机 Node 26 实测稳定复现），
+     * 只等 'connect' 就把 undefined 的 serverSocket 交给用例。
      */
     async function socketPair(
       onConnection: (socket: NetSocket) => void,
-    ): Promise<{ server: ReturnType<typeof createServer>; client: NetSocket }> {
-      const server = createServer(onConnection)
+    ): Promise<{ server: ReturnType<typeof createServer>; client: NetSocket; serverSocket: NetSocket }> {
+      let accepted!: (socket: NetSocket) => void
+      const acceptedSocket = new Promise<NetSocket>(resolve => { accepted = resolve })
+      const server = createServer(socket => {
+        accepted(socket)
+        onConnection(socket)
+      })
       await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
       const address = server.address() as { port: number }
       const client = connect({ port: address.port, host: '127.0.0.1' })
       client.setEncoding('utf8')
       await new Promise<void>(resolve => { client.once('connect', resolve) })
-      return { server, client }
+      const serverSocket = await acceptedSocket
+      return { server, client, serverSocket }
     }
 
     /** 假子进程遵循 ChildProcess 的退出状态与事件契约。 */
@@ -399,8 +409,7 @@ describe('ElectronWindowTransport', () => {
     })
 
     it('dispose 收到确认后等待 Electron 真实退出，不立即 kill 子进程', async () => {
-      let serverSocket!: NetSocket
-      const { server, client } = await socketPair(socket => { serverSocket = socket })
+      const { server, client, serverSocket } = await socketPair(() => {})
       const child = Object.assign(new EventEmitter(), {
         kill: vi.fn(() => true), exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
       })
@@ -428,8 +437,7 @@ describe('ElectronWindowTransport', () => {
     })
 
     it('宿主确认后超过退出时限会 kill 并向调用方报错', async () => {
-      let serverSocket!: NetSocket
-      const { server, client } = await socketPair(socket => { serverSocket = socket })
+      const { server, client, serverSocket } = await socketPair(() => {})
       const child = Object.assign(new EventEmitter(), {
         kill: vi.fn(() => true), exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
       })
