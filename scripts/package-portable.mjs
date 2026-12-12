@@ -10,10 +10,10 @@
  * **保留安全模式**（传了 --lib-dir / --stage-root / --out / --keep-stage 任意一个即进入）：
  *   · 暂存目录 = stage-root 下 mkdtemp 出的**唯一新目录**，绝不删除、绝不复用旧目录；
  *   · 输出 zip **必须尚不存在**，存在即报错退出，绝不覆盖；
- *   · 全程零 rmSync —— 符合 AGENTS.md 的文件删除禁令，发版工作流走这条。
+ *   · 全程零 rmSync —— 发布产物属于「已发布附件」，按 AGENTS.md 文件删除规则须先确认再删，发版工作流走这条。
  *
  * **历史兼容分支**（一个新参数都不传）：源码保留旧行为 —— 起手删除 `.portable-stage`、
- *   删除同名旧 ZIP、收尾删除暂存。⚠️ 含删除分支，本仓文件规则**禁止实际运行**；
+ *   删除同名旧 ZIP、收尾删除暂存。⚠️ 含删除分支，会冲掉可能已验证的产物，本仓发版流程**不实际运行**；
  *   缺少必填 --lib-dir 的调用现会提前拒绝，新流程一律用保留安全模式。
  *
  * 用法（保留安全模式，推荐）：
@@ -135,7 +135,7 @@ if (safeMode) {
   if (existsSync(zipPath)) {
     fail([
       `目标已存在: ${zipPath}`,
-      '保留安全模式不覆盖既有产物（AGENTS.md 文件删除禁令）；换一个未存在的 --out 路径。',
+      '保留安全模式不覆盖既有产物（AGENTS.md 文件删除规则：已发布附件须先确认）；换一个未存在的 --out 路径。',
     ].join('\npackage-portable: '))
   }
   if (existsSync(stageRoot) === false) mkdirSync(stageRoot, { recursive: true })
@@ -143,7 +143,7 @@ if (safeMode) {
   var STAGE = mkdtempSync(join(stageRoot, 'dsh-portable-'))
   console.log(`保留安全模式：暂存 ${STAGE}（保留，不删除）`)
 } else {
-  console.warn('package-portable: ⚠️ 兼容模式含删除分支（删旧 stage / 删同名 ZIP / 收尾删 stage），本仓文件规则禁止实际运行')
+  console.warn('package-portable: ⚠️ 兼容模式含删除分支（删旧 stage / 删同名 ZIP / 收尾删 stage），会冲掉可能已验证的产物，本仓发版流程不实际运行')
   var STAGE = join(ROOT, '.portable-stage')
   rmSync(STAGE, { recursive: true, force: true })
   mkdirSync(DIST, { recursive: true })

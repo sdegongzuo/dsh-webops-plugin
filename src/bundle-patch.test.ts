@@ -695,7 +695,7 @@ describe('发布链的身份契约：签出哪个 ref、版本对不对得上、
 /**
  * 发版链的「保留式打包」契约（2026-10-08）。
  *
- * AGENTS.md 禁止任何实际删除（rm / clean / 覆盖旧产物），而发版链旧写法有两处违反：
+ * 发版链不得删除或覆盖已发布产物（AGENTS.md 文件删除规则：已发布附件须先确认），而旧写法有两处违反：
  *   1. `pnpm build` 展开 = tsdown（第一个 bundle `clean: true`）—— 先整目录删除 lib/；
  *   2. 「发布 Release」一步在同名 Release 已存在时走 `gh release upload --clobber`
  *      —— 先删旧附件再传新附件。

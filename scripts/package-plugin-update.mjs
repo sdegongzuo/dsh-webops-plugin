@@ -67,7 +67,7 @@ for (const path of [join(libDir, 'index.js'), join(libDir, 'client.js'), join(RO
 }
 if (existsSync(out) && !args.includes('--force')) {
   console.error(`package-plugin-update: 目标已存在 ${out}`)
-  console.error('package-plugin-update: 保留模式默认拒绝覆盖（AGENTS.md 文件删除禁令；防把一份验证过的更新包悄悄冲掉）。换一个未存在的 --out 路径；--force 会删除旧文件重写，本仓文件规则禁止实际运行。')
+  console.error('package-plugin-update: 保留模式默认拒绝覆盖（已发布附件按 AGENTS.md 文件删除规则须先确认；防把一份验证过的更新包悄悄冲掉）。换一个未存在的 --out 路径；--force 会删除旧文件重写，本仓发版流程不实际运行。')
   process.exit(1)
 }
 if (existsSync(out) && args.includes('--force')) {
