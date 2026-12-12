@@ -127,7 +127,7 @@ describe('每次发布的完整便携包', () => {
       'export function evaluatePluginCompatibility() { return undefined }\nexport function validatePluginVersionExemption() {}\n')
     // 打包脚本会拿这个版本去比对插件声明的 peerDependencies（package-release-portable.mjs），
     // 所以夹具必须跟 package.json 的 DSH peer 同源；升上游时这两处一起改。
-    writeFileSync(descriptor, JSON.stringify({ release: { version: '0.2.3-alpha.4' } }))
+    writeFileSync(descriptor, JSON.stringify({ release: { version: '0.3.0-alpha.1' } }))
     copyFileSync(process.execPath, join(app, 'DeepSeek Harness.exe'))
     writeFileSync(join(app, 'debug.log'), '运行时日志不出货')
     const preservedInputs = ['locales/en-US.pak', 'locales/zh-CN.pak', 'locales/ja.pak',
@@ -191,7 +191,7 @@ describe('每次发布的完整便携包', () => {
     expect(zip.names).toContain('app/resources/runtime/primary-runtime/dependencies/pnpm/index.js')
     expect(zip.names).not.toContain('app/locales/ja.pak')
     expect(zip.names).not.toContain('app/resources/runtime/pnpm/index.js')
-    expect(zip.manifest).toEqual({ pluginVersion: pkg.version, dshVersion: '0.2.3-alpha.4' })
+    expect(zip.manifest).toEqual({ pluginVersion: pkg.version, dshVersion: '0.3.0-alpha.1' })
     // 2026-10-18 起出厂默认追加 5 个实验性 bundle（FACTORY_EXPERIMENTAL_BUNDLES，
     // 见 scripts/package-release-portable.mjs）；2026-11-19 起 Grok 订阅接入从
     // dsh-llm-xai-oauth 换成 dsh-coding-subscription-oauth（前者与原生 xai 抢路由，
@@ -229,7 +229,16 @@ describe('每次发布的完整便携包', () => {
     expect(shipped.stdout).toContain('if (typeof admit === "function") return admitted(admit.call(connection, req));')
     expect(shipped.stdout).not.toContain('const fence = (req) => ctx.connection.requestRejection(req) === void 0;')
     expect(shipped.stdout).not.toContain('ctx.get("webRuntime")?.trustedHosts ?? []')
-    expect(zip.names).not.toContain('home/profiles/desktop/node_modules/dsh-better-sidebar/dsh-host-compatibility.json')
+    // DSH 0.2.3-alpha.4 起 dsh-session 的 ./surface 子路径被移除，0.33.0 顶部那条子路径导入
+    // 会让整层 import 直接抛 ERR_PACKAGE_PATH_NOT_EXPORTED（fiber 静默不激活）。物化阶段套
+    // sidebar-surface-migration-alpha4-v1 把它拆成两条根导入，所以要断言**改动真的进了包**，
+    // 而不是断言「没动过」——上游 PR #1331 发版后该补丁会自动变 unchanged。
+    expect(shipped.stdout).not.toContain('@deepseek-ai/dsh-session/surface')
+    expect(shipped.stdout).toContain('import { isSurfaceEligibleType } from "@deepseek-ai/dsh-session";')
+    expect(shipped.stdout).toContain('import { foldSurface } from "@deepseek-ai/dsh-session-store";')
+    // 回执随包出货（与 coding-oauth 的两个补丁同口径）：它是「这处改动为什么存在」的唯一
+    // 机上记录，删掉只会让人下次升级时无从判断该不该重打。
+    expect(zip.names).toContain('home/profiles/desktop/node_modules/dsh-better-sidebar/dsh-host-compatibility.json')
     // 夹具里所有插件都判满足，所以出厂 profile 不该出现豁免文件 —— 别让「有 exemptions」变成常态。
     expect(zip.names).not.toContain('home/profiles/desktop/compatibility.json')
     for (const name of ['dsh-webops-plugin', 'dsh-context', 'dsh-better-sidebar', 'dsh-connect-workbuddy']) {

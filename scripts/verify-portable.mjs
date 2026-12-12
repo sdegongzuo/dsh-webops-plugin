@@ -26,7 +26,9 @@
  * 与真启动同源（同一个 `webServer`、同一个 `clientModules`）。
  *
  * 真启动前还会用 **harness 的真代码**（不是本脚本的复刻）走一遍桌面端的准备阶段：
- * `readDesktopRuntime` → `verifyDesktopRuntime` →（在 profile 副本上跑真 `applyRelease()`）。
+ * `readDesktopRuntime` → 运行时身份与逐文件校验 →（在 profile 副本上跑真 `applyRelease()`）。
+ * 身份与逐文件校验原本整体调上游 `verifyDesktopRuntime`；为放行 CUA helper 的运行期日志，
+ * 现已就地实现（见 [1/5]），并把它做过的 descriptor 元数据断言一并保留。
  * 这几步在 Electron 里就是启动路径本身，跳过任何一步都可能漏掉真实的启动失败。
  *
  * 断言（任一不过即退出码 1）：
@@ -98,6 +100,8 @@ import { fetchHostPath, startPackagedDesktopHost } from './run-packaged-host.mjs
 import { verifyMaterializedRuntime } from './vendored-runtime-lock.mjs'
 import { checkPluginRegistration } from './plugin-registration.mjs'
 import { verifyPortableLauncher } from './portable-launcher.mjs'
+import { assertRuntimeInventory, compareRuntimeInventory, CUA_WINDOWS_RUNTIME_LOG } from './portable-runtime-integrity.mjs'
+import { COMPATIBILITY_FILE, loadHostCompatibility } from './vendor-compatibility.mjs'
 
 /* ---------- 参数 ---------- */
 
@@ -228,26 +232,51 @@ console.log(`      runtime ${runtime.release.version} / node ${runtime.release.n
   ` / ${String(runtime.sharedPackages.length)} 个共享包 / ${String(runtime.files.length)} 个受校验文件`)
 
 // 把「解压是否完整」从臆测变成证据：逐文件 sha256 对齐打包时记录的清单。
+// CUA helper 启动时会往自身目录写诊断日志；只放行这一个已知路径，
+// 所有出厂文件仍逐字节校验，其它额外文件依旧让验包失败。
+//
+// ⚠️ 这里替换掉了上游的 `verifyDesktopRuntime()`，所以**它做过的元数据断言要一并补回来**：
+// 那个函数除了逐文件比对，还断言 descriptor 的 `schemaVersion=1`、`platform/arch` 与当前进程
+// 一致、以及每个 `sharedPackages` 的 name/version 与盘上 package.json 相符。
+// `desktop-runtime.json` 本身不在 `files` 清单里（runtime-tree.ts 显式跳过），所以这几项
+// 换掉上游函数后就整条链无人校验。版本号另有覆盖（release 链用 --expected 比 tag），
+// 这里补的是 descriptor 自身的身份与共享包元数据。
 try {
-  await runtimeTree.verifyDesktopRuntime(runtimeDir, runtime.release.version)
-  check(true, `${runtimeLabel} 完整性：${String(runtime.files.length)} 个文件 sha256 全部匹配`)
+  check(runtime.schemaVersion === 1, `运行时清单 schemaVersion=1（实得 ${String(runtime.schemaVersion)}）`)
+  check(runtime.platform === 'win32' && runtime.arch === 'x64',
+    `运行时目标平台 win32/x64（实得 ${String(runtime.platform)}/${String(runtime.arch)}）`)
+  // 共享包是「从运行时目录直接供给、不建链」的那批（见文末 note）。descriptor 里记的
+  // name/version 与实际 package.json 不符时，宿主会按错的包去解析 —— 症状是启动即挂或
+  // 行为诡异，却不会有任何一处报「descriptor 写错了」。
+  const mismatched = runtime.sharedPackages.filter((entry) => {
+    try {
+      const manifest = JSON.parse(readFileSync(join(runtimeDir, entry.path, 'package.json'), 'utf8'))
+      return manifest.name !== entry.name || manifest.version !== entry.version
+    } catch { return true }
+  })
+  check(mismatched.length === 0,
+    `运行时 descriptor 的 ${String(runtime.sharedPackages.length)} 个共享包元数据与盘上一致`
+    + (mismatched.length > 0 ? `（不符 ${String(mismatched.length)} 个：${mismatched.slice(0, 5).map(e => e.name).join('、')}）` : ''))
+  const inventory = assertRuntimeInventory(
+    runtime.files, runtimeTree.inventoryDesktopRuntime(runtimeDir), [CUA_WINDOWS_RUNTIME_LOG],
+  )
+  check(true, `${runtimeLabel} 完整性：${String(runtime.files.length)} 个文件 sha256 全部匹配`
+    + (inventory.knownMutable.length > 0 ? `；已知运行期日志 ${inventory.knownMutable.length} 个` : ''))
 } catch (error) {
   check(false, `${runtimeLabel} 完整性校验失败（解压损坏？）：${error.message}`)
   // 官方只丢一句 `integrity verification failed`，不说是哪个文件 —— 定位全靠猜。
   // 这里自己再比一遍，把「缺了谁 / 多了谁 / 谁的字节变了」直接打出来。
   try {
-    const expected = new Map(runtime.files.map(file => [file.path, file]))
-    const actual = new Map(runtimeTree.inventoryDesktopRuntime(runtimeDir).map(file => [file.path, file]))
-    const missing = [...expected.keys()].filter(path => !actual.has(path))
-    const extra = [...actual.keys()].filter(path => !expected.has(path))
-    const changed = [...expected.values()].filter(file => {
-      const found = actual.get(file.path)
-      return found !== undefined && (found.sha256 !== file.sha256 || found.bytes !== file.bytes)
-    })
+    const { missing, extra, changed } = compareRuntimeInventory(
+      runtime.files, runtimeTree.inventoryDesktopRuntime(runtimeDir), [CUA_WINDOWS_RUNTIME_LOG],
+    )
     const show = (label, list, format) => console.log(`      ${label} ${String(list.length)} 个${list.length > 0 ? `：${list.slice(0, 10).map(format).join('、')}${list.length > 10 ? ' …' : ''}` : ''}`)
+    // 字节数带上「期望 → 实际」：只说路径的话，看不出是截断（字节变少）还是被改写。
+    const actualByPath = new Map(runtimeTree.inventoryDesktopRuntime(runtimeDir).map(file => [file.path, file]))
     show('清单有、盘上没有：', missing, path => path)
     show('盘上有、清单没有：', extra, path => path)
-    show('字节/sha256 不符：', changed, file => `${file.path}(${String(file.bytes)}B→${String(actual.get(file.path).bytes)}B)`)
+    show('字节/sha256 不符：', changed,
+      path => `${path}(${String(runtime.files.find(file => file.path === path)?.bytes)}B→${String(actualByPath.get(path)?.bytes)}B)`)
   } catch (detailError) {
     console.log(`      （差异明细没算出来：${detailError.message}）`)
   }
@@ -420,6 +449,44 @@ for (const plugin of vendoredPlugins) {
       check(false, `${plugin.name} 隔离依赖检查失败：${error.message}`)
     }
   }
+}
+
+// 宿主的 bundle 准入：`evaluatePluginCompatibility` 判不满足就把整层**静默跳过**（只进
+// `skippedBundles`），症状是功能整块消失、客户端加载图少一行，**没有任何报错**。
+// 2026-12-12 升 0.3.0-alpha.1 时正是栽在这里：`dsh-connect-workbuddy@5.38.4` 的 10 个 peer
+// 全是 `>=0.1.7-rc.1 <0.3.0-0`，被 0.3.0-alpha.1 判为不满足；出厂 profile 又没有它的精确
+// 版本豁免，于是 WorkBuddy 在包里、在 bundles 里、activePlugins 里都「看起来正常」，
+// 实际上宿主启动时整层被丢掉。此前这条判据只有 release-portable 那条链有
+// （verify-release-portable.mjs），桌面端独发链（release-desktop.yml）只跑本脚本，正好漏掉。
+// 判定必须用宿主自己的实现：不自己复刻 semver 语义（includePrerelease、engines.dsh 优先
+// 于 peers 等细节，复刻一遍就等于埋分叉）。豁免写在哪见 scripts/vendor-compatibility.mjs。
+// `--dir` 指到的是解压出来的便携包，随包运行时在 `app/` 下 —— loadHostCompatibility
+// 要的正是那个布局，别传成 runtimeDir（asar 布局下它还是临时物化目录）。
+try {
+  const hostApi = await loadHostCompatibility(appRoot)
+  const compatibility = hostApi.readProfileCompatibility(profileDir)
+  check(compatibility.warnings.length === 0,
+    `出厂 profile 的 ${COMPATIBILITY_FILE} 有宿主不接受的记录：${compatibility.warnings.join('；') || '（无）'}`)
+  for (const name of ['dsh-webops-plugin', ...vendoredNames]) {
+    const manifestPath = join(profileDir, 'node_modules', name, 'package.json')
+    if (!check(existsSync(manifestPath), `兼容性判定需要 ${name} 的 package.json：${manifestPath}`)) continue
+    const issue = hostApi.evaluatePluginCompatibility(JSON.parse(readFileSync(manifestPath, 'utf8')),
+      compatibility.exemptions, runtime.release.version)
+    // 通过时只报「谁被判过」，不把 undefined 的要求印成一句吓人的断言 —— 判据与消息要分家，
+    // 否则日志里每条都会写成「会被静默跳过」，读的人反而分不清哪条是真失败。
+    if (issue === undefined) {
+      check(true, `插件 ${name} 满足 dsh ${String(runtime.release.version)} 的准入门槛`)
+      continue
+    }
+    const remedy = issue.exempted
+      ? '已豁免却仍被判不满足（豁免记录与运行时不符）'
+      : `没有它的精确版本豁免，需写进 home/profiles/${options.profile}/${COMPATIBILITY_FILE}`
+    check(false,
+      `插件 ${name} 在 dsh ${String(runtime.release.version)} 下会被宿主静默跳过（功能整块消失、不报错）：`
+      + `要求 ${JSON.stringify(issue.requirements)}；${remedy}`)
+  }
+} catch (error) {
+  check(false, `插件兼容性判定没跑起来：${error instanceof Error ? error.message : String(error)}`)
 }
 
 if (existsSync(shippedPluginDir)) {

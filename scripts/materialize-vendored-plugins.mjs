@@ -25,6 +25,7 @@ import { gunzipSync } from 'node:zlib'
 import { spawnSync } from 'node:child_process'
 import { applySidebarCordis42Compatibility, applySidebarHostCompatibility, SIDEBAR_CORDIS42_PATCH, SIDEBAR_COMPATIBILITY_PATCH } from './sidebar-host-compatibility.mjs'
 import { applyCodingOAuthLibraryCompatibility, applyCodingOAuthPatchCompatibility, CODING_OAUTH_LIBRARY_COMPAT, CODING_OAUTH_PATCH_COMPAT } from './coding-oauth-patch-compat.mjs'
+import { applySidebarSurfaceMigration, SIDEBAR_SURFACE_MIGRATION } from './sidebar-surface-migration.mjs'
 import { applyWorkbuddyContext300k, WORKBUDDY_CONTEXT_300K_PATCH } from './workbuddy-context-300k.mjs'
 import { materializeVendoredRuntime, readVendoredRuntimeLock } from './vendored-runtime-lock.mjs'
 
@@ -197,6 +198,16 @@ for (const plugin of manifest.plugins) {
     console.log(receipt.unchanged === true
       ? `+ ${plugin.name} 出厂补丁：上游已不写默认模型，无需改动`
       : `+ ${plugin.name} 出厂补丁：剥除预设默认模型（${receipt.patch}）`)
+  }
+
+  if (plugin.surfaceCompatibility !== undefined) {
+    if (plugin.surfaceCompatibility !== SIDEBAR_SURFACE_MIGRATION) {
+      throw new Error(`未知 surface 迁移补丁：${plugin.surfaceCompatibility}`)
+    }
+    const receipt = applySidebarSurfaceMigration(pluginDir)
+    console.log(receipt.unchanged === true
+      ? `+ ${plugin.name} surface 迁移：上游已自行适配，无需改动`
+      : `+ ${plugin.name} surface 迁移：./surface 子路径改根导入（${receipt.surfacePatch}）`)
   }
 
   if (plugin.libraryCompatibility !== undefined) {

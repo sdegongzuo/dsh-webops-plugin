@@ -100,11 +100,11 @@
     "mi:list": "node scripts/local-multi-instance.mjs list"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.0-alpha.3",
-    "@deepseek-ai/dsh-attachment": "^0.2.3-alpha.4",
-    "@deepseek-ai/dsh-system-prompt": "^0.2.3-alpha.4",
-    "@deepseek-ai/dsh-tools": "^0.2.3-alpha.4",
-    "@deepseek-ai/schemastery": "^3.20.0-alpha.3"
+    "@deepseek-ai/cordis": "^4.2.0-alpha.4",
+    "@deepseek-ai/dsh-attachment": "^0.3.0-alpha.1",
+    "@deepseek-ai/dsh-system-prompt": "^0.3.0-alpha.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-alpha.1",
+    "@deepseek-ai/schemastery": "^3.20.0-alpha.4"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "link:../deepseek-harness/vendor/cordis",

@@ -3,14 +3,16 @@
   "plugins": [
     {
       "name": "dsh-context",
-      "version": "0.88.0",
+      "version": "0.91.0",
       "client": true,
-      "tarball": "dsh-context-0.88.0.tgz",
-      "integrity": "sha512-A+4AS8/JA9szt/QH74Ah9yN9GF0T0Pgvb+4DlqFK4T0zJl7ojotSa60Gq36fgibNpX41tRTNbHdAk9T4gcn3ZQ==",
-      "source": "https://registry.npmjs.org/dsh-context/-/dsh-context-0.88.0.tgz",
+      "tarball": "dsh-context-0.91.0.tgz",
+      "integrity": "sha512-LI9dRG3ua0ZM/29cWzTWWLgrUzUYmdkuCgsUkvoCj+KExagPlz0XO9+zS6FAtbRM/ff1u/W8BiDImtsD0Q4xwg==",
+      "source": "https://registry.npmjs.org/dsh-context/-/dsh-context-0.91.0.tgz",
       "repo": "https://github.com/bowenliang123/dsh-context",
-      "portableNote": "Context 上下文面板与 /context 命令（透视上下文组成、演进、压缩与剪枝），侧栏一级入口可见。0.88.0 相对 0.87.2 只动 UI（时间轴滚轮缩放、柱图滚轮平移、斑马纹改奇行、滚动条常显）：lib/index.js 的 import 集合与 peer/engines 一字未改，zod ^4.6.6 继续由随包 4.6.7 满足。",
-      "runtimeDependencies": ["zod"]
+      "portableNote": "Context 上下文面板与 /context 命令（透视上下文组成、演进、压缩与剪枝），侧栏一级入口可见。0.91.0 相对 0.88.0 为功能与 UI 演进（详见上游 changelog）：lib/index.js import 集合未增删宿主包，zod ^4.6.6 继续由随包 4.6.7 满足；engines.dsh 是开区间 >=0.2.3-alpha.4（无上界），宿主 0.3.0-alpha.1 仍在其内，免豁免（已用随包 evaluatePluginCompatibility 实测确认）。",
+      "runtimeDependencies": [
+        "zod"
+      ]
     },
     {
       "name": "dsh-better-sidebar",
@@ -20,18 +22,22 @@
       "integrity": "sha512-ZWiFCkFe9dgl9YvzQSACs+N0stvdyx5SmDFeVrVSs7xQnbtEX78Z/55tmBDvcluBzNPiM5SS4hfa7Q8DgQDxsQ==",
       "source": "https://registry.npmjs.org/dsh-better-sidebar/-/dsh-better-sidebar-0.33.0.tgz",
       "repo": "https://github.com/omdsh-dev/DSH-better-sidebar",
-      "portableNote": "开放侧边栏底座：文件树/编辑器、文件变动(Git diff)、任务管理、侧边对话；自带 dsh.bundle.patch（单条 insert + 防双挂载守卫），进 bundles 后由 profile boot 自动合并，无需手写 cordis.patch.yml 挂载行。0.33.0 起上游自己处理 0.2.3 删掉 requestRejection 的情况（fence 依次尝试 requestRejection → connection.authentication 的 admit → connection.admit），不再需要宿主补丁。",
-      "runtimeDependencies": ["ws", "yaml"]
+      "portableNote": "开放侧边栏底座：文件树/编辑器、文件变动(Git diff)、任务管理、侧边对话；自带 dsh.bundle.patch（单条 insert + 防双挂载守卫），进 bundles 后由 profile boot 自动合并，无需手写 cordis.patch.yml 挂载行。0.33.0 起上游自己处理 0.2.3 删掉 requestRejection 的情况（fence 依次尝试 requestRejection → connection.authentication 的 admit → connection.admit），不再需要宿主补丁。 DSH 0.2.3-alpha.4 移除了 dsh-session 的 ./surface 子路径，0.33.0/0.34.0-alpha.3 导入即挂；随包物化时套 sidebar-surface-migration-alpha4-v1 补丁（foldSurface 改 dsh-session-store 根导出、isSurfaceEligibleType 保持 dsh-session 根导出），上游 PR #1331 合并发版后补丁自动 unchanged。",
+      "runtimeDependencies": [
+        "ws",
+        "yaml"
+      ],
+      "surfaceCompatibility": "sidebar-surface-migration-alpha4-v1"
     },
     {
       "name": "dsh-connect-workbuddy",
-      "version": "5.34.3",
+      "version": "5.38.4",
       "client": true,
-      "tarball": "dsh-connect-workbuddy-5.34.3.tgz",
-      "integrity": "sha512-m7FaK7qkDTp4lWkWjfO0Wf3W8quTvCqz0MKjWGEsCb5XP9a35Kipmq6prWfW0OtMF8Nq5YHJx79J2h5vycUTNw==",
-      "source": "https://registry.npmjs.org/dsh-connect-workbuddy/-/dsh-connect-workbuddy-5.34.3.tgz",
+      "tarball": "dsh-connect-workbuddy-5.38.4.tgz",
+      "integrity": "sha512-+pFAb11CiEVw8PYwgQG4rAIckvzjpwY6Y4TBSOeGr4BBNGIotg9d3io56QwPFCiZ8igevEgw7T4orjwZoHJR9g==",
+      "source": "https://registry.npmjs.org/dsh-connect-workbuddy/-/dsh-connect-workbuddy-5.38.4.tgz",
       "repo": "https://github.com/dingminhua/dsh-connect-workbuddy",
-      "portableNote": "WorkBuddy 模型连接：复用桌面端登录态，含积分/模型管理、生图与视频工具；不改变默认模型。v5.x 的 @deepseek-ai/dsh-* peer 全为范围（>=0.1.7-rc.1 <0.3.0-0），宿主不再需要 compatibility.json 精确版本豁免。隔离运行时（pi-ai 及传递依赖）沿用 workbuddy-runtime.lock.json —— 5.34.3 的 pi-ai peer 范围与 5.32.2 相同（>=0.85.0 <0.88.0 || >=1.0.0-0 <2.0.0），锁内 1.3.0 继续满足，锁不重建。5.34.0 起新增 WorkBuddy 联网搜索（ctx.web provider，默认关）；宿主 0.2.3 的 WebRuntime 服务名与 registerSearchProvider 签名未变。UI：物化阶段把「DSH 上下文预算」下拉加一档 300K 并设为默认（无显式预算时按 min(原生窗口, 300K) 下发），见 scripts/workbuddy-context-300k.mjs —— 四处判据文本在 5.34.3 上仍各命中一处（host bundle 哈希文件名变成 host-heartbeat-CrEzSc1a.js，脚本按正则发现，无需改）。",
+      "portableNote": "WorkBuddy 模型连接：复用桌面端登录态，含积分/模型管理、生图与视频工具；不改变默认模型。v5.x 的 @deepseek-ai/dsh-* peer 全为范围，**但上界写死 `<0.3.0-0`**：宿主 0.2.3 线满足，升到 0.3.0-alpha.1 起即被判不满足（宿主会静默跳过整层，功能整块消失且不报错）。因此 0.3.0 起必须靠出厂 profile 的 `compatibility.json` 精确版本豁免 —— 由 `scripts/vendor-compatibility.mjs` 在组装时自动写入，不是手写；打包门禁 `verify-portable` / `verify-release-portable` 会逐条判并据此报红。隔离运行时（pi-ai 及传递依赖）沿用 workbuddy-runtime.lock.json —— 5.38.4 的 pi-ai peer 范围与 5.32.2 相同（>=0.85.0 <0.88.0 || >=1.0.0-0 <2.0.0），锁内 1.3.0 继续满足，锁不重建。5.34.0 起（5.38.4 沿用）新增 WorkBuddy 联网搜索（ctx.web provider，默认关）；宿主 0.2.3 的 WebRuntime 服务名与 registerSearchProvider 签名未变。UI：物化阶段把「DSH 上下文预算」下拉加一档 300K 并设为默认（无显式预算时按 min(原生窗口, 300K) 下发），见 scripts/workbuddy-context-300k.mjs —— 四处判据文本在 5.38.4 上仍各命中一处（host bundle 哈希文件名变成 host-heartbeat-CrEzSc1a.js，脚本按正则发现，无需改）。 5.38.4 实测：宿主心跳 bundle 名 host-heartbeat-B_6D3WGY.js（脚本按正则发现）；workbuddy-context-300k-v1 四处判据逐字命中，补丁可直接套用；pi-ai peer 范围与 5.34.3 相同，隔离运行时锁不重建；schemastery 3.19.0 精确依赖沿用既有解析（5.34.3 起相同）。",
       "uiCompatibility": "workbuddy-context-300k-v1",
       "runtimeLock": "workbuddy-runtime.lock.json"
     },

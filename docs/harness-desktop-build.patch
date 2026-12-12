@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/README.md b/apps/desktop/README.md
-index 1efdb13b69..085b81aad9 100644
+index 1efdb13b6950e55d43b1b04322bdf958d0367783..085b81aad9dc0c1f6fc5963fffb0f334d96cd006 100644
 --- a/apps/desktop/README.md
 +++ b/apps/desktop/README.md
 @@ -6,6 +6,8 @@ description: "Desktop runs the Harness workspace in a native application. This r
@@ -12,7 +12,7 @@ index 1efdb13b69..085b81aad9 100644
  
  Desktop runs the Harness workspace in a native application. This reference covers application behavior, development and integration; the packaging, Windows signing and publication guides own build and release operations.
 diff --git a/apps/desktop/README.zh.md b/apps/desktop/README.zh.md
-index 1c910da4b8..ae649521b6 100644
+index 1c910da4b8ad27fd5357c05bb51a2e8322cbbaa1..ae649521b6de1436ec23c98ffa2b9b9af0585ca1 100644
 --- a/apps/desktop/README.zh.md
 +++ b/apps/desktop/README.zh.md
 @@ -6,6 +6,8 @@ description: "Desktop 在原生应用中运行 Harness 工作区。本参考文
@@ -25,10 +25,10 @@ index 1c910da4b8..ae649521b6 100644
  
  Desktop 在原生应用中运行 Harness 工作区。本参考文档说明应用行为、开发与集成；打包、Windows 签名和发布指南分别维护构建与发布操作。
 diff --git a/apps/desktop/scripts/electron-builder-config.mjs b/apps/desktop/scripts/electron-builder-config.mjs
-index 3d820102e0..9b62c48946 100644
+index 8061e5493ee21ddf7514fc09abd46184bb05dea0..fe33539d966a79b08a2ccb1b4b29c25ba23c37ca 100644
 --- a/apps/desktop/scripts/electron-builder-config.mjs
 +++ b/apps/desktop/scripts/electron-builder-config.mjs
-@@ -161,13 +161,17 @@ export function createElectronBuilderConfig(
+@@ -164,13 +164,17 @@ export function createElectronBuilderConfig(
        'package.json',
        '!node_modules/**/*.{js,cjs,mjs,ts,cts,mts,css}.map',
        '!node_modules/**/*.tsbuildinfo',
@@ -50,7 +50,7 @@ index 3d820102e0..9b62c48946 100644
        // Windows tray bitmaps; macOS keeps the Dock and ships no menu bar icon.
        ...(packagesWindows ? [{ from: fileURLToPath(new URL('../resources/tray-windows.ico', import.meta.url)), to: 'tray.ico' }] : []),
 diff --git a/apps/desktop/scripts/prepare-dsh.ts b/apps/desktop/scripts/prepare-dsh.ts
-index 5f40833337..33433b68bf 100644
+index f1acddb8a8d8cdc23c55753da9ab591c28889989..04d042ce918a14005bed300be4f64aa81c0ccfb0 100644
 --- a/apps/desktop/scripts/prepare-dsh.ts
 +++ b/apps/desktop/scripts/prepare-dsh.ts
 @@ -6,7 +6,7 @@ import { spawn } from 'node:child_process'
@@ -62,8 +62,8 @@ index 5f40833337..33433b68bf 100644
  import { desktopNodeEnvironment } from '../src/node-environment.ts'
  import { createRuntimeProjectMetadata } from '../src/project-manager.ts'
  import { DESKTOP_HOST_PROTOCOL_VERSION } from '../src/host-protocol.ts'
-@@ -49,12 +49,65 @@ const PACKAGE_SET_ROOT = BUILD_PATHS.packageSet
- const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')
+@@ -51,12 +51,65 @@ const PACKAGE_SET_ROOT = BUILD_PATHS.packageSet
+ const NODE = preparedElectronExecutable(BUILD_PATHS.electron, desktopTargetPlatform(resolveDesktopBuildTarget()).platform)
  const PNPM = join(RUNTIME_ROOT, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
  
 +/**
@@ -128,7 +128,7 @@ index 5f40833337..33433b68bf 100644
  function desktopRelease(): DesktopRelease {
    const version = manifestVersion(join(APP_ROOT, 'package.json'), 'desktop package')
    const dshVersion = manifestVersion(resolve(APP_ROOT, '..', '..', 'package.json'), 'root dsh package')
-@@ -131,15 +184,54 @@ async function main(): Promise<void> {
+@@ -133,15 +186,54 @@ async function main(): Promise<void> {
        createRuntimeProjectMetadata(BUILD_ROOT, release)
        return prepareRuntimePatches(BUILD_ROOT, resolve(APP_ROOT, '..', '..'))
      })
@@ -184,19 +184,19 @@ index 5f40833337..33433b68bf 100644
      const targetName = resolveDesktopBuildTarget()
      const target = desktopTargetPlatform(targetName)
 diff --git a/apps/desktop/scripts/smoke-packaged-runtime.ts b/apps/desktop/scripts/smoke-packaged-runtime.ts
-index 6c3c12c857..dbdb6097ae 100644
+index 53c7a277d1556e341531a754bc94bf03923f6c16..bbe7405da90f0ead8139da5ada350b4d238dfa5b 100644
 --- a/apps/desktop/scripts/smoke-packaged-runtime.ts
 +++ b/apps/desktop/scripts/smoke-packaged-runtime.ts
 @@ -1,4 +1,5 @@
  /** Validate the assembled application, including native Office conversion outside ASAR. */
 +import { existsSync, readFileSync } from 'node:fs'
- import { join } from 'node:path'
+ import { dirname, join } from 'node:path'
  import { parseArgs } from 'node:util'
- import { desktopArtifactOutput, resolveDesktopBuildTarget, resolveDesktopTargetBuildPaths } from './desktop-build-paths.mjs'
-@@ -19,4 +20,21 @@ const executable = windows ? join(application, 'DeepSeek Harness.exe') : join(ap
+ import { desktopArtifactOutput, resolveDesktopBuildTarget, resolveDesktopTargetBuildPaths, unpackedDesktopPaths } from './desktop-build-paths.mjs'
+@@ -16,4 +17,21 @@ const { executable, resources } = unpackedDesktopPaths(artifacts, target)
  const descriptor = await verifyDesktopRuntime(paths.dsh, readDesktopRuntime(paths.dsh).release.version,
    resolveDesktopPackageTarget(target))
- if (windows && !values.unsigned) await verifyWindowsCode(application)
+ if (windows && !values.unsigned) await verifyWindowsCode(dirname(executable))
 -await smokePreparedRuntime(join(resources, 'app.asar', 'dsh'), executable, join(resources, 'runtime'), descriptor)
 +// The dsh runtime may be shipped OUTSIDE the archive (`extraResources` -> `resources/dsh`) instead of
 +// being packed into `app.asar`. That is a supported layout, but it makes `smokePreparedRuntime`'s
@@ -217,7 +217,7 @@ index 6c3c12c857..dbdb6097ae 100644
 +await smokePreparedRuntime(external ? externalRuntime : join(resources, 'app.asar', 'dsh'), executable,
 +  join(resources, 'runtime'), descriptor)
 diff --git a/apps/desktop/scripts/windows-asar-unpack.mjs b/apps/desktop/scripts/windows-asar-unpack.mjs
-index d406c27235..36bb70f4fb 100644
+index d406c27235850a48cb74eb0c33ac5f91b511d63b..36bb70f4fbb5b54e553aa659a026b06953feb2e2 100644
 --- a/apps/desktop/scripts/windows-asar-unpack.mjs
 +++ b/apps/desktop/scripts/windows-asar-unpack.mjs
 @@ -26,6 +26,14 @@ export async function prepareWindowsAsarUnpack(context, sourceRoot) {
@@ -236,7 +236,7 @@ index d406c27235..36bb70f4fb 100644
    if (!inside(appDir, sourceRoot)) {
      // Builder's source matcher slices the appDir prefix even for external FileSets.
 diff --git a/apps/desktop/src/main.ts b/apps/desktop/src/main.ts
-index 8453e33dfd..a50aa2fc4f 100644
+index ede9ee2cb1cda235cd9e0a8894ff04cd44bb5c68..67029622c2ec3fadeeed25a615b96777425095b1 100644
 --- a/apps/desktop/src/main.ts
 +++ b/apps/desktop/src/main.ts
 @@ -7,7 +7,9 @@ import { DesktopUpdateSettings, type DesktopUpdateConfigVersion } from './update
@@ -494,7 +494,7 @@ index 8453e33dfd..a50aa2fc4f 100644
 +  })
 +}
 diff --git a/apps/desktop/src/paths.ts b/apps/desktop/src/paths.ts
-index cf03e38c36..21e83ab9ea 100644
+index cf03e38c3653773c307f128aca3aaced15caaa93..21e83ab9ea4df27ecc372149e66208fe1054ce95 100644
 --- a/apps/desktop/src/paths.ts
 +++ b/apps/desktop/src/paths.ts
 @@ -1,6 +1,7 @@
@@ -544,7 +544,7 @@ index cf03e38c36..21e83ab9ea 100644
 +}
 diff --git a/apps/desktop/src/portable-data.ts b/apps/desktop/src/portable-data.ts
 new file mode 100644
-index 0000000000..e768e62373
+index 0000000000000000000000000000000000000000..e768e62373596a9a5272f71e9d95e5c4f353d3a7
 --- /dev/null
 +++ b/apps/desktop/src/portable-data.ts
 @@ -0,0 +1,55 @@
@@ -604,7 +604,7 @@ index 0000000000..e768e62373
 +  return home
 +}
 diff --git a/apps/desktop/src/tray.ts b/apps/desktop/src/tray.ts
-index b2ce416bbc..1f6bb1480e 100644
+index b2ce416bbcd5af5bc3dcdade3fb5a369b465b97c..1f6bb1480e9737af6a4175e958377679afb8825c 100644
 --- a/apps/desktop/src/tray.ts
 +++ b/apps/desktop/src/tray.ts
 @@ -7,6 +7,8 @@ import type { DesktopLocale } from './locale.ts'
@@ -629,7 +629,7 @@ index b2ce416bbc..1f6bb1480e 100644
        { type: 'separator' },
 diff --git a/apps/desktop/tests/instance-name.spec.ts b/apps/desktop/tests/instance-name.spec.ts
 new file mode 100644
-index 0000000000..76f0f34808
+index 0000000000000000000000000000000000000000..76f0f3480822de13ac1a55aeb677882642515c43
 --- /dev/null
 +++ b/apps/desktop/tests/instance-name.spec.ts
 @@ -0,0 +1,35 @@
@@ -670,7 +670,7 @@ index 0000000000..76f0f34808
 +})
 diff --git a/apps/desktop/tests/portable-data.spec.ts b/apps/desktop/tests/portable-data.spec.ts
 new file mode 100644
-index 0000000000..28d562118c
+index 0000000000000000000000000000000000000000..28d562118cd1b22d8bc9e54c491482241516386d
 --- /dev/null
 +++ b/apps/desktop/tests/portable-data.spec.ts
 @@ -0,0 +1,152 @@
@@ -827,7 +827,7 @@ index 0000000000..28d562118c
 +  })
 +})
 diff --git a/apps/desktop/tests/tray.spec.ts b/apps/desktop/tests/tray.spec.ts
-index 11c3a48865..e974c17410 100644
+index 11c3a48865919d6a53b6cb8a1f70c123ef2f0a63..e974c17410a716ecc318417de3bb4aabc458dcd9 100644
 --- a/apps/desktop/tests/tray.spec.ts
 +++ b/apps/desktop/tests/tray.spec.ts
 @@ -27,11 +27,11 @@ vi.mock('electron', () => ({
@@ -861,7 +861,7 @@ index 11c3a48865..e974c17410 100644
    f.native.emit('click')
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.i18n.yaml b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.i18n.yaml
 new file mode 100644
-index 0000000000..cb57abea66
+index 0000000000000000000000000000000000000000..cb57abea66b6848fd8bd33d4bb53ba7283dcb541
 --- /dev/null
 +++ b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.i18n.yaml
 @@ -0,0 +1,19 @@
@@ -886,7 +886,7 @@ index 0000000000..cb57abea66
 +  zh: 278c7efc5f04fc84
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.md b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.md
 new file mode 100644
-index 0000000000..7752feafab
+index 0000000000000000000000000000000000000000..7752feafab6b2191362081066aee7e73c1d10415
 --- /dev/null
 +++ b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.md
 @@ -0,0 +1,20 @@
@@ -912,7 +912,7 @@ index 0000000000..7752feafab
 +4. Launch bundles from two different directories, create separate sessions and change configuration in each. Restart and verify that sessions, configuration and `data/electron` remain separate. Launching the same directory again should focus the running window.
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.zh.md b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.zh.md
 new file mode 100644
-index 0000000000..03218a6383
+index 0000000000000000000000000000000000000000..03218a6383f7ee86a496e40b7ab93b04879f4698
 --- /dev/null
 +++ b/docs/upgrade-guide/v0.2.1-alpha.2/portable-data/guide.zh.md
 @@ -0,0 +1,20 @@
@@ -937,7 +937,7 @@ index 0000000000..03218a6383
 +3. 如需原共享智能体配置，将所需文件复制到 `home/.agents`。外部工具继续使用原用户配置，无需迁移 npm 或 Python 配置。
 +4. 启动两个不同目录的便携包，分别建立会话和修改配置。重启后核对各自会话、配置与 `data/electron` 均保持独立。同目录再次启动应聚焦已运行的窗口。
 diff --git a/packages/api/workspace-controller/README.i18n.yaml b/packages/api/workspace-controller/README.i18n.yaml
-index 3046b391b4..a64fd7ae59 100644
+index 3046b391b49f29c50b024c6fb5f82df9b21f2186..a64fd7ae59c2cef66b5232c64686045684fbdf80 100644
 --- a/packages/api/workspace-controller/README.i18n.yaml
 +++ b/packages/api/workspace-controller/README.i18n.yaml
 @@ -18,8 +18,8 @@
@@ -952,7 +952,7 @@ index 3046b391b4..a64fd7ae59 100644
    en: 4f399d6a27daf683
    zh: 13811489fe636127
 diff --git a/packages/api/workspace-controller/README.md b/packages/api/workspace-controller/README.md
-index b0d3c66760..244b79ca41 100644
+index b0d3c66760df3f4261f503f99c98c4ca47c0d66d..244b79ca412eae5930206d02b35b954185def602 100644
 --- a/packages/api/workspace-controller/README.md
 +++ b/packages/api/workspace-controller/README.md
 @@ -40,6 +40,8 @@ The [Workspace registry](../../workspace/workspace/README.md#first-use-workspace
@@ -965,7 +965,7 @@ index b0d3c66760..244b79ca41 100644
  
  Documents lookup holds the registry mutation queue, so other Workspace mutations, including registration of a picked directory, can wait up to `documentsLookupTimeoutMs`. Cancellation can stop the lookup; after resolution succeeds, it does not roll back creation or registration.
 diff --git a/packages/api/workspace-controller/README.zh.md b/packages/api/workspace-controller/README.zh.md
-index 9977b167ae..14d22217c0 100644
+index 9977b167aea7162e4182e98c875f827abb0e5da6..14d22217c0845a266b33ef6bac200545bfb4446a 100644
 --- a/packages/api/workspace-controller/README.zh.md
 +++ b/packages/api/workspace-controller/README.zh.md
 @@ -40,6 +40,8 @@ Client 入口提供 `ClientWorkspaceModel` 和 `createWorkspaceStateStream()`。
@@ -978,7 +978,7 @@ index 9977b167ae..14d22217c0 100644
  
  Documents 查询占用注册表变更队列，因此其他 Workspace 变更（包括登记已选目录）最多可能等待 `documentsLookupTimeoutMs`。取消可以停止查询；解析成功后，取消不会回滚创建或登记。
 diff --git a/packages/api/workspace-controller/src/default-directory.ts b/packages/api/workspace-controller/src/default-directory.ts
-index b15fea8b94..b17e86b6cc 100644
+index b15fea8b94bccdae9bc0b2c8444c3872ba373e2c..b17e86b6cc2e796e93cb2e751dd868627ce165fa 100644
 --- a/packages/api/workspace-controller/src/default-directory.ts
 +++ b/packages/api/workspace-controller/src/default-directory.ts
 @@ -7,6 +7,7 @@ import { DEFAULT_WORKSPACE_DIRECTORY } from './default-workspace.ts'
@@ -1000,7 +1000,7 @@ index b15fea8b94..b17e86b6cc 100644
      const run = internals.run ?? runNativeCommand
      let stdout: string
 diff --git a/packages/api/workspace-controller/tests/default-directory.host.spec.ts b/packages/api/workspace-controller/tests/default-directory.host.spec.ts
-index c382f410ac..e462edd384 100644
+index c382f410acc4a90a2d237b9fe9f78595640ff206..e462edd384ff1638133a8a0dee573a024b7b453d 100644
 --- a/packages/api/workspace-controller/tests/default-directory.host.spec.ts
 +++ b/packages/api/workspace-controller/tests/default-directory.host.spec.ts
 @@ -3,6 +3,16 @@ import type { NativeCommandRunner } from '@deepseek-ai/dsh-native-command'
@@ -1021,7 +1021,7 @@ index c382f410ac..e462edd384 100644
      ['darwin', '/Users/a/文档/\n', '/Users/a/文档/deepseek-harness/default-workspace', 'osascript'],
      ['win32', 'D:\\Redirected Documents\r\n', 'D:\\Redirected Documents\\deepseek-harness\\default-workspace', 'powershell.exe'],
 diff --git a/packages/client/ui-permission-presets/src/client/PermissionRow.tsx b/packages/client/ui-permission-presets/src/client/PermissionRow.tsx
-index 1709eb254b..ac42a3c3f5 100644
+index 1709eb254b193c4fbe17a397e456d1b21266b487..ac42a3c3f56c4cfb6409112d36ea735a3fdec140 100644
 --- a/packages/client/ui-permission-presets/src/client/PermissionRow.tsx
 +++ b/packages/client/ui-permission-presets/src/client/PermissionRow.tsx
 @@ -12,7 +12,7 @@ import {
@@ -1115,7 +1115,7 @@ index 1709eb254b..ac42a3c3f5 100644
      </>
    )
 diff --git a/packages/client/ui-permission-presets/src/client/locales.ts b/packages/client/ui-permission-presets/src/client/locales.ts
-index 8219060d98..0b42731b1f 100644
+index 8219060d9841eefcc35d8e0dc7d25cad68f899ec..0b42731b1fa5d6ad45f970d1d5b2155b3f47479c 100644
 --- a/packages/client/ui-permission-presets/src/client/locales.ts
 +++ b/packages/client/ui-permission-presets/src/client/locales.ts
 @@ -12,11 +12,16 @@ export const zh = {
@@ -1319,7 +1319,7 @@ index 8219060d98..0b42731b1f 100644
    'confirm.description': 'O acesso total reduz as etapas de confirmação e permite que o agente execute mais ações diretamente, incluindo operações confidenciais, alterações de arquivos ou comandos externos. Use-o apenas quando confiar na tarefa atual.',
    'confirm.acknowledge': 'Entendo os riscos e quero continuar',
 diff --git a/packages/client/ui-permission-presets/src/client/presentation.ts b/packages/client/ui-permission-presets/src/client/presentation.ts
-index f783c9c027..c13c0dae02 100644
+index f783c9c0278e80777f6015a9a3daa611711e6949..c13c0dae024392b75d79c65384d4e659271e191d 100644
 --- a/packages/client/ui-permission-presets/src/client/presentation.ts
 +++ b/packages/client/ui-permission-presets/src/client/presentation.ts
 @@ -11,17 +11,20 @@ export type PermissionPresetLabelKey =
@@ -1344,7 +1344,7 @@ index f783c9c027..c13c0dae02 100644
  
  /**
 diff --git a/packages/client/ui-permission-presets/src/client/settings-store.ts b/packages/client/ui-permission-presets/src/client/settings-store.ts
-index 12da5f0caf..1675b24259 100644
+index 12da5f0cafa60081a2c95f436280488dffedad4a..1675b24259ff133e958a82ef44df377ff0673ca3 100644
 --- a/packages/client/ui-permission-presets/src/client/settings-store.ts
 +++ b/packages/client/ui-permission-presets/src/client/settings-store.ts
 @@ -45,10 +45,16 @@ export function permissionDefaultOf(view: SettingsNamespaceView, catalog: Permis
@@ -1366,7 +1366,7 @@ index 12da5f0caf..1675b24259 100644
    return { currentValue, options }
  }
 diff --git a/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx b/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
-index 05509a5c72..401874638a 100644
+index 05509a5c728f762fa35896ce8d0c883738234493..401874638a63fa63bcec868a4936eada8c4e48ca 100644
 --- a/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
 +++ b/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
 @@ -17,6 +17,12 @@ const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({
@@ -1442,7 +1442,7 @@ index 05509a5c72..401874638a 100644
      const absent = derivedController({
        settings: {
 diff --git a/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts b/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
-index 44b8b4a55c..1f3675bc4e 100644
+index 44b8b4a55cac8126c02b630f21ae4bf6ca16d1b0..1f3675bc4e84a1d8a3f0fcb49f5a5ec54f70fceb 100644
 --- a/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
 +++ b/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
 @@ -54,7 +54,12 @@ describe('permission settings store', () => {
@@ -1478,7 +1478,7 @@ index 44b8b4a55c..1f3675bc4e 100644
    const store = createSnapshotStore<{ value: typeof catalog | null }>({ value: null })
    const controller = new PermissionPresetSettingsController(mirror, ctx, { store, load: async () => catalog })
 diff --git a/packages/fs/fs-local/tests/fsio.spec.ts b/packages/fs/fs-local/tests/fsio.spec.ts
-index 0b1e1de3ee..2260dfba36 100644
+index 0b1e1de3ee0ce62e4554a690fa596b50de21556e..2260dfba3637c11799fdf3099d80f3dd2373b58f 100644
 --- a/packages/fs/fs-local/tests/fsio.spec.ts
 +++ b/packages/fs/fs-local/tests/fsio.spec.ts
 @@ -146,6 +146,19 @@ describe('resolveLocalTarget', () => {
@@ -1502,7 +1502,7 @@ index 0b1e1de3ee..2260dfba36 100644
      const physical = join(dir, 'physical')
      await mkdir(join(physical, 'nested'), { recursive: true })
 diff --git a/packages/interaction/permission-presets/src/index.ts b/packages/interaction/permission-presets/src/index.ts
-index 510a3841ef..5b0e2af43f 100644
+index 510a3841ef5bf5c2f05b1a1d68aaebd57ead302d..5b0e2af43f70a41773ddd9f6edd11174aa076e46 100644
 --- a/packages/interaction/permission-presets/src/index.ts
 +++ b/packages/interaction/permission-presets/src/index.ts
 @@ -168,7 +168,9 @@ export interface Config {
@@ -1568,10 +1568,10 @@ index 510a3841ef..5b0e2af43f 100644
        session.append('permission/preset', { preset: name })
        setSandboxMode(session, spec.sandbox)
 diff --git a/packages/interaction/permission-presets/tests/permission-presets.spec.ts b/packages/interaction/permission-presets/tests/permission-presets.spec.ts
-index 4da3b9fa31..ef96b37f92 100644
+index bde5dd39af5aa1df45d139489c78cee45e27c7c4..c78a4c4834cbc62371703d958cb85f9f5b8b1f75 100644
 --- a/packages/interaction/permission-presets/tests/permission-presets.spec.ts
 +++ b/packages/interaction/permission-presets/tests/permission-presets.spec.ts
-@@ -475,14 +475,44 @@ describe('new-session default', () => {
+@@ -479,14 +479,44 @@ describe('new-session default', () => {
      })
    })
  
@@ -1620,7 +1620,7 @@ index 4da3b9fa31..ef96b37f92 100644
  
  describe('PermissionPresetService.setPreset', () => {
 diff --git a/packages/sandbox/sandbox-local/src/index.ts b/packages/sandbox/sandbox-local/src/index.ts
-index 48e24131a2..3acc5c9e28 100644
+index 440f98342f85dce54c5320fc1f6bf01b4f3ce073..ead23ecb1e79b77352c6f7730c30d8a80f0683a3 100644
 --- a/packages/sandbox/sandbox-local/src/index.ts
 +++ b/packages/sandbox/sandbox-local/src/index.ts
 @@ -167,6 +167,41 @@ interface AclTempCapability {
@@ -1665,7 +1665,7 @@ index 48e24131a2..3acc5c9e28 100644
  /**
   * The runner chain per platform — selection is BY PLATFORM first, probes
   * second: a platform's chain is probed in preference order only when it has
-@@ -610,13 +645,15 @@ export class LocalSandboxProvider extends SandboxProvider {
+@@ -633,13 +668,15 @@ export class LocalSandboxProvider extends SandboxProvider {
     * Pin the source loader and TypeScript paths to this installation, independently
     * of target cwd or environment overrides.
     * The prefix stays `[node, runner, ...]` — a future native-exe runner keeps
@@ -1684,7 +1684,7 @@ index 48e24131a2..3acc5c9e28 100644
      const sourceConfig = fileURLToPath(new URL('../../../../tsconfig.base.json', import.meta.url))
      const registration = `import { register } from ${JSON.stringify(import.meta.resolve('tsx/esm/api'))}; register({ tsconfig: ${JSON.stringify(sourceConfig)} });`
 diff --git a/packages/spill/spill-local/README.i18n.yaml b/packages/spill/spill-local/README.i18n.yaml
-index 62cd34b4ae..9c068a87fd 100644
+index 62cd34b4ae584e5cc1eb4a3b1edde8da18491b9f..9c068a87fd607cb7ddceffe6cd7b409758001224 100644
 --- a/packages/spill/spill-local/README.i18n.yaml
 +++ b/packages/spill/spill-local/README.i18n.yaml
 @@ -3,8 +3,11 @@
@@ -1764,7 +1764,7 @@ index 62cd34b4ae..9c068a87fd 100644
    en: 7cc389241a5b9a4c
    zh: af4b8e65ed565ec6
 diff --git a/packages/spill/spill-local/README.md b/packages/spill/spill-local/README.md
-index 5ebb404f0b..4a58178a5c 100644
+index 5ebb404f0ba3ca794a285ec8f70574f33d29dc37..4a58178a5cb1fe480777b63992c14abb527e89f4 100644
 --- a/packages/spill/spill-local/README.md
 +++ b/packages/spill/spill-local/README.md
 @@ -29,6 +29,8 @@ Mount this backend in a composition that spills text to the local filesystem. It
@@ -1777,7 +1777,7 @@ index 5ebb404f0b..4a58178a5c 100644
  
  ```yaml
 diff --git a/packages/spill/spill-local/README.zh.md b/packages/spill/spill-local/README.zh.md
-index aba434f495..d97799403d 100644
+index aba434f495aa5149a547b6b64bee96791cb99b14..d97799403dbd2f6cdc6618c17789a180a073b31d 100644
 --- a/packages/spill/spill-local/README.zh.md
 +++ b/packages/spill/spill-local/README.zh.md
 @@ -29,6 +29,8 @@ kind: "package-reference"
@@ -1790,7 +1790,7 @@ index aba434f495..d97799403d 100644
  
  ```yaml
 diff --git a/packages/spill/spill-local/src/index.ts b/packages/spill/spill-local/src/index.ts
-index 7f11bdd997..3a7c868c45 100644
+index 7f11bdd997e5c2b3c8c7332082c6f13e03409b45..3a7c868c45da2a5c95bb8a7247a3131a4cf29358 100644
 --- a/packages/spill/spill-local/src/index.ts
 +++ b/packages/spill/spill-local/src/index.ts
 @@ -11,14 +11,13 @@
@@ -1819,7 +1819,7 @@ index 7f11bdd997..3a7c868c45 100644
  
    async saveText(input: SaveTextSpill): Promise<SpillRef> {
 diff --git a/packages/spill/spill-local/src/store.ts b/packages/spill/spill-local/src/store.ts
-index ba518cf035..bfa2ee9d9d 100644
+index ba518cf035f817ff13df6f9e57de7738f5213f77..bfa2ee9d9d98353bb03821b629807ee4d1c44981 100644
 --- a/packages/spill/spill-local/src/store.ts
 +++ b/packages/spill/spill-local/src/store.ts
 @@ -34,10 +34,15 @@ let defaultRoot: string | undefined
@@ -1840,7 +1840,7 @@ index ba518cf035..bfa2ee9d9d 100644
  /* jscpd:ignore-start */
  /**
 diff --git a/packages/subprocess/subprocess-local/README.i18n.yaml b/packages/subprocess/subprocess-local/README.i18n.yaml
-index b81bef5b96..1e0feafb02 100644
+index b81bef5b961bb1a0793ca14a25ffb3789891381d..1e0feafb0268c725c1679ff666f08037e9ff3917 100644
 --- a/packages/subprocess/subprocess-local/README.i18n.yaml
 +++ b/packages/subprocess/subprocess-local/README.i18n.yaml
 @@ -24,8 +24,8 @@
@@ -1855,7 +1855,7 @@ index b81bef5b96..1e0feafb02 100644
    en: 7f14cd108b614c98
    zh: da54e49e2b1896d2
 diff --git a/packages/subprocess/subprocess-local/README.md b/packages/subprocess/subprocess-local/README.md
-index 6ede37c8d1..ee6caf9c99 100644
+index 6ede37c8d1ca3da9e33f2a76156c1cb72542ef00..ee6caf9c99bd512967db17d5d48c933860743d3e 100644
 --- a/packages/subprocess/subprocess-local/README.md
 +++ b/packages/subprocess/subprocess-local/README.md
 @@ -44,6 +44,8 @@ Windows ordinary subprocesses start the private Job runner with `windowsHide` an
@@ -1868,7 +1868,7 @@ index 6ede37c8d1..ee6caf9c99 100644
  
  The `./output` export shares this collector and retained-spill storage with process adapters. `snapshot()` returns the retained raw bytes and total byte count, allowing remote adapters to preserve offsets without forwarding the complete stream.
 diff --git a/packages/subprocess/subprocess-local/README.zh.md b/packages/subprocess/subprocess-local/README.zh.md
-index 0240ea3c50..248cfa5e12 100644
+index 0240ea3c50021c2e0483fb327adace35df164ab2..248cfa5e1267d1a8e32a2312fefb1b7f7d884f56 100644
 --- a/packages/subprocess/subprocess-local/README.zh.md
 +++ b/packages/subprocess/subprocess-local/README.zh.md
 @@ -44,6 +44,8 @@ Windows 普通子进程通过 `windowsHide` 启动私有 Job runner，并为原
@@ -1881,7 +1881,7 @@ index 0240ea3c50..248cfa5e12 100644
  
  `./output` 导出向进程适配器共享该收集器与保留 spill 的存储。`snapshot()` 返回保留的原始字节及总字节数，使远程适配器能够保留偏移量，而无需转发完整的流。
 diff --git a/packages/subprocess/subprocess-local/src/output.ts b/packages/subprocess/subprocess-local/src/output.ts
-index 1d1a6f19ab..93bb61e3b9 100644
+index 1d1a6f19ab3bcb0204dbdcc919f01ed60a8a7651..93bb61e3b9a7ebac3fc76e01daa9c7830df860d4 100644
 --- a/packages/subprocess/subprocess-local/src/output.ts
 +++ b/packages/subprocess/subprocess-local/src/output.ts
 @@ -40,7 +40,7 @@ let defaultSpillDir: string | undefined
@@ -1903,10 +1903,10 @@ index 1d1a6f19ab..93bb61e3b9 100644
  })
  
 diff --git a/packages/util/file-operations/src/index.ts b/packages/util/file-operations/src/index.ts
-index 1aaa73b9da..e3e26f0901 100644
+index d9ad570be2f8e91a925e92cb83807d28e8729414..85a67cbcbe34a01c5fd238126036293a396702dd 100644
 --- a/packages/util/file-operations/src/index.ts
 +++ b/packages/util/file-operations/src/index.ts
-@@ -552,11 +552,15 @@ export async function fileOperation(
+@@ -563,11 +563,15 @@ export async function fileOperation(
      // A drive-relative base such as `C:Users\x` already names its directory; prefixing the process directory would
      // resolve it against the wrong one, so it passes through unchanged.
      const driveRelative = env.platform === 'win32' && /^[A-Za-z]:(?![\\/])/u.test(cwd)
@@ -1926,7 +1926,7 @@ index 1aaa73b9da..e3e26f0901 100644
  
    // A missing target keeps its identity across creation: the nearest existing ancestor's realpath plus the rest.
 diff --git a/packages/util/workspace-path/README.i18n.yaml b/packages/util/workspace-path/README.i18n.yaml
-index 8acd5bfbf9..924767dd9f 100644
+index 8acd5bfbf94c16a4436a3e05b8827901a9ab89a1..924767dd9fd8183dbb6a59521fd37fb8881ee40d 100644
 --- a/packages/util/workspace-path/README.i18n.yaml
 +++ b/packages/util/workspace-path/README.i18n.yaml
 @@ -15,8 +15,8 @@
@@ -1941,7 +1941,7 @@ index 8acd5bfbf9..924767dd9f 100644
    en: 1e6d448f4f0030c4
    zh: c050dd5e470fe47b
 diff --git a/packages/util/workspace-path/README.md b/packages/util/workspace-path/README.md
-index 7ae52a8625..a71075500d 100644
+index 7ae52a86254221a9bea91c24e40c9ef19f553671..a71075500d42cc7ad0acf6b3a6515faf6c20f68b 100644
 --- a/packages/util/workspace-path/README.md
 +++ b/packages/util/workspace-path/README.md
 @@ -24,7 +24,7 @@ Browser-safe path helpers shared by Workspace-facing client and controller packa
@@ -1954,7 +1954,7 @@ index 7ae52a8625..a71075500d 100644
  `fileMediaUrl(base, path)` builds an authenticated file-route URL from an already-decoded absolute path. It accepts HTTP(S) application bases and the Desktop `dsh-app://app/` origin, preserves literal percent signs and deployment prefixes, and rejects other application bases, relative paths, network-path prefixes, and control characters. Markdown owners decode authored URLs before calling it; native file-card paths are passed unchanged.
  
 diff --git a/packages/util/workspace-path/README.zh.md b/packages/util/workspace-path/README.zh.md
-index abc4d10a11..c93de46da9 100644
+index abc4d10a118e0635d4d268c504e687197501d8f1..c93de46da9bd749c14e2b53075fba9336386723a 100644
 --- a/packages/util/workspace-path/README.zh.md
 +++ b/packages/util/workspace-path/README.zh.md
 @@ -24,7 +24,7 @@ kind: "package-library"
@@ -1967,7 +1967,7 @@ index abc4d10a11..c93de46da9 100644
  `fileMediaUrl(base, path)` 从已解码的绝对路径生成带认证文件路由的 URL，支持 HTTP(S) 应用基址与桌面端 `dsh-app://app/` 来源，保留字面量百分号与部署前缀，并拒绝其他应用基址、相对路径、网络路径前缀和控制字符。Markdown 调用方先解码所写 URL；原生文件卡片路径原样传入。
  
 diff --git a/packages/util/workspace-path/src/file-address.ts b/packages/util/workspace-path/src/file-address.ts
-index a5ddad2cfc..aece79c1ed 100644
+index a5ddad2cfc1057339be2fb4dfbb16bb17735f53c..aece79c1ed8a4013a8d1cb52802072f9bd119c1e 100644
 --- a/packages/util/workspace-path/src/file-address.ts
 +++ b/packages/util/workspace-path/src/file-address.ts
 @@ -56,6 +56,19 @@ function isDriveSegment(segment: string | undefined): boolean {
@@ -2000,7 +2000,7 @@ index a5ddad2cfc..aece79c1ed 100644
  }
  
 diff --git a/packages/util/workspace-path/src/index.ts b/packages/util/workspace-path/src/index.ts
-index 9966683887..0725058b11 100644
+index 9966683887979f0592d3db740fd773df69804c18..0725058b111f5a05388da2ce8805144699dc6660 100644
 --- a/packages/util/workspace-path/src/index.ts
 +++ b/packages/util/workspace-path/src/index.ts
 @@ -2,7 +2,7 @@
@@ -2049,7 +2049,7 @@ index 9966683887..0725058b11 100644
 +  return new URL(`api/file?path=${encodeURIComponent(spelled)}`, base).href
  }
 diff --git a/packages/util/workspace-path/tests/file-address.spec.ts b/packages/util/workspace-path/tests/file-address.spec.ts
-index 28b0fc26fa..4733d31b79 100644
+index 28b0fc26fa7e2e7b199bdd1b2d89508717b4bb4b..4733d31b79a1e0739c332d95c20ad148c63687fe 100644
 --- a/packages/util/workspace-path/tests/file-address.spec.ts
 +++ b/packages/util/workspace-path/tests/file-address.spec.ts
 @@ -33,6 +33,16 @@ describe('file addresses', () => {
@@ -2070,7 +2070,7 @@ index 28b0fc26fa..4733d31b79 100644
      '../outside/a.txt',
      'dir/../outside/a.txt',
 diff --git a/packages/util/workspace-path/tests/file-media-url.spec.ts b/packages/util/workspace-path/tests/file-media-url.spec.ts
-index d9a03dff39..b74298236b 100644
+index d9a03dff39a608e2bd9dbfeb5ca3888eea826dfe..b74298236b2a1d93bfb95034eff055fd84e78fcd 100644
 --- a/packages/util/workspace-path/tests/file-media-url.spec.ts
 +++ b/packages/util/workspace-path/tests/file-media-url.spec.ts
 @@ -14,6 +14,13 @@ describe('fileMediaUrl', () => {
@@ -2088,7 +2088,7 @@ index d9a03dff39..b74298236b 100644
      'serves decoded native paths through the Desktop application %s', (base) => {
        for (const path of ['/work/测试 文件#100%.png', 'C:\\work\\测试 文件.png']) {
 diff --git a/packages/util/workspace-path/tests/index.spec.ts b/packages/util/workspace-path/tests/index.spec.ts
-index 590486d0e5..8850dea040 100644
+index 590486d0e5b3d4dd3c809a7b4fd15c9dffe551ca..8850dea040880c4bac61e5fde2cf02ee384978d6 100644
 --- a/packages/util/workspace-path/tests/index.spec.ts
 +++ b/packages/util/workspace-path/tests/index.spec.ts
 @@ -16,6 +16,10 @@ describe('Workspace path helpers', () => {
