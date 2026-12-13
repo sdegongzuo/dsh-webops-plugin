@@ -204,9 +204,15 @@ function findShippedPluginPatch(profile) {
   try {
     dependencies = JSON.parse(readFileSync(join(profile, 'package.json'), 'utf8')).dependencies ?? {}
   } catch { return undefined }
+  // 判据必须是「这份补丁真的含 ptc-runtime 覆盖」，不能只取依赖里第一个带 cordis.patch.yml 的包：
+  // 正式实例同时装了 mock-interview 等自带 bundle patch 的本地插件，它们排在 webops 之前且
+  // 与 PTC 无关 —— 只按顺序取第一个，读到的就是别人的补丁（compose 不到 ptc-runtime 行，
+  // 报成「launch.executable 实际 undefined」，看起来像出货补丁坏了）。
   for (const name of Object.keys(dependencies)) {
     const file = join(profile, 'node_modules', name, 'cordis.patch.yml')
-    if (existsSync(file)) return { name, file }
+    if (!existsSync(file)) continue
+    if (!readFileSync(file, 'utf8').includes('ptc-runtime')) continue
+    return { name, file }
   }
   return undefined
 }

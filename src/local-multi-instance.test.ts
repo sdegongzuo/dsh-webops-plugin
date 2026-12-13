@@ -388,9 +388,15 @@ describe('端点发现与归属核验', () => {
   })
 
   it('宿主子进程不出现/无监听端口/探活失败都明确报错', async () => {
+    // 主进程命令行带 --remote-debugging-port=9333，所以这里会推断出 cdpPort 并去查它的监听者。
+    // 真 findPortListener 走 netstat + tasklist，本机 tasklist 单次实测 11.7s（见 2026-12-13
+    // 正式实例升级记录），三段串联必然撞满 20s —— 那是机器慢，不是被测逻辑慢。本用例断言的是
+    // 「宿主找不到/无端口/探活失败」，与 CDP 归属无关，显式注入替身把这段外部开销挡在外面。
+    const portListener = () => undefined
     const noHost = await lib.discoverInstanceEndpoints({
       exePath: exe,
       timeoutMs: 1200,
+      portListener,
       listProcesses: () => [mainProcess],
       listenPortsOf: () => [],
       probeHttp: async () => false,
@@ -401,6 +407,7 @@ describe('端点发现与归属核验', () => {
     const noPort = await lib.discoverInstanceEndpoints({
       exePath: exe,
       timeoutMs: 1200,
+      portListener,
       listProcesses: () => [mainProcess, hostProcess],
       listenPortsOf: () => [],
       probeHttp: async () => false,
@@ -411,14 +418,13 @@ describe('端点发现与归属核验', () => {
     const deadPort = await lib.discoverInstanceEndpoints({
       exePath: exe,
       timeoutMs: 1200,
+      portListener,
       listProcesses: () => [mainProcess, hostProcess],
       listenPortsOf: (pid: number) => (pid === 101 ? [50158] : []),
       probeHttp: async () => false,
     })
     expect(deadPort.ok).toBe(false)
     expect(deadPort.problems.join('\n')).toContain('desktop-host')
-    // 三段串联，每段自己就有 1200ms 的等待预算（3.6s 起），vitest 默认 5s 在并发调度下会
-    // 稳定误判超时（单跑却是绿的）。这是用例的时间尺度，不是被测代码变慢，显式放宽。
   }, 20000)
 
   it('主进程始终不出现：超时明确失败', async () => {
@@ -549,7 +555,10 @@ describe('CLI 端到端（artifact → assemble → status，DSH_DESKTOP_BUILD_R
     expect(status.status, status.stderr).toBe(0)
     expect(status.stdout).toContain('A')
     expect(status.stdout).toContain('B')
-  }, 30_000)
+    // 本用例要跑 8 个 CLI 子进程（artifact + 两次 assemble + 重复 assemble + status 等），
+    // 单跑实测 29.7s，恰好压在原 30s 预算上；并发跑时调度抖动就会把它挤出去（2026-12-13
+    // 实测：单跑绿、全套红）。这是子进程数量与 Windows 进程启动开销，不是被测逻辑变慢。
+  }, 120_000)
 
   it('launch 对未装配实例与 CDP 占用明确拒绝，launch/stop 对跨实例调用明确拒绝', async () => {
     const root = fixtureRoot()
@@ -584,5 +593,8 @@ describe('CLI 端到端（artifact → assemble → status，DSH_DESKTOP_BUILD_R
     } finally {
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
     }
-  }, 30_000)
+    // 本用例的 CLI 调用会真跑 CDP 端口预检（findPortListener → netstat + tasklist）。本机
+    // tasklist 单次实测 11.7s（2026-12-13 正式实例升级时测得），而这里对被占端口的 launch/stop
+    // 会连调多次，30s 预算不够。慢在 Windows 的 tasklist，不是被测逻辑，故放宽本用例预算。
+  }, 180_000)
 })
