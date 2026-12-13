@@ -494,10 +494,19 @@ describe('bundle 准入门禁：豁免即放行（与宿主同判据）', () => 
     'scripts/verify-release-portable.mjs': readRepoFile('scripts/verify-release-portable.mjs'),
   }
 
-  it('两条链都接受 issue.exempted 作为放行条件', () => {
-    for (const [file, body] of Object.entries(scripts)) {
-      expect(body, `${file} 没把 exempted 当放行条件，已豁免的插件会被误判`).toContain('exempted')
-    }
+  it('两条链都接受 issue.exempted 作为放行条件，且是**代码分支**而不是注释里的字样', () => {
+    // 这里必须锚到控制流形态：`toContain('exempted')` 会被自己上面那段注释喂绿 ——
+    // 把 verify-portable 的 `if (issue.exempted) { check(true, …) }` 整块删掉，
+    // 注释里的 `issue === undefined || issue.exempted` 仍在，弱断言照样通过。
+    // 那样就等于「门禁被删了、回归测试还是绿的」，正是本题要防的假绿。
+    // 两条链形态不同，各自锚各自的真代码：
+    //   verify-portable 走 `if (issue.exempted) { check(true, …) }` 分支；
+    //   verify-release-portable 走 `assert(issue === undefined || issue.exempted, …)`。
+    // 两处都不能用「文件里出现过 exempted」这种档位的断言（注释就能满足）。
+    expect(scripts['scripts/verify-portable.mjs'], 'verify-portable 没了 exempted 的放行分支')
+      .toMatch(/if \(issue\.exempted\) \{\s*\n\s*check\(true,/u)
+    expect(scripts['scripts/verify-release-portable.mjs'], 'verify-release-portable 的 assert 丢了 exempted')
+      .toMatch(/assert\(issue === undefined \|\| issue\.exempted,/u)
   })
 
   it('不再保留「已豁免却仍被判不满足」这种自相矛盾的失败文案', () => {
