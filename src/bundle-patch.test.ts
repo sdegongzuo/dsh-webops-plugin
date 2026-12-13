@@ -484,6 +484,30 @@ describe('verify-ptc 的包内真 node 探针', () => {
   })
 })
 
+describe('bundle 准入门禁：豁免即放行（与宿主同判据）', () => {
+  // 宿主自己的两处判定都是 `issue === undefined || issue.exempted` 才放行
+  // （app-boot 的 bundle 层加载与行层 denial）。2026-12-13 升 0.3.0-rc.1 时，本仓
+  // verify-portable 写成「只要 issue 存在就报红」，于是一份**宿主自己接受**的 profile
+  // 被自检判失败，报出「已豁免却仍被判不满足」—— 判据分叉会让自检失去可信度。
+  const scripts = {
+    'scripts/verify-portable.mjs': readRepoFile('scripts/verify-portable.mjs'),
+    'scripts/verify-release-portable.mjs': readRepoFile('scripts/verify-release-portable.mjs'),
+  }
+
+  it('两条链都接受 issue.exempted 作为放行条件', () => {
+    for (const [file, body] of Object.entries(scripts)) {
+      expect(body, `${file} 没把 exempted 当放行条件，已豁免的插件会被误判`).toContain('exempted')
+    }
+  })
+
+  it('不再保留「已豁免却仍被判不满足」这种自相矛盾的失败文案', () => {
+    const body = scripts['scripts/verify-portable.mjs']
+    expect(body, 'verify-portable 又回到「issue 存在就报红」的老判据').not.toContain('已豁免却仍被判不满足')
+    // 反向：真不满足（无豁免）时的失败文案必须还在，否则等于把门禁删了。
+    expect(body, 'verify-portable 丢了真失败时的提示').toContain('会被宿主静默跳过')
+  })
+})
+
 describe('开发专用 overlay（cordis.fake-llm.patch.yml）', () => {
   const overlay = readRepoFile('cordis.fake-llm.patch.yml')
 

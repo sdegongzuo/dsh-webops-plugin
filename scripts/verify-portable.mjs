@@ -478,12 +478,21 @@ try {
       check(true, `插件 ${name} 满足 dsh ${String(runtime.release.version)} 的准入门槛`)
       continue
     }
-    const remedy = issue.exempted
-      ? '已豁免却仍被判不满足（豁免记录与运行时不符）'
-      : `没有它的精确版本豁免，需写进 home/profiles/${options.profile}/${COMPATIBILITY_FILE}`
+    // 有精确版本豁免时宿主**照旧加载**（app-boot 的加载与行禁用两条路径都是
+    // `issue === undefined || issue.exempted` 才放行），所以这里必须与
+    // verify-release-portable.mjs 同判据：判不满足但已豁免＝通过，但要如实点名。
+    // 2026-12-13 实测过反向：本脚本此前只要 issue 存在就报红，于是一份**宿主自己接受**
+    // 的 profile 被自检判失败，日志里还写着两句互相矛盾的话（既说已豁免，又说被跳过）。
+    if (issue.exempted) {
+      check(true,
+        `插件 ${name} 在 dsh ${String(runtime.release.version)} 下判不满足但已豁免：`
+        + `要求 ${JSON.stringify(issue.requirements)}`)
+      continue
+    }
     check(false,
       `插件 ${name} 在 dsh ${String(runtime.release.version)} 下会被宿主静默跳过（功能整块消失、不报错）：`
-      + `要求 ${JSON.stringify(issue.requirements)}；${remedy}`)
+      + `要求 ${JSON.stringify(issue.requirements)}；没有它的精确版本豁免，需写进 `
+      + `home/profiles/${options.profile}/${COMPATIBILITY_FILE}`)
   }
 } catch (error) {
   check(false, `插件兼容性判定没跑起来：${error instanceof Error ? error.message : String(error)}`)
