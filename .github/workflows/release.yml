@@ -48,9 +48,9 @@ jobs:
   publish:
     needs: portable-win-x64
     if: github.event_name == 'workflow_dispatch'
-    uses: sdegongzuo/dsh-portable/.github/workflows/release.yml@89f9d02090b96421c2baa8768322c0e20ee6d191
+    uses: sdegongzuo/dsh-portable/.github/workflows/release.yml@f6e0d2c4bcf91082a170a18c57a672f4757bbac3
     with:
-      desktop_ref: '89f9d02090b96421c2baa8768322c0e20ee6d191'
+      desktop_ref: 'f6e0d2c4bcf91082a170a18c57a672f4757bbac3'
       tag: ${{ inputs.tag }}
       skip_release_age: ${{ inputs.skip_release_age }}
 
