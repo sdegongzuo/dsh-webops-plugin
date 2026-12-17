@@ -1,6 +1,7 @@
 /** 跨工具组共享的输出投影、回执渲染与 schema；专用输出随工具组维护。 */
 
 import { UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
+import { CROSS_LAYER_WARNING } from './cross-layer.ts'
 import type { BrowserSession, BrowserPageChanged, BrowserTabInfo } from '../browser/index.ts'
 
 /**
@@ -397,6 +398,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
   const scroll = value.scroll_top === undefined
     ? ''
     : `\nscroll_top=${String(value.scroll_top)} scroll_height=${String(value.scroll_height ?? '')}`
+  const crossLayer = value.action === 'wait' ? '' : `\n${CROSS_LAYER_WARNING}`
   const where = shortLocation(value.url, value.title)
   // 紧挨着 `navigation` 那一段：两句话说的是同一件事的两个侧面（「我这次动作换页了没」与
   // 「页面在我之外换过没」），分开放进 notes 会让模型只读到其中一句（§6.3 的去重意图）。
@@ -410,6 +412,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
     unconfirmed,
     scroll,
     stall,
+    crossLayer,
     title,
     wait,
     observationError,

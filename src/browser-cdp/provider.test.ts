@@ -174,6 +174,8 @@ class FakeChrome {
    * evaluate 分支（保持既有用例「读不到可见性」的形状）。
    */
   visibilityState: string | undefined = undefined
+  /** 挑战探针事实。缺省是「没发现」，避免每张快照都变成探测失败。 */
+  challengeFacts: Record<string, unknown> | undefined = undefined
   /** L2：activateTarget 成功后 visibilityState 变成什么；`undefined` = 激活不改可见性。 */
   visibilityAfterActivate: string | undefined = undefined
   /** B2-d：视口中心浮层探测的返回值；`null` = 没有浮层。 */
@@ -320,6 +322,20 @@ class FakeChrome {
         }
         if (expression.includes('__dsh_mut_count')) {
           return { result: { value: this.domMutationDelta } }
+        }
+        if (expression.includes('__dshChallengeProbe')) {
+          return {
+            result: {
+              value: this.challengeFacts ?? {
+                mark: '__dshChallengeProbe',
+                iframes: [],
+                nodes: [],
+                scripts: [],
+                text: '',
+                inputs: [],
+              },
+            },
+          }
         }
         // 读页面元信息：先按 `titleEmptyReads` 把标题报成空串，再给真实值。
         // `readPageMeta` 是唯一读 `document.title` 的表达式，所以按它来定点失败。

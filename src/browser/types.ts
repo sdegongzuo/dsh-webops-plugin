@@ -475,6 +475,13 @@ export interface BrowserTextRead {
  * ref 的**纪元语义**是这套能力的核心：ref 只在产生它的那次 snapshot、以及同一观察纪元内有效；
  * 导航或人工接管直接作废。用旧 ref 必须报 `BROWSER_STALE_REF`，绝不能静默命中别的元素。
  */
+export interface BrowserChallenge {
+  readonly state: 'weak' | 'blocking' | 'insufficient' | 'cleared' | 'probe_failed'
+  readonly resolved: boolean
+  readonly kinds: readonly string[]
+  readonly hint: string
+}
+
 export interface BrowserSnapshot {
   /** 实际观察范围；内部强制回退全页时为full；文档尾部有界读取为tail。 */
   readonly scope?: string
@@ -545,6 +552,8 @@ export interface BrowserSnapshot {
    * 缺省 = 未知 / 无接管；直连外部 Chrome 的 provider 不实现这条通道，恒为 `undefined`。
    */
   readonly takeover?: boolean
+  /** 只读挑战探针。没有可见挑战时不出现。 */
+  readonly challenge?: BrowserChallenge
   /** 区域快照：区域外还有几个可操作元素。与 foldedRepeats 口径独立。 */
   readonly outsideRegion?: number
   /**

@@ -30,6 +30,12 @@ export interface SnapshotOutput extends SessionOutput {
   refs: { ref: string; role: string; name: string; anchor?: boolean }[]
   /** P3：有人正开着 DevTools 操作这个页面（结果可能随时失效，但 ref 纪元不受影响）。 */
   takeover?: boolean
+  challenge?: {
+    state: string
+    resolved: boolean
+    kinds: string[]
+    hint: string
+  }
   /** P2：页面在本会话之外变过（脏时才出现）。与 `takeover` 是两个维度，可同时出现。 */
   page_changed?: PageChangedOutput
   /** D-5：本次**区域快照**把哪几个号的指针换到了别的节点上（只报不作废）。 */
@@ -54,6 +60,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   // 两条告警都放在**大纲正文之前**：这份回执的正文可能几千行（实测中位 5516 字符，上限 33285），
   // 塞进末尾的 notes 等于没报 —— 模型读到那段时早就不看后面了。
   const warnings = [
+    snapshot.challenge === undefined ? '' : snapshot.challenge.hint,
     snapshot.page_changed === undefined ? '' : formatPageChanged(snapshot.page_changed, currentFullSnapshotAttached),
     snapshot.rebound_refs === undefined || snapshot.rebound_refs.length === 0
       ? ''
@@ -165,6 +172,15 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
     folded_repeats: { type: 'integer' }, deduped_lines: { type: 'integer' }, outside_region: { type: 'integer' },
     tail_omitted_lines: { type: 'integer' }, tail_lines: { type: 'integer' }, scroll_top: { type: 'integer' },
     refs: { type: 'array', required: true, items: REF_ITEM_SCHEMA }, takeover: { type: 'boolean' },
+    challenge: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        state: { type: 'string', required: true },
+        resolved: { type: 'boolean', required: true },
+        kinds: { type: 'array', required: true, items: { type: 'string' } },
+        hint: { type: 'string', required: true },
+      },
+    },
     page_changed: PAGE_CHANGED_SCHEMA, rebound_refs: { type: 'array', items: REF_ITEM_SCHEMA },
   },
 } as const
@@ -184,6 +200,14 @@ export function toSnapshotOutput(observation: BrowserSnapshot): SnapshotOutput {
     ...observation.scrollTop !== undefined ? { scroll_top: observation.scrollTop } : {},
     refs: observation.refs.map(({ ref, role, name, anchor }) => ({ ref, role, name, ...anchor === true ? { anchor: true } : {} })),
     ...observation.takeover === true ? { takeover: true } : {},
+    ...observation.challenge !== undefined ? {
+      challenge: {
+        state: observation.challenge.state,
+        resolved: observation.challenge.resolved,
+        kinds: [...observation.challenge.kinds],
+        hint: observation.challenge.hint,
+      },
+    } : {},
     ...observation.pageChanged !== undefined ? { page_changed: toPageChangedOutput(observation.pageChanged) } : {},
     ...observation.reboundRefs !== undefined && observation.reboundRefs.length > 0
       ? { rebound_refs: observation.reboundRefs.map(({ ref, role, name }) => ({ ref, role, name })) } : {},

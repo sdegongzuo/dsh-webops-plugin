@@ -216,7 +216,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
     this.navigation = new PageNavigation(this.config)
     this.nodes = new PageNodes(this.config, this.metrics)
-    this.observation = new PageObservation(this.config, this.nodes, this.navigation)
+    this.observation = new PageObservation(this.config, this.nodes, this.navigation, this.transport.windowInput !== undefined)
     this.waiting = new PageWait(this.config, this.nodes, this.navigation)
   }
 

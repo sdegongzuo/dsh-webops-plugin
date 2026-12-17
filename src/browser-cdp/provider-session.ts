@@ -6,6 +6,7 @@ import { ConsoleCollector } from './console.ts'
 import { NetworkCollector } from './network.ts'
 import { SessionDirtyTracker } from './dirty.ts'
 import type { DialogTracker } from './dialog-tracker.ts'
+import type { ChallengeMemory } from './challenge-probe.ts'
 import type { AxNode } from './snapshot.ts'
 
 /**
@@ -57,6 +58,8 @@ export interface SessionState {
   controlGeneration: number
   /** 人工交还后，在 agent 成功全页观察前保持为 true。 */
   needsReobserve: boolean
+  /** 本页是否出现过可见挑战。换地址后不沿用。探测失败时不改。 */
+  challengeTrack?: ChallengeMemory
   /**
    * 可被后续 wait 继承的**回复区域**观察。
    *

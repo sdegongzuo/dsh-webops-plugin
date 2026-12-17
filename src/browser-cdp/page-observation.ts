@@ -38,7 +38,8 @@ import type {
 } from './provider-session.ts'
 import { PageNodes } from './page-nodes.ts'
 import { PageNavigation } from './page-navigation.ts'
-import { OVERLAY_PROBE_EXPRESSION, ENCLOSING_BLOCK_FUNCTION } from './page-scripts.ts'
+import { OVERLAY_PROBE_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
+import { classifyChallenge, failedChallenge, parseChallengeFacts, type ChallengeMemory, type ChallengeReport } from './challenge-probe.ts'
 import { pngDimensions, viewportBoxFromMetrics } from './provider-helpers.ts'
 import type { ResolvedConfig } from './provider-config.ts'
 
@@ -47,6 +48,7 @@ export class PageObservation {
     private readonly config: Pick<ResolvedConfig, 'commandTimeoutMs' | 'snapshotLimits'>,
     private readonly nodes: PageNodes,
     private readonly navigation: PageNavigation,
+    private readonly takeoverEntry = false,
   ) {}
 
   /**
@@ -320,6 +322,7 @@ export class PageObservation {
       session.url = meta.url
       session.title = meta.title
     }
+    const challenge = await this.readChallenge(session, signal)
     const observedRefs = new Set(publication.refs.map(ref => ref.ref))
     const liveRefs = session.refs.list().filter(ref => observedRefs.has(ref.ref))
     return {
@@ -369,11 +372,39 @@ export class PageObservation {
       ...scrollTop !== undefined ? { scrollTop } : {},
       // 人工接管只加提示，**不动 epoch** —— 开合 DevTools 不该作废模型的 ref（[V31]）。
       ...session.takeover ? { takeover: true } : {},
+      ...challenge.state === 'absent' ? {} : {
+        challenge: {
+          state: challenge.state,
+          resolved: challenge.resolved,
+          kinds: challenge.kinds,
+          hint: challenge.hint,
+        },
+      },
       // P2：页面在本会话之外变过的分类计数（脏时才出现）。
       ...changed !== undefined ? { pageChanged: changed } : {},
       // D-5：本次区域快照把哪几个号的指针换到了别的节点上（只报不作废）。只有 `adopt()`
       // 那条路会产生它 —— 全页 `publish()` 一律发新号，恒为空。
       ...publication.rebound.length > 0 ? { reboundRefs: publication.rebound } : {},
+    }
+  }
+
+  /** 快照附带的只读挑战事实。弹框中断继续抛出；其余失败保留为 probe_failed，不当成没有挑战。 */
+  private async readChallenge(session: SessionState, signal?: AbortSignal): Promise<ChallengeReport> {
+    try {
+      const evaluated = await session.connection.send<EvaluateResult>(
+        'Runtime.evaluate',
+        { expression: CHALLENGE_PROBE_EXPRESSION, returnByValue: true },
+        { signal, timeoutMs: this.config.commandTimeoutMs },
+      )
+      const facts = parseChallengeFacts(evaluated.result?.value)
+      if (facts === undefined) return failedChallenge(this.takeoverEntry).report
+      const next = classifyChallenge(facts, session.challengeTrack, session.url, this.takeoverEntry)
+      session.challengeTrack = next.memory
+      return next.report
+    } catch (error) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+      if (signal?.aborted === true) throw error
+      return failedChallenge(this.takeoverEntry).report
     }
   }
 
