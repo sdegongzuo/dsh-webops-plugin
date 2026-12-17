@@ -19,7 +19,7 @@ on:
         required: true
         type: string
       harness_ref:
-        description: deepseek-harness 的 ref（tag / branch / sha）。只用于解析 link: 依赖。
+        description: 'deepseek-harness 的 ref（tag / branch / sha）。只用于解析 link: 依赖。'
         required: false
         type: string
       skip_release_age:
