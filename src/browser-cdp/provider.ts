@@ -1,5 +1,7 @@
 /** CDP provider 入口：受控会话生命周期、控制权门禁、输入派发与操作编排。 */
 
+import { statSync } from 'node:fs'
+
 import { type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
 import { StaleRefMetrics } from './metrics.ts'
 import { TargetStateRegistry, PAGE_DOCUMENT_STATE_KEY } from './state.ts'
@@ -32,6 +34,10 @@ import {
   type BrowserLocateResult,
   type BrowserDialogRequest,
   type BrowserDialogResult,
+  type BrowserUploadRequest,
+  type BrowserUploadResult,
+  type BrowserDownloadRequest,
+  type BrowserDownloadResult,
 } from '../browser/types.ts'
 import { RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
@@ -40,6 +46,7 @@ import { explainNetworkMatch, formatActionRef, parseActionRef } from './network-
 import { SessionDirtyTracker } from './dirty.ts'
 import { attachDialogTracker, type DialogTracker } from './dialog-tracker.ts'
 import { handlePageDialog } from './page-dialog.ts'
+import { sendDownload, setPageFiles } from './page-files.ts'
 import {
   assertExecuteAllowed,
   translateEvaluateError,
@@ -1924,6 +1931,34 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session = this.require(request.sessionId)
     if (request.action !== 'status') this.assertWritable(session, true)
     return handlePageDialog(session, request, signal)
+  }
+
+  async upload(request: BrowserUploadRequest, signal?: AbortSignal): Promise<BrowserUploadResult> {
+    const session = this.require(request.sessionId)
+    this.assertWritable(session, true)
+    return setPageFiles({
+      send: (method, params, options) => session.connection.send(method, params, {
+        signal: options?.signal, timeoutMs: this.config.commandTimeoutMs,
+      }),
+      resolveObjectId: (ref, active) => this.nodes.resolveObjectId(session, ref, active),
+      releaseObject: (objectId, active) => { this.nodes.releaseObject(session, objectId, active) },
+      mark: () => session.networkCollector.mark(),
+      entries: () => session.networkCollector.entries(),
+      evictedThrough: () => session.networkCollector.evictedThroughSeq,
+      stat: (file) => {
+        try { return { isFile: statSync(file).isFile() } } catch { return undefined }
+      },
+    }, { ref: request.ref, files: request.files }, signal)
+  }
+
+  async download(request: BrowserDownloadRequest, signal?: AbortSignal): Promise<BrowserDownloadResult> {
+    const session = this.require(request.sessionId)
+    if (request.kind !== 'status' && request.kind !== 'reveal') this.assertWritable(session, true, false)
+    return sendDownload({
+      send: (method, params, options) => session.connection.send(method, params, {
+        signal: options?.signal, timeoutMs: this.config.commandTimeoutMs,
+      }),
+    }, request, signal)
   }
 
 }

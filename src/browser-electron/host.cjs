@@ -114,6 +114,7 @@ const { validateVideoDownloadTools } = require('./video-download-runner.cjs')
 const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
 const { humanBlocksCommand } = require('./command-guard.cjs')
+const { createBrowserDownloadManager } = require('./browser-download.cjs')
 const net = require('node:net')
 const path = require('node:path')
 const { constants: fsConstants } = require('node:fs')
@@ -343,6 +344,21 @@ const downloadManager = createVideoDownloadManager({
   identifyTarget: identifyVideoTarget,
   onStateChange: () => { sendVideoDownloadState() },
 })
+const browserDownloads = createBrowserDownloadManager({
+  directory: () => path.join(app.getPath('downloads'), 'dsh-pages'),
+})
+const hookedDownloadSessions = new WeakSet()
+
+function mergedDownloadPanel() {
+  const video = downloadManager.getPanelState(getActiveDownloadPage)
+  const files = browserDownloads.panelRows()
+  const activeFiles = files.filter(row => row.status === 'downloading').length
+  return {
+    ...video,
+    items: [...files, ...video.items],
+    activeCount: video.activeCount + activeFiles,
+  }
+}
 
 function tabBarHeight() {
   return TAB_BAR_HEIGHT
@@ -354,12 +370,12 @@ function sendVideoDownloadState() {
     tabBar.webContents.send('dsh-video-download-state', {
       open: downloadPanelOpen,
       status: toolbar.status,
-      activeCount: toolbar.activeCount,
+      activeCount: toolbar.activeCount + browserDownloads.panelRows().filter(row => row.status === 'downloading').length,
       queuedCount: toolbar.queuedCount,
     })
   }
   if (downloadPanel && !downloadPanel.webContents.isDestroyed()) {
-    const panelState = downloadManager.getPanelState(getActiveDownloadPage)
+    const panelState = mergedDownloadPanel()
     if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
     const setup = downloadSetup
     downloadPanel.webContents.send('dsh-video-download-state', {
@@ -376,7 +392,7 @@ function sendVideoDownloadState() {
 function layoutDownloadPanel(bounds) {
   if (!downloadPanel) return
   const width = Math.min(420, bounds.width - 16)
-  const panelState = downloadManager.getPanelState(getActiveDownloadPage)
+  const panelState = mergedDownloadPanel()
   const rows = panelState.items.length
   const topItem = panelState.items[0]
   const detailsHeight = topItem?.status === 'confirming' ? 168 : topItem?.status === 'downloading' ? 76 : topItem?.message ? 42 : 0
@@ -636,10 +652,15 @@ function handleVideoDownload(event, action, payload) {
   else if (action === 'choose-directory') void chooseVideoDownloadDirectory()
   else if (action === 'choose-recovery-directory') void chooseRecoveryDirectory(payload)
   else if (action === 'open-source') openVideoSource(payload)
-  else if (action === 'cancel') downloadManager.cancelTask(payload)
+  else if (action === 'cancel') {
+    if (typeof payload === 'string' && payload.startsWith('file-')) browserDownloads.cancelLocal(payload)
+    else downloadManager.cancelTask(payload)
+    sendVideoDownloadState()
+  }
   else if (action === 'retry') downloadManager.retryTask(payload, getActiveDownloadPage)
   else if (action === 'reveal' || action === 'open-file') {
-    const location = downloadManager.getTaskFileLocation(payload)
+    const fileLocation = typeof payload === 'string' && payload.startsWith('file-') ? browserDownloads.location(payload) : undefined
+    const location = fileLocation ?? downloadManager.getTaskFileLocation(payload)
     if (action === 'open-file' && downloadManager.isPlayableFile(location)) {
       void systemShell.openPath(location).then(error => {
         if (error) reportOpenDownloadFailure(payload)
@@ -951,6 +972,47 @@ function ensureShell(size) {
  *   迟到 / 失效即不展示（保留后台标签）。
  * @returns 描述这个标签的记录；`foregroundReady` 等展示段落定（总有终点）。
  */
+function watchDownloads(webContents) {
+  const ses = webContents.session
+  if (ses === undefined || hookedDownloadSessions.has(ses)) return
+  hookedDownloadSessions.add(ses)
+  ses.on('will-download', (_event, item, contents) => {
+    const tab = [...tabs.values()].find(entry => entry.view.webContents === contents)
+    if (tab === undefined) return
+    const claimed = browserDownloads.receive({
+      sessionId: tab.id,
+      filename: item.getFilename(),
+      mime: item.getMimeType(),
+      total: item.getTotalBytes(),
+      setSavePath: (file) => { item.setSavePath(file) },
+      cancel: () => { item.cancel() },
+      listen: (onUpdate, onDone) => {
+        item.on('updated', (_updateEvent, state) => {
+          onUpdate(state, item.getReceivedBytes())
+          sendVideoDownloadState()
+        })
+        item.on('done', (_doneEvent, state) => {
+          onDone(state, item.getReceivedBytes())
+          sendVideoDownloadState()
+        })
+      },
+    })
+    if (claimed.claimed) sendVideoDownloadState()
+  })
+}
+
+async function fetchDownload(webContents, url) {
+  const response = await webContents.session.fetch(url, { redirect: 'manual' })
+  if (response.status >= 300 && response.status < 400) return { body: Buffer.from('<html>'), mime: 'text/html' }
+  const mime = response.headers.get('content-type') ?? ''
+  const declared = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > 32 * 1024 * 1024) return { tooLarge: true, mime }
+  const body = Buffer.from(await response.arrayBuffer())
+  let name = 'download'
+  try { name = path.basename(new URL(url).pathname) || name } catch { /* 地址没有文件名时用 download。 */ }
+  return { body, mime, ...Number.isFinite(declared) ? { expectedSize: declared } : {}, name }
+}
+
 function openTab(url, size, options) {
   const window = ensureShell(size)
   const id = `t${++sequence}`
@@ -1026,7 +1088,11 @@ function openTab(url, size, options) {
       send({ type: 'error', tabId: id, message: `renderer gone: ${JSON.stringify(details)}` })
     })
   })
-  view.webContents.once('destroyed', () => { inputQueue.confirmEndpointDestroyed(id) })
+  view.webContents.once('destroyed', () => {
+    inputQueue.confirmEndpointDestroyed(id)
+    browserDownloads.markUnknown(id)
+  })
+  watchDownloads(view.webContents)
   // 兜底：正常情况下 `toggleDevTools` 在 `devtools-opened` 时就把调试器接回来了，
   // 这一条只保证「关掉 DevTools 之后一定还连着」（`attachDebugger` 是幂等的）。
   view.webContents.on('devtools-closed', () => { attachDebugger(entry) })
@@ -1129,6 +1195,7 @@ function activateTab(id) {
 function closeTab(id) {
   const entry = tabs.get(id)
   if (entry === undefined) return
+  browserDownloads.markUnknown(id)
   const wasActive = id === activeTabId
   if (wasActive) clearAction()
   tabs.delete(id)
@@ -1369,6 +1436,27 @@ async function handle(command) {
         if (command.method === 'Dsh.projectTyping') {
           await projectAction(entry, command.params ?? {}, true)
           send({ type: 'cdp', id: command.id, result: {} })
+          return
+        }
+        if (command.method === 'Dsh.armDownload' || command.method === 'Dsh.cancelDownload' || command.method === 'Dsh.saveInline'
+          || command.method === 'Dsh.downloadStatus' || command.method === 'Dsh.revealDownload') {
+          const writing = command.method !== 'Dsh.downloadStatus' && command.method !== 'Dsh.revealDownload'
+          if (writing && entry.holder === 'human') throw new Error('BROWSER_HUMAN_HOLDING: tab is under human control')
+          const ownerId = String(command.params?.ownerId ?? '')
+          const taskId = String(command.params?.taskId ?? '')
+          let result
+          if (command.method === 'Dsh.armDownload') result = browserDownloads.arm(entry.id, ownerId)
+          else if (command.method === 'Dsh.downloadStatus') result = browserDownloads.status(taskId, ownerId)
+          else if (command.method === 'Dsh.cancelDownload') result = browserDownloads.cancel(taskId, ownerId)
+          else if (command.method === 'Dsh.revealDownload') result = browserDownloads.reveal(taskId, ownerId)
+          else result = await browserDownloads.saveInline({
+            sessionId: entry.id,
+            ownerId,
+            url: command.params?.url,
+            fetch: (target) => fetchDownload(entry.view.webContents, target),
+          })
+          send({ type: 'cdp', id: command.id, result })
+          sendVideoDownloadState()
           return
         }
         // 给命令包一层超时：超时与真正的命令失败走同一个 catch，复用 cdp 错误消息。

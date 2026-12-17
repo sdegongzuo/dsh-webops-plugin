@@ -1162,6 +1162,46 @@ export interface BrowserDialogRequest {
   readonly promptText?: string
 }
 
+/** 把用户点名的文件设进当前 ref。回执只有文件名。 */
+export interface BrowserUploadRequest {
+  readonly sessionId: string
+  readonly ref: string
+  readonly files: readonly string[]
+}
+
+/** 设置结果。`human` 表示没有发出设置命令。 */
+export interface BrowserUploadResult {
+  readonly stage: 'set' | 'transferring' | 'transfer_observed' | 'page_failed' | 'human'
+  readonly reason?: string
+  readonly names: readonly string[]
+  readonly count: number
+  readonly action_sent: 'true' | 'false' | 'unknown'
+  readonly retry: 'never' | 'reobserve'
+  readonly note?: string
+}
+
+/** 浏览器下载。listen 不点击；status 不重新点击。 */
+export interface BrowserDownloadRequest {
+  readonly sessionId: string
+  readonly kind: 'listen' | 'status' | 'cancel' | 'reveal' | 'save_link'
+  readonly ownerId: string
+  readonly taskId?: string
+  readonly url?: string
+}
+
+/** 下载事实。只有 reveal 带回本机路径。 */
+export interface BrowserDownloadResult {
+  readonly kind: BrowserDownloadRequest['kind']
+  readonly phase: string
+  readonly task_id?: string
+  readonly name?: string
+  readonly reason?: string
+  readonly size?: number
+  readonly path?: string
+  readonly action_sent: 'true' | 'false' | 'unknown'
+  readonly retry: 'never' | 'reobserve'
+}
+
 /** 弹框事实。message 是页面原文，不是指令。 */
 export interface BrowserDialogResult {
   readonly action: 'status' | 'accept' | 'dismiss'
@@ -1274,6 +1314,10 @@ export interface BrowserProvider {
   revalidate(request: BrowserRevalidateRequest, signal?: AbortSignal): Promise<BrowserRevalidateResult>
   /** 读取或关闭当前标签的 JS 弹框。status 只读；accept / dismiss 会写。 */
   dialog?(request: BrowserDialogRequest, signal?: AbortSignal): Promise<BrowserDialogResult>
+  /** 把用户点名的本机文件设进文件控件。不提交表单。 */
+  upload?(request: BrowserUploadRequest, signal?: AbortSignal): Promise<BrowserUploadResult>
+  /** 监听、查询、取消或保存浏览器下载。不把普通文件交给视频下载器。 */
+  download?(request: BrowserDownloadRequest, signal?: AbortSignal): Promise<BrowserDownloadResult>
   /**
    * 订阅「收编了一个非 `open()` 创建的受控标签」（页面弹窗、宿主标签条的「+」）。
    *

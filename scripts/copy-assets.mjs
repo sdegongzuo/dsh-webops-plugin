@@ -37,6 +37,7 @@ const ASSETS = [
   // 插件整个不加载（全部 webpage_* 消失）。覆盖由 index.test.ts 的清单断言守着。
   ['src/browser-electron/window-input-queue.cjs', 'lib/browser-electron/window-input-queue.cjs'],
   ['src/browser-electron/command-guard.cjs', 'lib/browser-electron/command-guard.cjs'],
+  ['src/browser-electron/browser-download.cjs', 'lib/browser-electron/browser-download.cjs'],
 ]
 
 for (const [from, to] of ASSETS) {

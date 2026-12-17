@@ -303,7 +303,7 @@ export function registerLocate(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_locate',
     description:
-      'Measure live viewport x/y/width/height and in_viewport. scroll=false (default) preserves viewport; scroll=true centres the element (16 CSS px tolerance), reporting centered=false if unfinished. BROWSER_STALE_REF needs a fresh snapshot; zero layout boxes fail as invisible. highlight affects only this client\'s outline.',
+      'Measure viewport x/y/width/height and in_viewport. scroll=false keeps the viewport; scroll=true centres within 16px. Stale refs need a fresh snapshot. highlight is local only.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: { type: 'string', required: true, description: 'Element ref, like e12.' },

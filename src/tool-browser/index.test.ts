@@ -548,6 +548,7 @@ describe('registration', () => {
       'webpage_click',
       'webpage_console',
       'webpage_dialog',
+      'webpage_download',
       'webpage_execute',
       'webpage_fill',
       'webpage_find',
@@ -561,6 +562,7 @@ describe('registration', () => {
       'webpage_snapshot',
       'webpage_tabs',
       'webpage_tools',
+      'webpage_upload',
       'webpage_wait',
     ])
   })
@@ -577,6 +579,8 @@ describe('registration', () => {
       webpage_network: 'read',
       webpage_execute: 'mutate',
       webpage_dialog: 'mutate',
+      webpage_upload: 'mutate',
+      webpage_download: 'mutate',
       // P3：find 是纯本地检索；locate 只观察（scrollIntoView 是观察辅助，不是页面操作）。
       webpage_find: 'read',
       webpage_locate: 'read',
@@ -670,6 +674,7 @@ describe('registration', () => {
       snapshot: false, screenshot: false, tabs: false,
       click: false, fill: false, press: false, scroll: false, wait: false,
       console: false, network: false, execute: false, find: false, locate: false, dialog: false,
+      upload: false, download: false,
     })
 
     // 加载入口不受这些开关影响：它是拿回其余工具的唯一通道，关掉工具≠关掉入口。
@@ -2663,7 +2668,7 @@ describe('T-C 前缀成本守卫', () => {
   const SCHEMA_BUDGET = 14_000
   const INITIAL_BUDGET = 3_000
   const BASE_BUDGET = 9_000
-  const WEB_TOOL_COUNT = 17
+  const WEB_TOOL_COUNT = 19
 
   function webTools(): ToolDefinition[] {
     return [...mount().tools.entries()]

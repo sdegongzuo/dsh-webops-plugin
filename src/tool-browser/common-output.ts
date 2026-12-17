@@ -431,9 +431,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
 export const SESSION_ID_PARAMETER = {
   type: 'string',
   required: true,
-  // 「在同一个 tab 上每次调用都复用」这句归**系统提示词**（它每步只发一份）；
-  // 写在这里等于 ×15 份重复（方案 §2.T-C2；系统提示词里已有 "pass it to every later call"）。
-  description: 'Session id from webpage_open.',
+  // 描述归系统提示（每步一份）。写在每个工具上会按工具数重复计费，把全集顶过 14000。
 } as const
 
 /** ref 的 schema；anchor=true 只授予读取权限。 */

@@ -10,6 +10,7 @@ import { registerTabs } from './tools/tabs.ts'
 import { registerMutations } from './tools/mutations.ts'
 import { registerConsole, registerNetwork, registerExecute } from './tools/diagnostics.ts'
 import { registerDialog } from './tools/dialog.ts'
+import { registerFiles } from './tools/files.ts'
 import { registerFind, registerLocate } from './tools/discovery.ts'
 import { registerToolLoader } from './tools/loader.ts'
 import { registerSystemPrompt } from './system-prompt.ts'
@@ -60,6 +61,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     find: config.find ?? true,
     locate: config.locate ?? true,
     dialog: config.dialog ?? true,
+    upload: config.upload ?? true,
+    download: config.download ?? true,
   }
 
   // find 的「最近一次 snapshot」缓存：本插件的 tool 层持有，provider 不掺和（零状态检索）。
@@ -103,6 +106,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (enabled.find) registerFind(ctx, snapshotCache)
   if (enabled.locate) registerLocate(ctx, snapshotCache)
   if (enabled.dialog) registerDialog(ctx)
+  if (enabled.upload || enabled.download) registerFiles(ctx, { upload: enabled.upload, download: enabled.download })
   // 加载入口始终注册：初始阶段就可见，是展开按需工具的唯一通道。
   registerToolLoader(ctx, disclosure)
   // 网页工具全部注册完之后，才能给插件加载前就存在的对话装屏蔽。

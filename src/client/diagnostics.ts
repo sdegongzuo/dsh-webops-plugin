@@ -838,6 +838,8 @@ const SESSION_ID_IS_TARGET_TOOLS: ReadonlySet<string> = new Set([
   'webpage_network',
   'webpage_screenshot',
   'webpage_dialog',
+  'webpage_upload',
+  'webpage_download',
 ])
 
 /**

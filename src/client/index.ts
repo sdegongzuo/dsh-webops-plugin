@@ -41,6 +41,8 @@ export const BROWSER_TOOLS = [
   'webpage_console',
   'webpage_network',
   'webpage_dialog',
+  'webpage_upload',
+  'webpage_download',
   'webpage_execute',
   'webpage_find',
   'webpage_locate',

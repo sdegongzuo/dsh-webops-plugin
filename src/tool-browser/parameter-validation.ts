@@ -232,6 +232,22 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         errors.push('tools 必须是至少一个工具名的数组，例如 ["webpage_find"]')
       }
       break
+    case 'webpage_upload':
+      nonEmpty('session_id', 'ref')
+      if (!Array.isArray(args['files']) || args['files'].length === 0 || args['files'].length > 20
+        || (args['files'] as unknown[]).some(file => typeof file !== 'string' || file.trim().length === 0)) {
+        errors.push('files 必须是 1 到 20 个非空路径')
+      }
+      break
+    case 'webpage_download':
+      nonEmpty('session_id', 'action')
+      if ((args['action'] === 'status' || args['action'] === 'cancel' || args['action'] === 'reveal') && (typeof args['task_id'] !== 'string' || args['task_id'].length === 0)) {
+        errors.push('status、cancel、reveal 需要 task_id')
+      }
+      if (args['action'] === 'save_link' && (typeof args['url'] !== 'string' || args['url'].length === 0)) {
+        errors.push('save_link 需要 url')
+      }
+      break
     case 'webpage_find':
       nonEmpty('session_id', 'query')
       range('limit', 1, MAX_FIND_LIMIT)

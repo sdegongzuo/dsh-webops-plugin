@@ -59,6 +59,10 @@ export interface Config {
   locate?: boolean
   /** 注册 `webpage_dialog`。默认 true。 */
   dialog?: boolean
+  /** 注册 `webpage_upload`。默认 true。 */
+  upload?: boolean
+  /** 注册 `webpage_download`。默认 true。 */
+  download?: boolean
   /**
    * 屏蔽宿主内置的 `web_fetch`（按对话，只在装了网页工具时生效）。默认 true。
    *
@@ -85,6 +89,8 @@ export const Config: z<Config> = z.object({
   find: z.boolean().default(true),
   locate: z.boolean().default(true),
   dialog: z.boolean().default(true),
+  upload: z.boolean().default(true),
+  download: z.boolean().default(true),
   hideHostWebFetch: z.boolean().default(true),
 })
 
@@ -121,6 +127,8 @@ export const BROWSER_TOOL_CAPABILITIES: Readonly<Record<string, 'read' | 'mutate
   // 按最坏情况归为 mutate。
   webpage_execute: 'mutate',
   webpage_dialog: 'mutate',
+  webpage_upload: 'mutate',
+  webpage_download: 'mutate',
   // 加载入口只改「本对话可见哪些工具」，不发页面命令、不给 ref，归 read。
   webpage_tools: 'read',
 })

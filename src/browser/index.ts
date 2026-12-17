@@ -34,6 +34,8 @@ import type {
   BrowserConsoleResult,
   BrowserDialogRequest,
   BrowserDialogResult,
+  BrowserDownloadRequest,
+  BrowserDownloadResult,
   BrowserErrorCode,
   BrowserExecuteRequest,
   BrowserExecuteResult,
@@ -55,6 +57,8 @@ import type {
   BrowserTabInfo,
   BrowserTabsRequest,
   BrowserTabsResult,
+  BrowserUploadRequest,
+  BrowserUploadResult,
   BrowserWaitEvidence,
 } from './types.ts'
 
@@ -882,6 +886,40 @@ export class BrowserRuntime extends Service {
         )
       }
       return provider.dialog(request, signal)
+    }, signal)
+  }
+
+  /** 设置文件控件。缺少实现时不假装已经选中文件。 */
+  async upload(
+    request: BrowserUploadRequest,
+    caller: BrowserCaller | undefined,
+    signal?: AbortSignal,
+  ): Promise<BrowserUploadResult> {
+    return this.withLease(request.sessionId, caller, (provider) => {
+      if (provider.upload === undefined) {
+        throw new BrowserError('this browser provider cannot set file inputs', 'BROWSER_NOT_IMPLEMENTED', {
+          actionSent: 'false', retry: 'never', dispatchState: 'not_dispatched',
+        })
+      }
+      return provider.upload(request, signal)
+    }, signal)
+  }
+
+  /**
+   * 浏览器下载。listen 只登记下一次认领，不在这里点击，避免同一标签队列重入。
+   */
+  async download(
+    request: BrowserDownloadRequest,
+    caller: BrowserCaller | undefined,
+    signal?: AbortSignal,
+  ): Promise<BrowserDownloadResult> {
+    return this.withLease(request.sessionId, caller, (provider, ownerId) => {
+      if (provider.download === undefined) {
+        throw new BrowserError('this browser provider cannot save downloads', 'BROWSER_NOT_IMPLEMENTED', {
+          actionSent: 'false', retry: 'never', dispatchState: 'not_dispatched',
+        })
+      }
+      return provider.download({ ...request, ownerId }, signal)
     }, signal)
   }
 
