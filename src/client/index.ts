@@ -21,7 +21,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BrowserDock } from './BrowserDock.tsx'
 import { BrowserToolRow } from './BrowserToolRow.tsx'
 import { BROWSER_NS, en, zh } from './locales.ts'
-import { BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import type { RuntimeCheckReport } from '../window-rpc.ts'
 
 /** 需要浏览器服务、slot 注册表与文案。 */
 export const inject = ['slots', 'locale', 'connection']
@@ -86,10 +87,18 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(BROWSER_NS, { zh, en }), 'webops-plugin: dictionaries')
   // Host 与客户端共用 Cordis 的服务名，此入口只在客户端运行。
   const connection = ctx.get('connection') as unknown as ConnectionHandle
-  const showWindow = globalThis.location?.protocol === 'dsh-app:'
+  const desktop = globalThis.location?.protocol === 'dsh-app:'
+  const showWindow = desktop
     ? async () => {
       const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW, null)
       if (!result.ok) throw new Error(result.error.message)
+    }
+    : undefined
+  const runCheck = desktop
+    ? async () => {
+      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, null)
+      if (!result.ok) throw new Error(result.error.message)
+      return result.value as RuntimeCheckReport
     }
     : undefined
 
@@ -97,7 +106,7 @@ export function apply(ctx: ClientContext): void {
     const dispose = ctx.slots.register(
       {
         name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS,
-        inject: () => ({ showWindow }),
+        inject: () => ({ showWindow, runCheck }),
       },
       BrowserDock,
     )

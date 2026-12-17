@@ -36,10 +36,13 @@ import {
   type DiagnosticLabels,
 } from './diagnostics.ts'
 import { CopyButton } from './CopyButton.tsx'
+import { formatRuntimeCheck } from '../browser/runtime-check.ts'
+import type { RuntimeCheckReport } from '../window-rpc.ts'
 
 /** 面板的完整 props：input.dock 的 owner + Session 标准件（含 `useChat`）+ 文案。 */
 export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
   readonly showWindow: (() => Promise<void>) | undefined
+  readonly runCheck: (() => Promise<RuntimeCheckReport>) | undefined
 }
 
 /** 选择器形状，与 `ui-chat` 的 `UseChat` 结构一致。 */
@@ -157,7 +160,7 @@ function Chevron({ open }: { readonly open: boolean }): ReactNode {
  * @param props - slot 运行时下发的 owner、Session 标准件与本地化。
  */
 export function BrowserDock(props: BrowserDockProps) {
-  const { useChat, t, showWindow } = props
+  const { useChat, t, showWindow, runCheck } = props
   const calls = useBrowserCalls(useChat)
   const observation = observeBrowser(calls)
   const state = observation.running ? 'running' : observation.failures > 0 ? 'error' : 'idle'
@@ -165,6 +168,22 @@ export function BrowserDock(props: BrowserDockProps) {
   const [failuresOnly, setFailuresOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [windowRequest, setWindowRequest] = useState<'idle' | 'opening' | 'failed'>('idle')
+  const [checkRequest, setCheckRequest] = useState<'idle' | 'running' | 'failed'>('idle')
+  const [checkReport, setCheckReport] = useState<RuntimeCheckReport | undefined>(undefined)
+  async function runRuntimeCheck() {
+    if (runCheck === undefined || checkRequest === 'running') return
+    setCheckRequest('running')
+    try {
+      const report = await runCheck()
+      if (report.kind !== 'runtime-check') throw new Error('unexpected check')
+      setCheckReport(report)
+      setCheckRequest('idle')
+      setExpanded(true)
+    } catch {
+      setCheckRequest('failed')
+      setExpanded(true)
+    }
+  }
   async function openWindow() {
     if (showWindow === undefined || windowRequest === 'opening') return
     setWindowRequest('opening')
@@ -310,6 +329,22 @@ export function BrowserDock(props: BrowserDockProps) {
             <Chevron open={expanded} />
           </span>
         </button>
+        {runCheck === undefined ? null : (
+          <button
+            type="button"
+            data-dsh-browser-runtime-check=""
+            disabled={checkRequest === 'running'}
+            onClick={() => { void runRuntimeCheck() }}
+            style={{
+              flexShrink: 0, whiteSpace: 'nowrap', padding: '0 8px',
+              border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6,
+              cursor: checkRequest === 'running' ? 'wait' : 'pointer', background: 'transparent',
+              color: 'var(--dsw-alias-label-secondary, inherit)', font: 'inherit', lineHeight: 'inherit',
+            }}
+          >
+            {checkRequest === 'running' ? t('runtimeChecking') : t('runtimeCheck')}
+          </button>
+        )}
         {showWindow === undefined ? null : (
           <>
             {windowRequest === 'failed' ? (
@@ -335,6 +370,16 @@ export function BrowserDock(props: BrowserDockProps) {
         )}
       </div>
       <div id={recordsId} hidden={!expanded} data-dsh-browser-records style={{ ...PANEL, minWidth: 0 }}>
+        {checkRequest === 'failed' ? (
+          <p role="status" data-dsh-browser-runtime-error="" style={{ margin: '8px 12px', color: 'var(--dsw-alias-status-error, #d04444)' }}>
+            {t('runtimeCheckError')}
+          </p>
+        ) : null}
+        {checkReport === undefined ? null : (
+          <pre data-dsh-browser-runtime-report="" style={{ margin: '8px 12px', whiteSpace: 'pre-wrap', font: 'inherit' }}>
+            {formatRuntimeCheck(checkReport)}
+          </pre>
+        )}
         {/* 高度上限的算法见 `PANEL_MAX_HEIGHT`：按「对话区可见跨度」的 80%，不是窗口高度的 80%。
             `border-box` 让上限是**连内边距在内的总高**；默认 `content-box` 会把上下
             4/8px 内边距加到上限外面（量到 668px 而不是 656px）。 */}

@@ -121,6 +121,21 @@ export class ElectronWindowTransport implements CdpTransport {
   }
 
   /**
+   * 读取已经起来的宿主。桥还没启动时返回 undefined，诊断本身不启动浏览器。
+   */
+  async diagnoseKnown(): Promise<Record<string, unknown> | undefined> {
+    const pending = this.bridge
+    if (pending === undefined) return undefined
+    try {
+      const bridge = await pending
+      if (bridge.isClosed) return undefined
+      return await bridge.diagnose()
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * 报告标签条状态（宿主自己画的那条），用于自检与诊断。
    * @returns 标签条状态。
    */

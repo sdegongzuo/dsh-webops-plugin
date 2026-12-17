@@ -87,6 +87,22 @@ class FakeHost implements TabHostChannel {
     if (this.opened.length === 0) await this.open('about:blank')
   }
 
+  diagnoseCalls = 0
+
+  diagnose(): Promise<Record<string, unknown>> {
+    this.diagnoseCalls += 1
+    return Promise.resolve({
+      instance: 'electron',
+      backend: 'electron',
+      bridge: 'up',
+      window: 'hidden',
+      ownedTabs: 0,
+      humanHeld: 0,
+      queue: { queued: 0, blocked: false, activeWrite: false },
+      download: 'manager',
+    })
+  }
+
   list(): Promise<readonly BridgeTab[]> {
     if (this.isClosed) return Promise.reject(new Error('the window host channel closed'))
     const last = this.opened.length

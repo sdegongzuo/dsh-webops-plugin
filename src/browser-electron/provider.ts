@@ -17,6 +17,8 @@ import type { CdpTransport } from '../browser-cdp/protocol.ts'
 import { BrowserError } from '../browser/types.ts'
 import type { BrowserOpenRequest, BrowserSession } from '../browser/types.ts'
 import { noteLoaded } from '../debug.ts'
+import { createProbeGate, presentFacts } from '../browser/runtime-check.ts'
+import type { RuntimeCheckReport } from '../window-rpc.ts'
 import { ElectronWindowTransport, tabHandle } from './transport.ts'
 
 /** 本 provider 的 id，用于 `browser` 服务的 `provider` 配置。 */
@@ -36,6 +38,7 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
 
   private readonly enabled: boolean
   private readonly windowTransport: ElectronWindowTransport | undefined
+  private readonly checkGate = createProbeGate({ minIntervalMs: 1500 })
   /** 人工接管通道的订阅（只挂一次；同一个宿主进程里所有标签共用一条）。 */
   private takeoverChannel: Promise<void> | undefined
   /** 「宿主自己开的新标签」通报的订阅（只挂一次，与接管通道同模式）。 */
@@ -75,6 +78,21 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     this.ensureTabOpenedChannel()
     this.ensureControlChannel()
     return session
+  }
+
+  /**
+   * 按需运行检查。桥还没起来就报告未测，不调用 showWindow，也不为检查启动宿主。
+   */
+  async diagnoseRuntime(signal?: AbortSignal): Promise<RuntimeCheckReport> {
+    const raw = await this.windowTransport?.diagnoseKnown()
+    const known = raw ?? { instance: 'electron', backend: 'electron', bridge: 'down' }
+    const generation = typeof known['generation'] === 'number' ? known['generation'] : 0
+    const settled = await this.checkGate.run(
+      { instance: 'electron', target: 'host', generation, scope: 'read' },
+      async () => known,
+      signal,
+    )
+    return presentFacts(settled)
   }
 
   /** 从桌面状态栏显示窗口，并接收人工创建的标签。 */

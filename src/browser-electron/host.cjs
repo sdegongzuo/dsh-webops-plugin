@@ -276,6 +276,8 @@ announce('host-loaded')
 /** 标签页；`debugger` 在 `dom-ready` 之后才有。 */
 const tabs = new Map()
 let shell
+/** 只记我们自己的症状词，不记页面地址或崩溃详情。 */
+let lastSymptom
 /** 标签条视图：独立 `WebContentsView`，永远保持最顶层。 */
 let tabBar
 let actionOverlay
@@ -1085,6 +1087,7 @@ function openTab(url, size, options) {
       resolveReady()
     })
     view.webContents.once('render-process-gone', (_event, details) => {
+      lastSymptom = 'renderer gone'
       send({ type: 'error', tabId: id, message: `renderer gone: ${JSON.stringify(details)}` })
     })
   })
@@ -1363,9 +1366,66 @@ async function finishBlockedInput(ticketId) {
   inputQueue.resolveBlocked(ticketId, 'settled')
 }
 
+/** 只读探测已有标签。不激活、不截图、不打开网络监听。 */
+async function readOnlyProbe(entry) {
+  const caps = { cdp: '未测', page: '未测', ax: '未测', screenshot: '未测', network: '未测' }
+  if (entry?.debugger?.sendCommand === undefined) return { caps }
+  let symptom
+  try {
+    const result = await Promise.race([
+      entry.debugger.sendCommand('Runtime.evaluate', { expression: '1', returnByValue: true }),
+      new Promise((_resolve, reject) => setTimeout(() => reject(new Error('slow load')), 1500)),
+    ])
+    const ok = result?.result?.value === 1
+    caps.cdp = ok ? 'ok' : 'failed'
+    caps.page = caps.cdp
+  } catch (error) {
+    const message = String(error?.message ?? error).toLowerCase()
+    caps.cdp = 'failed'
+    caps.page = 'failed'
+    if (message.includes('unresponsive')) symptom = 'main thread unresponsive'
+    else if (message.includes('dialog')) symptom = 'javascript dialog'
+    else if (message.includes('slow load') || message.includes('timed out') || message.includes('timeout')) symptom = 'slow load'
+  }
+  return { caps, symptom }
+}
+
+function windowFact() {
+  if (shell == null) return 'absent'
+  if (shell.isDestroyed()) return 'destroyed'
+  if (!shell.isVisible()) return 'hidden'
+  if (shell.isMinimized()) return 'minimized'
+  return 'visible'
+}
+
 /** 处理一条来自父进程的命令。 */
 async function handle(command) {
   switch (command.op) {
+    case 'diagnose': {
+      const queue = inputQueue.status()
+      const humanHeld = [...tabs.values()].filter(entry => entry.holder === 'human').length
+      const probe = tabs.size === 0 ? { caps: { cdp: '未测', page: '未测', ax: '未测', screenshot: '未测', network: '未测' } } : await readOnlyProbe([...tabs.values()][0])
+      if (probe.caps?.page === 'ok') lastSymptom = undefined
+      const symptom = probe.caps?.page === 'ok' ? undefined : (probe.symptom ?? lastSymptom)
+      send({
+        type: 'diagnosed',
+        id: command.id,
+        facts: {
+          instance: 'electron',
+          backend: 'electron',
+          ownedTabs: tabs.size,
+          humanHeld,
+          window: windowFact(),
+          queue: { queued: queue.queued, blocked: queue.blocked, activeWrite: queue.activeWrite === true },
+          bridge: 'up',
+          generation: queue.epoch,
+          download: 'manager',
+          capabilities: probe.caps,
+          ...(symptom === undefined ? {} : { symptom }),
+        },
+      })
+      return
+    }
     case 'show-window': {
       try {
         const window = ensureShell(command.size)

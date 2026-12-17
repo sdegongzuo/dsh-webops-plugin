@@ -297,6 +297,8 @@ export interface TabHostChannel {
   open: (url: string, options?: { readonly keepAlive?: boolean }) => Promise<BridgeTab>
   /** 显示窗口，首次打开时创建空白页。 */
   showWindow: () => Promise<void>
+  /** 读取宿主已有状态。不显示窗口，也不开新标签。 */
+  diagnose: () => Promise<Record<string, unknown>>
   /** 列出现有标签页。 */
   list: () => Promise<readonly BridgeTab[]>
   /**
@@ -641,6 +643,13 @@ export class ElectronWindowBridge implements TabHostChannel {
   /** 显示窗口，并使用配置中的首次开窗尺寸。 */
   async showWindow(): Promise<void> {
     await this.request({ op: 'show-window', size: this.windowSize })
+  }
+
+  /** 读取一次运行检查。应答里只取 facts，地址和标题留在宿主。 */
+  async diagnose(): Promise<Record<string, unknown>> {
+    const response = await this.request({ op: 'diagnose' })
+    const facts = response['facts']
+    return facts !== null && typeof facts === 'object' ? facts as Record<string, unknown> : {}
   }
 
   /**
