@@ -14,7 +14,7 @@ export class PageWait {
     private readonly navigation: PageNavigation,
   ) {}
 
-  /** 等待：timeMs / text / ref / until:stable 四选一。 */
+  /** 等待：timeMs / text / ref / url / until:stable 五选一。 */
   async wait(
     session: SessionState,
     request: Extract<BrowserMutationRequest, { kind: 'wait' }>,
@@ -23,10 +23,11 @@ export class PageWait {
     const wantsTime = request.timeMs !== undefined
     const wantsText = request.text !== undefined && request.text.length > 0
     const wantsRef = request.ref !== undefined
+    const wantsUrl = request.url !== undefined && request.url.length > 0
     const wantsStable = request.until === 'stable'
-    if ([wantsTime, wantsText, wantsRef, wantsStable].filter(chosen => chosen).length !== 1) {
+    if ([wantsTime, wantsText, wantsRef, wantsUrl, wantsStable].filter(chosen => chosen).length !== 1) {
       throw new BrowserError(
-        'webpage_wait needs exactly one of time_ms, text, ref, or until',
+        'webpage_wait needs exactly one of time_ms, text, ref, url, or until',
         'BROWSER_PROTOCOL_ERROR',
       )
     }
@@ -63,6 +64,19 @@ export class PageWait {
         )
       }
       await delay(request.timeMs, signal)
+    } else if (wantsUrl) {
+      const url = request.url as string
+      satisfied = await pollUntil(
+        async remainingMs => {
+          const evaluated = await session.connection.send<EvaluateResult>(
+            'Runtime.evaluate',
+            { expression: `location.href.includes(${JSON.stringify(url)})`, returnByValue: true },
+            { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
+          )
+          return evaluated.result?.value === true
+        },
+        { timeoutMs: deadlineMs as number, signal, swallowErrors: true },
+      )
     } else if (wantsText) {
       const text = request.text as string
       satisfied = await pollUntil(
@@ -79,7 +93,7 @@ export class PageWait {
       )
     } else {
       const ref = request.ref as string
-      const wantsHidden = request.refState === 'hidden'
+      const predicate = refPredicate(request.refState)
       // hidden 语义也吃 ref 纪元：旧 ref 在这里直接抛，不会傻等一个不存在的元素。
       // 但「元素已脱离文档」正是 removed 分支要等的结果，细门对它放行（allowDetached）。
       const objectId = await this.nodes.resolveObjectId(session, ref, signal, { allowDetached: true })
@@ -95,12 +109,7 @@ export class PageWait {
                 // 及祖先隐藏；没有该 API 的老内核退回布局盒判定。注意 hidden 条件**不含**
                 // 已移除：流式页「等发送按钮消失」要的是被隐藏（本轮已提交、旧回答还在），
                 // 节点被移除是另一回事，不能混作成功。
-                functionDeclaration: wantsHidden
-                  ? 'function () { if (!this.isConnected) return false;'
-                    + ' if (typeof this.checkVisibility === "function") return !this.checkVisibility({ visibilityProperty: true });'
-                    + ' const r = this.getBoundingClientRect(); const v = getComputedStyle(this).visibility;'
-                    + ' return v === "hidden" || v === "collapse" || !(r.width > 0 && r.height > 0); }'
-                  : 'function () { return !this.isConnected; }',
+                functionDeclaration: predicate,
                 returnByValue: true,
               },
               { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
@@ -152,7 +161,7 @@ export class PageWait {
         ? 'unknown'
         : after.length > baseline.length ? 'observed' : 'not_observed'
     const condition: BrowserWaitEvidence['condition'] = wantsTime ? 'time'
-      : wantsText ? 'text' : wantsRef ? 'ref' : 'stable'
+      : wantsText ? 'text' : wantsUrl ? 'url' : wantsRef ? 'ref' : 'stable'
     let basis: BrowserWaitEvidence['basis']
     let completion: BrowserWaitEvidence['completion'] = 'unverified'
     if (wantsText) {
@@ -167,6 +176,8 @@ export class PageWait {
       basis = satisfied ? 'quiet_only' : 'timeout'
     } else if (wantsTime) {
       basis = 'fixed_delay'
+    } else if (wantsUrl) {
+      basis = satisfied ? 'address_only' : 'timeout'
     } else {
       basis = satisfied ? 'node_only' : 'timeout'
     }
@@ -324,4 +335,25 @@ export class PageWait {
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
   }
 
+}
+
+/** enabled 只看 disabled / aria-disabled，不表示没被遮挡。 */
+function refPredicate(state: 'removed' | 'hidden' | 'visible' | 'enabled' | undefined): string {
+  if (state === 'hidden') {
+    return 'function () { if (!this.isConnected) return false;'
+      + ' if (typeof this.checkVisibility === "function") return !this.checkVisibility({ visibilityProperty: true });'
+      + ' const r = this.getBoundingClientRect(); const v = getComputedStyle(this).visibility;'
+      + ' return v === "hidden" || v === "collapse" || !(r.width > 0 && r.height > 0); }'
+  }
+  if (state === 'visible') {
+    return 'function () { if (!this.isConnected) return false;'
+      + ' if (typeof this.checkVisibility === "function") return this.checkVisibility({ visibilityProperty: true });'
+      + ' const r = this.getBoundingClientRect(); const v = getComputedStyle(this).visibility;'
+      + ' return v !== "hidden" && v !== "collapse" && r.width > 0 && r.height > 0; }'
+  }
+  if (state === 'enabled') {
+    return 'function () { if (!this.isConnected) return false; if (this.disabled === true) return false;'
+      + ' return this.getAttribute("aria-disabled") !== "true"; }'
+  }
+  return 'function () { return !this.isConnected; }'
 }

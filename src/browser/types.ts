@@ -661,11 +661,11 @@ export interface BrowserObserveRegion {
  * 证据不足时 completion='unverified'，模型不得从截断大纲推断完整回答。
  */
 export interface BrowserCompletionEvidence {
-  readonly condition: 'time' | 'text' | 'ref' | 'stable'
+  readonly condition: 'time' | 'text' | 'ref' | 'url' | 'stable'
   readonly conditionMet: boolean
   readonly completion: 'verified' | 'unverified'
   readonly basis: 'exclusive_text_marker' | 'preexisting_marker' | 'quiet_only' | 'node_only'
-    | 'fixed_delay' | 'timeout' | 'baseline_unavailable' | 'wait_failed'
+    | 'fixed_delay' | 'address_only' | 'timeout' | 'baseline_unavailable' | 'wait_failed'
   /** 等待期间页面正文是否增长（只报事实，不证明回复完成）。 */
   readonly newContent: 'observed' | 'not_observed' | 'unknown'
   readonly outlineComplete: boolean
@@ -749,7 +749,12 @@ export type BrowserMutationRequest =
      *   「本轮已提交、旧回答还留着」的证据。
      * 必须与 `ref` 同给；与 time/text/until 互斥。
      */
-    readonly refState?: 'removed' | 'hidden'
+    readonly refState?: 'removed' | 'hidden' | 'visible' | 'enabled'
+    /**
+     * 等地址包含该子串。只说明地址变了，不把跳转当成任务成功。
+     * 与 time_ms / text / ref / until 五选一。
+     */
+    readonly url?: string
     /**
      * 等页面安静（readyState complete + DOM 静默 + 网络静默或已超宽限期）。
      * 与 time_ms / text / ref 四选一；`timeoutMs` 是 text/ref/stable 共用的 deadline。
@@ -866,6 +871,11 @@ export interface BrowserMutationResult {
    * 与其让工具卡满 30s 报超时，不如如实说「不知道滚没滚」，让模型自己去确认位置。
    */
   readonly unconfirmed?: boolean
+  /** 滚动后的文档滚动位置。读不到时缺席，不能据此说页面没动。 */
+  readonly scrollTop?: number
+  readonly scrollHeight?: number
+  /** 这次滚动前后 scrollTop 是否不同。前后都读到才有值。 */
+  readonly scrollMoved?: boolean
 }
 
 /**
@@ -1007,7 +1017,7 @@ export interface BrowserConsoleResult {
   readonly truncatedByBudget: boolean
 }
 
-/** P2：网络采集的两种动作。 */
+/** 网络采集：列出、读正文，或对照动作前水位等待新请求。 */
 export type BrowserNetworkRequest =
   | {
     readonly kind: 'list'
@@ -1020,6 +1030,16 @@ export type BrowserNetworkRequest =
     readonly allDocuments?: boolean
   }
   | { readonly kind: 'body'; readonly sessionId: string; readonly requestId: string }
+  | { readonly kind: 'mark'; readonly sessionId: string }
+  | {
+    readonly kind: 'wait'
+    readonly sessionId: string
+    /** `mark` 返回的引用。省略时从这次调用开始计。 */
+    readonly actionRef?: string
+    readonly url?: string
+    readonly method?: string
+    readonly timeoutMs?: number
+  }
 
 /** 一条网络请求记录（可能是缺请求头的降级记录）。 */
 export interface BrowserNetworkEntry {
@@ -1042,7 +1062,7 @@ export interface BrowserNetworkEntry {
 export interface BrowserNetworkResult {
   readonly kind: 'network'
   readonly sessionId: string
-  readonly action: 'list' | 'body'
+  readonly action: 'list' | 'body' | 'mark' | 'wait'
   readonly requests: readonly BrowserNetworkEntry[]
   /** body 动作才有。 */
   readonly requestId?: string
@@ -1057,6 +1077,12 @@ export interface BrowserNetworkResult {
   readonly earlierDocuments?: number
   /** list 动作才有：被 URL 总量预算截断（调大 limit 无用，得用 url 过滤）。 */
   readonly truncatedByBudget?: boolean
+  /** mark / wait：带会话的水位引用，不能拿到另一个会话上用。 */
+  readonly actionRef?: string
+  /** wait：窗口里看到的阶段。HTTP 状态不表示任务成功。 */
+  readonly evidenceStatus?: 'none' | 'headers' | 'finished' | 'failed' | 'timeout' | 'insufficient'
+  readonly httpStatus?: number
+  readonly note?: string
 }
 
 /** 内部 CDP execute 请求；模型入口的 async 函数体由工具层转换到此请求。 */

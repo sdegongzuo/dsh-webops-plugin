@@ -46,7 +46,7 @@ interface ConsoleOutput {
 /** `webpage_network` 的输出（list 与 body 共用一份宽 schema）。 */
 interface NetworkOutput {
   session_id: string
-  action: 'list' | 'body'
+  action: 'list' | 'body' | 'mark' | 'wait'
   requests: {
     request_id: string
     method?: string
@@ -69,6 +69,10 @@ interface NetworkOutput {
   earlier_documents?: number
   /** list 动作才有：被 URL 总量预算截断（调大 limit 无用，得用 url 过滤）。 */
   truncated_by_budget?: boolean
+  action_ref?: string
+  evidence_status?: string
+  http_status?: number
+  note?: string
 }
 
 /** `webpage_execute` 的输出。 */
@@ -117,6 +121,21 @@ function formatConsoleOutput(value: ConsoleOutput): string {
     )
   }
   return [header, ...rows, '', ...notes].join('\n')
+}
+
+/** mark / wait 的文本。状态只说明窗口里看到了什么，不表示任务成功。 */
+function formatNetworkWindow(value: NetworkOutput): string {
+  const lines = [
+    `session_id=${value.session_id} action=${value.action}`
+      + (value.action_ref !== undefined ? ` action_ref=${value.action_ref}` : '')
+      + (value.document !== undefined ? ` document=${String(value.document)}` : ''),
+  ]
+  if (value.evidence_status !== undefined) lines.push(`evidence=${value.evidence_status}`)
+  if (value.request_id !== undefined) lines.push(`request_id=${value.request_id}`)
+  if (value.http_status !== undefined) lines.push(`http_status=${String(value.http_status)}`)
+  if (value.note !== undefined) lines.push(value.note)
+  lines.push('A finished response is not task success. Do not repeat the click just because a request ended.')
+  return lines.join('\n')
 }
 
 /** network list 的文本渲染。 */
@@ -280,6 +299,10 @@ const NETWORK_OUTPUT_SCHEMA = {
     document: { type: 'integer' },
     earlier_documents: { type: 'integer' },
     truncated_by_budget: { type: 'boolean' },
+    action_ref: { type: 'string' },
+    evidence_status: { type: 'string' },
+    http_status: { type: 'integer' },
+    note: { type: 'string' },
   },
 } as const
 
@@ -386,32 +409,59 @@ export function registerNetwork(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'webpage_network',
     description:
-      'Read-only network inspection. list returns recent requests newest first (request_id, method, url, status, mime_type, cache); body fetches a response by request_id. No event replay: requests finished while detached are lost; requests started while detached may be partial.',
+      'Read network. list is newest first and includes mime_type; body reads one response. mark, then wait, counts only requests that start after the mark. HTTP status is not task success. Detach drops events.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      action: { type: 'string', required: true, enum: ['list', 'body'] },
+      action: { type: 'string', required: true, enum: ['list', 'body', 'mark', 'wait'] },
       request_id: { type: 'string', description: 'Fetch the response body of this request_id (action=body only).' },
       limit: {
         type: 'integer',
         description: `list: requests 1-${String(MAX_P2_LIMIT)}; default ${String(DEFAULT_P2_LIMIT)}. On truncated_by_budget, filter url instead of increasing limit.`,
       },
-      url: { type: 'string', description: 'Substring filter on the request URL. action=list only.' },
+      url: { type: 'string', description: 'URL substring for list or wait.' },
       all_documents: {
         type: 'boolean',
         description: 'Include pre-navigation history; default false (current document only).',
       },
+      method: { type: 'string' },
+      timeout_ms: { type: 'integer' },
+      action_ref: { type: 'string' },
     },
     output: {
       schema: NETWORK_OUTPUT_SCHEMA,
-      render: (_args, value) => [{
-        type: 'text',
-        text: (value as NetworkOutput).action === 'body'
-          ? formatNetworkBody(value as NetworkOutput)
-          : formatNetworkList(value as NetworkOutput),
-      }],
+      render: (_args, value) => {
+        const network = value as NetworkOutput
+        const text = network.action === 'body'
+          ? formatNetworkBody(network)
+          : network.action === 'list'
+            ? formatNetworkList(network)
+            : formatNetworkWindow(network)
+        return [{ type: 'text', text }]
+      },
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
+      if (args.action === 'mark' || args.action === 'wait') {
+        const result = await ctx.browser.network({
+          kind: args.action,
+          sessionId: args.session_id,
+          ...args.action === 'wait' && args.action_ref !== undefined ? { actionRef: args.action_ref } : {},
+          ...args.action === 'wait' && args.url !== undefined ? { url: args.url } : {},
+          ...args.action === 'wait' && args.method !== undefined ? { method: args.method } : {},
+          ...args.action === 'wait' && args.timeout_ms !== undefined ? { timeoutMs: args.timeout_ms } : {},
+        }, callerOf(exec), exec.signal)
+        return {
+          session_id: result.sessionId,
+          action: result.action,
+          requests: [],
+          ...result.document !== undefined ? { document: result.document } : {},
+          ...result.actionRef !== undefined ? { action_ref: result.actionRef } : {},
+          ...result.requestId !== undefined ? { request_id: result.requestId } : {},
+          ...result.evidenceStatus !== undefined ? { evidence_status: result.evidenceStatus } : {},
+          ...result.httpStatus !== undefined ? { http_status: result.httpStatus } : {},
+          ...result.note !== undefined ? { note: result.note } : {},
+        }
+      }
       if (args.action === 'body') {
         const result = await ctx.browser.network(
           // action=body 的条件必填已在公共参数边界验证。

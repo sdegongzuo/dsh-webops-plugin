@@ -36,6 +36,7 @@ import {
 import { RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { NetworkCollector } from './network.ts'
+import { explainNetworkMatch, formatActionRef, parseActionRef } from './network-evidence.ts'
 import { SessionDirtyTracker } from './dirty.ts'
 import { attachDialogTracker, type DialogTracker } from './dialog-tracker.ts'
 import { handlePageDialog } from './page-dialog.ts'
@@ -54,6 +55,7 @@ import {
   TAB_OPEN_WATCH_POLL_MS,
   NAVIGATION_COMMANDS,
   WHEEL_ACK_TIMEOUT_MS,
+  MAX_WAIT_TIME_MS,
 } from './provider-config.ts'
 import {
   type SessionState,
@@ -892,6 +894,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session = this.require(request.sessionId)
     const options = { signal, timeoutMs: this.config.commandTimeoutMs }
     await session.networkCollector.refresh(options)
+    if (request.kind === 'mark' || request.kind === 'wait') return this.networkWindow(session, request, signal)
     if (request.kind === 'body') {
       const body = await session.networkCollector.body(request.requestId, options)
       return {
@@ -919,6 +922,70 @@ export class CdpBrowserProvider implements BrowserProvider {
       earlierDocuments: listed.earlierDocuments,
       truncated: listed.truncated,
       truncatedByBudget: listed.truncatedByBudget,
+    }
+  }
+
+  /** mark 记下动作前水位；wait 只认这之后、本会话本文档里新开始的请求。 */
+  private async networkWindow(
+    session: SessionState,
+    request: Extract<BrowserNetworkRequest, { kind: 'mark' | 'wait' }>,
+    signal?: AbortSignal,
+  ): Promise<BrowserNetworkResult> {
+    if (request.kind === 'mark') {
+      const mark = session.networkCollector.mark()
+      return {
+        kind: 'network',
+        sessionId: session.targetId,
+        action: 'mark',
+        requests: [],
+        document: mark.document,
+        actionRef: formatActionRef(session.targetId, mark.document, mark.seq),
+      }
+    }
+    const parsed = request.actionRef === undefined ? undefined : parseActionRef(request.actionRef)
+    if (request.actionRef !== undefined && (parsed === undefined || parsed.sessionId !== session.targetId)) {
+      throw new BrowserError(
+        'webpage_network action_ref must be a mark from this session',
+        'BROWSER_INVALID_PARAMS',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+      )
+    }
+    const timeoutMs = request.timeoutMs ?? 5000
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_WAIT_TIME_MS) {
+      throw new BrowserError(
+        `webpage_network timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`,
+        'BROWSER_INVALID_PARAMS',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+      )
+    }
+    const marked = parsed ?? session.networkCollector.mark()
+    const deadline = Date.now() + timeoutMs
+    const read = (): ReturnType<typeof explainNetworkMatch> => explainNetworkMatch(session.networkCollector.entries(), {
+      afterSeq: marked.seq,
+      document: marked.document,
+      evictedThrough: session.networkCollector.evictedThroughSeq,
+      ...request.url !== undefined ? { url: request.url } : {},
+      ...request.method !== undefined ? { method: request.method } : {},
+    })
+    let evidence = read()
+    while (evidence.status === 'none' && Date.now() < deadline) {
+      await delay(Math.min(50, Math.max(1, deadline - Date.now())), signal)
+      evidence = read()
+    }
+    if (evidence.status === 'none') {
+      evidence = { status: 'timeout', note: 'no matching request started after the mark before the deadline' }
+    }
+    return {
+      kind: 'network',
+      sessionId: session.targetId,
+      action: 'wait',
+      requests: [],
+      document: marked.document,
+      actionRef: formatActionRef(session.targetId, marked.document, marked.seq),
+      evidenceStatus: evidence.status,
+      ...evidence.requestId !== undefined ? { requestId: evidence.requestId } : {},
+      ...evidence.httpStatus !== undefined ? { httpStatus: evidence.httpStatus } : {},
+      note: evidence.note,
     }
   }
 
@@ -1624,9 +1691,15 @@ export class CdpBrowserProvider implements BrowserProvider {
             this.nodes.releaseObject(session, objectId, signal)
           }
         })()
+      const before = await this.readScrollPosition(session, signal)
       const acked = await this.dispatchWheel(session, point, dx, dy, signal)
       const result = await this.navigation.settleMutation(session, 'scroll', beforeUrl, false, signal)
-      return acked ? result : { ...result, unconfirmed: true }
+      const after = await this.readScrollPosition(session, signal)
+      return {
+        ...(acked ? result : { ...result, unconfirmed: true }),
+        ...after !== undefined ? { scrollTop: after.top, scrollHeight: after.height } : {},
+        ...before !== undefined && after !== undefined ? { scrollMoved: before.top !== after.top } : {},
+      }
     } finally {
       if (lease !== undefined) {
         session.connection.setWindowTicket(undefined)
@@ -1657,6 +1730,34 @@ export class CdpBrowserProvider implements BrowserProvider {
       )
     }
     await activate.call(this.transport, session.targetId, signal, ticket)
+  }
+
+  /** 读文档滚动位置。弹框中断要抛出；其余读失败返回 undefined，不能当成没滚动。 */
+  private async readScrollPosition(
+    session: SessionState,
+    signal?: AbortSignal,
+  ): Promise<{ top: number; height: number } | undefined> {
+    try {
+      const evaluated = await session.connection.send<EvaluateResult>(
+        'Runtime.evaluate',
+        {
+          expression: '({ top: document.scrollingElement ? document.scrollingElement.scrollTop : window.scrollY,'
+            + ' height: document.scrollingElement ? document.scrollingElement.scrollHeight : document.documentElement.scrollHeight })',
+          returnByValue: true,
+        },
+        { signal, timeoutMs: this.config.commandTimeoutMs },
+      )
+      const value = evaluated.result?.value
+      if (typeof value !== 'object' || value === null) return undefined
+      const record = value as { top?: unknown; height?: unknown }
+      if (typeof record.top !== 'number' || typeof record.height !== 'number') return undefined
+      if (!Number.isFinite(record.top) || !Number.isFinite(record.height)) return undefined
+      return { top: record.top, height: record.height }
+    } catch (error) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+      if (signal?.aborted === true) throw error
+      return undefined
+    }
   }
 
   /** 读页面级可见性（L2）；读不到（evaluate 失败）返回 `undefined`，不做无证据的拒绝。 */

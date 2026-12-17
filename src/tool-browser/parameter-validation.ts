@@ -180,13 +180,13 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       if (args.delta_x === undefined && args.delta_y === undefined) errors.push('必须提供 delta_x 或 delta_y')
       break
     case 'webpage_wait': {
-      nonEmpty('session_id', 'text', 'ref', 'region_ref', 'observe_ref')
+      nonEmpty('session_id', 'text', 'ref', 'url', 'region_ref', 'observe_ref')
       onlyOne(['region_ref', 'observe_ref'])
       if (args.region_tail === true && (args.region_ref !== undefined || args.observe_ref !== undefined)) {
         errors.push('region_tail 与 region_ref / observe_ref 互斥；只能提供一种区域')
       }
-      const conditions = ['time_ms', 'text', 'ref', 'until'].filter(field => args[field] !== undefined)
-      if (conditions.length !== 1) errors.push('time_ms、text、ref、until 必须且只能提供一个')
+      const conditions = ['time_ms', 'text', 'ref', 'url', 'until'].filter(field => args[field] !== undefined)
+      if (conditions.length !== 1) errors.push('time_ms、text、ref、url、until 必须且只能提供一个')
       range('time_ms', 1, MAX_WAIT_TIME_MS)
       range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       if (args.ref_state !== undefined && args.ref === undefined) errors.push('ref_state 必须与 ref 一起提供')
@@ -208,10 +208,19 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       nonEmpty('session_id', 'request_id')
       range('limit', 1, MAX_P2_LIMIT)
       if (args.action === 'body' && args.request_id === undefined) errors.push('action=body 必须提供非空 request_id')
-      if (args.action === 'body' && (args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined)) {
+      if (args.action === 'body' && (args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
         errors.push('action=body 仅接受 request_id，不接受 limit、url 或 all_documents')
       }
-      if (args.action === 'list' && args.request_id !== undefined) errors.push('request_id 仅用于 action=body')
+      if (args.action === 'list' && (args.request_id !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
+        errors.push('request_id 仅用于 action=body')
+      }
+      if (args.action === 'mark' && (args.request_id !== undefined || args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
+        errors.push('action=mark 只接受 session_id')
+      }
+      if (args.action === 'wait' && (args.request_id !== undefined || args.limit !== undefined || args.all_documents !== undefined)) {
+        errors.push('action=wait 不接受 request_id、limit 或 all_documents')
+      }
+      if (args.action === 'wait') range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       break
     case 'webpage_execute':
       nonEmpty('session_id')

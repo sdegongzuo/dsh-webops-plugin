@@ -201,6 +201,10 @@ export interface MutationOutput {
   target?: { role: string; name: string; href?: string }
   /** 滚轮已投递但浏览器没回话（scroll 才有）：位置未确认，不是失败。 */
   unconfirmed?: boolean
+  scroll_top?: number
+  scroll_height?: number
+  /** 同一目标连续没有进展。只是提示，不拦截下一次调用。 */
+  stall_hint?: string
   /** 等待后的本轮回复完成证据（wait / click·press 的 wait_text 与 stable 等待）。 */
   completion?: CompletionOutput
 }
@@ -389,6 +393,10 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
           ? ' The page is still busy (network or document), so waiting longer for "stable" is unlikely to help: '
             + 'switch to webpage_wait(text=...) for the text you actually expect, or wait for a specific ref.'
           : '')
+  const stall = value.stall_hint === undefined ? '' : `\n${value.stall_hint}`
+  const scroll = value.scroll_top === undefined
+    ? ''
+    : `\nscroll_top=${String(value.scroll_top)} scroll_height=${String(value.scroll_height ?? '')}`
   const where = shortLocation(value.url, value.title)
   // 紧挨着 `navigation` 那一段：两句话说的是同一件事的两个侧面（「我这次动作换页了没」与
   // 「页面在我之外换过没」），分开放进 notes 会让模型只读到其中一句（§6.3 的去重意图）。
@@ -400,6 +408,8 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
     pageChanged,
     noNavigation,
     unconfirmed,
+    scroll,
+    stall,
     title,
     wait,
     observationError,

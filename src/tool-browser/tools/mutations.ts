@@ -16,7 +16,8 @@ import {
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS } from '../config.ts'
-import type { BrowserMutationRequest } from '../../browser/index.ts'
+import type { BrowserMutationRequest, BrowserMutationResult } from '../../browser/index.ts'
+import { noteStall } from '../stall-hint.ts'
 import { SNAPSHOT_OUTPUT_SCHEMA, formatSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from './observation.ts'
 
 /** 五个 mutation 工具共用的输出契约。 */
@@ -72,6 +73,9 @@ const MUTATION_OUTPUT_SCHEMA = {
     },
     // scroll 才有：滚轮已投递、浏览器没回话。
     unconfirmed: { type: 'boolean' },
+    scroll_top: { type: 'integer' },
+    scroll_height: { type: 'integer' },
+    stall_hint: { type: 'string' },
     satisfied: { type: 'boolean' },
     signals: {
       type: 'object', additionalProperties: false,
@@ -196,6 +200,7 @@ function registerMutationTool(
         scope: result.completion.scope,
         truncated: result.completion.truncated,
       }
+      const stallHint = stallHintFor(callerOf(exec)?.ownerId ?? '', typeof args['ref'] === 'string' ? args['ref'] : '', result)
       return {
         session_id: result.sessionId,
         action: result.action,
@@ -213,7 +218,10 @@ function registerMutationTool(
         ...result.openedTabs !== undefined ? { opened_tabs: result.openedTabs.map(toTabOutput) } : {},
         ...result.target !== undefined ? { target: result.target } : {},
         ...result.unconfirmed === true ? { unconfirmed: true } : {},
+        ...result.scrollTop !== undefined ? { scroll_top: result.scrollTop } : {},
+        ...result.scrollHeight !== undefined ? { scroll_height: result.scrollHeight } : {},
         ...completion !== undefined ? { completion } : {},
+        ...stallHint !== undefined ? { stall_hint: stallHint } : {},
       }
     },
     presentCall: rawArgs => observeCall(
@@ -224,7 +232,27 @@ function registerMutationTool(
   }, cache))
 }
 
-/** 注册 `webpage_click` / `webpage_fill` / `webpage_press` / `webpage_scroll` / `webpage_wait`（可逐个关闭）。 */
+const stallCounts = new Map<string, number>()
+
+function stallHintFor(owner: string, ref: string, result: BrowserMutationResult): string | undefined {
+  const key = `${owner}\t${result.sessionId}\t${result.action}\t${ref}`
+  const changed = result.navigated
+    || (result.pageChanged?.navigated ?? 0) > 0
+    || (result.pageChanged?.withinDocument ?? 0) > 0
+    || (result.pageChanged?.addressDrift ?? 0) > 0
+    || (result.pageChanged?.takeoverWindow ?? 0) > 0
+    || result.satisfied === true
+    || result.completion?.newContent === 'observed'
+  if (changed) return noteStall(stallCounts, key, { progressed: true, evidence: 'sufficient' })
+  if (result.action === 'scroll') {
+    if (result.scrollMoved === undefined) return undefined
+    return noteStall(stallCounts, key, { progressed: result.scrollMoved, evidence: 'sufficient' })
+  }
+  if (result.action === 'wait' && result.satisfied === false && result.completion?.newContent === 'not_observed') {
+    return noteStall(stallCounts, key, { progressed: false, evidence: 'sufficient' })
+  }
+  return undefined
+}
 export function registerMutations(
   ctx: Context,
   cache: SnapshotCache,
@@ -322,7 +350,7 @@ export function registerMutations(
     name: 'webpage_wait',
     action: 'wait',
     description:
-      '等待恰好一种条件：time_ms、text、ref或until="stable"（安静不证明回复完成）。优先本轮独有完成文本，一次等待可同时确认提交。time_ms不与timeout_ms同用；其余默认10000，超时satisfied=false。'
+      '等待恰好一种条件：time_ms、text、ref、url或until="stable"（安静不证明回复完成）。优先本轮独有完成文本，一次等待可同时确认提交。time_ms不与timeout_ms同用；其余默认10000，超时satisfied=false。url只认地址。'
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -330,7 +358,8 @@ export function registerMutations(
       time_ms: { type: 'integer', description: '固定等待毫秒，1–30000。' },
       text: { type: 'string', description: '等待页面包含本轮独有完成原文。' },
       ref: { type: 'string', description: 'Element to wait for; see ref_state.' },
-      ref_state: { type: 'string', enum: ['removed', 'hidden'], description: 'Only with ref: removed (default) = detached; hidden = attached but invisible.' },
+      ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'], description: 'removed, hidden, visible, or enabled. enabled is not unoccluded.' },
+      url: { type: 'string' },
       until: { type: 'string', enum: ['stable'], description: 'Page quietness; timeout_ms sets the shared wait deadline.' },
       timeout_ms: { type: 'integer', description: 'Shared deadline for text/ref/stable (1-30000 ms; default 10000). Cannot combine with time_ms.' },
       region_ref: POST_ACTION_PARAMETERS.region_ref,
@@ -345,7 +374,10 @@ export function registerMutations(
       ...typeof args['time_ms'] === 'number' ? { timeMs: args['time_ms'] } : {},
       ...typeof args['text'] === 'string' && args['text'] !== '' ? { text: args['text'] } : {},
       ...typeof args['ref'] === 'string' ? { ref: args['ref'] } : {},
-      ...args['ref_state'] === 'hidden' ? { refState: 'hidden' as const } : {},
+      ...args['ref_state'] === 'hidden' || args['ref_state'] === 'visible' || args['ref_state'] === 'enabled' || args['ref_state'] === 'removed'
+        ? { refState: args['ref_state'] }
+        : {},
+      ...typeof args['url'] === 'string' && args['url'] !== '' ? { url: args['url'] } : {},
       ...args['until'] === 'stable' ? { until: 'stable' as const } : {},
       ...typeof args['timeout_ms'] === 'number' ? { timeoutMs: args['timeout_ms'] } : {},
     }),
@@ -356,9 +388,11 @@ export function registerMutations(
           ? `${String(args['time_ms'])}ms`
           : args['text'] !== undefined
             ? `text "${String(args['text'])}"`
-            : args['ref_state'] === 'hidden'
-              ? `ref ${String(args['ref'])} hidden`
-              : `ref ${String(args['ref'])}`
+            : args['url'] !== undefined
+              ? `url "${String(args['url'])}"`
+              : args['ref_state'] === 'hidden' || args['ref_state'] === 'visible' || args['ref_state'] === 'enabled'
+                ? `ref ${String(args['ref'])} ${String(args['ref_state'])}`
+                : `ref ${String(args['ref'])}`
       return `Wait for ${what}`
     },
   })

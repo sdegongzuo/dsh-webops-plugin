@@ -98,6 +98,10 @@ export interface NetworkEntry {
   readonly errorText?: string
   /** 采集到这条时该标签页处于第几个文档（0 起；导航一次 +1）。 */
   readonly document: number
+  /** 单调序号。同一 requestId 的重定向共用第一次的序号。 */
+  readonly seq: number
+  /** 这条请求目前观察到的阶段。 */
+  readonly phase: 'started' | 'headers' | 'finished' | 'failed'
 }
 
 /** 读取响应体的结果。 */
@@ -125,8 +129,9 @@ interface MutableEntry {
   partial?: boolean
   reason?: string
   errorText?: string
-  /** 缺省时由 {@link NetworkCollector} 填成「当前文档」。 */
   document?: number
+  seq?: number
+  phase?: NetworkEntry['phase']
 }
 
 /** {@link NetworkCollector.list} 的结果。 */
@@ -164,6 +169,8 @@ function readString(source: Record<string, unknown>, key: string): string | unde
   private readonly unsubscribes: (() => void)[] = []
   /** 当前文档序号（0 起）；provider 每次观察到导航就 +1。 */
   private document = 0
+  private seq = 0
+  private evictedThrough = 0
   /**
    * 尚未 `loadingFinished` / `loadingFailed` 的请求 id。
    * `until: 'stable'` 用它当「网络是否安静」：inflight === 0 才算 quiet。
@@ -212,6 +219,19 @@ function readString(source: Record<string, unknown>, key: string): string | unde
    */
   noteNavigation(): void {
     this.document += 1
+  }
+
+  /** 动作派发前取水位。之后 seq 更大的请求才算这次窗口里的新请求。 */
+  mark(): { seq: number; document: number } {
+    return { seq: this.seq, document: this.document }
+  }
+
+  entries(): readonly NetworkEntry[] {
+    return [...this.requests.values()]
+  }
+
+  get evictedThroughSeq(): number {
+    return this.evictedThrough
   }
 
   /**
@@ -300,7 +320,10 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     const oldest = this.requests.keys().next().value
     if (oldest === undefined) return
     const dropped = this.requests.get(oldest)
-    if (dropped !== undefined) this.urlChars -= dropped.url.length
+    if (dropped !== undefined) {
+      this.urlChars -= dropped.url.length
+      if (dropped.seq > this.evictedThrough) this.evictedThrough = dropped.seq
+    }
     this.requests.delete(oldest)
   }
 
@@ -310,9 +333,15 @@ function readString(source: Record<string, unknown>, key: string): string | unde
    */
   private put(entry: MutableEntry): void {
     // 没带文档序号的是「新到达」的事件（带序号的是更新已有记录），归入当前文档。
-    const stored = { ...entry, document: entry.document ?? this.document }
-    // 更新已有记录时先扣掉旧 URL 的长度，否则计数器只增不减。
     const previous = this.requests.get(entry.requestId)
+    const seq = previous?.seq ?? entry.seq ?? ++this.seq
+    const phase = entry.phase ?? previous?.phase ?? (entry.errorText !== undefined ? 'failed' : entry.status !== undefined ? 'headers' : 'started')
+    const stored = {
+      ...entry,
+      document: previous?.document ?? entry.document ?? this.document,
+      seq,
+      phase,
+    }
     if (previous !== undefined) this.urlChars -= previous.url.length
     this.requests.set(entry.requestId, stored)
     this.urlChars += stored.url.length
@@ -336,6 +365,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     this.put({
       requestId,
       url: readString(requestRecord, 'url') ?? '',
+      phase: 'started',
       ...method !== undefined ? { method } : {},
     })
     this.inflightIds.add(requestId)
@@ -346,6 +376,8 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     if (typeof params !== 'object' || params === null) return
     const requestId = readString(params as Record<string, unknown>, 'requestId')
     if (requestId === undefined) return
+    const existing = this.requests.get(requestId)
+    if (existing !== undefined) this.put({ ...existing, requestId, phase: 'finished' })
     this.inflightIds.delete(requestId)
   }
 
@@ -367,6 +399,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
       this.put({
         requestId,
         url,
+        phase: 'headers',
         ...status !== undefined ? { status } : {},
         ...mimeType !== undefined ? { mimeType } : {},
         ...fromDiskCache ? { fromDiskCache } : {},
@@ -379,6 +412,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
       ...existing,
       requestId,
       url: url.length > 0 ? url : existing.url,
+      phase: 'headers',
       ...status !== undefined ? { status } : {},
       ...mimeType !== undefined ? { mimeType } : {},
       ...fromDiskCache ? { fromDiskCache } : {},
@@ -394,8 +428,8 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     const errorText = typeof record.errorText === 'string' ? record.errorText : 'loading failed'
     const existing = this.requests.get(requestId)
     this.put(existing === undefined
-      ? { requestId, url: '', errorText, partial: true, reason: 'request-headers-missing' }
-      : { ...existing, requestId, errorText })
+      ? { requestId, url: '', errorText, partial: true, reason: 'request-headers-missing', phase: 'failed' }
+      : { ...existing, requestId, errorText, phase: 'failed' })
     this.inflightIds.delete(requestId)
   }
 }

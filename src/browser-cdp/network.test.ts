@@ -351,4 +351,17 @@ describe('NetworkCollector', () => {
     expect(collector.list(50).requests).toEqual([])
     expect(collector.list(50).earlierDocuments).toBe(1)
   })
+
+  it('keeps one sequence when a request redirects, and the mark sits before later requests', () => {
+    const socket = new EventSocket()
+    const collector = new NetworkCollector(new CdpConnection(socket))
+    socket.emit('Network.requestWillBeSent', requestEvent('old', 'GET', 'https://example.com/api/fast'))
+    const mark = collector.mark()
+    socket.emit('Network.requestWillBeSent', requestEvent('redir', 'GET', 'https://example.com/api/named'))
+    socket.emit('Network.requestWillBeSent', requestEvent('redir', 'GET', 'https://example.com/api/named?op=save'))
+    socket.emit('Network.responseReceived', responseEvent('redir', 'https://example.com/api/named?op=save', 200))
+    socket.emit('Network.loadingFinished', { requestId: 'redir' })
+    expect(collector.get('old')).toMatchObject({ seq: mark.seq })
+    expect(collector.get('redir')).toMatchObject({ seq: mark.seq + 1, phase: 'finished', status: 200 })
+  })
 })
