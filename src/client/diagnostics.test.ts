@@ -1299,6 +1299,11 @@ describe('修复指引段：只摘有出处的原文', () => {
         okArgs: '{"session_id":"t2"}',
         ok: 'Captured the viewport at 800x600 px (session_id=t2, ref epoch 4), saved as image attachment a1.',
       },
+      webpage_dialog: {
+        failArgs: '{"session_id":"t1","action":"status"}',
+        okArgs: '{"session_id":"t2","action":"status"}',
+        ok: 'dialog action=status open=false next_open=false session_id=t2',
+      },
     }
     for (const [toolName, spot] of Object.entries(receipts)) {
       const failed = call({

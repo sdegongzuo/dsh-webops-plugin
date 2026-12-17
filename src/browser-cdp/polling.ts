@@ -60,6 +60,7 @@ export async function pollUntil(
     const ok = options.swallowErrors === true
       ? await probe(Math.max(1, remainingBeforeProbe)).catch(error => {
         if (options.signal?.aborted === true) throw error
+        if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
         return false
       })
       : await probe(Math.max(1, remainingBeforeProbe))

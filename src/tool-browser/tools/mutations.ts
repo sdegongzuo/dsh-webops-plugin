@@ -245,8 +245,7 @@ export function registerMutations(
       // （宿主的「弹窗转标签」通报异步收编）。2026-09-17 真机：点热搜第 5 条开出 t2，
       // 模型 6 分钟里毫不知情 —— 于是 provider 侧按会话差集把新标签页写进回执的
       // `opened_tabs`，这里只需告诉模型「看到这个字段就换到那个 session_id 去干活」。
-      + 'Popup links return opened_tabs with new session_id(s) in the same window; switch to the content tab. '
-      + '即时观察用observe；完成等待用wait_text，结果区用region_ref。 '
+      + 'opened_tabs lists new session_id values. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -279,7 +278,6 @@ export function registerMutations(
     action: 'press',
     description:
       'Focus a ref and press a named key or one ASCII character. Use webpage_fill for CJK/composed text. Enter may submit; navigated=true invalidates earlier refs. '
-      + '即时观察用observe；完成等待用wait_text，结果区用region_ref。 '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -324,7 +322,7 @@ export function registerMutations(
     name: 'webpage_wait',
     action: 'wait',
     description:
-      '等待恰好一种条件：time_ms、text、ref或until="stable"（安静不证明回复完成）。优先本轮独有完成文本，一次等待可同时确认提交。time_ms固定延时不与timeout_ms同用；其余共享1–30000ms期限，默认10000，超时satisfied=false。回执completion标verified/unverified：stable、延时、ref、旧轮标记均unverified，不得从截断大纲推断完整回答。默认继承最近回复区，无区域时用region_tail=true读尾部；region_ref指定结果区；首次/导航/交还/新浮层回退全页。'
+      '等待恰好一种条件：time_ms、text、ref或until="stable"（安静不证明回复完成）。优先本轮独有完成文本，一次等待可同时确认提交。time_ms不与timeout_ms同用；其余默认10000，超时satisfied=false。'
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,

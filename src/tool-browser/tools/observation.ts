@@ -204,7 +204,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'Compact AX outline, not verbatim source. Full snapshot invalidates refs; regional does NOT invalidate other refs. Give at most one region_*. Read CURRENT replies with a known region_ref; region_viewport reads only the visible fragment. Read-only anchors select sections. Use known refs directly. For exact cached text use webpage_find(full_text=true), preserving whitespace and tail; skip extra reads when complete. If truncated=true, raise max_lines.',
+      'AX outline, not source. Full snapshot invalidates refs; regional does NOT invalidate other refs. One region_*. known region_ref reads that section; region_viewport reads only the visible fragment. Exact text: webpage_find. If truncated=true, raise max_lines.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {

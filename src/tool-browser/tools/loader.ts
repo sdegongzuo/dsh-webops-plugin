@@ -39,6 +39,7 @@ const LOADABLE_PURPOSE: Readonly<Record<string, string>> = Object.freeze({
   webpage_screenshot: 'capture the viewport, full page, or one element as a PNG attachment',
   webpage_console: 'read console entries of the current document',
   webpage_network: 'read network requests of the current document',
+  webpage_dialog: 'read or close the current JavaScript dialog',
 })
 
 function formatLoaderOutput(value: LoaderOutput): string {
@@ -76,7 +77,7 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
       'Load extra webpage tools by name (they stay available for the rest of this conversation): '
       + 'webpage_find — search the last observation; webpage_scroll — real wheel input; '
       + 'webpage_locate — measure or verify a ref; webpage_screenshot — capture a PNG; '
-      + 'webpage_console — console entries; webpage_network — network requests. '
+      + 'webpage_console — console entries; webpage_network — network requests; webpage_dialog. '
       + 'Pass only what the current step needs; loading one does not load the others.',
     parameters: {
       tools: {

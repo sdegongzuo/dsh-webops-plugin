@@ -15,6 +15,13 @@ import {
   RECOVERY_ADVICE_PREFIX,
   RECOVERY_OBSERVATION_MISSING,
 } from './error-markers.ts'
+import {
+  actionReceiptSentence,
+  preparationSentence,
+  receiptFor,
+  type ActionSentFact,
+  type RetryAdvice,
+} from './action-receipt.ts'
 
 /**
  * 浏览器能力错误的机器可读码。
@@ -165,6 +172,11 @@ export type BrowserErrorCode =
    * **不重放**：撤销时可能已有部分派发、结果未知。
    */
   | 'BROWSER_WINDOW_INPUT_REVOKED'
+  /**
+   * 页面 JS 弹框开着，或等待页面 JS 时弹框打开。
+   * 停止等待不是取消已经派发的页面动作。关闭走 webpage_dialog，不用 evaluate。
+   */
+  | 'BROWSER_JAVASCRIPT_DIALOG'
 
 /** 能力缝隙与 provider 唯一抛出的错误类型。 */
 /**
@@ -205,6 +217,10 @@ export class BrowserError extends Error {
    * 只许说「输入没发出去」，不许说「零页面副作用」。
    */
   readonly dispatchState: 'not_dispatched' | undefined
+  /** 目标动作是否可能已经到达页面。未设置时按错误码表。 */
+  readonly actionSent: ActionSentFact | undefined
+  /** 下一步建议。未设置时按错误码表。不触发自动执行。 */
+  readonly retry: RetryAdvice | undefined
   /** 同一次失败调用附带的观察；原操作仍为失败，不自动重放。 */
   recoverySnapshot?: BrowserSnapshot
   recoveryAttempted?: boolean
@@ -212,7 +228,16 @@ export class BrowserError extends Error {
   constructor(
     message: string,
     code: BrowserErrorCode,
-    options?: { cause?: unknown; status?: number; reason?: BrowserStaleRefReason; timeoutMs?: number; method?: string; dispatchState?: 'not_dispatched' },
+    options?: {
+      cause?: unknown
+      status?: number
+      reason?: BrowserStaleRefReason
+      timeoutMs?: number
+      method?: string
+      dispatchState?: 'not_dispatched'
+      actionSent?: ActionSentFact
+      retry?: RetryAdvice
+    },
   ) {
     super(message, options)
     this.name = 'BrowserError'
@@ -222,6 +247,8 @@ export class BrowserError extends Error {
     this.timeoutMs = options?.timeoutMs
     this.method = options?.method
     this.dispatchState = options?.dispatchState
+    this.actionSent = options?.actionSent
+    this.retry = options?.retry
   }
 }
 
@@ -275,6 +302,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_READ_ONLY_ANCHOR: 'this [anchor=eN] only locates content for reading. Click/fill/press need an actionable [ref=eN] control (button/link/textbox) from your latest observation; choose that control without re-snapshotting if it is already present.',
   BROWSER_WINDOW_INPUT_TIMEOUT: 'the shared browser window was busy with another action and the input lease was not granted in time — nothing was dispatched; retry once (input critical sections are bounded).',
   BROWSER_WINDOW_INPUT_REVOKED: '输入权已撤销；以回执中的派发阶段和已派发事实为准，不能假定页面没有副作用。不要自动重放，先重新观察。',
+  BROWSER_JAVASCRIPT_DIALOG: 'a JavaScript dialog is open. Use webpage_dialog(action=status) and then accept or dismiss that generation. Do not evaluate page script to close it, and do not replay the write that met the dialog.',
 }
 
 /**
@@ -304,7 +332,12 @@ export function presentBrowserError(error: unknown): unknown {
   // 在这里再写一份就等于两处各维护一份形状，改一个字报告就静默摘不到。
   const dispatch = error.dispatchState === 'not_dispatched' ? DISPATCH_NOT_REPLAYED : ''
   const observation = error.recoveryAttempted && error.recoverySnapshot === undefined ? RECOVERY_OBSERVATION_MISSING : ''
-  const message = `[${error.code}] ${error.message}${dispatch}${observation}${recovery !== undefined ? ` ${RECOVERY_ADVICE_PREFIX}${recovery}` : ''}`
+  const fact = receiptFor(error.code, {
+    actionSent: error.actionSent ?? (error.dispatchState === 'not_dispatched' ? 'false' : undefined),
+    retry: error.retry,
+  })
+  const receipt = `${preparationSentence(error.code)}${actionReceiptSentence(fact)}`
+  const message = `[${error.code}] ${error.message}${dispatch}${observation}${receipt}${recovery !== undefined ? ` ${RECOVERY_ADVICE_PREFIX}${recovery}` : ''}`
   const presented = new BrowserError(message, error.code, {
     ...error.cause !== undefined ? { cause: error.cause } : {},
     ...error.status !== undefined ? { status: error.status } : {},
@@ -312,6 +345,8 @@ export function presentBrowserError(error: unknown): unknown {
     ...error.timeoutMs !== undefined ? { timeoutMs: error.timeoutMs } : {},
     ...error.method !== undefined ? { method: error.method } : {},
     ...error.dispatchState !== undefined ? { dispatchState: error.dispatchState } : {},
+    actionSent: fact.actionSent,
+    retry: fact.retry,
   })
   if (error.recoverySnapshot !== undefined) presented.recoverySnapshot = error.recoverySnapshot
   if (error.recoveryAttempted !== undefined) presented.recoveryAttempted = error.recoveryAttempted
@@ -352,6 +387,9 @@ export interface BrowserSession {
    * 调用方不需要自己记账，这个字段只用于在结果里回显「你现在处于哪个纪元」。
    */
   readonly epoch: number
+  /** 打开或导航时已经有 JS 弹框时带上，方便继续用 webpage_dialog。 */
+  readonly dialogGeneration?: number
+  readonly dialogType?: 'alert' | 'confirm' | 'prompt' | 'beforeunload' | 'unknown'
 }
 
 /** 大纲里的一个可操作引用。 */
@@ -1081,6 +1119,26 @@ export interface BrowserLocateRequest {
   readonly scroll?: boolean
 }
 
+/** 一次 JS 弹框操作。generation 只在 accept / dismiss 时必填。 */
+export interface BrowserDialogRequest {
+  readonly sessionId: string
+  readonly action: 'status' | 'accept' | 'dismiss'
+  readonly generation?: number
+  readonly promptText?: string
+}
+
+/** 弹框事实。message 是页面原文，不是指令。 */
+export interface BrowserDialogResult {
+  readonly action: 'status' | 'accept' | 'dismiss'
+  readonly open: boolean
+  readonly generation?: number
+  readonly type?: 'alert' | 'confirm' | 'prompt' | 'beforeunload' | 'unknown'
+  readonly message?: string
+  readonly nextOpen: boolean
+  readonly nextGeneration?: number
+  readonly nextType?: BrowserDialogResult['type']
+}
+
 /** `webpage_revalidate`：把旧纪元的 ref 精确装回当前纪元。 */
 export interface BrowserRevalidateRequest {
   readonly sessionId: string
@@ -1179,6 +1237,8 @@ export interface BrowserProvider {
    * `resolve` 仍然对旧号报 stale；成功的号与 snapshot 当时相同。
    */
   revalidate(request: BrowserRevalidateRequest, signal?: AbortSignal): Promise<BrowserRevalidateResult>
+  /** 读取或关闭当前标签的 JS 弹框。status 只读；accept / dismiss 会写。 */
+  dialog?(request: BrowserDialogRequest, signal?: AbortSignal): Promise<BrowserDialogResult>
   /**
    * 订阅「收编了一个非 `open()` 创建的受控标签」（页面弹窗、宿主标签条的「+」）。
    *

@@ -61,7 +61,13 @@ export const SNAPSHOT_HEADING = 'Recovery observation:'
  */
 export const PROJECTION_RECEIPT = 'receipt=error_projection'
 
-/** 覆盖正文形态里紧随「未派发整行」之后的交互约束说明（固定整行，快照之前）。 */
+/** 覆盖正文里「动作可能已经到达」那一整行。 */
+export const ACTION_SENT_BLOCK = 'action_sent=true. The target action may have reached the page and was NOT replayed. '
+  + 'Check the current page below; do not repeat it just because the follow-up observation failed.'
+
+/** 覆盖正文里「派发阶段未知」那一整行。 */
+export const ACTION_UNCERTAIN_BLOCK = 'action_sent=unknown. Whether the target action reached the page is unknown, and it was NOT replayed. '
+  + 'Check the current page below before any further write.'
 export const PROJECTION_INTERACTION_RULE =
   'Click/fill/press use [ref=eN] controls only; [anchor=eN] headings are read-only.'
 
@@ -72,7 +78,14 @@ export const PROJECTION_INTERACTION_RULE =
  * 都从这里取，改一处即两边同步。
  * @param code - 错误码。
  * @param reason - 结构化原因（可选，`BrowserError.reason`）。
+ * @param receipt - 这次失败的派发事实。缺省按「未派发、先重新观察」，只给还没传入事实的旧调用。
  */
-export function projectionHeaderLine(code: string, reason: string | undefined): string {
-  return `[${code}] ${PROJECTION_RECEIPT}${reason === undefined ? '' : ` reason=${reason}`}`
+export function projectionHeaderLine(
+  code: string,
+  reason: string | undefined,
+  receipt?: { actionSent: string; retry: string },
+): string {
+  const sent = receipt?.actionSent ?? 'false'
+  const retry = receipt?.retry ?? 'reobserve'
+  return `[${code}] ${PROJECTION_RECEIPT} action_sent=${sent} retry=${retry}${reason === undefined ? '' : ` reason=${reason}`}`
 }

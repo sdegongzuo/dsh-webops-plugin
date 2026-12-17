@@ -9,11 +9,14 @@ import {
   defineTool as defineHarnessTool,
 } from '@deepseek-ai/dsh-tools'
 import {
+  ACTION_SENT_BLOCK,
+  ACTION_UNCERTAIN_BLOCK,
   DISPATCH_NOT_REPLAYED_BLOCK,
   PROJECTION_INTERACTION_RULE,
   SNAPSHOT_HEADING,
   projectionHeaderLine,
 } from '../browser/error-markers.ts'
+import { receiptFor } from '../browser/action-receipt.ts'
 import { BrowserError, type BrowserCaller, presentBrowserError } from '../browser/index.ts'
 import { normalizeToolArguments, validateToolArguments } from './parameter-validation.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
@@ -104,10 +107,12 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
       } catch (error) {
         if (error instanceof BrowserError && error.recoverySnapshot !== undefined && recoveryCache !== undefined) {
           const snapshot = rememberBrowserSnapshot(recoveryCache, error.recoverySnapshot)
-          // 这句「未派发」与快照起始行的原文定义在 `browser/error-markers.ts`：
-          // 客户端诊断报告按同一串字面量认它们，抄一份就会漂。
-          recoveryContent.set(exec.token, `${projectionHeaderLine(error.code, error.reason)}\n`
-            + `${DISPATCH_NOT_REPLAYED_BLOCK}\n\n`
+          const fact = receiptFor(error.code, { actionSent: error.actionSent, retry: error.retry })
+          const actionLine = fact.actionSent === 'false' && error.dispatchState === 'not_dispatched'
+            ? DISPATCH_NOT_REPLAYED_BLOCK
+            : fact.actionSent === 'true' ? ACTION_SENT_BLOCK : ACTION_UNCERTAIN_BLOCK
+          recoveryContent.set(exec.token, `${projectionHeaderLine(error.code, error.reason, fact)}\n`
+            + `${actionLine}\n\n`
             + `${PROJECTION_INTERACTION_RULE}\n\n`
             + `${SNAPSHOT_HEADING}\n${formatSnapshotOutput(snapshot, true)}`)
         }

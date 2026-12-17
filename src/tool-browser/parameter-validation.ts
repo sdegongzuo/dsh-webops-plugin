@@ -71,6 +71,7 @@ function throwInvalidParams(toolName: string, detail: string): never {
   throw new BrowserError(
     `${toolName} 参数无效：${detail}。请按工具参数 schema 修正输入；未派发任何浏览器操作。`,
     'BROWSER_INVALID_PARAMS',
+    { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
   )
 }
 

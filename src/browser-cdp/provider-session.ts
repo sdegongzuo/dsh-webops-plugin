@@ -5,6 +5,7 @@ import { RefRegistry } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { NetworkCollector } from './network.ts'
 import { SessionDirtyTracker } from './dirty.ts'
+import type { DialogTracker } from './dialog-tracker.ts'
 import type { AxNode } from './snapshot.ts'
 
 /**
@@ -83,6 +84,8 @@ export interface SessionState {
    * 用于 `highlight: false` 时决定要不要补发 `Overlay.hideHighlight`（只弹自己那层，`[V31]`）。
    */
   highlightPainted: boolean
+  /** 当前标签的 JS 弹框。在 Page.enable 之前建好。 */
+  readonly dialog: DialogTracker
 }
 
 /** 页面元信息，由一次 `Runtime.evaluate` 取回。 */

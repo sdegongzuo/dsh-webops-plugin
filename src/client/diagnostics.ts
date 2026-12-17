@@ -64,6 +64,8 @@
  * 构建失败，而这段文本只依赖自己的 `BrowserCall`。
  */
 import {
+  ACTION_SENT_BLOCK,
+  ACTION_UNCERTAIN_BLOCK,
   DISPATCH_NOT_REPLAYED,
   DISPATCH_NOT_REPLAYED_BLOCK,
   PROJECTION_INTERACTION_RULE,
@@ -72,6 +74,7 @@ import {
   RECOVERY_OBSERVATION_MISSING,
   SNAPSHOT_HEADING,
 } from '../browser/error-markers.ts'
+import { preparationSentence, receiptFromFolded, receiptFromHeader, type ActionReceiptFact } from '../browser/action-receipt.ts'
 import { recoveryAdviceOf } from '../browser/types.ts'
 import { observedPage, parseBrowserUrl, type BrowserCall } from './observation.ts'
 
@@ -401,7 +404,7 @@ const SNAPSHOT_LINE = new RegExp(`^${escapeLiteral(SNAPSHOT_HEADING)}$`, 'm')
  * 这是**唯一**能区分两种形态的结构判据，理由见 {@link isProjectionReceipt}。
  */
 const PROJECTION_HEAD = new RegExp(
-  `^(?:Error: )?\\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\\] ${escapeLiteral(PROJECTION_RECEIPT)}(?: reason=\\S+)?$`,
+  `^(?:Error: )?\\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\\] ${escapeLiteral(PROJECTION_RECEIPT)} action_sent=(true|false|unknown) retry=(never|reobserve|retry)(?: reason=\\S+)?$`,
 )
 
 /**
@@ -427,8 +430,15 @@ const PROJECTION_HEAD = new RegExp(
  */
 export function isProjectionReceipt(body: string): boolean {
   const lines = body.split('\n')
-  return PROJECTION_HEAD.test(lines[0] ?? '')
-    && lines[1] === DISPATCH_NOT_REPLAYED_BLOCK
+  const header = lines[0] ?? ''
+  const fact = receiptFromHeader(header)
+  const actionLine = fact?.actionSent === 'false'
+    ? DISPATCH_NOT_REPLAYED_BLOCK
+    : fact?.actionSent === 'true'
+      ? ACTION_SENT_BLOCK
+      : ACTION_UNCERTAIN_BLOCK
+  return PROJECTION_HEAD.test(header)
+    && lines[1] === actionLine
     && lines.slice(2).includes(PROJECTION_INTERACTION_RULE)
     && SNAPSHOT_LINE.test(body)
 }
@@ -448,25 +458,50 @@ function presentedBody(resultText: string): string | undefined {
 }
 
 /**
- * 回执末尾**可能**出现的几种可信写法（`presentBrowserError` 的追加顺序固定）。
- *
- * 顺序是「message → 未派发整句 → 观察缺失 → 恢复建议」，格式固定：该码只要在
- * `BROWSER_ERROR_RECOVERY` 里就有条目，条目就**一定**会拼在最后且逐字相同。所以对有条目的
- * 码只认带建议的两种写法 —— 正文里自己拼一句「未派发」，凑不出与那张表一致的恢复建议。
- * @param advice - 该码在 `BROWSER_ERROR_RECOVERY` 里的条目。
+ * 折叠回执里由工具追加的派发事实。投影形态只读首行。
+ * 后缀对不上错误码表里的 Recovery，或同形句子出现两次，都返回未知。
  */
-function dispatchTails(advice: string | undefined): string[] {
-  if (advice !== undefined) {
-    const withAdvice = ` ${RECOVERY_ADVICE_PREFIX}${advice}`
-    return [
-      DISPATCH_NOT_REPLAYED + withAdvice,
-      DISPATCH_NOT_REPLAYED + RECOVERY_OBSERVATION_MISSING + withAdvice,
-    ]
-  }
-  return [
-    DISPATCH_NOT_REPLAYED,
-    DISPATCH_NOT_REPLAYED + RECOVERY_OBSERVATION_MISSING,
+export function actionReceiptOf(resultText: string): ActionReceiptFact | undefined {
+  const body = presentedBody(resultText)
+  if (body === undefined) return undefined
+  if (isProjectionReceipt(body)) return receiptFromHeader(body.split('\n')[0] ?? '')
+  const code = errorCodeOf(resultText) ?? ''
+  const advice = recoveryAdviceOf(code)
+  const recoverySuffix = advice === undefined ? undefined : ` ${RECOVERY_ADVICE_PREFIX}${advice}`
+  if (recoverySuffix !== undefined && !body.endsWith(recoverySuffix)) return undefined
+  return receiptFromFolded(body, recoverySuffix)
+}
+
+/**
+ * 回执里由工具追加的 `dispatch_state` 标记原文。
+ *
+ * 这是**唯一**能证明「原操作没有作用到页面」的字段（`BrowserError.dispatchState` 也只在
+ * 输入派发前的守卫里设置）。抓不到就是 `undefined`：那意味着是否已作用到页面**未知**，
+ * 不能反过来说成「已作用到页面」。`action_sent=true` 或 `unknown` 时即使正文里有未派发整句，
+ * 也不把这次调用报成未派发。
+ *
+ * 同样只认位置，不认形状。
+ * @param resultText - 原始回执正文。
+ */
+export function dispatchStateOf(resultText: string): string | undefined {
+  const body = presentedBody(resultText)
+  if (body === undefined) return undefined
+  const receipt = actionReceiptOf(resultText)
+  if (isProjectionReceipt(body)) return receipt?.actionSent === 'false' ? 'not_dispatched' : undefined
+  if (receipt?.actionSent !== 'false') return undefined
+  const occurrences = body.split(DISPATCH_NOT_REPLAYED).length - 1
+  if (occurrences !== 1) return undefined
+  const code = errorCodeOf(resultText) ?? ''
+  const advice = recoveryAdviceOf(code)
+  const withAdvice = advice !== undefined ? ` ${RECOVERY_ADVICE_PREFIX}${advice}` : ''
+  const after = body.slice(body.lastIndexOf(DISPATCH_NOT_REPLAYED) + DISPATCH_NOT_REPLAYED.length)
+  const receiptSentence = ` action_sent=false retry=${receipt.retry}.`
+  const prep = preparationSentence(code)
+  const tails = [
+    prep + receiptSentence + withAdvice,
+    RECOVERY_OBSERVATION_MISSING + prep + receiptSentence + withAdvice,
   ]
+  return tails.includes(after) ? 'not_dispatched' : undefined
 }
 
 /**
@@ -526,33 +561,6 @@ export function recoveryOf(resultText: string): string | undefined {
   // 该码本来就没有条目 ⇒ 真回执不会追加 Recovery 段，末尾那类句子只可能来自正文。
   if (advice === undefined) return undefined
   return hasRecoverySuffix(body, advice) ? advice : undefined
-}
-
-/**
- * 回执里由工具追加的 `dispatch_state` 标记原文。
- *
- * 这是**唯一**能证明「原操作没有作用到页面」的字段（`BrowserError.dispatchState` 也只在
- * 输入派发前的守卫里设置）。抓不到就是 `undefined`：那意味着是否已作用到页面**未知**，
- * 不能反过来说成「已作用到页面」。
- *
- * 同样只认位置，不认形状：`dispatch_state=not_dispatched` 这半个串在正文里（模型参数、页面
- * 报错原文）随时会出现，全文搜会把**已经执行过的操作**误报成「没有派发」，读者照着重发就是
- * 重复执行。两种可信写法各按各的位置认 —— 折叠在 message 末尾的整段后缀
- * （{@link dispatchTails}），或覆盖正文形态的首行类型标记 + 第二行整行
- * （{@link isProjectionReceipt}，其后才是页面快照）。
- * @param resultText - 原始回执正文。
- */
-export function dispatchStateOf(resultText: string): string | undefined {
-  const body = presentedBody(resultText)
-  if (body === undefined) return undefined
-  // 投影形态：首行带类型标记，第二行就是工具自己写的整行（页面文本排不到这两个位置）。
-  if (isProjectionReceipt(body)) return 'not_dispatched'
-  // 折叠形态：整段以「未派发整句 + 该码表内建议」收尾，且整段只出现一次该整句 ——
-  // 出现两次说明正文里也抄了一份，分不清哪份是工具写的，按「未知」处理。
-  const occurrences = body.split(DISPATCH_NOT_REPLAYED).length - 1
-  if (occurrences !== 1) return undefined
-  const advice = recoveryAdviceOf(errorCodeOf(resultText) ?? '')
-  return dispatchTails(advice).some(tail => body.endsWith(tail)) ? 'not_dispatched' : undefined
 }
 
 /**
@@ -829,6 +837,7 @@ const SESSION_ID_IS_TARGET_TOOLS: ReadonlySet<string> = new Set([
   'webpage_console',
   'webpage_network',
   'webpage_screenshot',
+  'webpage_dialog',
 ])
 
 /**

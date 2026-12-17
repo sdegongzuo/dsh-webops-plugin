@@ -26,7 +26,7 @@ import { BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 /** 需要浏览器服务、slot 注册表与文案。 */
 export const inject = ['slots', 'locale', 'connection']
 
-/** 本插件认领的 16 个公开网页工具，与服务端能力清单保持一致（含加载入口 `webpage_tools`）。 */
+/** 本插件认领的公开网页工具，与服务端能力清单保持一致（含加载入口 `webpage_tools`）。 */
 export const BROWSER_TOOLS = [
   'webpage_open',
   'webpage_navigate',
@@ -40,6 +40,7 @@ export const BROWSER_TOOLS = [
   'webpage_wait',
   'webpage_console',
   'webpage_network',
+  'webpage_dialog',
   'webpage_execute',
   'webpage_find',
   'webpage_locate',

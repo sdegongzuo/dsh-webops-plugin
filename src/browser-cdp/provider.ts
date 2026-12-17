@@ -30,11 +30,15 @@ import {
   type BrowserProvider,
   type BrowserLocateRequest,
   type BrowserLocateResult,
+  type BrowserDialogRequest,
+  type BrowserDialogResult,
 } from '../browser/types.ts'
 import { RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { NetworkCollector } from './network.ts'
 import { SessionDirtyTracker } from './dirty.ts'
+import { attachDialogTracker, type DialogTracker } from './dialog-tracker.ts'
+import { handlePageDialog } from './page-dialog.ts'
 import {
   assertExecuteAllowed,
   translateEvaluateError,
@@ -306,6 +310,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       controlGeneration: 0,
       needsReobserve: false,
       highlightPainted: false,
+      dialog: attachDialogTracker(connection),
     }
     // 创建即登记；open 导航中的早期弹窗能核对有效父，取消也保留已创建标签。
     this.sessions.set(session.targetId, session)
@@ -343,6 +348,9 @@ export class CdpBrowserProvider implements BrowserProvider {
       session.dirty.reset()
     } catch (error: unknown) {
       if (signal?.aborted) throw error
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') {
+        return this.toSession(session)
+      }
       connection.close()
       await this.transport.closeTarget(target.id).catch(() => undefined)
       throw error
@@ -395,6 +403,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       controlGeneration: 0,
       needsReobserve: false,
       highlightPainted: false,
+      dialog: attachDialogTracker(connection),
     }
     await connection.send('Page.enable', {}, { signal, timeoutMs: this.config.commandTimeoutMs })
       .catch(() => undefined)
@@ -414,7 +423,10 @@ export class CdpBrowserProvider implements BrowserProvider {
     // 收编时这个标签页可能还在加载：那一段的换文档事件不是「模型之外有人动过」，记笔赊账，
     // 下面的 `reset()` 清掉已经数进去的、赊账接住迟到的。
     session.dirty.expectSelfNavigation()
-    await this.navigation.waitForDocument(connection, signal, this.config.navigationTimeoutMs)
+    await this.navigation.waitForDocument(connection, signal, this.config.navigationTimeoutMs).catch(error => {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') return false
+      throw error
+    })
     const meta = await this.navigation.readPageMeta(connection, signal)
     if (meta !== undefined && meta.url !== '') {
       session.url = meta.url
@@ -1291,11 +1303,13 @@ export class CdpBrowserProvider implements BrowserProvider {
 
   /** 会话的可回显形态。 */
   private toSession(session: SessionState): BrowserSession {
+    const dialog = session.dialog.current
     return {
       id: session.targetId,
       url: session.url,
       title: session.title,
       epoch: session.refs.currentEpoch,
+      ...dialog === undefined ? {} : { dialogGeneration: dialog.generation, dialogType: dialog.type },
     }
   }
 
@@ -1803,6 +1817,12 @@ export class CdpBrowserProvider implements BrowserProvider {
         await lease.release()
       }
     }
+  }
+
+  async dialog(request: BrowserDialogRequest, signal?: AbortSignal): Promise<BrowserDialogResult> {
+    const session = this.require(request.sessionId)
+    if (request.action !== 'status') this.assertWritable(session, true)
+    return handlePageDialog(session, request, signal)
   }
 
 }

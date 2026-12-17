@@ -32,6 +32,8 @@ import type {
   BrowserCompletionEvidence,
   BrowserConsoleRequest,
   BrowserConsoleResult,
+  BrowserDialogRequest,
+  BrowserDialogResult,
   BrowserErrorCode,
   BrowserExecuteRequest,
   BrowserExecuteResult,
@@ -160,6 +162,8 @@ export type {
   BrowserConsoleEntry,
   BrowserConsoleRequest,
   BrowserConsoleResult,
+  BrowserDialogRequest,
+  BrowserDialogResult,
   BrowserErrorCode,
   BrowserExecuteRequest,
   BrowserExecuteResult,
@@ -859,6 +863,26 @@ export class BrowserRuntime extends Service {
     signal?: AbortSignal,
   ): Promise<BrowserNetworkResult> {
     return this.withLease(request.sessionId, caller, (provider) => provider.network(request, signal), signal)
+  }
+
+  /**
+   * 读取或关闭当前标签的 JS 弹框。先等被弹框挂住的调用返回，再进原来的标签租约。
+   */
+  async dialog(
+    request: BrowserDialogRequest,
+    caller: BrowserCaller | undefined,
+    signal?: AbortSignal,
+  ): Promise<BrowserDialogResult> {
+    return this.withLease(request.sessionId, caller, (provider) => {
+      if (provider.dialog === undefined) {
+        throw new BrowserError(
+          'this browser provider cannot handle JavaScript dialogs',
+          'BROWSER_NOT_IMPLEMENTED',
+          { actionSent: 'false', retry: 'never', dispatchState: 'not_dispatched' },
+        )
+      }
+      return provider.dialog(request, signal)
+    }, signal)
   }
 
   /**

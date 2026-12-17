@@ -113,6 +113,7 @@ const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manag
 const { validateVideoDownloadTools } = require('./video-download-runner.cjs')
 const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
+const { humanBlocksCommand } = require('./command-guard.cjs')
 const net = require('node:net')
 const path = require('node:path')
 const { constants: fsConstants } = require('node:fs')
@@ -1344,7 +1345,7 @@ async function handle(command) {
       try {
         await entry.ready
         // 在最后投递边界裁决，防止父进程检查后、异步准备期间发生接管。
-        if (entry.holder === 'human' && (command.method.startsWith('Input.') || command.method === 'Page.navigate')) {
+        if (entry.holder === 'human' && humanBlocksCommand(entry.holder, command.method)) {
           throw new Error(`BROWSER_HUMAN_HOLDING: tab ${entry.id} is under human control`)
         }
         // 真实输入与 bringToFront 是窗口级前台写入：必须带有效输入票（方案 §4）。

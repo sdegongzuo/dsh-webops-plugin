@@ -57,6 +57,8 @@ export interface Config {
   find?: boolean
   /** 注册 `webpage_locate`。默认 true。 */
   locate?: boolean
+  /** 注册 `webpage_dialog`。默认 true。 */
+  dialog?: boolean
   /**
    * 屏蔽宿主内置的 `web_fetch`（按对话，只在装了网页工具时生效）。默认 true。
    *
@@ -82,6 +84,7 @@ export const Config: z<Config> = z.object({
   execute: z.boolean().default(true),
   find: z.boolean().default(true),
   locate: z.boolean().default(true),
+  dialog: z.boolean().default(true),
   hideHostWebFetch: z.boolean().default(true),
 })
 
@@ -117,6 +120,7 @@ export const BROWSER_TOOL_CAPABILITIES: Readonly<Record<string, 'read' | 'mutate
   // `webpage_execute` 是逃生舱：允许列表里有 `Page.navigate`（会改页面 / 作废 ref 纪元），
   // 按最坏情况归为 mutate。
   webpage_execute: 'mutate',
+  webpage_dialog: 'mutate',
   // 加载入口只改「本对话可见哪些工具」，不发页面命令、不给 ref，归 read。
   webpage_tools: 'read',
 })

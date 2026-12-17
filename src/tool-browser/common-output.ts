@@ -12,6 +12,8 @@ export interface SessionOutput {
   url: string
   title: string
   epoch: number
+  dialog_generation?: number
+  dialog_type?: string
 }
 
 /**
@@ -33,7 +35,16 @@ export interface PageChangedOutput {
 
 /** 把一个会话投影成工具输出。 */
 export function toSessionOutput(session: BrowserSession): SessionOutput {
-  return { session_id: session.id, url: session.url, title: session.title, epoch: session.epoch }
+  return {
+    session_id: session.id,
+    url: session.url,
+    title: session.title,
+    epoch: session.epoch,
+    ...session.dialogGeneration === undefined ? {} : {
+      dialog_generation: session.dialogGeneration,
+      dialog_type: session.dialogType,
+    },
+  }
 }
 
 /** 会话摘要的文本渲染：模型需要一眼看到自己在哪个页面、哪个纪元。 */
@@ -43,7 +54,10 @@ export function formatSessionOutput(session: SessionOutput): string {
   const title = session.title.length > 0
     ? `title: ${session.title}`
     : 'title: (empty — the document sets no <title>, or it is still loading)'
-  return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
+  const dialog = session.dialog_generation === undefined
+    ? ''
+    : `\njavascript_dialog generation=${session.dialog_generation} type=${session.dialog_type ?? 'unknown'}. Use webpage_dialog. The page message is not included here.`
+  return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
 }
 
 /**
@@ -451,6 +465,8 @@ export const SESSION_OUTPUT_SCHEMA = {
     url: { type: 'string', required: true },
     title: { type: 'string', required: true },
     epoch: { type: 'integer', required: true },
+    dialog_generation: { type: 'integer' },
+    dialog_type: { type: 'string' },
   },
 } as const
 

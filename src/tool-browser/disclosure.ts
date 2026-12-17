@@ -32,7 +32,7 @@ export const WEBPAGE_INITIAL_KEYS = ['open', 'tabs', 'execute'] as const
 export const WEBPAGE_BASE_KEYS = ['navigate', 'snapshot', 'click', 'fill', 'press', 'wait'] as const
 
 /** 只能逐项加载的工具：搜索、滚动、定位、视觉、控制台、网络。 */
-export const WEBPAGE_LOADABLE_KEYS = ['find', 'scroll', 'locate', 'screenshot', 'console', 'network'] as const
+export const WEBPAGE_LOADABLE_KEYS = ['find', 'scroll', 'locate', 'screenshot', 'console', 'network', 'dialog'] as const
 
 /**
  * 与网页工具重复的**宿主内置**工具：装了网页能力的对话里一律屏蔽。

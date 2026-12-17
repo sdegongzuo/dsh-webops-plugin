@@ -180,7 +180,8 @@ export class PageNavigation {
         url: typeof url === 'string' ? url : '',
         title: typeof title === 'string' ? title : '',
       }
-    } catch {
+    } catch (error: unknown) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
       return undefined
     }
   }
@@ -260,7 +261,8 @@ export class PageNavigation {
       if (state === undefined || !state.ready) return false
       // 从空白页出发时只要求「不再是空白页」；否则要求「不再是刚才那个地址」。
       return previousUrl === 'about:blank' ? state.href !== 'about:blank' : state.href !== previousUrl
-    } catch {
+    } catch (error: unknown) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
       return false
     }
   }
@@ -292,7 +294,8 @@ export class PageNavigation {
         { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, 5_000) },
       )
       return evaluated.result?.value === true
-    } catch {
+    } catch (error: unknown) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
       return false
     }
   }
