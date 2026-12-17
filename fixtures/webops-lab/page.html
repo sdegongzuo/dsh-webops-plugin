@@ -1,0 +1,139 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>webops-lab</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 16px; }
+  section { border: 1px solid #ccc; margin: 12px 0; padding: 12px; }
+  #challenge[hidden], #occluder[hidden] { display: none; }
+  #occluder { position: fixed; inset: 40px; background: rgba(0,0,0,.35); }
+</style>
+<h1>webops-lab</h1>
+<p id="spa-view">home</p>
+
+<section id="case-submit">
+  <h2>submit</h2>
+  <button id="submit" type="button">提交</button>
+  <span id="submit-count">0</span>
+</section>
+
+<section id="case-speed">
+  <h2>speed</h2>
+  <button id="fast" type="button">快速</button>
+  <button id="slow" type="button">慢速</button>
+</section>
+
+<section id="case-named">
+  <h2>named</h2>
+  <button id="named-a" type="button">保存</button>
+  <button id="named-b" type="button">保存</button>
+</section>
+
+<section id="case-spa">
+  <h2>spa</h2>
+  <a id="spa-next" href="/lab/next">下一页</a>
+</section>
+
+<section id="case-dialog">
+  <h2>dialog</h2>
+  <button id="alert-btn" type="button">alert</button>
+  <button id="confirm-btn" type="button">confirm</button>
+  <button id="prompt-btn" type="button">prompt</button>
+  <button id="double-btn" type="button">double</button>
+</section>
+
+<section id="case-challenge">
+  <h2>challenge</h2>
+  <button id="arm-challenge" type="button">延迟挑战</button>
+  <button id="clear-challenge" type="button">移除挑战</button>
+  <div id="challenge" hidden>
+    <iframe title="recaptcha" src="about:blank"></iframe>
+    <p>I'm not a robot</p>
+  </div>
+</section>
+
+<section id="case-upload">
+  <h2>upload</h2>
+  <input id="file-visible" type="file">
+  <label for="file-hidden">附件</label>
+  <input id="file-hidden" type="file" hidden>
+  <input id="file-ambiguous-a" type="file" hidden>
+  <input id="file-ambiguous-b" type="file" hidden>
+  <input id="file-auto" type="file">
+  <span id="upload-count">0</span>
+</section>
+
+<section id="case-export">
+  <h2>export</h2>
+  <a id="export-ok" href="/api/export?name=report.txt">导出</a>
+  <a id="export-login" href="/api/export-login">假导出</a>
+</section>
+
+<section id="case-buttons">
+  <h2>buttons</h2>
+  <button id="continue-a" type="button">继续</button>
+  <button id="continue-b" type="button">继续</button>
+  <span id="button-count">0</span>
+</section>
+
+<button id="covered" type="button">被盖住</button>
+<div id="occluder" hidden>遮罩</div>
+
+<script>
+const $ = (id) => document.getElementById(id)
+async function post(url) {
+  const response = await fetch(url, { method: 'POST' })
+  return response.json()
+}
+$('submit').onclick = async () => {
+  const body = await post('/api/submit')
+  $('submit-count').textContent = String(body.submit)
+}
+$('fast').onclick = () => fetch('/api/fast')
+$('slow').onclick = () => fetch('/api/slow')
+$('named-a').onclick = () => fetch('/api/named?op=save')
+$('named-b').onclick = () => fetch('/api/named?op=save&which=b')
+$('spa-next').onclick = (event) => {
+  event.preventDefault()
+  history.pushState({}, '', '/lab/next')
+  $('spa-view').textContent = 'next'
+  fetch('/api/spa', { method: 'POST' })
+}
+$('alert-btn').onclick = () => { window.alert('lab-alert'); fetch('/api/dialog', { method: 'POST' }) }
+$('confirm-btn').onclick = () => { window.confirm('lab-confirm'); fetch('/api/dialog', { method: 'POST' }) }
+$('prompt-btn').onclick = () => { window.prompt('lab-prompt', ''); fetch('/api/dialog', { method: 'POST' }) }
+$('double-btn').onclick = () => {
+  window.confirm('lab-first')
+  window.alert('lab-second')
+  fetch('/api/dialog', { method: 'POST' })
+}
+$('arm-challenge').onclick = () => {
+  setTimeout(() => { $('challenge').hidden = false }, 300)
+}
+$('clear-challenge').onclick = () => { $('challenge').hidden = true }
+async function upload(input) {
+  const file = input.files && input.files[0]
+  if (!file) return
+  const data = new FormData()
+  data.append('file', file, file.name)
+  const body = await fetch('/api/upload', { method: 'POST', body: data }).then(r => r.json())
+  $('upload-count').textContent = String(body.uploadCount)
+}
+$('file-visible').onchange = () => upload($('file-visible'))
+$('file-hidden').onchange = () => upload($('file-hidden'))
+$('file-auto').onchange = () => upload($('file-auto'))
+function replaceContinue(button) {
+  button.onclick = async () => {
+    const body = await post('/api/buttons')
+    $('button-count').textContent = String(body.buttonClicks)
+    const next = document.createElement('button')
+    next.type = 'button'
+    next.textContent = '继续'
+    next.id = button.id
+    button.replaceWith(next)
+    replaceContinue(next)
+  }
+}
+replaceContinue($('continue-a'))
+replaceContinue($('continue-b'))
+$('covered').onclick = () => post('/api/buttons')
+</script>
