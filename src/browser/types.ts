@@ -601,6 +601,11 @@ export interface BrowserScreenshot {
   readonly height: number
   /** 元素级截图时命中的 ref；整页/视口截图为 undefined。 */
   readonly ref?: string
+  /** 视口编号。只读锚点不会出现。没有编号时省略。 */
+  readonly marks?: readonly { readonly n: number; readonly ref: string; readonly role: string; readonly name: string }[]
+  readonly marksOmitted?: number
+  /** 布局在截图前后变了，编号已舍弃。 */
+  readonly marksDiscarded?: string
 }
 
 /** P0 的观察类请求。P1 会加入 click / fill / press 等 mutation 类型。 */
@@ -650,6 +655,8 @@ export type BrowserObserveRequest =
     readonly ref?: string
     /** 截取超出视口的完整页面。与 `ref` 互斥。 */
     readonly fullPage?: boolean
+    /** 只给当前视口的可操作控件编号。与 `ref`、`fullPage` 互斥。 */
+    readonly marks?: boolean
   }
 
 export type BrowserObservation = BrowserSnapshot | BrowserScreenshot

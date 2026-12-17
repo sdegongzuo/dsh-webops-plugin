@@ -12,6 +12,7 @@ import {
   BROWSER_NAVIGATION_TIMEOUT_MS,
   BROWSER_OBSERVE_TIMEOUT_MS,
 } from '../config.ts'
+import { BrowserError } from '../../browser/index.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
@@ -26,13 +27,23 @@ interface ScreenshotOutput {
   width: number
   height: number
   ref?: string
+  marks?: { n: number; ref: string; role: string; name: string }[]
+  marks_omitted?: number
+  marks_discarded?: string
   attachment: { attachmentId: string; mediaType: string; bytes: number; width: number; height: number; name?: string }
 }
 
 /** 截图的文本渲染；图片本身由 `render` 作为第二个内容块附上。 */
 function formatScreenshotOutput(args: { session_id: string; full_page?: boolean }, value: ScreenshotOutput): string {
   const scope = value.ref !== undefined ? `element ref=${value.ref}` : args.full_page === true ? 'the full page' : 'the viewport'
-  return `Captured ${scope} at ${value.width}x${value.height} px (session_id=${args.session_id}, ref epoch ${value.epoch}), saved as image attachment ${value.attachment.attachmentId}.`
+  const lines = [`Captured ${scope} at ${value.width}x${value.height} px (session_id=${args.session_id}, ref epoch ${value.epoch}), saved as image attachment ${value.attachment.attachmentId}.`]
+  if (value.marks_discarded !== undefined) lines.push(`marks discarded: ${value.marks_discarded}. The picture has no numbers.`)
+  else if (value.marks !== undefined && value.marks.length > 0) {
+    lines.push(value.marks.map(mark => `${mark.n}=${mark.ref} ${mark.role} ${mark.name}`).join('; '))
+    lines.push('Numbers are not coordinates. Click the ref, and measure it again first. Read-only anchors are not numbered.')
+  }
+  if (value.marks_omitted !== undefined) lines.push(`marks omitted=${value.marks_omitted}`)
+  return lines.join('\n')
 }
 
 /**
@@ -279,7 +290,7 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_screenshot',
     description:
-      'Capture a PNG attachment/image block: viewport by default, full_page=true, or one ref. Stale refs fail BROWSER_STALE_REF.',
+      'PNG of the viewport, full_page, one ref, or marks. Stale refs fail BROWSER_STALE_REF.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: {
@@ -290,6 +301,7 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
         type: 'boolean',
         description: 'Capture the whole scrollable page. Exclusive with ref.',
       },
+      marks: { type: 'boolean', description: 'Number the viewport. Not with ref or full_page.' },
     },
     output: {
       schema: {
@@ -301,6 +313,21 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
           width: { type: 'integer', required: true },
           height: { type: 'integer', required: true },
           ref: { type: 'string' },
+          marks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                n: { type: 'integer', required: true },
+                ref: { type: 'string', required: true },
+                role: { type: 'string', required: true },
+                name: { type: 'string', required: true },
+              },
+            },
+          },
+          marks_omitted: { type: 'integer' },
+          marks_discarded: { type: 'string' },
           attachment: { ...ATTACHMENT_SCHEMA, required: true },
         },
       },
@@ -316,12 +343,22 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
       if (args.ref !== undefined && args.full_page === true) {
         throw new Error('ref and full_page are mutually exclusive; pass at most one')
       }
-      const observation = await ctx.browser.observe({
+      const shot = () => ctx.browser.observe({
         kind: 'screenshot',
         sessionId: args.session_id,
         ...args.ref !== undefined ? { ref: args.ref } : {},
         ...args.full_page !== undefined ? { fullPage: args.full_page } : {},
+        ...args.marks === true ? { marks: true } : {},
       }, callerOf(exec), exec.signal)
+      let observation
+      try {
+        observation = await shot()
+      } catch (error) {
+        if (args.marks !== true || !(error instanceof BrowserError) || error.code !== 'BROWSER_SNAPSHOT_REQUIRED') throw error
+        const fresh = await ctx.browser.observe({ kind: 'snapshot', sessionId: args.session_id }, callerOf(exec), exec.signal)
+        if (fresh.kind === 'snapshot') rememberBrowserSnapshot(cache, fresh)
+        observation = await shot()
+      }
       const screenshot = observation
       if (screenshot.kind !== 'screenshot') {
         throw new Error(`webpage_screenshot received a "${observation.kind}" observation`)
@@ -337,6 +374,9 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
         width: screenshot.width,
         height: screenshot.height,
         ...screenshot.ref !== undefined ? { ref: screenshot.ref } : {},
+        ...screenshot.marks !== undefined ? { marks: screenshot.marks.map(mark => ({ ...mark })) } : {},
+        ...screenshot.marksOmitted !== undefined ? { marks_omitted: screenshot.marksOmitted } : {},
+        ...screenshot.marksDiscarded !== undefined ? { marks_discarded: screenshot.marksDiscarded } : {},
         attachment: {
           attachmentId: ref.attachmentId,
           mediaType: ref.mediaType,

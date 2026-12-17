@@ -626,7 +626,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       }
       return result
     }
-    return this.observation.screenshot(session, request.ref, request.fullPage ?? false, signal)
+    return this.observation.screenshot(session, request.ref, request.fullPage ?? false, signal, request.marks === true)
   }
 
   /** 交还后的重观察状态仅按会话查询；租约 owner 过滤由 BrowserRuntime 执行。 */

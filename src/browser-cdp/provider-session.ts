@@ -157,6 +157,7 @@ interface LayoutViewportMetrics {
   readonly pageY?: number
   readonly clientWidth?: number
   readonly clientHeight?: number
+  readonly scale?: number
 }
 
 export interface LayoutMetricsResult {

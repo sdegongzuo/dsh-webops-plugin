@@ -371,6 +371,19 @@ class FakeChrome {
           const laidOut = rect.width > 0 && rect.height > 0 && !this.elementHidden
           return { result: { value: laidOut ? 'visible' : 'hidden' } }
         }
+        if (fn.includes('__dshMarkBox')) {
+          return {
+            result: {
+              value: {
+                mark: '__dshMarkBox',
+                ...this.elementRect,
+                occluded: false,
+                viewportWidth: this.viewport?.width ?? 1280,
+                viewportHeight: this.viewport?.height ?? 720,
+              },
+            },
+          }
+        }
         if (fn.includes('getBoundingClientRect')) {
           const next = this.elementRectSequence.shift()
           const rect = next ?? this.elementRect
@@ -1344,6 +1357,25 @@ describe('CdpBrowserProvider', () => {
     expect(capture?.params['clip']).toEqual({ x: 10, y: 20, width: 100, height: 40, scale: 1 })
     expect(capture?.params['fromSurface']).toBe(true)
     expect(chrome.calls.map(call => call.method)).toContain('DOM.releaseObject')
+  })
+
+  it('视口标注画在副本上，只读标题没有编号', async () => {
+    const { encodeRgbaPng } = await import('./png-image.ts')
+    chrome.axeNodes = PAGE_TREE
+    chrome.png = encodeRgbaPng(1280, 720, new Uint8Array(1280 * 720 * 4).fill(180))
+    const session = await provider.open({})
+    const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
+    const anchor = snapshot.refs.find(target => target.anchor === true)
+    const shot = await provider.observe({ kind: 'screenshot', sessionId: session.id, marks: true })
+    if (shot.kind !== 'screenshot') throw new Error('expected a screenshot')
+    expect(shot.marks?.some(mark => mark.ref === anchor?.ref)).toBe(false)
+    expect(shot.marks?.map(mark => mark.role).sort()).toEqual(['button', 'textbox'])
+    expect(shot.marksDiscarded).toBeUndefined()
+    expect(shot.data).not.toEqual(chrome.png)
+    const capture = chrome.calls.filter(call => call.method === 'Page.captureScreenshot').at(-1)
+    expect(capture?.params['clip']).toBeUndefined()
+    expect(capture?.params['captureBeyondViewport']).toBeUndefined()
   })
 
   it('滚动后元素裁剪使用 CSS 文档坐标，不混入旧设备坐标', async () => {
@@ -3396,6 +3428,16 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
     return { sessionId: session.id, ref: snapshot.refs.find(target => target.anchor !== true)?.ref as string }
   }
+
+  it('人工交还后标注截图先要求完整观察，不发截图命令', async () => {
+    const { sessionId } = await openWithRef()
+    provider.setControlHolder(sessionId, 'human')
+    provider.setControlHolder(sessionId, 'agent')
+    const mark = chrome.calls.length
+    await expect(provider.observe({ kind: 'screenshot', sessionId, marks: true }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+    expect(chrome.calls.slice(mark).some(call => call.method === 'Page.captureScreenshot')).toBe(false)
+  })
 
   it('切到 human 后写族全被拒（BROWSER_HUMAN_HOLDING），且一条 CDP 命令都没派发（J5）', async () => {
     const { sessionId, ref } = await openWithRef()

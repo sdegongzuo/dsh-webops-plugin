@@ -41,6 +41,16 @@ import { PageNavigation } from './page-navigation.ts'
 import { OVERLAY_PROBE_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
 import { classifyChallenge, failedChallenge, parseChallengeFacts, type ChallengeMemory, type ChallengeReport } from './challenge-probe.ts'
 import { pngDimensions, viewportBoxFromMetrics } from './provider-helpers.ts'
+import {
+  layoutDrift,
+  MARK_BOX_FUNCTION,
+  paintReadyMarks,
+  parseMarkBox,
+  pixelScale,
+  selectMarks,
+  type MarkCandidate,
+  type ViewStamp,
+} from './screenshot-marks.ts'
 import type { ResolvedConfig } from './provider-config.ts'
 
 export class PageObservation {
@@ -460,13 +470,85 @@ export class PageObservation {
     }
   }
 
+  private async readViewStamp(session: SessionState, signal?: AbortSignal): Promise<ViewStamp> {
+    const metrics = await session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, { signal, timeoutMs: this.config.commandTimeoutMs })
+    const view = metrics.cssVisualViewport ?? metrics.visualViewport ?? metrics.cssLayoutViewport ?? metrics.layoutViewport
+    return {
+      url: session.url,
+      scrollX: view?.pageX ?? 0,
+      scrollY: view?.pageY ?? 0,
+      width: view?.clientWidth ?? 0,
+      height: view?.clientHeight ?? 0,
+      scale: view?.scale ?? 1,
+    }
+  }
+
+  private async readMarkCandidates(session: SessionState, signal?: AbortSignal): Promise<MarkCandidate[]> {
+    const candidates: MarkCandidate[] = []
+    for (const target of session.refs.list()) {
+      if (candidates.length >= 24) break
+      if (target.anchor === true) {
+        candidates.push({ ref: target.ref, role: target.role, name: target.name, anchor: true, x: 0, y: 0, width: 0, height: 0, occluded: false })
+        continue
+      }
+      try {
+        const objectId = await this.nodes.resolveObjectId(session, target.ref, signal)
+        try {
+          const measured = await session.connection.send<EvaluateResult>('Runtime.callFunctionOn', {
+            objectId, functionDeclaration: MARK_BOX_FUNCTION, returnByValue: true,
+          }, { signal, timeoutMs: this.config.commandTimeoutMs })
+          const box = parseMarkBox(measured.result?.value)
+          if (box !== undefined) candidates.push({ ref: target.ref, role: target.role, name: target.name, anchor: false, ...box })
+        } finally {
+          this.nodes.releaseObject(session, objectId, signal)
+        }
+      } catch {
+        // 单个控件消失不让整张视口图失败。
+      }
+    }
+    return candidates
+  }
+
+  private async markedScreenshot(session: SessionState, signal?: AbortSignal): Promise<BrowserScreenshot> {
+    if (session.needsReobserve || session.refs.list().length === 0) {
+      throw new BrowserError('marks need a fresh full observation before numbering', 'BROWSER_SNAPSHOT_REQUIRED', {
+        dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
+      })
+    }
+    const before = await this.readViewStamp(session, signal)
+    const candidates = await this.readMarkCandidates(session, signal)
+    const choice = selectMarks(candidates, { width: before.width, height: before.height })
+    const plain = await this.screenshot(session, undefined, false, signal, false)
+    const after = await this.readViewStamp(session, signal)
+    const again = await this.readMarkCandidates(session, signal)
+    const drift = layoutDrift(before, after, choice.marks, again.filter(candidate => candidate.anchor !== true))
+    const scale = pixelScale(plain.width, plain.height, before.width, before.height, before.scale)
+    const omitted = choice.omitted
+    if (drift !== undefined || scale === undefined) {
+      return { ...plain, marks: [], ...omitted > 0 ? { marksOmitted: omitted } : {}, marksDiscarded: drift ?? 'viewport' }
+    }
+    try {
+      const data = paintReadyMarks(plain.data, choice.marks, scale)
+      return {
+        ...plain,
+        data,
+        marks: choice.marks.map(({ n, ref, role, name }) => ({ n, ref, role, name })),
+        ...omitted > 0 ? { marksOmitted: omitted } : {},
+      }
+    } catch {
+      return { ...plain, marks: [], marksDiscarded: 'image' }
+    }
+  }
+
   /** 观察：整页 / 视口 / 元素截图。元素级截图会先解析 ref，旧 ref 直接 `BROWSER_STALE_REF`。 */
   async screenshot(
     session: SessionState,
     ref: string | undefined,
     fullPage: boolean,
     signal?: AbortSignal,
+    marks = false,
   ): Promise<BrowserScreenshot> {
+    if (marks) return this.markedScreenshot(session, signal)
     let clip: ScreenshotClip | undefined
     if (ref !== undefined) {
       // 解析放在发命令之前：ref 失效时应当立刻失败，而不是先截一张错的图。

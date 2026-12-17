@@ -142,6 +142,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
     case 'webpage_screenshot':
       nonEmpty('session_id', 'ref')
       if (args.ref !== undefined && args.full_page === true) errors.push('ref 与 full_page=true 互斥')
+      if (args.marks === true && (args.ref !== undefined || args.full_page === true)) errors.push('marks 与 ref、full_page 互斥')
       break
     case 'webpage_click':
     case 'webpage_fill':
