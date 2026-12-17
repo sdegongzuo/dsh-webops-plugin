@@ -26,7 +26,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { fetchHostPath, startPackagedDesktopHost } from './run-packaged-host.mjs'
+import { fetchHostPath, startPackagedDesktopHost } from '../../dsh-portable/scripts/run-packaged-host.mjs'
 import { pluginTarballName } from './plugin-registration.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -98,7 +98,7 @@ check(statSync(zipPath).size < 2 * 1024 * 1024,
 /* ---------- 2. 解开增量包，核对内容就是工作区的 lib ---------- */
 
 console.log('\n[2/4] 解开增量包并与工作区 lib 逐文件比对')
-const unzip = spawnSync('python', [join(ROOT, 'scripts', 'unzip-portable.py'), '--zip', zipPath, '--dir', unzipped], { encoding: 'utf8' })
+const unzip = spawnSync('python', [join(ROOT, '../dsh-portable/scripts/unzip-portable.py'), '--zip', zipPath, '--dir', unzipped], { encoding: 'utf8' })
 console.log((unzip.stdout ?? '').trim())
 if (unzip.status !== 0) {
   console.error((unzip.stderr ?? '').trim() || '(无 stderr)')
@@ -174,7 +174,7 @@ async function boot(label, profileDir = profile) {
   try {
     host = startPackagedDesktopHost({ runtimeDir, profileDir, env: process.env, timeoutMs: 180_000, gracefulOnly: keep })
   } catch (error) {
-    // 起宿主**之前**的端口预检会在这里抛（见 run-packaged-host 的 assertHostPortFree）。
+    // 起宿主之前的端口预检会在这里抛（桌面仓宿主启动脚本发现端口被占用）。
     // 那一类失败（19387 被别的 dsh 实例占着）以前要等宿主起来后报「N required plugins
     // did not activate」，极易误判成产物问题；现在提前到起进程之前，并且带占用者 PID。
     // 转成一条 check 失败而不是让它冒泡：三轮启动的统计要留全，别让第一轮的端口问题
@@ -299,8 +299,8 @@ if (args.includes('--in-place')) {
   const coveredByPwsh = existsSync(join(srcProfile, 'node_modules', PLUGIN_NAME, 'package.json'))
     && JSON.parse(readFileSync(join(srcProfile, 'node_modules', PLUGIN_NAME, 'package.json'), 'utf8')).version === version
   if (!coveredByPwsh) {
-    console.log(`  · Expand-Archive 未达成（exit=${String(expanded.status)}），退化到 unzip-portable.py`)
-    const fallback = spawnSync('python', [join(ROOT, 'scripts', 'unzip-portable.py'), '--zip', zipPath, '--dir', packageRoot], { encoding: 'utf8' })
+    console.log(`  · Expand-Archive 未达成（exit=${String(expanded.status)}），退化到桌面仓解压脚本`)
+    const fallback = spawnSync('python', [join(ROOT, '../dsh-portable/scripts/unzip-portable.py'), '--zip', zipPath, '--dir', packageRoot], { encoding: 'utf8' })
     console.log((fallback.stdout ?? '').trim())
   } else {
     console.log(`  · Expand-Archive 覆盖成功（exit=${String(expanded.status)}）`)

@@ -6,7 +6,7 @@
  * 重新解析整棵依赖树；只要上游包在窗口内发布，这一步就报
  * `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`，完整重编随之失败（v0.2.27 三次 CI 即如此）。
  *
- * 为什么不写进 docs/harness-desktop-build.patch 或 workflow 默认路径：
+ * 为什么不写进 dsh-portable 的 docs/harness-desktop-build.patch 或 workflow 默认路径：
  *   - 文档 `打包机制参考.md §24小时发布窗口` 明令「不许把绕过写进脚本」「给 CI 全局关掉
  *     这条策略等于把保守默认整条丢弃，不做」；
  *   - 只有 `release.yml` 的 `workflow_dispatch` 显式传 `skip_release_age=true` 时才调用本脚本，

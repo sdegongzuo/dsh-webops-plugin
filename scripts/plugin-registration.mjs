@@ -33,7 +33,7 @@ export function isPluginFileSpec(spec, pluginName, version) {
 
 /**
  * 用 Python 的 tarfile 读 tarball 元信息。node 没有内置 tar，而 CI 与本机都有 python
- * （unzip-portable.py 已依赖它）。返回 { version, hasIndex, hasPatch, hasFakeLlm, indexSha }。
+ * （本机和 CI 都有 Python）。返回 { version, hasIndex, hasPatch, hasFakeLlm, indexSha }。
  */
 export function inspectPluginTarball(tarballPath) {
   const result = spawnSync('python', ['-c',

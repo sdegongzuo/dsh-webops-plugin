@@ -64,7 +64,7 @@ export const ELECTRON_PATH_ENV = 'DSH_BROWSER_ELECTRON_PATH'
  * 绝对路径**，打包时无从得知，所以只能运行时注入。
  *
  * **前缀有讲究**：不能叫 `DSH_DESKTOP_*`，`host-process.ts` 会把那个前缀的变量
- * 全部过滤掉，插件根本收不到（见 `docs/harness-desktop-build.patch`）。
+ * 全部过滤掉，插件根本收不到（见同级 dsh-portable 的 `docs/harness-desktop-build.patch`）。
  */
 export const APP_EXECUTABLE_ENV = 'DSH_APP_EXECUTABLE'
 

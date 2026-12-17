@@ -123,7 +123,7 @@ export function envOrUndefined(name) {
  */
 export function harnessRoot() {
   return resolve(envOrDie('DSH_HARNESS', {
-    why: 'deepseek-harness 源码根（桌面端打包链在它里面跑，verify:portable 也要读它的 apps/desktop/src）',
+    why: 'deepseek-harness 源码根（桌面端打包链在同级 dsh-portable 里跑）',
     example: 'D:/dev/cli/deepseek-harness',
   }))
 }
@@ -131,7 +131,7 @@ export function harnessRoot() {
 /**
  * 打包大件（`.desktop-base` / `.desktop-stage`）的根。
  *
- * ⚠️ **缺省必须留在仓库根** —— CI（`release-desktop.yml`）的 `actions:cache` 就是按相对路径
+ * ⚠️ **缺省必须留在仓库根** —— CI（同级 dsh-portable 的 `release-desktop.yml`）的 `actions:cache` 就是按相对路径
  * `.desktop-base` 缓存的，改默认会让缓存永远不命中。本机在 `.env.local` 里指到工作区外
  * （工作区内的 `app.asar` 会被 IDE 持句柄，见 `docs/本机打包与验收.md` §1）。
  * @returns {string}
@@ -141,12 +141,12 @@ export function buildRoot() {
 }
 
 /**
- * 真机测试的固定便携版目录（`scripts/portable-dev.mjs` 的工作对象）。
+ * 真机测试的固定便携版目录（同级 dsh-portable 便携目录命令的工作对象）。
  * @returns {string}
  */
 export function portableTestDir() {
   return resolve(envOrDie('DSH_PORTABLE_TEST_DIR', {
-    why: '真机测试用的固定便携版目录（portable-dev.mjs 在它上面 refresh / set-app）',
+    why: '真机测试用的固定便携版目录（桌面仓便携目录命令在它上面 refresh / set-app）',
     example: 'D:/dsh-build/portable-test',
   }))
 }
@@ -164,7 +164,7 @@ export function harnessElectronBin() {
 }
 
 /**
- * harness 的**开发态**桌面工程目录（`window-in-host.mjs` 拿它当默认工作区）。
+ * harness 的**开发态**桌面工程目录（桌面仓窗口探针拿它当默认工作区）。
  * @returns {string}
  */
 export function harnessDevProject() {
@@ -182,7 +182,7 @@ const withSlash = (url) => (url.endsWith('/') ? url : `${url}/`)
  * BUILD_ROOT（pnpm store 就在里面）→ **store 每轮都是冷的** → 大包必然撞 pnpm 的 60s
  * `fetch-timeout`。改走 npmmirror 实测 **1.8–2.5 MB/s（~100 倍）**。
  *
- * 注入方式随上游变（`scripts/harness-build.mjs` 自动判）：
+ * 注入方式随上游变（同级 dsh-portable 的重编脚本自动判）：
  *  · **dsh 0.1.7-alpha.1 起**：上游改读 `resolveNpmRegistry(process.env)`，键名
  *    `DSH_DESKTOP_NPM_REGISTRY` → 直接注入环境变量，**不改文件**；
  *  · **更早的 ref**：registry 被硬编码成 `https://registry.npmjs.org/`（第 77、89 两行），

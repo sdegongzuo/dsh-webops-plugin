@@ -36,7 +36,7 @@ const { completeChildEnvironment } = createRequire(import.meta.url)('./child-env
  * 便携版没有独立的 `electron.exe`，只能用打包应用自己的主 exe 起第二个实例；
  * 而「`Exe host.cjs`」在打包应用上不成立 —— app 路径固定在 asar 里，argv 里的脚本会被忽略。
  * 所以走环境变量，由 shell 侧的早期分支接管（harness 侧的分支见
- * `docs/harness-desktop-build.patch`）。**本常量与补丁里读的变量名必须一致。**
+ * 同级 dsh-portable 的 `docs/harness-desktop-build.patch`）。**本常量与补丁里读的变量名必须一致。**
  */
 export const APP_HOST_ENV = 'DSH_BROWSER_ELECTRON_HOST'
 

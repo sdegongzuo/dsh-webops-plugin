@@ -4,7 +4,7 @@
 # 对话都会得到假回复**。它是验证台上的夹具，不是产品能力，所以不能出现在随包出货的
 # `cordis.patch.yml` 里（那个文件被 `package.json#files` 白名单带进便携版）。
 #
-# 生效方式：`scripts/dev-desktop.mjs --fake-llm` 才把本文件追加到实际开发态
+# 生效方式：同级 dsh-portable 的开发态启动加 --fake-llm 才把本文件追加到实际开发态
 # home profile 的 `cordis.patch.yml`；生产配置由 bundle 加载，不再在 profile 重复插入。
 # 本文件不在 `package.json#files` 白名单里，出货包拿不到它。
 #

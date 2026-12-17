@@ -1,6 +1,6 @@
 name: release
 
-# 发版流程：推 `v*` tag 即触发，必须同时产出完整便携包与独立插件包。
+# 插件发版前半：推 `v*` tag 即触发，只产出插件 tarball 与独立插件包。完整便携包由同级 dsh-portable 组装，再上传到本仓 Release。
 #
 # 为什么必须在这里 clone deepseek-harness：本仓 devDependencies 里 13 个 dsh 包用的是
 # pnpm 的 `link:../deepseek-harness/...`，指向**本机的 harness checkout**（README「接进
@@ -19,24 +19,18 @@ on:
         required: true
         type: string
       harness_ref:
-        description: deepseek-harness 的 ref（tag / branch / sha）
+        description: deepseek-harness 的 ref（tag / branch / sha）。只用于解析 link: 依赖。
         required: false
         type: string
-      # 24 小时发布窗口的**一次性**绕过（默认关闭）。仅在上游包发布不足 24h、且已确认
-      # 本机验收全绿时手动勾选；推 tag 触发的常规发版不经过此开关。机制与纪律见
-      # scripts/release-age-override.mjs 与 docs/打包机制参考.md §24小时发布窗口。
       skip_release_age:
-        description: 24h 窗口内临时放宽 pnpm minimumReleaseAge（仅本次 dispatch）
-        required: false
+        description: 仅在锁定的上游依赖不足 24 小时且已本机验收时启用
         type: boolean
         default: false
 
 permissions:
   contents: write
 
-# 理由同 `release-desktop.yml` 的同名块：同一个**要发的 tag**上不并跑两个 run（会同时
-# `gh release upload --clobber` 抢同一份附件）；后来者排队等而不是把前一个打断，
-# 因为 `--clobber` 是「先删旧资产再上传」，打断可能留下一份缺附件的公开 Release。
+# 同一个要发的 tag 上不并跑两个 run。后来者排队，避免两份插件包互相覆盖 artifact。
 # ⚠️ 键**不能只用 `github.ref`**：tag push 是 `refs/tags/v0.1.0`，在 main 上 dispatch 补发
 # 同一个 tag 时是 `refs/heads/main` —— 两个键不同就等于没分组。这里与 `env.TAG` 用同一个
 # 表达式，保证 push 与 dispatch 落同一组；不同 tag 仍是不同组，可以并行。
@@ -45,36 +39,40 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 默认 pin 到与本机 checkout 一致的提交，避免上游 main 漂移把构建搞挂。
-  # bb6cdc3826 = tag `dsh-v0.3.0-rc.1`：与 `release-desktop.yml`
-  # 用同一个 ref，也让本 workflow 的构建对着我们实际随包出货的那个 harness 版本。
-  HARNESS_REF: ${{ inputs.harness_ref || 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87' }}
+  # 克隆 harness 只为解析 link: 依赖。桌面重编在 dsh-portable。
+  # 22a53e17f6b = tag `dsh-v0.3.0-rc.4`（2026-12-17）。
+  HARNESS_REF: ${{ inputs.harness_ref || '22a53e17f6b4c38096bfa655da76c46f2f9887b3' }}
   TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-  DSH_ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
-  # 完整便携包从本 tag 的补丁与固定 HARNESS_REF 完整重编，不复用可能缺少新补丁的旧公开壳。
-  # DSH 版本仍取实际运行时清单；插件 peer 必须与之精确对应，不改写已发布桌面 tag。
 
 jobs:
+  publish:
+    needs: portable-win-x64
+    if: github.event_name == 'workflow_dispatch'
+    uses: sdegongzuo/dsh-portable/.github/workflows/release.yml@147440fdc0c4867c215e76410d125b4b6d66488f
+    with:
+      desktop_ref: '147440fdc0c4867c215e76410d125b4b6d66488f'
+      tag: ${{ inputs.tag }}
+      skip_release_age: ${{ inputs.skip_release_age }}
+
   portable-win-x64:
     runs-on: windows-latest
     timeout-minutes: 180
 
     steps:
       - name: 签出本仓
-        # 显式签出 `$env:TAG` 指向的 ref，理由同 `release-desktop.yml` 的同名步骤：
+        # 显式签出 `$env:TAG` 指向的 ref：
         # checkout 默认只在 `push: tags` 下等于该 tag，`workflow_dispatch` 会签出 UI 选的
         # 分支（默认 main）⇒ 「补发某个已存在的 tag」会变成「拿 main 的代码冒充旧 tag」。
         # ⚠️ 因此 dispatch 的 `tag` 输入**必须带 `v` 前缀**（与推 tag 时的 `github.ref_name` 同形）；
         # 写漏了 checkout 会直接报「找不到该 ref」——这是有意的，比静默发错包好。
-        # actions 版本口径同 `release-desktop.yml`：取**最小**已声明 `runs.using: node24`
+        # actions 取最小已声明 `runs.using: node24`
         # 的大版本（v4 声明的都是 node20，runner 强制升 node24 会报弃用告警）。输入项已核过。
         uses: actions/checkout@v5
         with:
           ref: ${{ env.TAG }}
 
       - name: 校验 tag 版本与 package.json 一致
-        # 与 `release-desktop.yml` 的同名步骤同一条理由（AGENTS.md 也写着「两个 workflow
-        # 第一步都断言」，此前这条只存在于桌面端那个 workflow 里，是个缺口）。
+        # tag 版本必须等于本仓 package.json。漏了不会报错：打包脚本会拿传入的版本覆盖产物。
         # `--version` 是**显式传**下去的，两个打包脚本都会拿它覆盖产物内 package.json 的
         # version（各脚本末尾的 `const releasePkg = { ...pkg, version }`）。于是「tag 是 v0.2.9
         # 而本仓 package.json 还停在 0.2.6」不会报任何错，只会让**仓里声明的版本**与
@@ -130,70 +128,10 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "DSH_HARNESS=$dest"
           Get-Content package.json | Select-Object -First 3
 
-      - name: 应用本 tag 的桌面补丁与打包设置
-        shell: pwsh
-        run: |
-          git -C $env:HARNESS_ROOT apply --ignore-whitespace "$env:GITHUB_WORKSPACE/docs/harness-desktop-build.patch"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $path = Join-Path $env:HARNESS_ROOT 'apps/desktop/.env.windows'
-          @(
-            'DSH_DESKTOP_APP_ID=com.sdegongzuo.dshwebops'
-            'DSH_DESKTOP_AUTO_UPDATE_ENV=test'
-            'DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://harness-test.deepseek.com'
-            'DSH_DESKTOP_MANDATORY_UPDATE_PROD_ORIGIN=https://harness.deepseek.com'
-            'DSH_DESKTOP_MANDATORY_UPDATE_CONFIG=''{"allowedAuthOrigins":["https://harness-test.deepseek.com"]}'''
-            'DSH_DESKTOP_WINDOWS_CER_FILE='
-            'DSH_DESKTOP_WINDOWS_SIGNTOOL='
-            'DSH_DESKTOP_WINDOWS_KEY_CONTAINER='
-            'DSH_DESKTOP_WINDOWS_TOKEN_PIN='
-          ) | Set-Content -LiteralPath $path -Encoding utf8
-
-      # 24 小时发布窗口的一次性绕过：仅 dispatch 显式传 skip_release_age=true 时执行。
-      # 改的是本作业全新 checkout 的一次性 harness，用完即弃，不还原、不进 patch，
-      # 因此 patchSha256 与产物身份不受影响；推 tag 的常规发版**不经过**这一步。
-      - name: 24h 窗口内临时放宽 pnpm 年龄策略（仅 opt-in）
-        if: ${{ inputs.skip_release_age == true }}
-        shell: pwsh
-        run: |
-          node scripts/release-age-override.mjs $env:HARNESS_ROOT
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: 装 harness 的依赖
-        shell: pwsh
-        timeout-minutes: 30
-        run: |
-          Set-Location $env:HARNESS_ROOT
-          pnpm install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: 装本仓依赖
         run: pnpm install --no-frozen-lockfile
 
-      - name: 完整重编本次 DSH 并记录实际 app 身份
-        shell: pwsh
-        run: |
-          node scripts/patch-electron-builder.mjs $env:HARNESS_ROOT
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # 原入口在构建子进程范围关闭删除垫片；所有输出在本作业独立源码与临时目录内。
-          $env:DSH_HARNESS = $env:HARNESS_ROOT
-          # 本机入口固定 TAR_OPTIONS=--force-local，必须给它 GNU tar，不能让 Windows bsdtar 接管。
-          $gitUsrBin = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'usr/bin'
-          $gnuTar = Join-Path $gitUsrBin 'tar.exe'
-          if (-not (Test-Path $gnuTar) -or ((& $gnuTar --version | Out-String) -notmatch 'GNU tar')) { throw '完整构建需要 Git for Windows 的 GNU tar' }
-          $env:PATH = "$(Join-Path $env:HARNESS_ROOT 'node_modules/.bin');$gitUsrBin;$env:PATH"
-          node scripts/harness-build.mjs --no-mirror
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $app = Join-Path $env:HARNESS_ROOT 'apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked'
-          $commit = (git -C $env:HARNESS_ROOT rev-parse HEAD).Trim()
-          New-Item -ItemType Directory -Path dist -Force | Out-Null
-          $receipt = Join-Path $env:GITHUB_WORKSPACE 'dist/desktop-build.json'
-          node scripts/desktop-build-identity.mjs --app $app --harness-commit $commit --patch docs/harness-desktop-build.patch --out $receipt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_APP=$app"
-          Add-Content -Path $env:GITHUB_ENV -Value "DESKTOP_BUILD_RECEIPT=$receipt"
-
-      # 插件类型检查与单测仍在推 tag 前本机执行；本作业负责重编、组装和包内运行验证。
-      # 不在发布途中另加开发环境测试门禁，约束见 src/bundle-patch.test.ts。
+      # 插件类型检查与单测仍在推 tag 前本机执行。本作业只构建插件包，不重编桌面。
       #
       # ⚠️ 也**故意不走** `pnpm build`：它展开是 `tsdown && node scripts/copy-assets.mjs`，
       # 而 tsdown 配置里第一个 bundle `clean: true` —— 等于先整目录删除 lib/ 再重建。
@@ -238,103 +176,25 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_SHA256=$((Get-FileHash $pluginTgz -Algorithm SHA256).Hash.ToLower())"
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_KB=$([math]::Round((Get-Item $pluginTgz).Length / 1KB, 1))"
 
-      - name: 组装并验证本次完整便携包（失败即阻止发布）
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PYTHONUTF8: '1'
-        run: |
-          if (-not $env:RELEASE_APP -or -not $env:DESKTOP_BUILD_RECEIPT) { throw '本次 DSH 构建或身份回执缺失，禁止发布' }
-          $releaseApp = $env:RELEASE_APP
-          $version = $env:PLUGIN_VERSION
-          $portableZip = Join-Path dist "dsh-webops-desktop-v$version-win-x64-portable.zip"
-          $stageRoot = Join-Path $env:RUNNER_TEMP 'webops-full-stage'
-          node scripts/package-release-portable.mjs --app $releaseApp --desktop-build-receipt $env:DESKTOP_BUILD_RECEIPT --plugin-zip (Join-Path dist $env:PLUGIN_ZIP_NAME) --plugin-tgz (Join-Path dist $env:PLUGIN_TGZ_NAME) --version $version --stage-root $stageRoot --out $portableZip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $checkRoot = Join-Path $env:RUNNER_TEMP 'webops-full-check'
-          python scripts/unzip-portable.py --zip $portableZip --dir $checkRoot
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-release-portable.mjs --dir $checkRoot --require-launcher
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $manifest = Get-Content (Join-Path $checkRoot 'release-manifest.json') -Raw | ConvertFrom-Json
-          Add-Content -Path $env:GITHUB_ENV -Value "DSH_VERSION=$($manifest.dshVersion)"
-          Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_NAME=$(Split-Path -Leaf $portableZip)"
-          Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_SHA256=$((Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower())"
-          Add-Content -Path $env:GITHUB_ENV -Value "PORTABLE_ZIP_KB=$([math]::Round((Get-Item $portableZip).Length / 1KB, 1))"
 
-      - name: 写 release 说明
-        shell: pwsh
-        run: |
-          # 说明正文放在仓库里（docs/release-notes.md），每版发布前改它 —— 原来写死在这个
-          # here-string 里，结果 0.2.21~0.2.24 连着四版发的都是 0.2.20 的文案（讲双窗口
-          # 首击、还写「三个插件」），用户完全看不出这一版改了什么。文件缺失直接失败，
-          # 免得又静默发一份过期文案。
-          $notesPath = Join-Path $env:GITHUB_WORKSPACE 'docs/release-notes.md'
-          if (-not (Test-Path $notesPath)) { throw "缺少发版说明 $notesPath —— 每版发布前先更新它（占位符见下方替换表）" }
-          $notes = Get-Content $notesPath -Raw
-          $notes = $notes -replace '__TAG__', $env:TAG `
-                           -replace '__VERSION__', $env:PLUGIN_VERSION `
-                           -replace '__PLUGIN_ZIP__', $env:PLUGIN_ZIP_NAME `
-                           -replace '__PLUGIN_KB__', $env:PLUGIN_ZIP_KB `
-                           -replace '__PLUGIN_SHA__', $env:PLUGIN_ZIP_SHA256 `
-                           -replace '__PLUGIN_TGZ__', $env:PLUGIN_TGZ_NAME `
-                           -replace '__PLUGIN_TGZ_KB__', $env:PLUGIN_TGZ_KB `
-                           -replace '__PLUGIN_TGZ_SHA__', $env:PLUGIN_TGZ_SHA256 `
-                           -replace '__PORTABLE_ZIP__', $env:PORTABLE_ZIP_NAME `
-                           -replace '__PORTABLE_KB__', $env:PORTABLE_ZIP_KB `
-                           -replace '__PORTABLE_SHA__', $env:PORTABLE_ZIP_SHA256 `
-                           -replace '__DSH_VERSION__', $env:DSH_VERSION
-          $notes | Out-File -FilePath dist/notes.md -Encoding utf8
 
-      - name: 发布 Release
-        # 保留式发布：**只在 Release 不存在时新建**。旧写法里「已存在就 upload --clobber
-        # 覆盖附件」的分支已按本仓文件规则移除 —— 覆盖 = 先删旧资产再传新的，属于删除
-        # 分支；且已发布 tag 保持原提交与原附件（docs/打包与发版.md「失败处理」）。撞上同名
-        # Release 说明版本号被复用，明确失败让发版人换新版本号，而不是悄悄替换历史产物。
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # 显式列出插件附件，不用 `dist/*.zip` 通配 —— 万一以后 dist/ 里多出别的 zip，
-          # 通配会把不相干的文件一起传上去。
-          $pluginZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PLUGIN_ZIP_NAME"
-          $pluginTgz = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PLUGIN_TGZ_NAME"
-          if (-not $env:PORTABLE_ZIP_NAME) { throw '完整便携包未通过验证，禁止发布' }
-          $portableZip = Join-Path "$env:GITHUB_WORKSPACE\dist" "$env:PORTABLE_ZIP_NAME"
-          foreach ($f in @($pluginZip, $pluginTgz, $portableZip)) {
-            if (-not (Test-Path $f)) { Write-Error "找不到待发布的产物：$f"; exit 1 }
-          }
-
-          gh release view "$env:TAG" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Error "Release $env:TAG 已存在 —— 保留式发布不覆盖既有附件、不重指已发布 tag；请换一个新版本号重新发布。"
-            exit 1
-          }
-          gh release create "$env:TAG" --draft --title "$env:TAG" --notes-file dist/notes.md $pluginZip $pluginTgz $portableZip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $release = gh release view "$env:TAG" --json assets | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($expected in @(
-            @{ name = $env:PLUGIN_ZIP_NAME; digest = "sha256:$env:PLUGIN_ZIP_SHA256" },
-            @{ name = $env:PLUGIN_TGZ_NAME; digest = "sha256:$env:PLUGIN_TGZ_SHA256" },
-            @{ name = $env:PORTABLE_ZIP_NAME; digest = "sha256:$env:PORTABLE_ZIP_SHA256" }
-          )) {
-            $asset = @($release.assets | Where-Object { $_.name -eq $expected.name })
-            if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -ne $expected.digest) { throw "附件缺失或摘要不一致：$($expected.name)；保留草稿，不公开发布" }
-          }
-          gh release edit "$env:TAG" --draft=false
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 上传插件包给桌面仓组装
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-packages
+          if-no-files-found: error
+          retention-days: 5
+          path: |
+            dist/dsh-webops-plugin-v*.zip
+            dist/dsh-webops-plugin-*.tgz
 
       - name: 收尾小结（无论成败都写）
-        # 理由同 `release-desktop.yml` 的同名步骤：没有 `upload-artifact` ⇒ 失败的 run
-        # 不留可下载产物，「红」容易被读成「什么都没出」。这里把插件附件的名字与大小写进
-        # run 的 Summary，几 KB 就能把那个错觉消掉。
         if: always()
         shell: pwsh
         run: |
           $lines = @('## 产物与结论', '')
           $any = $false
-          foreach ($name in @($env:PLUGIN_ZIP_NAME, $env:PLUGIN_TGZ_NAME, $env:PORTABLE_ZIP_NAME)) {
+          foreach ($name in @($env:PLUGIN_ZIP_NAME, $env:PLUGIN_TGZ_NAME)) {
             if (-not $name) { continue }
             $f = Join-Path "$env:GITHUB_WORKSPACE\dist" $name
             if (Test-Path $f) {
@@ -346,5 +206,5 @@ jobs:
             }
           }
           if (-not $any) { $lines += "- 产物**没产出** —— 失败发生在打包之前，是真失败。" }
-          else { $lines += "> 若这次 run 显示失败，先看**哪一步**红：只有末步「发布 Release」红才是发布动作的问题（见 docs/打包与发版.md「失败处理」）。" }
+          else { $lines += '- 插件包已上传为 artifact `plugin-packages`。完整便携包由 dsh-portable 组装后上传到本仓 Release。' }
           $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

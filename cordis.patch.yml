@@ -14,7 +14,7 @@
 # ⚠️ 这个文件是**随包出货**的。往里加行等于给每个用户装上那个插件 —— 加之前先问自己
 # 「用户装了这个，他的真实对话会不会被改变行为」。keyless 验证用的 `fake-llm`（会把
 # `llm/stream` 整条接管并按脚本回放）**故意不在这里**，它在开发/验证专用的
-# `cordis.fake-llm.patch.yml` 里，由 `scripts/dev-desktop.mjs` 写进开发态 profile。
+# `cordis.fake-llm.patch.yml` 里，由同级 dsh-portable 写进开发态 profile。
 # 2026-09-14：v0.2.0 的出货包曾把那一行带出去，任何真实对话都会被换成假回放。
 
 # 最后一行是**裸包名**，host 侧是空实现，唯一作用是让浏览器那半边被发现：

@@ -14,6 +14,7 @@
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const UNPACKED = 'D:/dev/cli/deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/win-unpacked'
 const SHORT_PARENT = `${UNPACKED}/resources/dsh/node_modules/@deepseek-ai`
@@ -147,7 +148,7 @@ if (mode === 'guard') {
   rmSync(fakeHarness, { recursive: true, force: true })
   mkdirSync(slot, { recursive: true })
   cpSync(join(SHORT_PARENT, PAYLOAD_PACKAGE), slot, { recursive: true })
-  const guard = 'scripts/check-office-payload-path.mjs'
+  const guard = fileURLToPath(new URL('../../dsh-portable/scripts/check-office-payload-path.mjs', import.meta.url))
   for (const [label, harness] of [['短根（本机 harness）', 'D:/dev/cli/deepseek-harness'], ['长根（复刻 CI）', fakeHarness]]) {
     console.log(`\n======== 守卫 / ${label} ========`)
     const result = spawnSync(process.execPath, [guard, '--harness', harness], { encoding: 'utf8', windowsHide: true })

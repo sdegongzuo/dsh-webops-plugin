@@ -22,7 +22,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = join(here, '..')
 /**
  * 本体缓存所在的根。默认仓库根；`DSH_DESKTOP_BUILD_ROOT`（本机写在 `.env.local`）指到
- * 工作区外就跟着跑 —— 与 `package-desktop-portable.mjs` 的 `BUILD_ROOT` 同源，
+ * 工作区外就跟着跑 —— 与桌面仓便携装配的构建根同源，
  * 统一由 `local-env.mjs` 的 `buildRoot()` 解析。
  */
 const buildRoot = localEnv.buildRoot()
@@ -32,7 +32,7 @@ const require = createRequire(import.meta.url)
  * 找出本体缓存里那份 dsh 运行时的 `@deepseek-ai`。
  *
  * 2026-09-19 改：本体缓存从单坑 `.desktop-base/app` 改成了**按 dsh 版本分槽**
- * （`.desktop-base/<版本>/app`，见 `scripts/package-desktop-portable.mjs`），
+ * （`.desktop-base/<版本>/app`，由同级 dsh-portable 装配），
  * 所以这里不能再写死老路径 —— 写死的结果是 `MODULE_NOT_FOUND`，
  * 而且老路径那份缓存本来就是 dsh 0.1.5-rc.2（比出货版本旧），即使不报错也验的是错的东西。
  * 按槽位名降序挑第一个真有 `resources/dsh/node_modules/@deepseek-ai` 的；
@@ -49,7 +49,7 @@ function findPackagedScope() {
     if (existsSync(join(scope, 'dsh-tools', 'lib', 'index.js'))) return { scope, slot }
   }
   console.error(`找不到打包宿主运行时：${join(buildRoot, '.desktop-base')} 下没有含 resources/dsh/node_modules/@deepseek-ai 的版本槽。`)
-  console.error('  先跑一次打包（node scripts/package-desktop-portable.mjs --app <win-unpacked> --cache-base），')
+  console.error('  先在同级 dsh-portable 跑一次 pnpm package:desktop，')
   console.error('  或加 --app 指一份 win-unpacked 后从它里面取。')
   process.exit(1)
 }
