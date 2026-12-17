@@ -22,6 +22,10 @@ on:
         description: 'deepseek-harness 的 ref（tag / branch / sha）。只用于解析 link: 依赖。'
         required: false
         type: string
+      verify_only:
+        description: 仅组装并校验，不发布
+        type: boolean
+        default: false
       skip_release_age:
         description: 仅在锁定的上游依赖不足 24 小时且已本机验收时启用
         type: boolean
@@ -48,10 +52,11 @@ jobs:
   publish:
     needs: portable-win-x64
     if: github.event_name == 'workflow_dispatch'
-    uses: sdegongzuo/dsh-portable/.github/workflows/release.yml@f6e0d2c4bcf91082a170a18c57a672f4757bbac3
+    uses: sdegongzuo/dsh-portable/.github/workflows/release.yml@4dab1d3d1d3473864888ca4d01b5031abce2a77c
     with:
-      desktop_ref: 'f6e0d2c4bcf91082a170a18c57a672f4757bbac3'
+      desktop_ref: '4dab1d3d1d3473864888ca4d01b5031abce2a77c'
       tag: ${{ inputs.tag }}
+      verify_only: ${{ inputs.verify_only }}
       skip_release_age: ${{ inputs.skip_release_age }}
 
   portable-win-x64:
