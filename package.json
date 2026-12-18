@@ -57,6 +57,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:window-input": "node scripts/check-window-input-queue.mjs",
     "smoke:dispatch": "tsx scripts/smoke-dispatch.ts",
     "smoke:devtools": "tsx scripts/smoke-devtools.ts",
     "smoke:p2p3": "tsx scripts/smoke-p2p3.ts",
