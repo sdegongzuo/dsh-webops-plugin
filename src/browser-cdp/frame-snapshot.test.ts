@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { graftFrames, type CollectedFrame } from './frame-snapshot.ts'
+import { frameAddress, graftFrames, type CollectedFrame } from './frame-snapshot.ts'
 import { buildOutline, DEFAULT_SNAPSHOT_LIMITS, type AxNode } from './snapshot.ts'
 
 function ax(nodes: AxNode[]): AxNode[] {
   return nodes
 }
+
+describe('frameAddress', () => {
+  it('保留 hash，因为框内 pushState 经常只改它', () => {
+    expect(frameAddress('http://127.0.0.1:9/iframe/push-inner')).not.toBe(frameAddress('http://127.0.0.1:9/iframe/push-inner#next'))
+    expect(frameAddress('http://127.0.0.1:9/a')).toBe(frameAddress('http://127.0.0.1:9/a'))
+  })
+})
 
 describe('graftFrames', () => {
   it('把子 frame 的按钮插到对应 iframe 下面，并带上 frame 身份', () => {
@@ -30,6 +37,7 @@ describe('graftFrames', () => {
     const button = grafted.rows.find(row => row.backendNodeId === 40)
     expect(button?.frameId).toBe('frame-a')
     expect(button?.frameLoaderId).toBe('loader-a')
+    expect(button?.frameUrl).toBe('http://127.0.0.1/a')
     expect(button?.rootOwnerBackendNodeId).toBe(9)
     expect(button?.ancestorPath?.startsWith('frame:frame-a>')).toBe(true)
     const iframeAt = grafted.lines.findIndex(line => line.backendNodeId === 9)

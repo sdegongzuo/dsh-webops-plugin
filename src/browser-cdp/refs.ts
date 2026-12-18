@@ -50,6 +50,8 @@ export interface RefTarget {
   readonly frameId?: string
   /** 发布快照时该 frame 文档的 loaderId。对不上说明框已导航或被换掉。 */
   readonly frameLoaderId?: string
+  /** 发布快照时该 frame 的地址。`pushState` 不改 loader，要靠它拦住。 */
+  readonly frameUrl?: string
   /** 顶层文档里包住该元素的 iframe 元素，用来判断主页面浮层。 */
   readonly rootOwnerBackendNodeId?: number
   /** 独立进程 iframe 的扁平 CDP 会话。同源框没有这一项。 */
@@ -610,6 +612,7 @@ function bindTarget(ref: string, row: RefPublishRow, semanticKey: string): RefTa
     ...(row.anchor === true ? { anchor: true } : {}),
     ...(row.frameId !== undefined ? { frameId: row.frameId } : {}),
     ...(row.frameLoaderId !== undefined ? { frameLoaderId: row.frameLoaderId } : {}),
+    ...(row.frameUrl !== undefined && row.frameUrl !== '' ? { frameUrl: row.frameUrl } : {}),
     ...(row.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: row.rootOwnerBackendNodeId } : {}),
     ...(row.cdpSessionId !== undefined ? { cdpSessionId: row.cdpSessionId } : {}),
   }

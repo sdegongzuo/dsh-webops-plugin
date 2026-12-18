@@ -111,12 +111,14 @@ export async function assertFrameIdentity(
     if (target.cdpSessionId !== undefined) {
       const loaderId = tree.frameTree?.frame?.loaderId ?? ''
       if (loaderId === '' || loaderId !== target.frameLoaderId) stale('has navigated or been replaced')
+      assertFrameUrl(target, tree.frameTree?.frame?.url ?? '', stale)
       return
     }
     flatten(tree.frameTree, rootId, 0, flat)
     const live = flat.find(frame => frame.id === target.frameId)
     if (live === undefined) stale('is no longer in the page')
     if ((live?.loaderId ?? '') !== (target.frameLoaderId ?? '')) stale('has navigated or been replaced')
+    assertFrameUrl(target, live?.url ?? '', stale)
   } catch (error) {
     if (error instanceof BrowserError && error.code === 'BROWSER_STALE_REF') throw error
     if (error instanceof BrowserError && error.code === 'BROWSER_PROTOCOL_ERROR'
@@ -125,6 +127,25 @@ export async function assertFrameIdentity(
     }
     throw error
   }
+}
+
+/** 框地址比较含 hash：`pushState` 经常只改 hash，loader 不动。 */
+export function frameAddress(value: string): string {
+  try {
+    const url = new URL(value)
+    return `${url.origin}${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return value
+  }
+}
+
+function assertFrameUrl(
+  target: RefTarget,
+  liveUrl: string,
+  stale: (detail: string) => never,
+): void {
+  if (target.frameUrl === undefined || target.frameUrl === '') return
+  if (frameAddress(target.frameUrl) !== frameAddress(liveUrl)) stale('has navigated or been replaced')
 }
 
 function urlsMatch(left: string, right: string): boolean {
@@ -362,6 +383,7 @@ function decorate(outline: SnapshotOutline, frame: CollectedFrame): SnapshotOutl
     ancestorPath: `frame:${frame.id}>${row.ancestorPath ?? ''}`,
     frameId: frame.id,
     frameLoaderId: frame.loaderId,
+    ...frame.url !== '' ? { frameUrl: frame.url } : {},
     ...frame.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: frame.rootOwnerBackendNodeId } : {},
     ...frame.cdpSessionId !== undefined ? { cdpSessionId: frame.cdpSessionId } : {},
   }))

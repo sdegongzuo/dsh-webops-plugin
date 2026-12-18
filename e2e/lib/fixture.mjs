@@ -175,6 +175,9 @@ el.addEventListener('input',()=>{ el.dataset.state=el.value; mark('input',{id:'c
   map.set('/iframe/nav-inner', shell('旧文档页', `<button type="button" onclick="mark('click',{id:'old'})">旧按钮</button>
 <button type="button" onclick="location.href='/iframe/next'">换文档</button>`))
   map.set('/iframe/nav', shell('框导航页', '<iframe id="box" title="导航框" src="/iframe/nav-inner" style="width:360px;height:140px"></iframe>'))
+  map.set('/iframe/push-inner', shell('换址内页', `<button type="button" onclick="mark('click',{id:'stay'})">留下</button>
+<button type="button" onclick="history.pushState({},'', '/iframe/pushed'); mark('pushed',{})">换地址</button>`))
+  map.set('/iframe/push', shell('换址页', '<iframe title="换址框" src="/iframe/push-inner" style="width:360px;height:140px"></iframe>'))
   map.set('/iframe/remove', shell('移除页', `<iframe id="box" title="可移除框" src="/iframe/plain" style="width:320px;height:120px"></iframe>
 <button type="button" onclick="document.getElementById('box').remove(); mark('removed',{})">拆掉框</button>`))
   map.set('/iframe/recreate', shell('重建页', `<div id="slot"><iframe title="可重建框" src="/iframe/plain" style="width:320px;height:120px"></iframe></div>

@@ -205,9 +205,10 @@ export const cases = [
   { id: 'F29', module: 'iframe', purpose: 'iframe 内开放 Shadow 按钮可点', steps: [{ open: '/iframe/shadow' }, click('影子保存', { page: '影子内页', event: 'click', id: 'shadow-frame', count: 1 })] },
   { id: 'F30', module: 'iframe', purpose: '关闭标签与 iframe 点击同时发生', special: 'iframeCloseRace' },
   { id: 'F31', module: 'iframe', purpose: '记录无框、单框、多框、嵌套和大量框的观察成本', special: 'iframePerf' },
+  { id: 'F32', module: 'iframe', purpose: 'iframe 内 pushState 后旧引用失效', steps: [{ open: '/iframe/push' }, { remember: '留下' }, { click: '换地址', expect: { page: '换址内页', event: 'pushed', count: 1 } }, { clickRef: 'ref', reject: true, expect: { page: '换址内页', event: 'click', id: 'stay', count: 0 } }, click('留下', { page: '换址内页', event: 'click', id: 'stay', count: 1 })] },
 ]
 
-const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20, iframe: 31 }
+const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20, iframe: 32 }
 
 export function assertCatalog() {
   const ids = new Set()
@@ -218,7 +219,7 @@ export function assertCatalog() {
     counts[item.module] = (counts[item.module] ?? 0) + 1
     if (item.steps === undefined && item.special === undefined) throw new Error(`${item.id} 没有步骤`)
   }
-  if (cases.length !== 185) throw new Error(`用例 ${cases.length}，期望 185`)
+  if (cases.length !== 186) throw new Error(`用例 ${cases.length}，期望 186`)
   for (const [module, count] of Object.entries(EXPECTED)) {
     if (counts[module] !== count) throw new Error(`${module} ${counts[module] ?? 0}，期望 ${count}`)
   }

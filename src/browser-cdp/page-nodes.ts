@@ -406,9 +406,9 @@ export class PageNodes {
   }
 
   /** 释放远端对象句柄（尽力而为；释放失败不影响主流程）。 */
-  releaseObject(session: SessionState, objectId: string, signal?: AbortSignal): void {
+  releaseObject(session: SessionState, objectId: string, signal?: AbortSignal, frameSessionId?: string): void {
     void session.connection
-      .send('DOM.releaseObject', { objectId }, { signal })
+      .send('DOM.releaseObject', { objectId }, this.nodeOptions(signal, frameSessionId))
       .catch(() => undefined)
   }
 
@@ -697,33 +697,60 @@ export class PageNodes {
     ref: string,
     signal?: AbortSignal,
   ): Promise<ScreenshotClip> {
-    const options = { signal, timeoutMs: this.config.commandTimeoutMs }
     // 与 mutate 同一口径：`DOM.resolveNode` 对已消失的节点是**抛错**，
     // 这里以前只兜「返回体缺 objectId」，同样会漏成裸协议错误。
     // 与输入前门共用节点连接、文档身份检查，避免 detached 节点落成裸布局错误。
+    const target = session.refs.resolve(ref)
     const objectId = await this.resolveObjectId(session, ref, signal)
     try {
-      const box = await session.connection.send<BoxModelResult>('DOM.getBoxModel', { objectId }, options)
-      const quad = box.model?.border ?? box.model?.content
-      if (quad === undefined || quad.length < 8) {
-        throw new BrowserError('the element has no layout box to capture', 'BROWSER_PROTOCOL_ERROR')
-      }
-      const xs = [quad[0], quad[2], quad[4], quad[6]] as number[]
-      const ys = [quad[1], quad[3], quad[5], quad[7]] as number[]
-      const x = Math.min(...xs)
-      const y = Math.min(...ys)
-      const width = Math.max(...xs) - x
-      const height = Math.max(...ys) - y
-      if (!(width > 0) || !(height > 0)) {
-        throw new BrowserError('the element has a zero-sized layout box', 'BROWSER_PROTOCOL_ERROR')
-      }
+      const box = target.cdpSessionId === undefined
+        ? await this.quadBox(session, objectId, signal, undefined, 'border')
+        : await this.oopifViewportBox(session, target, objectId, signal)
       // DOM box 是视口坐标，截图 clip 是文档坐标；滚动后需要 CSS page 偏移。
-      const metrics = await session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, options)
+      const metrics = await session.connection.send<LayoutMetricsResult>(
+        'Page.getLayoutMetrics', {}, this.nodeOptions(signal),
+      )
       const viewport = metrics.cssVisualViewport ?? metrics.cssLayoutViewport
-      return { x: x + (viewport?.pageX ?? 0), y: y + (viewport?.pageY ?? 0), width, height, scale: 1 }
+      return {
+        x: box.x + (viewport?.pageX ?? 0),
+        y: box.y + (viewport?.pageY ?? 0),
+        width: box.width,
+        height: box.height,
+        scale: 1,
+      }
     } finally {
-      // 释放远端对象句柄，别让 V8 侧攒下一堆没人用的对象。
-      await session.connection.send('DOM.releaseObject', { objectId }, { signal }).catch(() => undefined)
+      this.releaseObject(session, objectId, signal, target.cdpSessionId)
+    }
+  }
+
+  /** 独立进程框的盒子是框内坐标，截图裁剪要先换成主视口坐标。 */
+  private async oopifViewportBox(
+    session: SessionState,
+    target: RefTarget,
+    objectId: string,
+    signal?: AbortSignal,
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
+    const local = await this.quadBox(session, objectId, signal, target.cdpSessionId, 'border')
+    if (target.rootOwnerBackendNodeId === undefined) {
+      throw new BrowserError(
+        'the iframe is in another process and its position on the page could not be confirmed. The screenshot was NOT captured.',
+        'BROWSER_STALE_REF',
+        { reason: 'stale_document', dispatchState: 'not_dispatched' },
+      )
+    }
+    const ownerObject = await this.resolveNodeObjectId(session, target.rootOwnerBackendNodeId, signal)
+    if (ownerObject === undefined) {
+      throw new BrowserError(
+        'the iframe element is gone, so the inner target cannot be captured. Run webpage_snapshot again.',
+        'BROWSER_STALE_REF',
+        { reason: 'node_gone', dispatchState: 'not_dispatched' },
+      )
+    }
+    try {
+      const origin = await this.quadBox(session, ownerObject, signal, undefined, 'content')
+      return { x: origin.x + local.x, y: origin.y + local.y, width: local.width, height: local.height }
+    } finally {
+      this.releaseObject(session, ownerObject, signal)
     }
   }
 
