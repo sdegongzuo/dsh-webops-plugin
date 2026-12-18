@@ -68,3 +68,6 @@ _tmp*
 readenv.obj
 # 手工备份的历史 manifest（留着对比用，正式清单是 vendor/plugins/manifest.json）
 vendor/plugins/manifest.json.bak-*
+
+# 本机对话与记忆数据库
+/.dsh-meow/
