@@ -215,25 +215,24 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'AX outline, not source. Full snapshot invalidates refs; regional does NOT invalidate other refs. One region_*. known region_ref reads that section; region_viewport reads only the visible fragment. Exact text: webpage_find. If truncated=true, raise max_lines.',
+      'Full snapshot invalidates refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find. truncated=true: raise max_lines.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {
         type: 'integer',
-        description: `Line budget 1-${String(MAX_SNAPSHOT_LINES)}; default ${String(DEFAULT_SNAPSHOT_LIMITS.maxLines)}. Increase only when truncated.`,
+        description: `1-${String(MAX_SNAPSHOT_LINES)}, default ${String(DEFAULT_SNAPSHOT_LIMITS.maxLines)}.`,
       },
-      // 「不使其他 ref 失效」与互斥关系只在顶层描述 + 这里各说一次：三个区域参数各写一遍是重复。
       region_ref: {
         type: 'string',
-        description: 'Subtree/anchor section; new refs are appended.',
+        description: 'Section or anchor.',
       },
       region_viewport: {
         type: 'boolean',
-        description: 'Only elements intersecting the viewport.',
+        description: 'Visible fragment.',
       },
       region_tail: {
         type: 'boolean',
-        description: '布尔true：文档末尾当前回复，有界200行，max_lines可调；预览不是完整原文。',
+        description: 'Document tail. Preview, not verbatim.',
       },
       region_box: {
         type: 'object',
@@ -244,8 +243,10 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
           width: { type: 'number', required: true },
           height: { type: 'number', required: true },
         },
-        description: 'Rectangle in document CSS pixels; width/height must be positive.',
+        description: 'CSS px rectangle.',
       },
+      incremental: { type: 'boolean', description: 'Changed lines only.' },
+      full: { type: 'boolean', description: 'Full outline.' },
     },
     output: {
       schema: SNAPSHOT_OUTPUT_SCHEMA,
@@ -259,6 +260,8 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
         sessionId: args.session_id,
         ...args.max_lines !== undefined ? { maxLines: args.max_lines } : {},
         ...region !== undefined ? { region } : {},
+        ...args.incremental === true ? { incremental: true } : {},
+        ...args.full === true ? { full: true } : {},
       }, callerOf(exec), exec.signal)
       if (observation.kind !== 'snapshot') {
         // 能力缝隙按 `kind` 分派，这里不可能拿到别的观察类型；真拿到就是缝隙有 bug。

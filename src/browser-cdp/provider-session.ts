@@ -8,6 +8,7 @@ import { SessionDirtyTracker } from './dirty.ts'
 import type { DialogTracker } from './dialog-tracker.ts'
 import type { ChallengeMemory } from './challenge-probe.ts'
 import type { AxNode } from './snapshot.ts'
+import type { IncrementalBaseline } from './incremental-snapshot.ts'
 
 /**
  * 一个会话的**控制权**归属（方案 §6.5 的人工接管按钮）。
@@ -76,6 +77,11 @@ export interface SessionState {
     readonly epoch: number
     readonly controlGeneration: number
   }
+  /**
+   * 上一次已返回给模型的大纲视图。只在内存里，用来做可选增量；重启或换会话即消失。
+   * 不把页面正文写到磁盘。
+   */
+  incrementalBaseline?: IncrementalBaseline
   /** 最近一次动作区块观察：只用于说明「为什么没有可继承的回复区」，不参与继承。 */
   lastActionBlockObservation?: {
     readonly ref: string

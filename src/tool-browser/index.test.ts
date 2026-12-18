@@ -2993,6 +2993,33 @@ describe('本轮回复完成证据与有界读取的回执契约', () => {
     expect(found).toMatchObject({ scope: 'tail' })
   })
 
+  it('incremental 与 full 原样传给 observe，find 仍用完整大纲', async () => {
+    const harness = mount()
+    harness.snapshotResponse = {
+      ...SNAPSHOT,
+      outline: 'button "Go" [ref=e9]',
+      refs: [{ ref: 'e9', role: 'button', name: 'Go' }],
+      searchRefs: [
+        { ref: 'e2', role: 'textbox', name: 'Email' },
+        { ref: 'e9', role: 'button', name: 'Go' },
+      ],
+      fullOutline: 'textbox "Email" [ref=e2]\nbutton "Go" [ref=e9]',
+      fullTexts: [],
+      incrementalMode: 'diff',
+      unchangedLines: 4,
+      changedLines: 1,
+      droppedLines: 0,
+    }
+    const snap = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', incremental: true, full: true }, exec())
+    expect(harness.browserCalls.at(-1)?.args).toMatchObject({ kind: 'snapshot', incremental: true, full: true })
+    expect(snap).toMatchObject({ incremental_mode: 'diff', refs: [{ ref: 'e9', role: 'button', name: 'Go' }] })
+    const text = renderText(harness, 'webpage_snapshot', { session_id: 's1' }, snap)
+    expect(text).toContain('INCREMENTAL DIFF')
+    expect(text).not.toContain('Email')
+    const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'Email' }, exec())
+    expect(found).toMatchObject({ matches: [expect.objectContaining({ ref: 'e2' })] })
+  })
+
   it('请求 tail 但 provider 因浮层回退全页时，find 缓存按实际 full 记录', async () => {
     const harness = mount()
     harness.snapshotResponse = { ...SNAPSHOT, scope: 'full', fullTexts: [] }

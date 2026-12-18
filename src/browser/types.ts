@@ -602,6 +602,17 @@ export interface BrowserSnapshot {
    * 所以如实报事实、让模型自己决定要不要核实 —— 这比「静默」和「假装作废」都诚实。
    */
   readonly reboundRefs?: readonly BrowserRef[]
+  /**
+   * 增量回执。缺省表示这次没有请求增量，大纲仍是完整的。
+   * `diff` 的 `outline` / `refs` 只含变化；`searchRefs` 不进模型回执，只给 find 缓存。
+   */
+  readonly incrementalMode?: 'diff' | 'full'
+  readonly incrementalReason?: string
+  readonly unchangedLines?: number
+  readonly changedLines?: number
+  readonly droppedLines?: number
+  readonly droppedRefs?: readonly string[]
+  readonly searchRefs?: readonly BrowserRef[]
 }
 
 /** 截图。字节落盘走 `ctx.attachments.saveImage`，消息里只留引用。 */
@@ -635,6 +646,10 @@ export type BrowserObserveRequest =
      * 长文页默认会被截断，调大它可以多看几屏 —— 代价是上下文预算。
      */
     readonly maxLines?: number
+    /** 只返回相对上一次大纲的变化。缺基线或页面大变时仍返回完整大纲。 */
+    readonly incremental?: boolean
+    /** 强制完整大纲，并重置增量基线。与 incremental 同传时以这份完整结果为准。 */
+    readonly full?: boolean
     /**
      * 区域快照。ref 子树、enclosing 区块、previous 继承、tail 文档尾部、viewport、box 互斥。
      * 区域快照走 adopt（不换表），全页快照仍走 publish。

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boundsToBox, boxesIntersect, buildOutline, DEFAULT_SNAPSHOT_LIMITS, DEFAULT_TAIL_LINES, filterAxTreeByBackendIds, MAX_SNAPSHOT_LINES, MAX_TAIL_LINES, renderOutline, resolveSnapshotLimits, sliceOutlineTail } from './snapshot.ts'
+import { boundsToBox, boxesIntersect, buildOutline, countReferenceableRows, DEFAULT_SNAPSHOT_LIMITS, DEFAULT_TAIL_LINES, filterAxTreeByBackendIds, MAX_SNAPSHOT_LINES, MAX_TAIL_LINES, renderOutline, resolveSnapshotLimits, sliceOutlineTail } from './snapshot.ts'
 import type { AxNode, OutlineLine, SnapshotOutline } from './snapshot.ts'
 import { RefRegistry } from './refs.ts'
 
@@ -838,5 +838,37 @@ describe('sliceOutlineTail（文档尾部有界读取 · 会话 07e69431）', ()
     const clamped = sliceOutlineTail(source, MAX_TAIL_LINES + 1000).outline
     expect(clamped.lines.length).toBeLessThanOrEqual(MAX_TAIL_LINES)
     expect(clamped.lines.length).toBe(source.lines.length)
+  })
+})
+
+describe('countReferenceableRows', () => {
+  it('与 buildOutline 的可引用行数一致，包括深度截断', () => {
+    const wide: AxNode[] = [node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: [], backendDOMNodeId: 1 })]
+    const children: string[] = []
+    for (let index = 0; index < 40; index += 1) {
+      const id = `n${String(index)}`
+      children.push(id)
+      wide.push(node({
+        nodeId: id,
+        role: { value: index % 5 === 0 ? 'heading' : 'button' },
+        name: { value: `项 ${String(index)}` },
+        backendDOMNodeId: 100 + index,
+        ...index % 7 === 0 ? { childIds: [`t${String(index)}`] } : {},
+      }))
+      if (index % 7 === 0) {
+        wide.push(node({
+          nodeId: `t${String(index)}`,
+          role: { value: 'statictext' },
+          name: { value: `正文 ${String(index)}` },
+          backendDOMNodeId: 500 + index,
+        }))
+      }
+    }
+    wide[0] = node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: children, backendDOMNodeId: 1 })
+    expect(countReferenceableRows(wide)).toBe(buildOutline(wide).rows.length)
+    expect(countReferenceableRows(wide, { ...DEFAULT_SNAPSHOT_LIMITS, maxDepth: 0 })).toBe(
+      buildOutline(wide, { ...DEFAULT_SNAPSHOT_LIMITS, maxDepth: 0 }).rows.length,
+    )
+    expect(countReferenceableRows(PAGE)).toBe(buildOutline(PAGE).rows.length)
   })
 })

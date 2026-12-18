@@ -227,6 +227,8 @@ export interface OutlineLine {
    * 且两份数组的祖先栈不同（底稿含折叠实例行），同一条原始行在两侧未必是同一个对象。
    */
   readonly lineId?: number
+  /** AX 节点的 DOM 身份。增量比较用它做主键；没有时才退到行文本。 */
+  readonly backendNodeId?: number
   /** 该行绑定了一个可操作元素时，是它在 `rows` 里的下标。 */
   readonly targetRow?: number
   /**
@@ -407,6 +409,48 @@ function renderLine(
 }
 
 /**
+ * 区域外计数用的可引用行数。
+ *
+ * 与 {@link buildOutline} 的 `rows.length` 同一套「谁发 ref」规则，但不拼行文本、不做折叠。
+ * 大页面区块观察此前为了这个差集把整页大纲建两遍。
+ */
+export function countReferenceableRows(
+  nodes: readonly AxNode[],
+  limits: SnapshotLimits = DEFAULT_SNAPSHOT_LIMITS,
+): number {
+  const byId = new Map<string, AxNode>()
+  for (const node of nodes) byId.set(node.nodeId, node)
+  const referenced = new Set<string>()
+  for (const node of nodes) {
+    for (const childId of node.childIds ?? []) referenced.add(childId)
+  }
+  const detected = nodes.filter(node => !referenced.has(node.nodeId))
+  const roots = detected.length > 0 ? detected : nodes.slice(0, 1)
+  const visited = new Set<string>()
+  let count = 0
+  const visit = (node: AxNode, depth: number): void => {
+    if (visited.has(node.nodeId)) return
+    visited.add(node.nodeId)
+    const role = roleOf(node)
+    const name = clip(stringValue(node.name) ?? '', limits.maxTextLength)
+    const transparent = node.ignored === true || TRANSPARENT_ROLES.has(role)
+    const actionable = !transparent && ACTIONABLE_ROLES.has(role)
+    const value = stringValue(node.value)
+    const hasValue = value !== undefined && value.length > 0
+    const occupies = !transparent && (role === 'statictext' || actionable || STRUCTURAL_ROLES.has(role) || name.length > 0 || hasValue)
+    if (occupies && (actionable || role === 'heading') && typeof node.backendDOMNodeId === 'number') count += 1
+    if (depth >= limits.maxDepth) return
+    const childDepth = occupies ? depth + 1 : depth
+    for (const childId of node.childIds ?? []) {
+      const child = byId.get(childId)
+      if (child !== undefined) visit(child, childDepth)
+    }
+  }
+  for (const root of roots) visit(root, 0)
+  return count
+}
+
+/**
  * 折叠标记行的前缀。
  *
  * 单独导出的原因：标记行是**插件自己生成的注释**，不是页面上的元素。`webpage_find` 检索的
@@ -466,7 +510,7 @@ export function buildOutline(
   const threshold = limits.foldRepeatThreshold ?? DEFAULT_FOLD_REPEAT_THRESHOLD
 
   // ---- 第一遍：全量走树，产出候选行（不结算预算）----
-  const candidates: { depth: number; text: string; role: string; name: string; raw: string; parentAxId?: string | undefined; targetRow?: number; foldKey?: string }[] = []
+  const candidates: { depth: number; text: string; role: string; name: string; raw: string; backendNodeId?: number; parentAxId?: string | undefined; targetRow?: number; foldKey?: string }[] = []
   const rows: RefPublishRow[] = []
   const visited = new Set<string>()
   let truncated = false
@@ -514,6 +558,7 @@ export function buildOutline(
         role,
         name,
         raw,
+        ...typeof node.backendDOMNodeId === 'number' ? { backendNodeId: node.backendDOMNodeId } : {},
         // 代码高亮可在某个 token 外再包 generic（真实 MDN 的 &amp; 如此）。
         // 同一 code 容器按 DFS 次序合并所有 statictext；普通正文仍按原 AX 父分组，
         // 避免透明布局层把独立段落或相邻代码块拼到一起。
@@ -739,6 +784,7 @@ export function buildOutline(
       depth: candidate.depth,
       text: candidate.text,
       lineId: index,
+      ...candidate.backendNodeId !== undefined ? { backendNodeId: candidate.backendNodeId } : {},
       ...candidate.targetRow !== undefined ? { targetRow: candidate.targetRow } : {},
       ...full !== undefined ? { full } : {},
       ...full !== undefined ? { fullLength: candidate.raw.length } : {},

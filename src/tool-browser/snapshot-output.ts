@@ -40,6 +40,13 @@ export interface SnapshotOutput extends SessionOutput {
   page_changed?: PageChangedOutput
   /** D-5：本次**区域快照**把哪几个号的指针换到了别的节点上（只报不作废）。 */
   rebound_refs?: { ref: string; role: string; name: string }[]
+  /** 请求了增量时才有。`diff` 的 outline 只含变化行。schema 侧是普通字符串。 */
+  incremental_mode?: string
+  incremental_reason?: string
+  unchanged_lines?: number
+  changed_lines?: number
+  dropped_lines?: number
+  dropped_refs?: string[]
 }
 
 /** 大纲的文本渲染。 */
@@ -137,6 +144,21 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       + 'and may NOT contain the current reply tail. Use region_tail=true or a known result-area region_ref for the reply.',
     )
   }
+  if (snapshot.incremental_mode === 'diff') {
+    const dropped = snapshot.dropped_refs !== undefined && snapshot.dropped_refs.length > 0
+      ? ` Dropped refs: ${snapshot.dropped_refs.join(', ')}.`
+      : ''
+    notes.unshift(
+      `INCREMENTAL DIFF: changed=${String(snapshot.changed_lines ?? 0)}, dropped=${String(snapshot.dropped_lines ?? 0)}, `
+      + `unchanged=${String(snapshot.unchanged_lines ?? 0)}. Unchanged lines are omitted and their refs stay valid for this epoch.`
+      + `${dropped} This is not a full outline. folded changes are marked separately from dropped_elements and truncated.`,
+    )
+  } else if (snapshot.incremental_mode === 'full') {
+    notes.unshift(
+      `INCREMENTAL FULL (${snapshot.incremental_reason ?? 'unspecified'}): complete outline. The diff baseline is reset. `
+      + 'changed/dropped/unchanged are not reported on a full outline.',
+    )
+  }
   if (snapshot.scope === 'tail') {
     notes.unshift(
       `TAIL BOUNDED READ: only the last ${String(snapshot.tail_lines ?? 0)} document-order outline lines are shown; `
@@ -182,6 +204,9 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
       },
     },
     page_changed: PAGE_CHANGED_SCHEMA, rebound_refs: { type: 'array', items: REF_ITEM_SCHEMA },
+    incremental_mode: { type: 'string' }, incremental_reason: { type: 'string' },
+    unchanged_lines: { type: 'integer' }, changed_lines: { type: 'integer' }, dropped_lines: { type: 'integer' },
+    dropped_refs: { type: 'array', items: { type: 'string' } },
   },
 } as const
 
@@ -211,12 +236,25 @@ export function toSnapshotOutput(observation: BrowserSnapshot): SnapshotOutput {
     ...observation.pageChanged !== undefined ? { page_changed: toPageChangedOutput(observation.pageChanged) } : {},
     ...observation.reboundRefs !== undefined && observation.reboundRefs.length > 0
       ? { rebound_refs: observation.reboundRefs.map(({ ref, role, name }) => ({ ref, role, name })) } : {},
+    ...observation.incrementalMode !== undefined ? {
+      incremental_mode: observation.incrementalMode,
+      ...observation.incrementalReason !== undefined ? { incremental_reason: observation.incrementalReason } : {},
+      ...observation.unchangedLines !== undefined ? { unchanged_lines: observation.unchangedLines } : {},
+      ...observation.changedLines !== undefined ? { changed_lines: observation.changedLines } : {},
+      ...observation.droppedLines !== undefined ? { dropped_lines: observation.droppedLines } : {},
+      ...observation.droppedRefs !== undefined ? { dropped_refs: [...observation.droppedRefs] } : {},
+    } : {},
   }
 }
 
 /** wait 与显式 snapshot 使用同一 find 缓存写入路径，范围以实际观察为准。 */
 export function rememberBrowserSnapshot(cache: SnapshotCache, observation: BrowserSnapshot, scope = observation.scope ?? 'full'): SnapshotOutput {
   const output = toSnapshotOutput(observation)
-  const cached = rememberSnapshot(cache, output, observation.fullOutline ?? observation.outline, scope === 'full' ? undefined : scope, observation.fullTexts, observation.textBlocks)
+  // 增量回执给模型的 refs 只有变化项。find 仍搜索完整大纲和完整 ref 表。
+  const cacheRefs = observation.searchRefs === undefined ? output : {
+    ...output,
+    refs: observation.searchRefs.map(({ ref, role, name, anchor }) => ({ ref, role, name, ...anchor === true ? { anchor: true } : {} })),
+  }
+  const cached = rememberSnapshot(cache, cacheRefs, observation.fullOutline ?? observation.outline, scope === 'full' ? undefined : scope, observation.fullTexts, observation.textBlocks)
   return { ...output, observation_id: cached.observationId, scope }
 }

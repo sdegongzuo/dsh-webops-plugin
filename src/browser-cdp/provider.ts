@@ -636,7 +636,10 @@ export class CdpBrowserProvider implements BrowserProvider {
     if (request.kind === 'snapshot') {
       const controlGeneration = session.controlGeneration
       const shouldClearReobserve = session.needsReobserve && session.holder === 'agent'
-      const result = await this.observation.snapshot(session, signal, request.maxLines, request.region, request.guardGlobal)
+      const result = await this.observation.snapshot(
+        session, signal, request.maxLines, request.region, request.guardGlobal,
+        request.incremental === true, request.full === true,
+      )
       if ((request.region === undefined || result.scope === 'full') && shouldClearReobserve
         && session.holder === 'agent' && session.controlGeneration === controlGeneration) {
         session.needsReobserve = false

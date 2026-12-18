@@ -10,6 +10,7 @@ import {
   type AxNode,
   filterAxTreeByBackendIds,
   buildOutline,
+  countReferenceableRows,
   resolveSnapshotLimits,
   renderOutline,
   renderOverlayNotice,
@@ -36,6 +37,7 @@ import type {
   DescribeNodeResult,
   DomNodeDescription,
 } from './provider-session.ts'
+import { documentPathOf, projectIncremental, unitsFromLines } from './incremental-snapshot.ts'
 import { PageNodes } from './page-nodes.ts'
 import { PageNavigation } from './page-navigation.ts'
 import { OVERLAY_PROBE_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
@@ -79,6 +81,8 @@ export class PageObservation {
     maxLines?: number,
     region?: Extract<BrowserObserveRequest, { kind: 'snapshot' }>['region'],
     guardGlobal = false,
+    incremental = false,
+    forceFull = false,
   ): Promise<BrowserSnapshot> {
     const options = { signal, timeoutMs: this.config.commandTimeoutMs }
     let scopeReason: BrowserSnapshot['scopeReason']
@@ -110,7 +114,7 @@ export class PageObservation {
       if (valid && previous?.kind === 'ref' && previous.ref !== undefined) {
         // ref 继承按锚点重新解析；锚点已消失时失效恢复到全页（不猜新目标）。
         try {
-          const inherited = await this.snapshot(session, signal, maxLines, { ref: previous.ref }, guardGlobal)
+          const inherited = await this.snapshot(session, signal, maxLines, { ref: previous.ref }, guardGlobal, incremental, forceFull)
           // 内层若因全局浮层等回退全页，它给出的失效/兜底原因比「继承成功」更重要，
           // 不能被外层覆盖成 inherited_ref（否则模型会误以为仍只读了回复区）。
           const inheritedScope = inherited.kind === 'snapshot' ? inherited.scope : undefined
@@ -168,10 +172,12 @@ export class PageObservation {
       // 把元素点没了就让「点击已派发」的调用方收到一个观察失败：
       //   ① 元素已经不在了（`enclosingAnchor` 返回 undefined）；
       //   ② 区块在 DOM 里找得到、但 AX 里没有可呈现内容（`keep` 为空）。
-      // 这里取全页 AX 是**必须**的：既用来过滤区块，也用来算区域外条目数（与 region.ref 同口径）。
-      const full = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
+      // 全页 AX 用来过滤区块并计算区域外条目。锚点解析不读这棵树，两者并行。
+      const [full, anchor] = await Promise.all([
+        session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options),
+        this.enclosingAnchor(session, region.enclosing, signal),
+      ])
       globalNodes = full.nodes ?? []
-      const anchor = await this.enclosingAnchor(session, region.enclosing, signal)
       const keep = anchor === undefined ? undefined : await this.backendIdsInSubtree(session, anchor, signal)
       const filtered = keep === undefined ? [] : filterAxTreeByBackendIds(full.nodes ?? [], keep)
       if (filtered.length === 0) {
@@ -181,54 +187,68 @@ export class PageObservation {
         nodes = full.nodes ?? []
       } else {
         nodes = filtered
-        const fullRows = buildOutline(full.nodes ?? [], limits).rows.length
-        const partRows = buildOutline(nodes, limits).rows.length
-        outsideRegion = Math.max(0, fullRows - partRows)
+        const partOutline = buildOutline(nodes, limits)
+        outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits) - partOutline.rows.length)
+        prebuiltOutline = partOutline
       }
     } else if (region?.ref !== undefined) {
       const target = session.refs.resolve(region.ref)
-      const full = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
-      globalNodes = full.nodes ?? []
+      let fullNodes: readonly AxNode[]
       if (target.anchor === true) {
         // heading 本身的 partial AX 不含后续兄弟正文；按真实 DOM 章节范围筛完整 AX。
+        // 全 AX 与 DOM 快照互不依赖，并行取回后再算章节。
         const objectId = await this.nodes.resolveObjectId(session, region.ref, signal)
         try {
-          const keep = await this.backendIdsInHeadingSection(session, target.backendNodeId, full.nodes ?? [], signal)
-          nodes = filterAxTreeByBackendIds(full.nodes ?? [], keep)
+          const [full, captured] = await Promise.all([
+            session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options),
+            this.captureStructure(session, signal),
+          ])
+          fullNodes = full.nodes ?? []
+          const keep = this.headingIds(target.backendNodeId, fullNodes, captured)
+          nodes = filterAxTreeByBackendIds(fullNodes, keep)
         } finally {
           this.nodes.releaseObject(session, objectId, signal)
         }
       } else {
-        const partial = await session.connection.send<AxTreeResult>(
-          'Accessibility.getPartialAXTree', { backendNodeId: target.backendNodeId }, options,
-        )
+        const [full, partial] = await Promise.all([
+          session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options),
+          session.connection.send<AxTreeResult>(
+            'Accessibility.getPartialAXTree', { backendNodeId: target.backendNodeId }, options,
+          ),
+        ])
+        fullNodes = full.nodes ?? []
         nodes = partial.nodes ?? []
       }
+      globalNodes = fullNodes
       const partOutline = buildOutline(nodes, limits)
-      const fullRows = buildOutline(full.nodes ?? [], limits).rows.length
-      outsideRegion = Math.max(0, fullRows - partOutline.rows.length)
+      outsideRegion = Math.max(0, countReferenceableRows(fullNodes, limits) - partOutline.rows.length)
       // 区域解析成功但里面没有可呈现内容：不能把空大纲当成「继承成功」发给模型。
       if (partOutline.lines.length === 0) {
         scopeReason = 'empty_region'
         regional = false
         globalNodes = undefined
         outsideRegion = undefined
-        nodes = full.nodes ?? []
+        nodes = fullNodes
+      } else {
+        prebuiltOutline = partOutline
       }
     } else if (region?.viewport === true || region?.box !== undefined) {
-      const full = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
+      const [full, keep] = await Promise.all([
+        session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options),
+        this.backendIdsInRegion(session, region, signal),
+      ])
       globalNodes = full.nodes ?? []
-      const keep = await this.backendIdsInRegion(session, region, signal)
       nodes = filterAxTreeByBackendIds(full.nodes ?? [], keep)
       const partOutline = buildOutline(nodes, limits)
-      const fullRows = buildOutline(full.nodes ?? [], limits).rows.length
-      outsideRegion = Math.max(0, fullRows - partOutline.rows.length)
+      outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits) - partOutline.rows.length)
       if (partOutline.lines.length === 0) {
         scopeReason = 'empty_region'
         regional = false
         globalNodes = undefined
         outsideRegion = undefined
         nodes = full.nodes ?? []
+      } else {
+        prebuiltOutline = partOutline
       }
     } else if (region?.tail === true) {
       // 文档尾部有界读取。全页大纲默认 800 行会**从头保留**、把最新回复截掉（会话 07e69431
@@ -335,23 +355,48 @@ export class PageObservation {
     const challenge = await this.readChallenge(session, signal)
     const observedRefs = new Set(publication.refs.map(ref => ref.ref))
     const liveRefs = session.refs.list().filter(ref => observedRefs.has(ref.ref))
+    // `enclosing` 沿用 `ref:` 前缀（读作「包含该 ref 的区块」）：模型侧与 find 缓存只区分
+    // 「是不是全页」，多造一个前缀只会让两处判据各写一遍。
+    const scope = !regional ? 'full' : region?.ref !== undefined ? `ref:${region.ref}`
+      : region?.enclosing !== undefined ? `ref:${region.enclosing}`
+      : region?.tail === true ? 'tail'
+      : region?.viewport === true ? 'viewport'
+        : `box:${region!.box!.x},${region!.box!.y},${region!.box!.width},${region!.box!.height}`
+    const overlayNotice = overlay === undefined ? undefined : renderOverlayNotice(overlay)
+    const rendered = overlayNotice === undefined
+      ? renderOutline(outline, publication.refs)
+      : `${overlayNotice}\n${renderOutline(outline, publication.refs)}`
+    const printedIds = new Set(outline.lines.map(line => line.lineId))
+    const foldedLines = outline.unfoldedLines.filter(line => line.lineId === undefined || !printedIds.has(line.lineId))
+    const projected = projectIncremental(session.incrementalBaseline, {
+      requested: incremental,
+      forceFull,
+      controlGeneration: session.controlGeneration,
+      scope,
+      maxLines: limits.maxLines,
+      documentPath: documentPathOf(session.url),
+      navigated: (changed?.navigated ?? 0) > 0,
+      needsReobserve: session.needsReobserve,
+      truncated: outline.truncated,
+      units: [
+        ...unitsFromLines(outline.lines, publication.refs, false),
+        ...unitsFromLines(foldedLines, publication.refs, true),
+      ],
+      outline: rendered,
+      ...overlayNotice !== undefined ? { overlayNotice } : {},
+      refs: liveRefs,
+    })
+    // 基线是「模型刚看到的完整视图」，只留在这个会话对象上，不落盘。
+    session.incrementalBaseline = projected.baseline
     return {
       kind: 'snapshot',
-      // `enclosing` 沿用 `ref:` 前缀（读作「包含该 ref 的区块」）：模型侧与 find 缓存只区分
-      // 「是不是全页」，多造一个前缀只会让两处判据各写一遍。
-      scope: !regional ? 'full' : region?.ref !== undefined ? `ref:${region.ref}`
-        : region?.enclosing !== undefined ? `ref:${region.enclosing}`
-        : region?.tail === true ? 'tail'
-        : region?.viewport === true ? 'viewport'
-          : `box:${region!.box!.x},${region!.box!.y},${region!.box!.width},${region!.box!.height}`,
+      scope,
       ...scopeReason !== undefined ? { scopeReason } : {},
       sessionId: session.targetId,
       epoch: publication.epoch,
       url: session.url,
       title: session.title,
-      outline: overlay === undefined
-        ? renderOutline(outline, publication.refs)
-        : `${renderOverlayNotice(overlay)}\n${renderOutline(outline, publication.refs)}`,
+      outline: projected.outline,
       // 折叠前的完整大纲：`webpage_find` 的检索底稿。折叠标记承诺「用 find 拿全部实例的 ref」，
       // 前提是 find 手上那份底稿里一个实例都不少（`rows` 本来就是全量的，这里只是把它渲染出来）。
       fullOutline: renderOutline(outline, publication.refs, { unfoldRepeats: true }),
@@ -370,7 +415,17 @@ export class PageObservation {
         }
         : {},
       // 回执只计本次观察发布的引用；区域外旧引用仍保留在 registry，可正常解析。
-      refs: liveRefs,
+      // 增量 diff 的模型回执只带变化项，searchRefs 把完整表留给 find 缓存。
+      refs: projected.refs,
+      ...projected.searchRefs !== undefined ? { searchRefs: projected.searchRefs } : {},
+      ...projected.incrementalMode !== undefined ? {
+        incrementalMode: projected.incrementalMode,
+        ...projected.incrementalReason !== undefined ? { incrementalReason: projected.incrementalReason } : {},
+        ...projected.unchangedLines !== undefined ? { unchangedLines: projected.unchangedLines } : {},
+        ...projected.changedLines !== undefined ? { changedLines: projected.changedLines } : {},
+        ...projected.droppedLines !== undefined ? { droppedLines: projected.droppedLines } : {},
+        ...projected.droppedRefs !== undefined ? { droppedRefs: projected.droppedRefs } : {},
+      } : {},
       truncated: regional ? outline.truncated || liveRefs.length < observedRefs.size : publication.truncated,
       outlineLines: outline.lines.length,
       ...outline.truncated ? { droppedElements: outline.droppedElements } : {},
@@ -664,14 +719,16 @@ export class PageObservation {
     return keep
   }
 
-  /** 从标题到下一个同级/更高级标题，限制在最近 section/article/main/body 内；只读真实 DOM。 */
-  private async backendIdsInHeadingSection(
-    session: SessionState, backendNodeId: number, axNodes: readonly AxNode[], signal?: AbortSignal,
-  ): Promise<Set<number>> {
-    const captured = await session.connection.send<CaptureSnapshotResult>(
+  /** 结构快照不含样式。标题章节和视口裁剪各自在需要时调用。 */
+  private async captureStructure(session: SessionState, signal?: AbortSignal): Promise<CaptureSnapshotResult> {
+    return session.connection.send<CaptureSnapshotResult>(
       'DOMSnapshot.captureSnapshot', { computedStyles: [] },
       { signal, timeoutMs: this.config.commandTimeoutMs },
     )
+  }
+
+  /** 从标题到下一个同级/更高级标题，限制在最近 section/article/main/body 内；只读已取回的 DOM。 */
+  private headingIds(backendNodeId: number, axNodes: readonly AxNode[], captured: CaptureSnapshotResult): Set<number> {
     const levels = new Map<number, number>()
     for (const node of axNodes) {
       if (String(node.role?.value).toLowerCase() !== 'heading' || node.backendDOMNodeId === undefined) continue

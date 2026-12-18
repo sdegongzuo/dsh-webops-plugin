@@ -1157,6 +1157,46 @@ describe('CdpBrowserProvider', () => {
     expect(later.kind).toBe('screenshot')
   })
 
+  it('不传 incremental 时不带增量字段；第二次增量只返回变化行，完整大纲仍留给检索', async () => {
+    await provider.open({})
+    const first = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', incremental: true })
+    if (first.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(first.incrementalMode).toBe('full')
+    expect(first.incrementalReason).toBe('no_baseline')
+    expect(first.outline).toContain('Submit')
+
+    chrome.axeNodes = chrome.axeNodes.map(node =>
+      node.backendDOMNodeId === 9 ? { ...node, name: { value: 'Go' }, properties: [{ name: 'disabled', value: { value: true } }] } : node)
+    const second = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', incremental: true })
+    if (second.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(second.incrementalMode).toBe('diff')
+    expect(second.outline).toContain('Go')
+    expect(second.outline).toContain('disabled')
+    expect(second.outline).not.toContain('Hello')
+    expect(second.fullOutline).toContain('Hello')
+    expect(second.fullOutline).toContain('Go')
+    expect(second.refs.map(entry => entry.name)).toEqual(['Go'])
+    expect(second.searchRefs?.map(entry => entry.name).sort()).toEqual(['Email', 'Go', 'Hello'])
+    const plain = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+    if (plain.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(plain.incrementalMode).toBeUndefined()
+    expect(plain.outline).toContain('Hello')
+  })
+
+  it('节点大半换掉时增量退回全量', async () => {
+    await provider.open({})
+    await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', incremental: true })
+    chrome.axeNodes = [
+      { nodeId: '10', role: { value: 'RootWebArea' }, name: { value: 'Other' }, childIds: ['11'], ignored: false },
+      { nodeId: '11', role: { value: 'button' }, name: { value: 'Other' }, ignored: false, backendDOMNodeId: 99 },
+    ]
+    const rebuilt = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', incremental: true })
+    if (rebuilt.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(rebuilt.incrementalMode).toBe('full')
+    expect(rebuilt.incrementalReason).toBe('low_survival')
+    expect(rebuilt.outline).toContain('Other')
+  })
+
   it('revalidates a stale ref onto the same number when the document and identity still match', async () => {
     await provider.open({})
     const first = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
