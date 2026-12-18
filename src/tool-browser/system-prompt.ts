@@ -2,6 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { TOOL_BROWSER_SECTION_ORDER, UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
+import { CROSS_LAYER_WARNING } from './cross-layer.ts'
 
 /**
  * 注册网页提示分段。
@@ -76,6 +77,7 @@ export function registerSystemPrompt(ctx: Context): void {
       return [
         'Use browser tools to read and operate controlled tabs. Fill user-specified text exactly, without shortening or paraphrasing.',
         UNTRUSTED_PAGE_CONTENT_NOTICE,
+        'Tool receipts may include duration_ms: monotonic wall time of this tool call (excludes model thinking, includes all waits inside this call).',
         // 判据与工具清单同源：web_fetch 真的看不见（被本插件屏蔽掉）才说这句，
         // 屏蔽没装上时这句话也不该出现，否则模型会对着一个还能用的工具被要求别用。
         ...!visible('web_fetch') && visible('webpage_navigate')
@@ -128,6 +130,9 @@ export function registerSystemPrompt(ctx: Context): void {
           : [],
         ...visible('webpage_mouse')
           ? ['webpage_mouse action=click confirms the pointer, not the business result. click_count=2 double-clicks; button=right opens the page menu. action=hover only moves. action=drag uses to_ref or delta_x/delta_y. action=scroll is the wheel. BROWSER_TARGET_OCCLUDED and BROWSER_TAB_NOT_VISIBLE reject before dispatch. Never bypass them with DOM clicks or synthetic input in execute.']
+          : [],
+        ...visible('webpage_mouse') || visible('webpage_input') || visible('webpage_upload') || visible('webpage_download')
+          ? [CROSS_LAYER_WARNING]
           : [],
         ...visible('webpage_snapshot')
           ? ['Looking for a dialog or overlay: never lower max_lines below its default; when the outline reports truncated=true, raise it — overlays without role=dialog sort at the END of the outline and get cut first.']

@@ -141,10 +141,9 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
         if (typeof duration !== 'number') return blocks
         return [...blocks, {
           type: 'text',
-          // 项 7 边界修正（2026-10-08）：旧文案「excludes … site response time」是错的 ——
-          // wait(time_ms) 等的 10 秒就是花在等站点上，本回调里的页面探测/导航等待也都在内。
-          // 这台钟量的边界是「本次工具调用」：不含模型思考，含调用内的全部等待。
-          text: `duration_ms=${String(duration)} (wall time of this tool call, monotonic clock; excludes model thinking, includes all waits inside this call such as site response time)`,
+          // 完整口径（单调时钟、不含模型思考、含调用内等待）已上移到系统提示声明一次；
+          // 每次回执只留紧凑标记，避免 15 个工具每次调用都重复 160 字括号说明。
+          text: `duration_ms=${String(duration)} (this tool call)`,
         }]
       },
     },

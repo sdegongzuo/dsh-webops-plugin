@@ -74,8 +74,13 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       : formatReboundRefs(snapshot.rebound_refs),
   ].filter(entry => entry !== '')
   const body = snapshot.outline.length > 0 ? snapshot.outline : '(the outline is empty — the page may still be loading)'
+  const refRule = controls === 0
+    ? 'Actionable controls carry [ref=eN]; headings carry read-only [anchor=eN] (actions require a control ref, never a heading anchor; valid only for this epoch).'
+    : currentFullSnapshotAttached
+      ? `${String(controls)} control [ref=eN] are current; [anchor=eN] are read-only (actions require a control ref, never a heading anchor; valid only for this epoch). Use them directly.`
+      : `${String(controls)} control [ref=eN]; [anchor=eN] are read-only (actions require a control ref, never a heading anchor; valid only for this epoch). Use known refs directly; raise max_lines (${String(DEFAULT_SNAPSHOT_LIMITS.maxLines)}) only if truncated.`
   const notes = [
-    'Actionable controls carry [ref=eN]; headings carry read-only [anchor=eN]. Click/fill/press require a control ref, never a heading anchor. All are valid only for this epoch.',
+    refRule,
     UNTRUSTED_PAGE_CONTENT_NOTICE,
   ]
   if (snapshot.truncated) {
@@ -126,22 +131,9 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     // 接管只提示「结果可能随时失效」，**不**说 ref 作废 —— 开合 DevTools 不推进 ref 纪元。
     notes.unshift('NOTE: a human has DevTools open on this page; content may change at any moment.')
   }
-  if (controls > 0 && currentFullSnapshotAttached) {
-    notes.push(`${String(controls)} control refs in this full snapshot are current and ready to use. `
-      + 'Use them directly; find or a regional snapshot is only needed to recover omitted details or inspect a smaller area.')
-  } else if (controls > 0) {
-    // B3-b（无门禁那段）：把「下一步怎么用」写在末尾 —— 模型的默认动作是「再拍一次全页」，
-    // 而全页重拍既贵又会把 find 的缓存换掉。默认行数也要说清，免得它一上来就抬 max_lines。
-    notes.push(
-      `${String(controls)} actionable element(s) carry refs. For a control you already know: `
-      + 'use its current ref directly. Use find or a regional snapshot only for missing details or ambiguous targets. '
-      + `Default max_lines is ${String(DEFAULT_SNAPSHOT_LIMITS.maxLines)} — raise it only when the result says truncated.`,
-    )
-  }
   if (snapshot.scope === 'viewport') {
     notes.unshift(
-      'VIEWPORT READ: this is the CURRENT viewport, re-clipped on every call. After scrolling it shows different content '
-      + 'and may NOT contain the current reply tail. Use region_tail=true or a known result-area region_ref for the reply.',
+      'VIEWPORT READ: CURRENT viewport (changes on scroll; may omit reply tail). Use region_tail=true or a result-area region_ref for the reply.',
     )
   }
   if (snapshot.incremental_mode === 'diff') {
@@ -161,13 +153,9 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   }
   if (snapshot.scope === 'tail') {
     notes.unshift(
-      `TAIL BOUNDED READ: only the last ${String(snapshot.tail_lines ?? 0)} document-order outline lines are shown; `
-      + `${String(snapshot.tail_omitted_lines ?? 0)} earlier lines were intentionally omitted — that is NOT full-page `
-      + 'truncation, and must not be mixed with truncated/dropped_elements. This is a document tail, not a viewport: scrolling does not change which lines '
-      + 'are read, and newly appended reply text enters the read automatically. '
-      + 'It is a bounded PREVIEW for locating the CURRENT reply, not verbatim or complete text (text_complete=false). '
-      + 'If the reply is not in the tail, use the result area region_ref or a full snapshot; for exact long text use '
-      + 'webpage_find(full_text=true). Do not claim a complete answer from a bounded or truncated outline.',
+      `TAIL BOUNDED READ: last ${String(snapshot.tail_lines ?? 0)} outline lines (${String(snapshot.tail_omitted_lines ?? 0)} earlier lines omitted — that is NOT full-page truncation). `
+      + 'Document tail, not a viewport: scrolling does not change which lines are read, and new reply text appends here. '
+      + 'Bounded preview, not verbatim or complete text (text_complete=false); use webpage_find(full_text=true) for exact text, or region_ref/full snapshot if absent.',
     )
     if (snapshot.truncated || snapshot.scope_reason === 'tail_source_truncated') {
       notes.unshift(

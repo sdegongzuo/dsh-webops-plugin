@@ -2,9 +2,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { BrowserError } from '../../browser/index.ts'
-import { SESSION_ID_PARAMETER } from '../common-output.ts'
-import { CROSS_LAYER_WARNING } from '../cross-layer.ts'
-import { BROWSER_NAVIGATION_TIMEOUT_MS, UNTRUSTED_PAGE_CONTENT_NOTICE } from '../config.ts'
+import { SESSION_ID_PARAMETER, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
+import { CROSS_LAYER_RECEIPT_TAG } from '../cross-layer.ts'
+import { BROWSER_NAVIGATION_TIMEOUT_MS } from '../config.ts'
 import { callerOf, defineTool, observeCall } from '../tool-runtime.ts'
 
 const UPLOAD_SCHEMA = {
@@ -47,8 +47,8 @@ function formatUpload(value: { session_id: string; stage: string; names: readonl
   if (value.reason !== undefined) lines.push(`reason=${value.reason}`)
   if (value.note !== undefined) lines.push(value.note)
   lines.push('Do not submit the form from this result.')
-  lines.push(CROSS_LAYER_WARNING)
-  lines.push(UNTRUSTED_PAGE_CONTENT_NOTICE)
+  lines.push(CROSS_LAYER_RECEIPT_TAG)
+  lines.push(SHORT_UNTRUSTED_NOTICE)
   return lines.join('\n')
 }
 
@@ -62,8 +62,8 @@ function formatDownload(value: { session_id: string; action: string; phase: stri
   if (value.reason !== undefined) lines.push(`reason=${value.reason}`)
   if (value.path !== undefined) lines.push(`path=${value.path}`)
   if (value.reason === 'video') lines.push('This tool does not send ordinary files or this page to yt-dlp.')
-  lines.push(CROSS_LAYER_WARNING)
-  lines.push(UNTRUSTED_PAGE_CONTENT_NOTICE)
+  lines.push(CROSS_LAYER_RECEIPT_TAG)
+  lines.push(SHORT_UNTRUSTED_NOTICE)
   return lines.join('\n')
 }
 

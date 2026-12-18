@@ -59,11 +59,8 @@ function formatFindOutput(value: FindOutput): string {
       : '(no cached text matches)']
     : value.matches.map((match) => {
       const tag = match.ref.length > 0 ? `[${match.ref}] ${match.role} "${match.name}" — ` : ''
-      // 只读锚点要当场讲破用法与边界：能读不能点（项 3 补正）。
-      const anchorNote = match.anchor === true
-        ? '\n  (read-only anchor: webpage_snapshot(region_ref=this ref) reads this section, webpage_element/'
-          + 'screenshot work too; click/fill/press are rejected with BROWSER_READ_ONLY_ANCHOR)'
-        : ''
+      // 只读锚点在行内打紧凑标签，说明放到回执底部只写一次，避免命中多个 heading 时每条重复 145 字。
+      const anchorNote = match.anchor === true ? ' [read-only anchor]' : ''
       const context = match.context === undefined ? '' : `  ← context: ${match.context}`
       const body = [`- ${tag}${match.line}${context}${anchorNote}`]
       if (match.excerpt !== undefined) body.push(`  matching excerpt: ${match.excerpt}`)
@@ -82,6 +79,9 @@ function formatFindOutput(value: FindOutput): string {
       : []),
     ...rows,
   ]
+  if (value.matches.some(match => match.anchor === true)) {
+    lines.push('Read-only anchors support webpage_snapshot(region_ref=...) / webpage_element / webpage_screenshot; click/fill/press fail with BROWSER_READ_ONLY_ANCHOR.')
+  }
   if (value.matches.length === 0 && value.scope !== undefined && value.scope !== 'full') {
     lines.push('No match in this cached REGION does not mean absent elsewhere. Read another known region_ref, or take a full snapshot if its location is unknown.')
   }

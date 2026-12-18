@@ -138,26 +138,32 @@ function formatNetworkWindow(value: NetworkOutput): string {
   return lines.join('\n')
 }
 
-/** network list 的文本渲染。 */
+/** network list 的文本渲染：紧凑表格，仅在出现 partial 请求时附带解释。 */
 function formatNetworkList(value: NetworkOutput): string {
   const rows = value.requests.length === 0
     ? ['(no network requests recorded for the current document — Network events are never replayed, '
       + 'so requests that finished while the debugger was detached are gone)']
-    : value.requests.map((request) => {
-      const method = request.method ?? '?'
-      const status = request.status === undefined ? '—' : String(request.status)
-      const bits = [
-        request.mime_type !== undefined ? request.mime_type : undefined,
-        request.from_disk_cache === true ? 'from-disk-cache' : undefined,
-        request.partial === true ? `partial:${request.reason ?? 'unknown'}` : undefined,
-        request.error_text !== undefined ? `failed:${request.error_text}` : undefined,
-      ].filter(bit => bit !== undefined)
-      return `- ${request.request_id} ${method} ${request.url} → ${status}${bits.length > 0 ? ` (${bits.join(', ')})` : ''}`
-    })
-  const notes = [
-    'A request marked partial has no requestWillBeSent event (it started while the debugger was detached), '
-    + 'so its method and headers are unknown.',
-  ]
+    : [
+      'id method status type url',
+      ...value.requests.map((request) => {
+        const method = request.method ?? '?'
+        const status = request.status === undefined ? '-' : String(request.status)
+        const type = request.mime_type ?? '-'
+        const flags = [
+          request.from_disk_cache === true ? 'from-disk-cache' : undefined,
+          request.partial === true ? `partial:${request.reason ?? 'unknown'}` : undefined,
+          request.error_text !== undefined ? `failed:${request.error_text}` : undefined,
+        ].filter(bit => bit !== undefined)
+        return `${request.request_id} ${method} ${status} ${type} ${request.url}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`
+      }),
+    ]
+  const notes: string[] = []
+  if (value.requests.some(request => request.partial === true)) {
+    notes.push(
+      'A request marked partial has no requestWillBeSent event (it started while the debugger was detached), '
+      + 'so its method and headers are unknown.',
+    )
+  }
   if (value.truncated_by_budget === true) {
     // 被**总量预算**截断时「调大 limit」是假建议 —— 必须说成「过滤」。
     notes.unshift(
