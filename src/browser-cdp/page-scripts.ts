@@ -197,12 +197,14 @@ export const OVERLAY_PROBE_EXPRESSION = '(() => {'
 /**
  * `webpage_fill` 在页面里执行的填值函数；返回值告诉调用方走了哪条分支。
  *
- * - `'value'`：`input` / `textarea` —— 原生 setter + `input`/`change`，本框架听得懂。
+ * - `'value'`：可写的 `input` / `textarea` —— 原生 setter + `input`/`change`。
  * - `'editable'`：`contenteditable` —— **只聚焦 + 全选**，真正的写入交给调用方随后发的
  *   `Input.insertText`。
  * - `'select'`：`<select>` 按选项的 value 或可见文字选中，不改写 `textContent`（那会拆掉 option）。
  * - `'select-miss'`：没有匹配项，控件保持原样。
- * - `'text'`：其它元素 —— 保持既有的 `textContent` 行为。
+ * - `'disabled'` / `'readonly'` / `'maxlength'` / `'noneditable'`：写之前拒绝。
+ *   不改值，不派发 `input` / `change`，也不改 `textContent`。
+ *   `maxlength` 按 UTF-16 码元（与 Chromium 一致）；超长整段拒绝，不截断。
  *
  * 为什么 `contenteditable` 不能直接写 `textContent`（2026-09-18 修）：Lexical / ProseMirror /
  * Slate 这类富文本框架（AI 问答页输入框的主流实现）监听的是 `beforeinput`，赋值 `textContent`
@@ -212,19 +214,47 @@ export const OVERLAY_PROBE_EXPRESSION = '(() => {'
  * 拼接到旧内容后面。
  */
 export const FILL_FUNCTION = 'function (value) {'
+  + ' const mark = "__dshFill";'
   + ' const element = this;'
-  + ' const input = typeof HTMLInputElement === "function" && element instanceof HTMLInputElement;'
-  + ' const area = typeof HTMLTextAreaElement === "function" && element instanceof HTMLTextAreaElement;'
+  + ' const text = String(value);'
+  + ' const tag = String(element.tagName || "").toUpperCase();'
+  + ' function ariaDisabled(node) {'
+  + '   let current = node;'
+  + '   while (current && current.nodeType === 1) {'
+  + '     if (current.getAttribute && current.getAttribute("aria-disabled") === "true") return true;'
+  + '     current = current.parentElement;'
+  + '   }'
+  + '   return false;'
+  + ' }'
+  + ' function barred(node) {'
+  + '   if (!node || node.disabled === true || ariaDisabled(node)) return true;'
+  + '   try { if (node.matches && node.matches(":disabled")) return true; } catch (error) {}'
+  + '   return !!(node.closest && node.closest("fieldset[disabled]"));'
+  + ' }'
+  + ' const input = (typeof HTMLInputElement === "function" && element instanceof HTMLInputElement) || tag === "INPUT";'
+  + ' const area = (typeof HTMLTextAreaElement === "function" && element instanceof HTMLTextAreaElement) || tag === "TEXTAREA";'
   + ' if (input || area) {'
-  + '   const prototype = input ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;'
-  + '   const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");'
-  + '   if (descriptor && descriptor.set) { descriptor.set.call(element, value); } else { element.value = value; }'
+  + '   if (barred(element)) return "disabled";'
+  + '   if (element.readOnly === true) return "readonly";'
+  + '   if (input) {'
+  + '     const type = String(element.type || "text").toLowerCase();'
+  + '     const blocked = { button: 1, submit: 1, reset: 1, checkbox: 1, radio: 1, file: 1, image: 1, range: 1, color: 1, hidden: 1 };'
+  + '     if (blocked[type] === 1) return "noneditable";'
+  + '   }'
+  + '   const max = element.maxLength;'
+  + '   if (typeof max === "number" && max >= 0 && text.length > max) return "maxlength";'
+  + '   const prototype = input'
+  + '     ? (typeof HTMLInputElement === "function" ? HTMLInputElement.prototype : undefined)'
+  + '     : (typeof HTMLTextAreaElement === "function" ? HTMLTextAreaElement.prototype : undefined);'
+  + '   const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, "value") : undefined;'
+  + '   if (descriptor && descriptor.set) { descriptor.set.call(element, text); } else { element.value = text; }'
   + '   element.dispatchEvent(new Event("input", { bubbles: true }));'
   + '   element.dispatchEvent(new Event("change", { bubbles: true }));'
   + '   return "value";'
   + ' }'
-  + ' if (String(element.tagName || "").toUpperCase() === "SELECT") {'
-  + '   const wanted = String(value);'
+  + ' if (tag === "SELECT") {'
+  + '   if (barred(element)) return "disabled";'
+  + '   const wanted = text;'
   + '   const options = element.options || [];'
   + '   let match = null;'
   + '   for (let i = 0; i < options.length; i++) {'
@@ -241,6 +271,7 @@ export const FILL_FUNCTION = 'function (value) {'
   + '   return "select";'
   + ' }'
   + ' if (element.isContentEditable === true) {'
+  + '   if (ariaDisabled(element)) return "disabled";'
   + '   element.focus();'
   + '   const selection = window.getSelection();'
   + '   if (selection) {'
@@ -251,10 +282,7 @@ export const FILL_FUNCTION = 'function (value) {'
   + '   }'
   + '   return "editable";'
   + ' }'
-  + ' element.textContent = value;'
-  + ' element.dispatchEvent(new Event("input", { bubbles: true }));'
-  + ' element.dispatchEvent(new Event("change", { bubbles: true }));'
-  + ' return "text"; }'
+  + ' return "noneditable"; }'
 
 /** 点击前问控件是否被禁用。只认元素自身的 disabled / aria-disabled。 */
 export const CONTROL_STATE_FUNCTION = 'function () {'

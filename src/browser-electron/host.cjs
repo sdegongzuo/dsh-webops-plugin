@@ -116,6 +116,7 @@ const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('.
 const { humanBlocksCommand, pickBlocksCommand } = require('./command-guard.cjs')
 const { probeTab, describePick } = require('./diagnose-probe.cjs')
 const { createBrowserDownloadManager } = require('./browser-download.cjs')
+const { createPromptBridge } = require('./prompt-bridge.cjs')
 const net = require('node:net')
 const path = require('node:path')
 const { constants: fsConstants } = require('node:fs')
@@ -718,6 +719,12 @@ function send(message) {
   connection.write(`${JSON.stringify(message)}\n`)
 }
 
+let promptBridge
+function prompts() {
+  if (promptBridge === undefined) promptBridge = createPromptBridge(send)
+  return promptBridge
+}
+
 /** 往标签条页面推当前标签列表；顺带把地址栏状态一并推过去。 */
 function sendTabBar() {
   sendNavState()
@@ -1205,6 +1212,7 @@ function closeTab(id) {
   const entry = tabs.get(id)
   if (entry === undefined) return
   browserDownloads.markUnknown(id)
+  prompts().cancel(id)
   const wasActive = id === activeTabId
   if (wasActive) clearAction()
   tabs.delete(id)
@@ -1257,6 +1265,11 @@ function attachDebugger(entry) {
   try {
     entry.debugger.attach('1.3')
     entry.debuggerAttached = true
+    void prompts().install(
+      (method, params) => entry.debugger.sendCommand(method, params),
+      entry.id,
+      () => entry.view.webContents.isDestroyed() ? '' : entry.view.webContents.getURL(),
+    ).catch(() => undefined)
   } catch (error) {
     send({ type: 'error', tabId: entry.id, message: `debugger.attach failed: ${String(error?.message ?? error)}` })
   }
@@ -1597,6 +1610,10 @@ async function handle(command) {
           })
           send({ type: 'cdp', id: command.id, result })
           sendVideoDownloadState()
+          return
+        }
+        if (command.method === 'Page.handleJavaScriptDialog' && prompts().answer(command.tabId, command.params ?? {})) {
+          send({ type: 'cdp', id: command.id, result: {} })
           return
         }
         // 给命令包一层超时：超时与真正的命令失败走同一个 catch，复用 cdp 错误消息。

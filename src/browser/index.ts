@@ -876,13 +876,14 @@ export class BrowserRuntime extends Service {
   }
 
   /**
-   * 读取或关闭当前标签的 JS 弹框。先等被弹框挂住的调用返回，再进原来的标签租约。
+   * 读取或关闭当前标签的 JS 弹框。不排在被弹框卡住的那次调用后面。
    */
   async dialog(
     request: BrowserDialogRequest,
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserDialogResult> {
+    // 弹框命令不进同标签队列。点击会被 prompt/alert 卡住，处理弹框必须能在这次点击还没返回时进去。
     return this.withLease(request.sessionId, caller, (provider) => {
       if (provider.dialog === undefined) {
         throw new BrowserError(
@@ -892,7 +893,7 @@ export class BrowserRuntime extends Service {
         )
       }
       return provider.dialog(request, signal)
-    }, signal)
+    }, signal, false, true)
   }
 
   /** 设置文件控件。缺少实现时不假装已经选中文件。 */
@@ -1046,6 +1047,7 @@ export class BrowserRuntime extends Service {
     run: (provider: BrowserProvider, ownerId: string) => Promise<T>,
     signal?: AbortSignal,
     recoverRefs = false,
+    concurrent = false,
   ): Promise<T> {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()
@@ -1054,8 +1056,11 @@ export class BrowserRuntime extends Service {
     const generation = this.lease.beginCall(provider.id, sessionId, owner.ownerId)
     try {
       const controlGeneration = provider.refRecoveryState?.(sessionId)
-      const acquisition = this.tabCalls.acquire(key, signal)
-      const release = typeof acquisition === 'function' ? acquisition : await acquisition
+      let release = (): void => {}
+      if (!concurrent) {
+        const acquisition = this.tabCalls.acquire(key, signal)
+        release = typeof acquisition === 'function' ? acquisition : await acquisition
+      }
       try {
         // 排队后重新核对归属；候补期间可能已释放或移交。
         this.lease.assertHeld(provider.id, sessionId, owner.ownerId)

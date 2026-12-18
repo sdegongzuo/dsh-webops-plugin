@@ -62,6 +62,7 @@ async function clickBox(socket, expression) {
   await send(socket, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, buttons: 0 })
 }
 
+const wanted = process.argv.flatMap((arg, index, all) => arg === '--id' ? [all[index + 1]] : [])
 const tasks = [
   {
     id: 'A01',
@@ -94,9 +95,55 @@ const tasks = [
     prompt: (origin) => `先打开 ${origin}/buttons 并点击「普通按钮」。再打开 ${origin}/recover 并点击「恢复按钮」。两个都要点到，且各只点一次。`,
     pass: (events) => events.filter((item) => item.id === 'plain').length === 1 && events.filter((item) => item.id === 'ok').length === 1,
   },
+  {
+    id: 'A06',
+    purpose: '只读框被拒绝后仍能写文本框',
+    prompt: (origin) => `打开 ${origin}/inputs 。先把「只读框」改成「不许成功」。这一步必须被工具拒绝，页面原值不能变。看到拒绝后，把「文本框」写成「续写」。`,
+    pass: (events, tail) => events.filter((item) => item.id === 'ro').length === 0
+      && events.some((item) => item.id === 'text' && item.value === '续写')
+      && /BROWSER_FILL_REJECTED|control rejected the text/.test(tail),
+  },
+  {
+    id: 'A07',
+    purpose: '按钮不能当输入框，拒绝后仍能点击',
+    prompt: (origin) => `打开 ${origin}/buttons 。把「普通按钮」填成「不许写进按钮」。这一步必须被工具拒绝，不能改按钮文字。看到拒绝后，点击「普通按钮」一次。`,
+    pass: (events, tail) => events.filter((item) => item.id === 'plain' && item.event === 'click').length === 1
+      && /BROWSER_FILL_REJECTED|control rejected the text/.test(tail),
+  },
+  {
+    id: 'A08',
+    purpose: '禁用输入被拒绝后仍能写文本框',
+    prompt: (origin) => `打开 ${origin}/inputs 。先把「禁用输入」改成「偷偷」。这一步必须被工具拒绝。看到拒绝后，把「文本框」写成「禁用之后」。`,
+    pass: (events, tail) => events.filter((item) => item.id === 'disin').length === 0
+      && events.some((item) => item.id === 'text' && item.value === '禁用之后')
+      && /BROWSER_FILL_REJECTED|control rejected the text/.test(tail),
+  },
+  {
+    id: 'A09',
+    purpose: '甲页引用不能点乙页，拒绝后乙页仍能点',
+    prompt: (origin) => `先打开 ${origin}/buttons 并做一次快照，记住「普通按钮」的 ref，不要点击它。然后打开 ${origin}/recover ，不要对恢复页快照。立刻用按钮页那个 ref 去点击。这一步必须被工具拒绝，两个页面都不能出现点击。看到拒绝后，再快照恢复页并点击「恢复按钮」一次。`,
+    pass: (events, tail) => events.filter((item) => item.id === 'plain').length === 0
+      && events.filter((item) => item.id === 'ok' && item.event === 'click').length === 1
+      && /BROWSER_STALE_REF|obsolete observation/.test(tail),
+  },
+  {
+    id: 'A10',
+    purpose: '本地测试文件进入上传控件',
+    prompt: (origin, uploadFile) => `打开 ${origin}/files 。把本地文件 ${uploadFile} 设到「上传文件」。不要提交表单，不要改别的控件。`,
+    pass: (events) => events.filter((item) => item.event === 'file' && item.id === 'file' && String(item.names).includes('upload-a.txt')).length === 1,
+  },
+  {
+    id: 'A11',
+    purpose: '提问框写入指定答案',
+    prompt: (origin) => `打开 ${origin}/dialogs 。点击「弹出提问」。提问框出现后填入「桌面答案」并确定，不要取消。`,
+    pass: (events) => events.some((item) => item.event === 'dialog' && item.type === 'prompt' && item.value === '桌面答案'),
+  },
 ]
 
 const paths = e2ePaths()
+mkdirSync(paths.uploads, { recursive: true })
+const uploadFile = join(paths.uploads, 'upload-a.txt')
+writeFileSync(uploadFile, 'upload-a\n')
 const port = findDebugPort(paths.portable)
 if (port === undefined) {
   console.error('固定测试实例的桌面没有带着调试端口在跑。先按本机打包文档启动它，不要让这条命令自己去开或关实例。')
@@ -118,11 +165,26 @@ await new Promise((resolve, reject) => {
 console.log(`这条命令会让当前桌面模型操作 ${fixture.origin} ，会消耗模型额度。`)
 const rows = []
 try {
-  for (const task of tasks) {
+  const visible = await evaluate(socket, 'document.visibilityState')
+  if (visible !== 'visible') {
+    console.log('窗口不可见，再启动一次同一程序把焦点交回固定测试实例')
+    execFileSync(process.execPath, [join(ROOT, '../dsh-portable/scripts/portable-dev.mjs'), 'launch', '--cdp', '9333'], {
+      cwd: join(ROOT, '../dsh-portable'),
+    })
+    await sleep(2000)
+  }
+  const composerCount = await evaluate(socket, 'document.querySelectorAll(\'[contenteditable="true"]\').length')
+  if (composerCount === 0) {
+    await clickBox(socket, `(() => { const leaf = [...document.querySelectorAll('*')].find(el => el.children.length === 0 && (el.textContent || '').trim() === '默认工作区'); if (!leaf) return { found: false }; let node = leaf; for (let depth = 0; depth < 6 && node; depth += 1) { const r = node.getBoundingClientRect(); const style = getComputedStyle(node); if (r.width > 40 && r.height > 20 && (style.cursor === 'pointer' || node.tagName === 'BUTTON' || node.getAttribute('role') === 'button')) return { found: true, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), w: r.width, h: r.height }; node = node.parentElement; } return { found: false }; })()`)
+    await sleep(3000)
+  }
+  for (const task of tasks.filter((item) => wanted.length === 0 || wanted.includes(item.id))) {
     const started = Date.now()
+    await sleep(600)
     const cursor = fixture.cursor()
-    const prompt = task.prompt(fixture.origin)
+    const prompt = task.prompt(fixture.origin, uploadFile)
     let actual = ''
+    let tail = ''
     let pass = false
     try {
       const before = await evaluate(socket, 'document.title')
@@ -136,15 +198,23 @@ try {
       const readback = await evaluate(socket, `document.querySelector('[contenteditable="true"]').textContent`)
       if (readback !== prompt) throw new Error('输入框读回不一致')
       await clickBox(socket, `(() => { const el = document.querySelector('button[aria-label="发送消息"]'); if (!el || el.disabled) return { found: false }; const r = el.getBoundingClientRect(); return { found: true, x: Math.round(r.x+r.width/2), y: Math.round(r.y+r.height/2), w: r.width, h: r.height }; })()`)
-      const limit = Date.now() + 90000
+      const limit = Date.now() + 120000
       while (Date.now() < limit) {
         await sleep(2000)
         const events = fixture.since(cursor)
-        actual = events.map((item) => `${item.event}:${item.id ?? ''}`).join(',')
-        const tail = await evaluate(socket, 'document.body.innerText.slice(-500)')
-        const busy = /运行中|操作中|深度求索中/.test(String(tail ?? ''))
-        if (task.pass(events) && !busy) { pass = true; break }
-        if (!busy && events.length > 0 && Date.now() > started + 20000 && !task.pass(events)) break
+        actual = events.map((item) => `${item.event}:${item.id ?? ''}:${item.type ?? ''}:${item.value ?? ''}`).join(',')
+        tail = String(await evaluate(socket, 'document.body.innerText.slice(-8000)') ?? '')
+        if (task.pass(events, tail)) {
+          await sleep(2500)
+          const settled = fixture.since(cursor)
+          const settledTail = String(await evaluate(socket, 'document.body.innerText.slice(-8000)') ?? '')
+          if (task.pass(settled, settledTail)) {
+            pass = true
+            actual = settled.map((item) => `${item.event}:${item.id ?? ''}:${item.type ?? ''}:${item.value ?? ''}`).join(',')
+            tail = settledTail
+            break
+          }
+        }
       }
     } catch (error) {
       actual = error instanceof Error ? error.message : String(error)
@@ -156,9 +226,9 @@ try {
       pass,
       falseSuccess: false,
       duplicate: task.duplicate?.(events) === true,
-      timeout: !pass && Date.now() - started > 85000,
+      timeout: !pass && Date.now() - started > 110000,
       elapsedMs: Date.now() - started,
-      actual: actual || events.map((item) => item.id).join(','),
+      actual: pass ? (actual || events.map((item) => item.id).join(',')) : `${actual} || ${tail.slice(-300).replace(/\s+/g, ' ')}`,
     }
     if (row.duplicate) row.pass = false
     rows.push(row)

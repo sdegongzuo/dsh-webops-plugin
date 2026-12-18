@@ -38,6 +38,7 @@ const ASSETS = [
   ['src/browser-electron/window-input-queue.cjs', 'lib/browser-electron/window-input-queue.cjs'],
   ['src/browser-electron/command-guard.cjs', 'lib/browser-electron/command-guard.cjs'],
   ['src/browser-electron/browser-download.cjs', 'lib/browser-electron/browser-download.cjs'],
+  ['src/browser-electron/prompt-bridge.cjs', 'lib/browser-electron/prompt-bridge.cjs'],
   ['src/browser-electron/diagnose-probe.cjs', 'lib/browser-electron/diagnose-probe.cjs'],
 ]
 

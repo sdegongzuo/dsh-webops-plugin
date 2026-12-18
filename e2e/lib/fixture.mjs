@@ -73,6 +73,7 @@ c.onclick=()=>window.mark('click',{id:'closed-shadow'}); croot.appendChild(c);
 <input id="b" aria-label="乙框" onfocus="mark('focus',{id:'b'})">
 <input id="controlled" aria-label="受控框" value="OLD">
 <input id="disin" aria-label="禁用输入" disabled value="锁" oninput="mark('input',{id:'disin',value:this.value})">
+<fieldset disabled><input id="fs" aria-label="分组禁用" value="组" oninput="mark('input',{id:'fs',value:this.value})"></fieldset>
 <input id="ro" aria-label="只读框" readonly value="只读值" oninput="mark('input',{id:'ro',value:this.value})">
 <input id="max" aria-label="限长框" maxlength="5" oninput="mark('input',{id:'max',value:this.value})">
 <input id="pw" type="password" aria-label="密码框" oninput="mark('input',{id:'pw',value:this.value})">

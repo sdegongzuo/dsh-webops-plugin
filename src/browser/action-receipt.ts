@@ -53,6 +53,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_TARGET_OCCLUDED: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_TARGET_DISABLED: { actionSent: 'false', retry: 'never' },
   BROWSER_OPTION_NOT_FOUND: { actionSent: 'false', retry: 'reobserve' },
+  BROWSER_FILL_REJECTED: { actionSent: 'false', retry: 'never' },
   BROWSER_WINDOW_NOT_VISIBLE: { actionSent: 'false', retry: 'retry' },
   BROWSER_TAB_NOT_VISIBLE: { actionSent: 'false', retry: 'retry' },
   BROWSER_READ_ONLY_ANCHOR: { actionSent: 'false', retry: 'never' },

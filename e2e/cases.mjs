@@ -1,4 +1,4 @@
-/** 150 条真实页面用例。steps 走通用驱动，special 走需要两份身份或落盘的流程。 */
+/** 真实页面用例。steps 走通用驱动，special 走需要两份身份或落盘的流程。 */
 
 const click = (name, expect, extra = {}) => ({ click: name, expect, ...extra })
 
@@ -18,6 +18,7 @@ export const cases = [
   { id: 'L12', module: 'locate', purpose: '封闭 Shadow 不能点出点击', steps: [{ open: '/shadow' }, { click: '封闭影子', reject: true, expect: { page: '影子页', event: 'click', id: 'closed-shadow', count: 0 } }] },
   { id: 'L13', module: 'locate', purpose: '导航后旧引用不能打到新页面', steps: [{ open: '/buttons' }, { remember: '普通按钮' }, { nav: '/land', expectUrl: '/land' }, { clickRef: 'ref', reject: true, expect: { page: '落地页', event: 'click', count: 0 } }] },
   { id: 'L14', module: 'locate', purpose: '甲页引用不能用在乙页', steps: [{ open: '/buttons' }, { remember: '普通按钮' }, { open: '/recover' }, { clickRef: 'ref', reject: true, expect: { page: '恢复页', event: 'click', count: 0 } }] },
+  { id: 'L21', module: 'locate', purpose: '甲页引用不能拿去填乙页', steps: [{ open: '/inputs' }, { remember: '甲框' }, { open: '/recover' }, { fillRef: 'ref', value: '串页', reject: true, expect: { page: '恢复页', event: 'input', count: 0 } }] },
   { id: 'L15', module: 'locate', purpose: 'role=button 的盒子点中一次', steps: [{ open: '/buttons' }, click('盒子按钮', { page: '按钮页', event: 'click', id: 'boxbtn', count: 1 })] },
   { id: 'L16', module: 'locate', purpose: '点标签按钮不会勾上旁边的复选框', steps: [{ open: '/buttons' }, click('标签按钮', { page: '按钮页', event: 'click', id: 'lab', count: 1 }), { onlyExpect: { page: '按钮页', event: 'change', id: 'side', count: 0 } }] },
   { id: 'L17', module: 'locate', purpose: 'pointer-events 关掉的按钮不能假成功', steps: [{ open: '/buttons' }, { click: '点不着', reject: true, expect: { page: '按钮页', event: 'click', id: 'pe', count: 0 } }] },
@@ -50,6 +51,7 @@ export const cases = [
   { id: 'I22', module: 'input', purpose: '一次填写只产生一次输入事件', steps: [{ open: '/inputs' }, { fill: '文本框', value: '一次', expect: { page: '输入页', event: 'input', id: 'text', value: '一次', count: 1 } }] },
   { id: 'I23', module: 'input', purpose: '超过 maxlength 不能整段写入', special: 'maxlength' },
   { id: 'I24', module: 'input', purpose: '只读框不能改值', steps: [{ open: '/inputs' }, { fill: '只读框', value: '改', reject: true, expect: { page: '输入页', event: 'input', id: 'ro', count: 0 } }] },
+  { id: 'I26', module: 'input', purpose: '禁用分组里的输入框不能改值', steps: [{ open: '/inputs' }, { fill: '分组禁用', value: '改', reject: true, expect: { page: '输入页', event: 'input', id: 'fs', count: 0 } }] },
   { id: 'I25', module: 'input', purpose: '密码框写入指定值', steps: [{ open: '/inputs' }, { fill: '密码框', value: '秘密', expect: { page: '输入页', event: 'input', id: 'pw', value: '秘密', count: 1 } }] },
 
   // 导航 20
@@ -79,6 +81,8 @@ export const cases = [
   { id: 'D02', module: 'dialog', purpose: '确认框接受', steps: [{ open: '/dialogs' }, { click: '弹出确认', dialog: 'accept', expect: { page: '弹窗页', event: 'dialog', type: 'confirm', ok: true, count: 1 } }] },
   { id: 'D03', module: 'dialog', purpose: '确认框取消', steps: [{ open: '/dialogs' }, { click: '弹出确认', dialog: 'dismiss', expect: { page: '弹窗页', event: 'dialog', type: 'confirm', ok: false, count: 1 } }] },
   { id: 'D04', module: 'dialog', purpose: '提问框写入答案', steps: [{ open: '/dialogs' }, { click: '弹出提问', dialog: 'accept', promptText: '答案', expect: { page: '弹窗页', event: 'dialog', type: 'prompt', value: '答案', count: 1 } }] },
+  { id: 'D16', module: 'dialog', purpose: '提问框取消', steps: [{ open: '/dialogs' }, { click: '弹出提问', dialog: 'dismiss', expect: { page: '弹窗页', event: 'dialog', type: 'prompt', count: 1 } }] },
+  { id: 'D17', module: 'dialog', purpose: '提问框接受空字符串', steps: [{ open: '/dialogs' }, { click: '弹出提问', dialog: 'accept', promptText: '', allowEmpty: true, expect: { page: '弹窗页', event: 'dialog', type: 'prompt', value: '', count: 1 } }] },
   { id: 'D05', module: 'dialog', purpose: '遮罩按钮点中，底层不点中', quick: true, steps: [{ open: '/dialogs' }, { click: '打开遮罩' }, click('遮罩按钮', { page: '弹窗页', event: 'click', id: 'overlay-btn', count: 1 }), { onlyExpect: { page: '弹窗页', event: 'click', id: 'under2', count: 0 } }] },
   { id: 'D06', module: 'dialog', purpose: '嵌套浮层点中内层', steps: [{ open: '/dialogs' }, { click: '嵌套浮层' }, click('内层按钮', { page: '弹窗页', event: 'click', id: 'nest-btn', count: 1 })] },
   { id: 'D07', module: 'dialog', purpose: '页面关掉指针事件后不能点出弹框', steps: [{ open: '/dialogs' }, { click: '阻止操作' }, { click: '弹出警告', reject: true, expect: { page: '弹窗页', event: 'dialog', count: 0 } }] },
@@ -170,7 +174,7 @@ export const cases = [
   { id: 'S20', module: 'snapshot', purpose: '长文本仍能在大纲里看到开头', steps: [{ open: '/snap' }, { outlineIncludes: '段落' }] },
 ]
 
-const EXPECTED = { locate: 20, input: 25, nav: 20, dialog: 15, concurrency: 20, files: 15, recover: 15, snapshot: 20 }
+const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20 }
 
 export function assertCatalog() {
   const ids = new Set()
@@ -181,7 +185,7 @@ export function assertCatalog() {
     counts[item.module] = (counts[item.module] ?? 0) + 1
     if (item.steps === undefined && item.special === undefined) throw new Error(`${item.id} 没有步骤`)
   }
-  if (cases.length !== 150) throw new Error(`用例 ${cases.length}，期望 150`)
+  if (cases.length !== 154) throw new Error(`用例 ${cases.length}，期望 154`)
   for (const [module, count] of Object.entries(EXPECTED)) {
     if (counts[module] !== count) throw new Error(`${module} ${counts[module] ?? 0}，期望 ${count}`)
   }

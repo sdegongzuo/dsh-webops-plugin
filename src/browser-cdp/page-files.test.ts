@@ -6,9 +6,11 @@ function page(facts: Record<string, unknown>, options?: { nodeName?: string; len
   command: PageFileCommand
   methods: string[]
   files: unknown
+  addressed: unknown
 } {
   const methods: string[] = []
   let files: unknown
+  let addressed: unknown
   const command: PageFileCommand = {
     async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
       methods.push(method)
@@ -19,9 +21,11 @@ function page(facts: Record<string, unknown>, options?: { nodeName?: string; len
         if (fn.includes('this.files')) return { result: { value: options?.length ?? 1 } } as T
         return { result: { objectId: 'input-1' } } as T
       }
-      if (method === 'DOM.describeNode') return { node: { nodeId: 7, nodeName: options?.nodeName ?? 'INPUT' } } as T
+      if (method === 'DOM.describeNode') return { node: { nodeId: 7, backendNodeId: 42, nodeName: options?.nodeName ?? 'INPUT' } } as T
+      if (method === 'DOM.requestNode') return { nodeId: 11 } as T
       if (method === 'DOM.setFileInputFiles') {
         files = params?.['files']
+        addressed = params?.['backendNodeId'] ?? params?.['nodeId']
         return {} as T
       }
       if (method === 'Dsh.downloadStatus') return { phase: 'complete', id: 'file-1', name: 'a.txt', path: 'D:\\secret\\a.txt' } as T
@@ -34,7 +38,7 @@ function page(facts: Record<string, unknown>, options?: { nodeName?: string; len
     evictedThrough: () => 0,
     stat: () => ({ isFile: true }),
   }
-  return { command, methods, get files() { return files } }
+  return { command, methods, get files() { return files }, get addressed() { return addressed } }
 }
 
 describe('setPageFiles', () => {
@@ -44,8 +48,10 @@ describe('setPageFiles', () => {
     expect(result).toMatchObject({ stage: 'set', names: ['报告.txt'], count: 1, action_sent: 'true' })
     expect(JSON.stringify(result)).not.toContain('C:\\docs')
     expect(fake.methods).toContain('DOM.setFileInputFiles')
+    expect(fake.methods).not.toContain('DOM.requestNode')
     expect(fake.methods).not.toContain('Input.dispatchMouseEvent')
     expect(fake.files).toEqual(['C:\\docs\\报告.txt'])
+    expect(fake.addressed).toBe(42)
   })
 
   it('两个隐藏控件不挑第一个', async () => {

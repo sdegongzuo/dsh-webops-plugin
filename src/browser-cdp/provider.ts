@@ -39,7 +39,7 @@ import {
   type BrowserDownloadRequest,
   type BrowserDownloadResult,
 } from '../browser/types.ts'
-import { RefRegistry, type RefTarget } from './refs.ts'
+import { RefAllocator, RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { NetworkCollector } from './network.ts'
 import { explainNetworkMatch, formatActionRef, parseActionRef } from './network-evidence.ts'
@@ -79,6 +79,21 @@ import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
 import { normalizeLimit, capResult, describeKey } from './provider-helpers.ts'
 import { FILL_FUNCTION } from './page-scripts.ts'
+
+function rejectFill(kind: unknown): BrowserError {
+  const reason = kind === 'disabled'
+    ? 'the control is disabled'
+    : kind === 'readonly'
+      ? 'the control is read-only'
+      : kind === 'maxlength'
+        ? 'the text is longer than the control maxlength (UTF-16 code units)'
+        : 'the target does not accept text'
+  return new BrowserError(
+    `webpage_fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
+    'BROWSER_FILL_REJECTED',
+    { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+  )
+}
 
 export {
   CDP_PROVIDER_ID,
@@ -183,6 +198,8 @@ export class CdpBrowserProvider implements BrowserProvider {
 
   /** 输入权申请的请求序号（父进程侧生成 requestId，保证可取消可追）。 */
   private inputRequestSeq = 0
+  /** 本浏览器里所有标签共用的 ref 序号。甲页的号不会在乙页再发一遍。 */
+  private readonly refAllocator = new RefAllocator()
 
   /**
    * @param config - 端点与各类超时；全部有默认值。
@@ -300,7 +317,10 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session: SessionState = {
       targetId: target.id,
       connection,
-      refs: new RefRegistry({ onStale: reason => { this.metrics.noteStale(target.id, reason) } }),
+      refs: new RefRegistry({
+        allocator: this.refAllocator,
+        onStale: reason => { this.metrics.noteStale(target.id, reason) },
+      }),
       // 采集器在构造时就订阅事件，所以必须在下面 `*.enable` 之前建好 —— 否则第一批
       // 重放 / 实时事件会在订阅前溜走。
       consoleCollector: new ConsoleCollector(connection),
@@ -396,7 +416,10 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session: SessionState = {
       targetId: target.id,
       connection,
-      refs: new RefRegistry({ onStale: reason => { this.metrics.noteStale(target.id, reason) } }),
+      refs: new RefRegistry({
+        allocator: this.refAllocator,
+        onStale: reason => { this.metrics.noteStale(target.id, reason) },
+      }),
       // 与 open() 同序：采集器在构造时订阅事件，必须赶在 enable 之前建好。
       consoleCollector: new ConsoleCollector(connection),
       networkCollector: new NetworkCollector(connection),
@@ -1594,7 +1617,8 @@ export class CdpBrowserProvider implements BrowserProvider {
           { objectId, functionDeclaration: FILL_FUNCTION, arguments: [{ value }], returnByValue: true },
           { signal, timeoutMs: this.config.commandTimeoutMs },
         )
-        if (outcome.result?.value === 'select-miss') {
+        const filled = outcome.result?.value
+        if (filled === 'select-miss') {
           throw new BrowserError(
             'webpage_fill did not change the dropdown: no option value or label matched the requested text. '
             + 'Existing options were left intact and nothing was written. Choose a value or label from the latest snapshot.',
@@ -1602,10 +1626,13 @@ export class CdpBrowserProvider implements BrowserProvider {
             { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve' },
           )
         }
+        if (filled !== 'value' && filled !== 'select' && filled !== 'editable') {
+          throw rejectFill(filled)
+        }
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
         this.assertWritable(session)
         this.assertInputNotRevoked(lease)
-        if (outcome.result?.value === 'editable') {
+        if (filled === 'editable') {
           // 上一步已聚焦 + 全选，这里由浏览器原生输入管线写入（理由见 FILL_FUNCTION 注释）。
           await session.connection.send(
             'Input.insertText',

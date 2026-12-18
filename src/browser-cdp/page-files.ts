@@ -23,7 +23,11 @@ interface EvaluateResult {
 }
 
 interface DescribedNode {
-  node?: { nodeId?: number; nodeName?: string }
+  node?: { nodeId?: number; backendNodeId?: number; nodeName?: string }
+}
+
+interface RequestedNode {
+  nodeId?: number
 }
 
 export interface PageFileCommand {
@@ -170,14 +174,28 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
     }
     if (inputId !== objectId) opened.push(inputId)
     const nodeInfo = await page.send<DescribedNode>('DOM.describeNode', { objectId: inputId }, signal === undefined ? undefined : { signal })
-    if (nodeInfo.node?.nodeName !== 'INPUT' || nodeInfo.node.nodeId === undefined) {
+    if (nodeInfo.node?.nodeName !== 'INPUT') {
       throw new BrowserError('the target is no longer a file input; run webpage_snapshot again', 'BROWSER_STALE_REF', {
         reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
       })
     }
+    // describeNode 带回的 nodeId 往往还没登记到 DOM 代理，setFileInputFiles 会报
+    // Could not find node with given id。backendNodeId 不依赖这次登记；没有它时再 requestNode。
+    let fileTarget: { backendNodeId: number } | { nodeId: number }
+    if (typeof nodeInfo.node.backendNodeId === 'number') {
+      fileTarget = { backendNodeId: nodeInfo.node.backendNodeId }
+    } else {
+      const requested = await page.send<RequestedNode>('DOM.requestNode', { objectId: inputId }, signal === undefined ? undefined : { signal })
+      if (typeof requested.nodeId !== 'number') {
+        throw new BrowserError('the file input could not be addressed; run webpage_snapshot again', 'BROWSER_STALE_REF', {
+          reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
+        })
+      }
+      fileTarget = { nodeId: requested.nodeId }
+    }
     const mark = page.mark()
     try {
-      await page.send('DOM.setFileInputFiles', { nodeId: nodeInfo.node.nodeId, files: paths }, signal === undefined ? undefined : { signal })
+      await page.send('DOM.setFileInputFiles', { ...fileTarget, files: paths }, signal === undefined ? undefined : { signal })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (/file chooser|file dialog|already open/i.test(message)) return human('dialog_open', names, 'unknown')

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LIVE_BINDING_CAP, RefRegistry } from './refs.ts'
+import { LIVE_BINDING_CAP, RefAllocator, RefRegistry } from './refs.ts'
 
 /** 一行可操作元素的候选登记项。 */
 function target(role: string, name: string, backendNodeId: number): { role: string; name: string; backendNodeId: number } {
@@ -488,5 +488,39 @@ describe('RefRegistry', () => {
     reborn.hydrate(bindings)
 
     expect(reborn.publishedUrl).toBeUndefined()
+  })
+
+  it('does not let one session resolve a ref minted for another session', () => {
+    const allocator = new RefAllocator()
+    const first = new RefRegistry({ allocator })
+    const second = new RefRegistry({ allocator })
+    const left = first.publish([target('button', '普通按钮', 11)], false).refs[0]?.ref
+    const right = second.publish([target('button', '普通按钮', 22)], false).refs[0]?.ref
+    expect(left).toBe('e1')
+    expect(right).not.toBe(left)
+    expect(() => second.resolve(left ?? '')).toThrow(expect.objectContaining({
+      code: 'BROWSER_STALE_REF',
+      dispatchState: 'not_dispatched',
+    }))
+    expect(second.resolve(right ?? '').backendNodeId).toBe(22)
+    expect(first.resolve(left ?? '').backendNodeId).toBe(11)
+  })
+
+  it('does not rebind another session ref onto the same semantic key', () => {
+    const origin = new RefRegistry()
+    origin.publish([{ ...target('button', 'Go', 11), ancestorPath: 'toolbar' }], false)
+    const bindings = origin.exportBindings()
+    const allocator = new RefAllocator()
+    const kept = new RefRegistry({ allocator })
+    const other = new RefRegistry({ allocator })
+    kept.hydrate(bindings)
+    other.hydrate(bindings)
+    const row = [{ ...target('button', 'Go', 21), ancestorPath: 'toolbar' }]
+    expect(kept.publish(row, false).refs[0]?.ref).toBe('e1')
+    const rebound = other.publish(row, false).refs[0]?.ref
+    expect(rebound).not.toBe('e1')
+    expect(() => other.resolve('e1')).toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
+    expect(other.resolve(rebound ?? '').backendNodeId).toBe(21)
+    expect(kept.resolve('e1').backendNodeId).toBe(21)
   })
 })

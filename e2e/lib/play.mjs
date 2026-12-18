@@ -167,7 +167,7 @@ export async function runSteps(h, steps) {
     }
 
     const isClick = step.click !== undefined || step.clickRef !== undefined
-    const isFill = step.fill !== undefined
+    const isFill = step.fill !== undefined || step.fillRef !== undefined
     const isPress = step.press !== undefined
     if (!isClick && !isFill && !isPress) {
       problems.push('不认识的步骤')
@@ -175,8 +175,9 @@ export async function runSteps(h, steps) {
     }
     if (observation === undefined) await refresh()
     let ref = step.clickRef !== undefined ? remembered.get(step.clickRef) : undefined
+    if (step.fillRef !== undefined) ref = remembered.get(step.fillRef)
     if (isClick && step.click !== undefined) ref = h.named(observation, step.click, step.nth ?? 0)?.ref
-    if (isFill) ref = h.named(observation, step.fill, step.nth ?? 0)?.ref
+    if (isFill && step.fill !== undefined) ref = h.named(observation, step.fill, step.nth ?? 0)?.ref
     if (isPress) ref = h.named(observation, step.press, step.nth ?? 0)?.ref
     if (ref === undefined) {
       if (step.reject === true) tools.push('无引用')
@@ -196,21 +197,24 @@ export async function runSteps(h, steps) {
     }
     let result
     if (step.dialog !== undefined) {
-      // 点击会被 alert 卡住，运行时又把后续 dialog 排在同一次调用后面。
-      // 限时中止点击，让弹框命令进得去，再看页面有没有记下这次弹框。
+      // 弹框命令可以和被卡住的点击并行。先读到打开的弹框再处理，不要先中止点击，
+      // 否则提问框会被一起关掉。
       const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), 2500)
+      const timer = setTimeout(() => controller.abort(), 8000)
+      let settled = false
       const pending = mutate(controller.signal).then(
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, error: summarize(error), timeout: isTimeout(summarize(error)) }),
       )
-      const statusPromise = h.runtime.dialog({ sessionId: session.id, action: 'status' }, caller).then(
-        (value) => ({ ok: true, value }),
-        (error) => ({ ok: false, error: summarize(error) }),
-      )
-      const clicked = await pending
-      clearTimeout(timer)
-      const status = await statusPromise
+      pending.then(() => { settled = true }, () => { settled = true })
+      let status = { ok: false, error: '弹框没有出现' }
+      const deadline = Date.now() + 4000
+      while (Date.now() < deadline) {
+        const read = await h.tryCall(() => h.runtime.dialog({ sessionId: session.id, action: 'status' }, caller))
+        if (read.ok && read.value?.open === true) { status = read; break }
+        if (settled) break
+        await sleep(40)
+      }
       if (status.ok && status.value?.open === true) {
         const closed = await h.tryCall(() => h.runtime.dialog({
           sessionId: session.id,
@@ -218,9 +222,14 @@ export async function runSteps(h, steps) {
           generation: status.value.generation,
           ...step.promptText !== undefined ? { promptText: step.promptText } : {},
         }, caller))
+        const clicked = await pending
+        clearTimeout(timer)
         result = closed.ok ? { ok: true, value: { action: 'click' } } : closed
         if (!clicked.ok) tools.push(`点击先被弹框卡住：${clicked.error}`)
       } else {
+        controller.abort()
+        const clicked = await pending
+        clearTimeout(timer)
         result = { ok: false, error: status.ok ? '弹框没有出现' : status.error, timeout: clicked.timeout === true }
       }
     } else {

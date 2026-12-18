@@ -108,6 +108,43 @@ interface EpochArchive {
 }
 
 /**
+ * 同一个 provider 里的 ref 序号。各标签不再各自从 `e1` 起算，
+ * 已经发给别的标签的号也不能装进这张表。
+ */
+export class RefAllocator {
+  private next = 0
+  private readonly owners = new Map<string, string>()
+
+  /** 发一个还没人占用的号，并记在 `ownerId` 名下。 */
+  allocate(ownerId: string): string {
+    this.next += 1
+    const ref = `e${this.next}`
+    this.owners.set(ref, ownerId)
+    return ref
+  }
+
+  /**
+   * 把已有的号留给 `ownerId`。别的标签已经占了就返回 false，调用方必须另发新号，
+   * 不能把那个号指到本标签的元素上。
+   */
+  claim(ownerId: string, ref: string): boolean {
+    const owner = this.owners.get(ref)
+    if (owner !== undefined && owner !== ownerId) return false
+    this.owners.set(ref, ownerId)
+    const serial = refSerial(ref)
+    if (Number.isFinite(serial) && serial > this.next) this.next = serial
+    return true
+  }
+
+  /** 本标签已经用过的最大序号。之后发号只能更大，避免把旧号再发给新元素。 */
+  observe(serial: number): void {
+    if (Number.isFinite(serial) && serial > this.next) this.next = serial
+  }
+}
+
+let nextRegistryOwner = 0
+
+/**
  * 一个会话的 ref 状态机。**不是**并发安全的写者：它被 provider 的会话对象独占，
  * provider 内部对同一会话的操作是串行的。
  */
@@ -120,14 +157,17 @@ export class RefRegistry {
    * 不传就是完全无副作用的默认形态（`webpage_revalidate` 之外的所有既有用例都这么用）。
    */
   private readonly onStale: ((reason: BrowserStaleRefReason) => void) | undefined
+  private readonly allocator: RefAllocator | undefined
+  private readonly ownerId = `r${nextRegistryOwner += 1}`
 
   private epoch = 0
 
   /**
    * @param options.onStale - 拒绝一条 ref 时的回调；只为 P0 计数存在，见 {@link onStale}。
    */
-  constructor(options?: { onStale?: (reason: BrowserStaleRefReason) => void }) {
+  constructor(options?: { onStale?: (reason: BrowserStaleRefReason) => void; allocator?: RefAllocator }) {
     this.onStale = options?.onStale
+    this.allocator = options?.allocator
   }
 
   /**
@@ -228,9 +268,9 @@ export class RefRegistry {
         && (counts.get(semanticKey) ?? 0) === 1
         ? pending.get(semanticKey)
         : undefined
-      const entry = reused === undefined
-        ? this.mint(row, semanticKey)
-        : bindTarget(reused, row, semanticKey)
+      const entry = reused !== undefined && this.claim(reused)
+        ? bindTarget(reused, row, semanticKey)
+        : this.mint(row, semanticKey)
       targets.set(entry.ref, entry)
       refs.push(entry)
       this.touch(entry.ref)
@@ -297,6 +337,7 @@ export class RefRegistry {
       this.epochUrl = observedUrl
     }
     for (const target of targets) {
+      if (!this.claim(target.ref)) continue
       this.targets.set(target.ref, target)
       this.evicted.delete(target.ref)
       this.touch(target.ref)
@@ -406,6 +447,7 @@ export class RefRegistry {
     this.epochUrl = undefined
     const byKey = new Map<string, string[]>()
     for (const binding of bindings) {
+      if (!this.claim(binding.ref)) continue
       const list = byKey.get(binding.semanticKey) ?? []
       list.push(binding.ref)
       byKey.set(binding.semanticKey, list)
@@ -498,7 +540,20 @@ export class RefRegistry {
     }
   }
 
+  /** 没有共享发号器时一律收下（单测注册表各自从 e1 起算）。有发号器时，别的标签占着的号拒绝。 */
+  private claim(ref: string): boolean {
+    if (this.allocator === undefined) return true
+    return this.allocator.claim(this.ownerId, ref)
+  }
+
   private mint(row: RefPublishRow, semanticKey: string): RefTarget {
+    if (this.allocator !== undefined) {
+      this.allocator.observe(this.sequence)
+      const ref = this.allocator.allocate(this.ownerId)
+      const serial = refSerial(ref)
+      if (Number.isFinite(serial) && serial > this.sequence) this.sequence = serial
+      return bindTarget(ref, row, semanticKey)
+    }
     this.sequence += 1
     return bindTarget(`e${this.sequence}`, row, semanticKey)
   }

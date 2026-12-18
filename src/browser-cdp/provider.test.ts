@@ -151,6 +151,8 @@ class FakeChrome {
   elementDisabled = false
   /** fill 的 select 分支没有匹配项。 */
   fillSelectMiss = false
+  /** 页面填写函数的返回值。缺省仍按富文本/普通输入区分。 */
+  fillOutcome: string | undefined = undefined
   /** B1-e：`Input.dispatchMouseEvent` 的 `mouseWheel` 是否回包（Electron 上实测不回）。 */
   wheelAcks = true
   /**
@@ -423,6 +425,11 @@ class FakeChrome {
         if (fn.includes('isConnected')) {
           // locate 的守卫判据：true = 元素还连在文档上。
           return { result: { value: this.elementConnected } }
+        }
+        if (fn.includes('__dshFill')) {
+          if (this.fillOutcome !== undefined) return { result: { value: this.fillOutcome } }
+          if (this.fillSelectMiss) return { result: { value: 'select-miss' } }
+          return { result: { value: this.fillEditable ? 'editable' : 'value' } }
         }
         if (fn.includes('aria-disabled')) {
           return { result: { value: this.elementDisabled ? 'disabled' : 'ok' } }
@@ -2306,6 +2313,25 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     await provider.mutate({ kind: 'fill', sessionId: 'tab-1', ref, value: 'me@example.com' })
 
     expect(chrome.calls.some(call => call.method === 'Input.insertText')).toBe(false)
+  })
+
+  it('rejects a disabled fill before insertText and does not echo the value', async () => {
+    const ref = await firstRef()
+    chrome.fillOutcome = 'disabled'
+    const before = chrome.calls.length
+    const rejected = await provider.mutate({ kind: 'fill', sessionId: 'tab-1', ref, value: 'secret-value' }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(rejected).toMatchObject({
+      code: 'BROWSER_FILL_REJECTED',
+      dispatchState: 'not_dispatched',
+      actionSent: 'false',
+    })
+    expect(rejected).toBeInstanceOf(Error)
+    expect((rejected as Error).message).not.toContain('secret-value')
+    expect(chrome.calls.slice(before).map(call => call.method)).not.toContain('Input.insertText')
+    chrome.fillOutcome = undefined
   })
 
   it('scrolls with a wheel event at the element center and refuses zero deltas', async () => {
