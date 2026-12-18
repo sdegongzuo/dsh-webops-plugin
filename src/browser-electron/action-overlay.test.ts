@@ -6,6 +6,7 @@ describe('独立操作效果层', () => {
   function fixture() {
     const handlers = new Map<string, () => void>()
     const scripts: string[] = []
+    let consoleHandler: ((event: unknown, level: unknown, message: unknown) => void) | undefined
     let visible = false
     let focused = true
     let parentVisible = true
@@ -15,7 +16,10 @@ describe('独立操作效果层', () => {
     let bounds: unknown
     class Window {
       webContents = {
-        on: (event: string, handler: () => void) => { if (event === 'did-finish-load') handler() },
+        on: (event: string, handler: (...args: unknown[]) => void) => {
+          if (event === 'console-message') consoleHandler = handler as (event: unknown, level: unknown, message: unknown) => void
+          if (event === 'did-finish-load') handler()
+        },
         executeJavaScript: async (script: string) => {
           scripts.push(script)
           if (failScripts) throw new Error('renderer unavailable')
@@ -26,6 +30,7 @@ describe('独立操作效果层', () => {
       isDestroyed() { return false }
       hide() { visible = false }
       showInactive() { visible = true }
+      focus() {}
       setBounds(value: unknown) { bounds = value }
       loadFile() { return Promise.resolve() }
       destroy() {}
@@ -39,7 +44,9 @@ describe('独立操作效果层', () => {
     const overlay = createActionOverlay(Window, parent, '效果.html', 76)
     return { overlay, handlers, scripts, failScripts: () => { failScripts = true }, blur: () => { focused = false },
       show: (value: boolean) => { parentVisible = value; handlers.get(value ? 'show' : 'hide')?.() },
-      state: () => ({ visible, ignored, focusable, bounds }) }
+      state: () => ({ visible, ignored, focusable, bounds }),
+      emitConsole: (message: string) => consoleHandler?.({}, 0, message),
+    }
   }
   it('agent 控制时拦截鼠标且不抢焦点；接管时恢复鼠标穿透', () => {
     const f = fixture()
@@ -96,5 +103,21 @@ describe('独立操作效果层', () => {
     f.overlay.setControl('t1', 'human')
     f.show(false); f.show(true)
     expect(f.state().visible).toBe(false)
+  })
+  it('点选时收下坐标，失焦不收起，结束后不再接收', () => {
+    const f = fixture()
+    const hits: unknown[] = []
+    f.overlay.armPick((value: unknown) => { hits.push(value) })
+    expect(f.state()).toMatchObject({ visible: true, ignored: false, focusable: true })
+    expect(f.scripts).toContain('window.armPick?.()')
+    f.handlers.get('blur')?.()
+    expect(f.state().visible).toBe(true)
+    f.emitConsole('dsh-pick:12,34')
+    f.emitConsole('dsh-pick:cancel')
+    expect(hits).toEqual([{ x: 12, y: 34 }, { cancelled: true, reason: 'cancel' }])
+    f.overlay.disarmPick()
+    f.emitConsole('dsh-pick:1,2')
+    expect(hits).toHaveLength(2)
+    expect(f.state().focusable).toBe(false)
   })
 })

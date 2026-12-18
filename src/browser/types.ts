@@ -99,6 +99,8 @@ export type BrowserErrorCode =
    * 交还**不**恢复任何旧 ref）。
    */
   | 'BROWSER_HUMAN_HOLDING'
+  /** 用户正在点选元素。写操作未发出，点选结束前不要重试。 */
+  | 'BROWSER_PICK_ACTIVE'
   /** 目标仍归 agent，但同窗口另一前台标签归人工；等待到期且输入未派发。 */
   | 'BROWSER_WINDOW_HUMAN_FOREGROUND'
   /**
@@ -289,6 +291,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_EXECUTE_TIMEOUT: 'inspect the page state before retrying; the result is unconfirmed and page code may still finish.',
   BROWSER_EXECUTE_NOT_ALLOWED: 'this internal CDP command is not exposed by webpage_execute; use its documented session_id, code, and optional timeout_ms interface.',
   BROWSER_HUMAN_HOLDING: 'a human is holding this tab — do not retry; wait for them to release it, then take a fresh webpage_snapshot (old refs stay invalid).',
+  BROWSER_PICK_ACTIVE: 'an element pick is in progress — do not retry the write; wait for the pick to finish, then take a fresh webpage_snapshot.',
   BROWSER_WINDOW_HUMAN_FOREGROUND: '窗口前台由人工使用；不要自动切换或重试。等待人工交还或主动选择 agent 标签后再操作，目标标签的归属未因此改变。',
   BROWSER_CALLER_REQUIRED: 'the runtime did not pass a caller identity; report this as an environment problem.',
   BROWSER_TAB_NOT_HELD: 'if the tab is idle, claim it with webpage_tabs(action=claim); if another conversation holds it, wait for release or an explicit handover instead of trying to take it over. After acquiring it, take a fresh webpage_snapshot.',

@@ -89,6 +89,17 @@ class FakeHost implements TabHostChannel {
 
   diagnoseCalls = 0
 
+  reattachCalls = 0
+
+  reattach(): Promise<number> {
+    this.reattachCalls += 1
+    return Promise.resolve(this.opened.length)
+  }
+
+  pick(): Promise<Record<string, unknown>> {
+    return Promise.resolve({ ok: false, reason: 'no-target' })
+  }
+
   diagnose(): Promise<Record<string, unknown>> {
     this.diagnoseCalls += 1
     return Promise.resolve({

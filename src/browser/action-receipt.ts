@@ -42,6 +42,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_EXECUTE_TIMEOUT: { actionSent: 'unknown', retry: 'reobserve' },
   BROWSER_EXECUTE_NOT_ALLOWED: { actionSent: 'false', retry: 'never' },
   BROWSER_HUMAN_HOLDING: { actionSent: 'false', retry: 'never' },
+  BROWSER_PICK_ACTIVE: { actionSent: 'false', retry: 'never' },
   BROWSER_WINDOW_HUMAN_FOREGROUND: { actionSent: 'false', retry: 'never' },
   BROWSER_CALLER_REQUIRED: { actionSent: 'false', retry: 'never' },
   BROWSER_TAB_NOT_HELD: { actionSent: 'false', retry: 'reobserve' },

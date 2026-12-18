@@ -37,12 +37,15 @@ import {
 } from './diagnostics.ts'
 import { CopyButton } from './CopyButton.tsx'
 import { formatRuntimeCheck } from '../browser/runtime-check.ts'
+import type { PickResolution } from '../browser/pick-target.ts'
 import type { RuntimeCheckReport } from '../window-rpc.ts'
 
 /** 面板的完整 props：input.dock 的 owner + Session 标准件（含 `useChat`）+ 文案。 */
 export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
   readonly showWindow: (() => Promise<void>) | undefined
   readonly runCheck: (() => Promise<RuntimeCheckReport>) | undefined
+  readonly recoverTab: (() => Promise<{ kept: number; opened: string }>) | undefined
+  readonly pickElement: (() => Promise<PickResolution>) | undefined
 }
 
 /** 选择器形状，与 `ui-chat` 的 `UseChat` 结构一致。 */
@@ -160,7 +163,7 @@ function Chevron({ open }: { readonly open: boolean }): ReactNode {
  * @param props - slot 运行时下发的 owner、Session 标准件与本地化。
  */
 export function BrowserDock(props: BrowserDockProps) {
-  const { useChat, t, showWindow, runCheck } = props
+  const { useChat, t, showWindow, runCheck, recoverTab, pickElement } = props
   const calls = useBrowserCalls(useChat)
   const observation = observeBrowser(calls)
   const state = observation.running ? 'running' : observation.failures > 0 ? 'error' : 'idle'
@@ -170,6 +173,37 @@ export function BrowserDock(props: BrowserDockProps) {
   const [windowRequest, setWindowRequest] = useState<'idle' | 'opening' | 'failed'>('idle')
   const [checkRequest, setCheckRequest] = useState<'idle' | 'running' | 'failed'>('idle')
   const [checkReport, setCheckReport] = useState<RuntimeCheckReport | undefined>(undefined)
+  const [recoverNote, setRecoverNote] = useState<string | undefined>(undefined)
+  const [pickNote, setPickNote] = useState<string | undefined>(undefined)
+  const [recoverRequest, setRecoverRequest] = useState<'idle' | 'running' | 'failed'>('idle')
+  const [pickRequest, setPickRequest] = useState<'idle' | 'running' | 'failed'>('idle')
+  async function runRecover() {
+    if (recoverTab === undefined || recoverRequest === 'running') return
+    setRecoverRequest('running')
+    try {
+      const result = await recoverTab()
+      setRecoverNote(`${t('runtimeRecovered')} kept=${String(result.kept)}`)
+      setRecoverRequest('idle')
+      setExpanded(true)
+    } catch {
+      setRecoverRequest('failed')
+      setExpanded(true)
+    }
+  }
+  async function runPick() {
+    if (pickElement === undefined || pickRequest === 'running') return
+    setPickRequest('running')
+    setPickNote(undefined)
+    try {
+      const result = await pickElement()
+      setPickNote(result.ok ? `${result.ref} ${result.role} ${result.name}` : `${t('runtimePickFailed')} ${result.reason}`)
+      setPickRequest('idle')
+      setExpanded(true)
+    } catch {
+      setPickRequest('failed')
+      setExpanded(true)
+    }
+  }
   async function runRuntimeCheck() {
     if (runCheck === undefined || checkRequest === 'running') return
     setCheckRequest('running')
@@ -345,6 +379,18 @@ export function BrowserDock(props: BrowserDockProps) {
             {checkRequest === 'running' ? t('runtimeChecking') : t('runtimeCheck')}
           </button>
         )}
+        {recoverTab === undefined ? null : (
+          <button type="button" data-dsh-browser-recover="" disabled={recoverRequest === 'running'} onClick={() => { void runRecover() }}
+            style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: '0 8px', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6, cursor: recoverRequest === 'running' ? 'wait' : 'pointer', background: 'transparent', color: 'inherit', font: 'inherit' }}>
+            {recoverRequest === 'running' ? t('runtimeRecovering') : t('runtimeRecover')}
+          </button>
+        )}
+        {pickElement === undefined ? null : (
+          <button type="button" data-dsh-browser-pick="" disabled={pickRequest === 'running'} onClick={() => { void runPick() }}
+            style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: '0 8px', border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6, cursor: pickRequest === 'running' ? 'wait' : 'pointer', background: 'transparent', color: 'inherit', font: 'inherit' }}>
+            {pickRequest === 'running' ? t('runtimePicking') : t('runtimePick')}
+          </button>
+        )}
         {showWindow === undefined ? null : (
           <>
             {windowRequest === 'failed' ? (
@@ -375,6 +421,10 @@ export function BrowserDock(props: BrowserDockProps) {
             {t('runtimeCheckError')}
           </p>
         ) : null}
+        {recoverRequest === 'failed' ? <p data-dsh-browser-recover-error="" style={{ margin: '8px 12px', color: 'var(--dsw-alias-status-error, #d04444)' }}>{t('runtimeRecoverError')}</p> : null}
+        {recoverNote === undefined ? null : <p data-dsh-browser-recover-note="" style={{ margin: '8px 12px' }}>{recoverNote}</p>}
+        {pickRequest === 'failed' ? <p data-dsh-browser-pick-error="" style={{ margin: '8px 12px', color: 'var(--dsw-alias-status-error, #d04444)' }}>{t('runtimePickError')}</p> : null}
+        {pickNote === undefined ? null : <p data-dsh-browser-pick-note="" style={{ margin: '8px 12px' }}>{pickNote}</p>}
         {checkReport === undefined ? null : (
           <pre data-dsh-browser-runtime-report="" style={{ margin: '8px 12px', whiteSpace: 'pre-wrap', font: 'inherit' }}>
             {formatRuntimeCheck(checkReport)}

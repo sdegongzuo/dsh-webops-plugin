@@ -113,7 +113,8 @@ const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manag
 const { validateVideoDownloadTools } = require('./video-download-runner.cjs')
 const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
-const { humanBlocksCommand } = require('./command-guard.cjs')
+const { humanBlocksCommand, pickBlocksCommand } = require('./command-guard.cjs')
+const { probeTab, describePick } = require('./diagnose-probe.cjs')
 const { createBrowserDownloadManager } = require('./browser-download.cjs')
 const net = require('node:net')
 const path = require('node:path')
@@ -278,6 +279,10 @@ const tabs = new Map()
 let shell
 /** 只记我们自己的症状词，不记页面地址或崩溃详情。 */
 let lastSymptom
+/** 点选等待。写操作在此期间不发到页面。 */
+let pickArmed = false
+let pickWait
+let pickTimer
 /** 标签条视图：独立 `WebContentsView`，永远保持最顶层。 */
 let tabBar
 let actionOverlay
@@ -1182,6 +1187,7 @@ function openTab(url, size, options) {
 function activateTab(id) {
   if (!tabs.has(id)) return
   clearAction()
+  if (pickArmed && activeTabId !== id) cancelPick('switched')
   activeTabId = id
   layout()
   sendTabBar()
@@ -1212,6 +1218,7 @@ function closeTab(id) {
   if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close()
   if (wasActive) {
     // 先摘掉活动位：等待替补期间没有活动标签，别让旧 id 继续当前台。
+    if (pickArmed) cancelPick('closed')
     activeTabId = undefined
     // 清单立即更新（标签数变了）；地址栏 / 控制权状态等替补落定再推。
     sendTabList()
@@ -1366,28 +1373,41 @@ async function finishBlockedInput(ticketId) {
   inputQueue.resolveBlocked(ticketId, 'settled')
 }
 
-/** 只读探测已有标签。不激活、不截图、不打开网络监听。 */
-async function readOnlyProbe(entry) {
-  const caps = { cdp: '未测', page: '未测', ax: '未测', screenshot: '未测', network: '未测' }
-  if (entry?.debugger?.sendCommand === undefined) return { caps }
+function finishPick() {
+  clearTimeout(pickTimer)
+  pickArmed = false
+  pickWait = undefined
+  actionOverlay?.disarmPick?.()
+}
+
+function cancelPick(reason) {
+  const wait = pickWait
+  finishPick()
+  if (typeof wait === 'function') wait({ cancelled: true, reason })
+}
+
+const PROBE_TAB_LIMIT = 6
+
+async function probeOpenTabs() {
+  const entries = [...tabs.values()]
+  const probed = entries.slice(0, PROBE_TAB_LIMIT)
+  const tabProbes = []
   let symptom
-  try {
-    const result = await Promise.race([
-      entry.debugger.sendCommand('Runtime.evaluate', { expression: '1', returnByValue: true }),
-      new Promise((_resolve, reject) => setTimeout(() => reject(new Error('slow load')), 1500)),
-    ])
-    const ok = result?.result?.value === 1
-    caps.cdp = ok ? 'ok' : 'failed'
-    caps.page = caps.cdp
-  } catch (error) {
-    const message = String(error?.message ?? error).toLowerCase()
-    caps.cdp = 'failed'
-    caps.page = 'failed'
-    if (message.includes('unresponsive')) symptom = 'main thread unresponsive'
-    else if (message.includes('dialog')) symptom = 'javascript dialog'
-    else if (message.includes('slow load') || message.includes('timed out') || message.includes('timeout')) symptom = 'slow load'
+  for (const entry of probed) {
+    const send = entry?.debugger?.sendCommand === undefined
+      ? undefined
+      : (method, params) => entry.debugger.sendCommand(method, params)
+    const probe = await probeTab(send)
+    tabProbes.push(probe.caps)
+    if (symptom === undefined && probe.symptom !== undefined) symptom = probe.symptom
   }
-  return { caps, symptom }
+  const allOk = tabProbes.length > 0 && tabProbes.every(caps => caps.page === 'ok')
+  if (allOk) lastSymptom = undefined
+  return {
+    tabProbes,
+    tabProbeOmitted: Math.max(0, entries.length - probed.length),
+    symptom: allOk ? undefined : (symptom ?? lastSymptom),
+  }
 }
 
 function windowFact() {
@@ -1404,9 +1424,7 @@ async function handle(command) {
     case 'diagnose': {
       const queue = inputQueue.status()
       const humanHeld = [...tabs.values()].filter(entry => entry.holder === 'human').length
-      const probe = tabs.size === 0 ? { caps: { cdp: '未测', page: '未测', ax: '未测', screenshot: '未测', network: '未测' } } : await readOnlyProbe([...tabs.values()][0])
-      if (probe.caps?.page === 'ok') lastSymptom = undefined
-      const symptom = probe.caps?.page === 'ok' ? undefined : (probe.symptom ?? lastSymptom)
+      const probe = await probeOpenTabs()
       send({
         type: 'diagnosed',
         id: command.id,
@@ -1420,10 +1438,65 @@ async function handle(command) {
           bridge: 'up',
           generation: queue.epoch,
           download: 'manager',
-          capabilities: probe.caps,
-          ...(symptom === undefined ? {} : { symptom }),
+          tabProbes: probe.tabProbes,
+          ...(probe.tabProbeOmitted > 0 ? { tabProbeOmitted: probe.tabProbeOmitted } : {}),
+          ...(probe.symptom === undefined ? {} : { symptom: probe.symptom }),
         },
       })
+      return
+    }
+    case 'reattach': {
+      let kept = 0
+      for (const entry of tabs.values()) {
+        if (entry?.view?.webContents === undefined || entry.view.webContents.isDestroyed()) continue
+        attachDebugger(entry)
+        kept += 1
+      }
+      send({ type: 'reattached', id: command.id, kept })
+      return
+    }
+    case 'pick': {
+      const entry = activeTabId === undefined ? undefined : tabs.get(activeTabId)
+      if (entry === undefined || shell == null || shell.isDestroyed()) {
+        send({ type: 'picked', id: command.id, ok: false, reason: 'no-target' })
+        return
+      }
+      if (entry.holder === 'human') {
+        send({ type: 'picked', id: command.id, ok: false, reason: 'human' })
+        return
+      }
+      const tabId = entry.id
+      pickArmed = true
+      try {
+        const hit = await new Promise(resolve => {
+          pickWait = resolve
+          actionOverlay?.armPick?.(value => {
+            clearTimeout(pickTimer)
+            const wait = pickWait
+            pickWait = undefined
+            if (typeof wait === 'function') wait(value)
+          })
+          pickTimer = setTimeout(() => {
+            const wait = pickWait
+            pickWait = undefined
+            if (typeof wait === 'function') wait({ cancelled: true, reason: 'timeout' })
+          }, 20000)
+        })
+        if (hit?.cancelled === true || activeTabId !== tabId || tabs.get(tabId)?.holder === 'human') {
+          send({ type: 'picked', id: command.id, ok: false, reason: hit?.reason ?? 'cancelled' })
+          return
+        }
+        const described = await describePick(
+          (method, params) => entry.debugger.sendCommand(method, params),
+          hit.x,
+          hit.y,
+        )
+        send({ type: 'picked', id: command.id, tabId, ...described })
+      } catch {
+        send({ type: 'picked', id: command.id, ok: false, reason: 'miss' })
+      } finally {
+        finishPick()
+      }
       return
     }
     case 'show-window': {
@@ -1474,6 +1547,9 @@ async function handle(command) {
         // 在最后投递边界裁决，防止父进程检查后、异步准备期间发生接管。
         if (entry.holder === 'human' && humanBlocksCommand(entry.holder, command.method)) {
           throw new Error(`BROWSER_HUMAN_HOLDING: tab ${entry.id} is under human control`)
+        }
+        if (pickArmed && pickBlocksCommand(command.method)) {
+          throw new Error('BROWSER_PICK_ACTIVE: element pick is armed')
         }
         // 真实输入与 bringToFront 是窗口级前台写入：必须带有效输入票（方案 §4）。
         // 票在「测量 → 派发」之间被撤销 / 代次变化时，这里拒绝派发：保证的是**这条命令没发出去**，

@@ -51,12 +51,23 @@ describe('runtime check', () => {
     expect(classifyFault('something else')).toBeUndefined()
     expect(presentFacts({ window: 'destroyed' }).fault).toBe('host_exit')
     expect(presentFacts({ symptom: 'renderer gone' }).recovery).toContain('重连后作废不可信引用')
+    const mixed = presentFacts({
+      tabProbes: [{ cdp: 'failed', page: 'failed', ax: '未测', screenshot: '未测', network: '未测' }, { cdp: 'ok', page: 'ok', ax: 'ok', screenshot: 'ok', network: 'ok' }],
+      symptom: 'renderer gone',
+      url: 'https://secret.example/a',
+    })
+    expect(mixed.facts.page).toBe('ok=1 stuck=1')
+    expect(mixed.facts.targets).toBe('ok=1 stuck=1')
+    expect(mixed.fault).toBeUndefined()
+    expect(JSON.stringify(mixed)).not.toContain('secret')
   })
 
   it('没有受管启动器时不重绑，Electron 和远端地址都不探测本机', () => {
     expect(decideRebind({ backend: 'electron', remote: false, endpoint: 'a', originalEndpoint: 'a' })).toEqual({ action: 'refuse', reason: 'electron-no-rebind' })
-    expect(decideRebind({ backend: 'chrome', remote: true, endpoint: 'http://10.0.0.8:9222', originalEndpoint: 'http://10.0.0.8:9222' })).toEqual({ action: 'refuse', reason: 'remote-no-local-probe' })
+    expect(decideRebind({ backend: 'chrome', remote: true, endpoint: 'http://10.0.0.8:9222', originalEndpoint: 'http://10.0.0.8:9222' })).toEqual({ action: 'verify-original', endpoint: 'http://10.0.0.8:9222' })
+    expect(decideRebind({ backend: 'chrome', remote: true, endpoint: 'http://127.0.0.1:9222', originalEndpoint: 'http://10.0.0.8:9222' })).toEqual({ action: 'refuse', reason: 'remote-no-local-probe' })
     expect(decideRebind({ backend: 'chrome', remote: false, endpoint: 'http://127.0.0.1:9333', originalEndpoint: 'http://127.0.0.1:9222' })).toEqual({ action: 'refuse', reason: 'explicit-endpoint-keeps-original' })
+    expect(decideRebind({ backend: 'chrome', remote: false, endpoint: 'http://localhost:9222', originalEndpoint: 'http://127.0.0.1:9222' })).toEqual({ action: 'verify-original', endpoint: 'http://127.0.0.1:9222' })
     expect(decideRebind({ backend: 'chrome', remote: false, endpoint: 'http://127.0.0.1:9222', originalEndpoint: 'http://127.0.0.1:9222' })).toEqual({ action: 'verify-original', endpoint: 'http://127.0.0.1:9222' })
   })
 

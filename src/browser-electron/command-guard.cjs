@@ -16,4 +16,10 @@ function humanBlocksCommand(holder, method) {
   return method.startsWith('Input.') || HUMAN_WRITE_METHODS.includes(method)
 }
 
-module.exports = { HUMAN_WRITE_METHODS, humanBlocksCommand }
+/** 点选等待期间，页面写操作不发出。Runtime.evaluate 仍留给只读探测。 */
+function pickBlocksCommand(method) {
+  if (typeof method !== 'string') return false
+  return method.startsWith('Input.') || HUMAN_WRITE_METHODS.includes(method)
+}
+
+module.exports = { HUMAN_WRITE_METHODS, humanBlocksCommand, pickBlocksCommand }

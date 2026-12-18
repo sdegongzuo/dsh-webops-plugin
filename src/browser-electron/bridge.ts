@@ -299,6 +299,10 @@ export interface TabHostChannel {
   showWindow: () => Promise<void>
   /** 读取宿主已有状态。不显示窗口，也不开新标签。 */
   diagnose: () => Promise<Record<string, unknown>>
+  /** 重新接上已有标签的调试器。不显示窗口，也不关标签。 */
+  reattach: () => Promise<number>
+  /** 等用户在当前页点一个元素。没有窗口时不启动浏览器。 */
+  pick: () => Promise<Record<string, unknown>>
   /** 列出现有标签页。 */
   list: () => Promise<readonly BridgeTab[]>
   /**
@@ -650,6 +654,15 @@ export class ElectronWindowBridge implements TabHostChannel {
     const response = await this.request({ op: 'diagnose' })
     const facts = response['facts']
     return facts !== null && typeof facts === 'object' ? facts as Record<string, unknown> : {}
+  }
+
+  async reattach(): Promise<number> {
+    const response = await this.request({ op: 'reattach' })
+    return typeof response['kept'] === 'number' ? response['kept'] : 0
+  }
+
+  async pick(): Promise<Record<string, unknown>> {
+    return this.request({ op: 'pick' })
   }
 
   /**

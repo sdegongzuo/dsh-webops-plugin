@@ -364,6 +364,15 @@ export class RefRegistry {
     return target
   }
 
+  /** 当前纪元里这个 backendNodeId 对应的 ref。没有就 undefined，不新造。 */
+  findByBackend(backendNodeId: number): RefTarget | undefined {
+    if (this.targets === undefined) return undefined
+    for (const target of this.targets.values()) {
+      if (target.backendNodeId === backendNodeId) return target
+    }
+    return undefined
+  }
+
   /** 当前纪元的全部 ref（模型可见形态）。 */
   list(): readonly BrowserRef[] {
     if (this.targets === undefined) return []

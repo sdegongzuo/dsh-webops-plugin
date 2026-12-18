@@ -17,6 +17,7 @@ import type { CdpTransport } from '../browser-cdp/protocol.ts'
 import { BrowserError } from '../browser/types.ts'
 import type { BrowserOpenRequest, BrowserSession } from '../browser/types.ts'
 import { noteLoaded } from '../debug.ts'
+import { resolvePick, type PickResolution } from '../browser/pick-target.ts'
 import { createProbeGate, presentFacts } from '../browser/runtime-check.ts'
 import type { RuntimeCheckReport } from '../window-rpc.ts'
 import { ElectronWindowTransport, tabHandle } from './transport.ts'
@@ -93,6 +94,32 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
       signal,
     )
     return presentFacts(settled)
+  }
+
+  /**
+   * 用户明确要求新开一页。旧标签留着，旧 ref 作废，不重放之前的写操作。
+   * 调试器只在宿主已经起来时重接，这个动作本身可以打开新标签。
+   */
+  async recoverRuntime(): Promise<{ kept: number; reattached: number; opened: string }> {
+    const kept = this.invalidateObservedSessions()
+    const reattached = await this.windowTransport?.reattachKnown() ?? 0
+    const opened = await this.open({})
+    return { kept: kept.length, reattached, opened: opened.id }
+  }
+
+  /** 等用户点当前页上的一个元素，解析成已有 ref。没有窗口时不启动浏览器。 */
+  async pickElement(): Promise<PickResolution> {
+    const transport = this.windowTransport
+    if (transport === undefined) return { ok: false, reason: 'no-target' }
+    const hit = await transport.pickElement()
+    if (hit['ok'] !== true || typeof hit['tabId'] !== 'string' || typeof hit['backendNodeId'] !== 'number') {
+      return { ok: false, reason: typeof hit['reason'] === 'string' ? hit['reason'] : 'miss' }
+    }
+    const nodeName = typeof hit['nodeName'] === 'string' ? hit['nodeName'] : undefined
+    return resolvePick(
+      { ok: true, backendNodeId: hit['backendNodeId'], ...(nodeName === undefined ? {} : { nodeName }) },
+      this.lookupBackend(hit['tabId'], hit['backendNodeId']),
+    )
   }
 
   /** 从桌面状态栏显示窗口，并接收人工创建的标签。 */

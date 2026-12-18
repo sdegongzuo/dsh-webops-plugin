@@ -33,7 +33,10 @@ export interface RebindRequest {
 /** 把宿主给出的已知事实收成固定报告。多余字段一律丢弃。 */
 export function presentFacts(known: Record<string, unknown>): RuntimeCheckReport {
   const window = typeof known['window'] === 'string' ? known['window'] : undefined
-  const fault = classifyFault(typeof known['symptom'] === 'string' ? redact(known['symptom']) : undefined)
+  const probes = tabProbes(known['tabProbes'])
+  const pageOk = probes.filter(probe => probe.page === 'ok').length
+  const pageStuck = probes.filter(probe => probe.page === 'failed').length
+  const fault = pageOk > 0 ? undefined : classifyFault(typeof known['symptom'] === 'string' ? redact(known['symptom']) : undefined)
     ?? (window === 'destroyed' ? 'host_exit' : undefined)
   const recovery = fault === 'disconnected' || fault === 'renderer_crash' || fault === 'host_exit'
     ? [...BASE_RECOVERY, '重连后作废不可信引用']
@@ -48,12 +51,13 @@ export function presentFacts(known: Record<string, unknown>): RuntimeCheckReport
       visibility: text(known['window']),
       queue: formatQueue(known['queue']),
       bridge: text(known['bridge']),
-      cdp: capability(known, 'cdp'),
-      page: capability(known, 'page'),
-      ax: capability(known, 'ax'),
-      screenshot: capability(known, 'screenshot'),
-      network: capability(known, 'network'),
+      cdp: probes.length === 0 ? capability(known, 'cdp') : summarizeProbe(probes, 'cdp'),
+      page: probes.length === 0 ? capability(known, 'page') : summarizeProbe(probes, 'page'),
+      ax: probes.length === 0 ? capability(known, 'ax') : summarizeProbe(probes, 'ax'),
+      screenshot: probes.length === 0 ? capability(known, 'screenshot') : summarizeProbe(probes, 'screenshot'),
+      network: probes.length === 0 ? capability(known, 'network') : summarizeProbe(probes, 'network'),
       download: text(known['download']),
+      targets: probes.length === 0 ? UNTESTED : `ok=${String(pageOk)} stuck=${String(pageStuck)}${typeof known['tabProbeOmitted'] === 'number' && known['tabProbeOmitted'] > 0 ? ` omitted=${String(known['tabProbeOmitted'])}` : ''}`,
     },
     ...fault === undefined ? {} : { fault },
     recovery,
@@ -80,8 +84,12 @@ export function classifyFault(symptom: string | undefined): string | undefined {
  */
 export function decideRebind(request: RebindRequest): { readonly action: 'refuse'; readonly reason: string } | { readonly action: 'verify-original'; readonly endpoint: string } {
   if (request.backend === 'electron') return { action: 'refuse', reason: 'electron-no-rebind' }
-  if (request.remote) return { action: 'refuse', reason: 'remote-no-local-probe' }
-  if (request.endpoint !== request.originalEndpoint) return { action: 'refuse', reason: 'explicit-endpoint-keeps-original' }
+  const original = authorityOf(request.originalEndpoint)
+  const next = authorityOf(request.endpoint)
+  if (request.remote && next.loopback && !original.loopback) return { action: 'refuse', reason: 'remote-no-local-probe' }
+  if (original.port !== next.port || (original.host !== next.host && !(original.loopback && next.loopback))) {
+    return { action: 'refuse', reason: 'explicit-endpoint-keeps-original' }
+  }
   return { action: 'verify-original', endpoint: request.originalEndpoint }
 }
 
@@ -171,6 +179,31 @@ function formatQueue(value: unknown): string {
   const record = value as Record<string, unknown>
   if (typeof record['queued'] !== 'number' || typeof record['blocked'] !== 'boolean') return UNTESTED
   return `queued=${String(record['queued'])} blocked=${record['blocked'] ? 'yes' : 'no'} write=${record['activeWrite'] === true ? 'yes' : 'no'}`
+}
+
+function tabProbes(value: unknown): Record<string, string>[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(item => item !== null && typeof item === 'object') as Record<string, string>[]
+}
+
+function summarizeProbe(probes: readonly Record<string, string>[], name: string): string {
+  const values = probes.map(probe => probe[name]).filter(item => item === 'ok' || item === 'failed')
+  if (values.length === 0) return UNTESTED
+  const ok = values.filter(item => item === 'ok').length
+  const failed = values.length - ok
+  if (failed === 0) return 'ok'
+  if (ok === 0) return 'failed'
+  return `ok=${String(ok)} stuck=${String(failed)}`
+}
+
+function authorityOf(endpoint: string): { host: string; port: string; loopback: boolean } {
+  try {
+    const parsed = new URL(endpoint)
+    const host = parsed.hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+    return { host, port: parsed.port, loopback: host === 'localhost' || host === '127.0.0.1' || host === '::1' }
+  } catch {
+    return { host: endpoint, port: '', loopback: false }
+  }
 }
 
 function capability(known: Record<string, unknown>, name: string): string {

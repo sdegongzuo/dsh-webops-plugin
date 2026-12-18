@@ -64,4 +64,44 @@ describe('runtime diagnose', () => {
     expect(report.facts.cdp).toBe('ok')
     expect(JSON.stringify(report)).not.toContain('secret.example')
   })
+
+  it('点选和重接在桥未启动时不启动宿主', async () => {
+    let started = 0
+    const transport = new ElectronWindowTransport(
+      { electronPath: 'unused', hostScript: 'unused', appMode: false, windowSize: { width: 800, height: 600 } },
+      async () => {
+        started += 1
+        throw new Error('started')
+      },
+    )
+    await expect(transport.pickElement()).resolves.toEqual({ ok: false, reason: 'no-target' })
+    await expect(transport.reattachKnown()).resolves.toBe(0)
+    expect(started).toBe(0)
+  })
+
+  it('桥已在时点选不显示窗口，解析失败也不带坐标', async () => {
+    let shown = 0
+    let reattached = 0
+    const channel = {
+      isClosed: false,
+      async diagnose() { return {} },
+      async showWindow() { shown += 1 },
+      async reattach() { reattached += 1; return 1 },
+      async pick() { return { ok: true, tabId: 't1', backendNodeId: 9, nodeName: 'BUTTON', x: 12, y: 34 } },
+      onClose() { return () => undefined },
+      onInputRevoked() { return () => undefined },
+    }
+    const transport = new ElectronWindowTransport(
+      { electronPath: 'unused', hostScript: 'unused', appMode: false, windowSize: { width: 800, height: 600 } },
+      async () => channel as unknown as TabHostChannel,
+    )
+    const provider = new ElectronBrowserProvider({}, transport, true)
+    const picked = await provider.pickElement()
+    expect(picked).toEqual({ ok: false, reason: 'unmapped' })
+    expect(JSON.stringify(picked)).not.toContain('12')
+    expect(shown).toBe(0)
+    await expect(transport.reattachKnown()).resolves.toBe(1)
+    expect(reattached).toBe(1)
+    expect(shown).toBe(0)
+  })
 })

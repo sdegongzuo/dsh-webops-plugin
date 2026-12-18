@@ -484,6 +484,23 @@ export class CdpBrowserProvider implements BrowserProvider {
     session.refs.invalidate()
   }
 
+  /** 恢复时作废已有观察。不关标签，也不重放写操作。 */
+  invalidateObservedSessions(): string[] {
+    const ids = [...this.sessions.keys()]
+    for (const id of ids) {
+      const session = this.sessions.get(id)
+      if (session === undefined) continue
+      session.refs.invalidate()
+      session.needsReobserve = true
+    }
+    return ids
+  }
+
+  /** 当前快照里的 backend 节点。没有会话或没有这个节点时返回 undefined。 */
+  lookupBackend(sessionId: string, backendNodeId: number): { ref: string; role: string; name: string; anchor?: boolean; backendNodeId: number } | undefined {
+    return this.sessions.get(sessionId)?.refs.findByBackend(backendNodeId)
+  }
+
   /**
    * 新建一个标签页。**只新建，绝不接管既有标签页。**
    *

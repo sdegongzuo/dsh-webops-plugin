@@ -21,8 +21,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BrowserDock } from './BrowserDock.tsx'
 import { BrowserToolRow } from './BrowserToolRow.tsx'
 import { BROWSER_NS, en, zh } from './locales.ts'
-import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 import type { RuntimeCheckReport } from '../window-rpc.ts'
+import type { PickResolution } from '../browser/pick-target.ts'
 
 /** 需要浏览器服务、slot 注册表与文案。 */
 export const inject = ['slots', 'locale', 'connection']
@@ -101,12 +102,27 @@ export function apply(ctx: ClientContext): void {
       return result.value as RuntimeCheckReport
     }
     : undefined
+  const recoverTab = desktop
+    ? async () => {
+      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, RECOVER_BROWSER, null)
+      if (!result.ok) throw new Error(result.error.message)
+      const value = result.value as { kept?: unknown; opened?: unknown }
+      return { kept: typeof value.kept === 'number' ? value.kept : 0, opened: typeof value.opened === 'string' ? value.opened : '' }
+    }
+    : undefined
+  const pickElement = desktop
+    ? async () => {
+      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, PICK_ELEMENT, null)
+      if (!result.ok) throw new Error(result.error.message)
+      return result.value as PickResolution
+    }
+    : undefined
 
   ctx.slots.inject('conversation.input.dock', () => {
     const dispose = ctx.slots.register(
       {
         name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS,
-        inject: () => ({ showWindow, runCheck }),
+        inject: () => ({ showWindow, runCheck, recoverTab, pickElement }),
       },
       BrowserDock,
     )

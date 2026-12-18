@@ -12,9 +12,11 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
   let timer
   let current
   let controlTab
+  let picking = false
+  let onPick
   const refreshControl = () => {
     if (window.isDestroyed()) return
-    if (controlTab === undefined || !parent.isVisible() || parent.isMinimized()) {
+    if (!picking && (controlTab === undefined || !parent.isVisible() || parent.isMinimized())) {
       window.setIgnoreMouseEvents(true)
       window.hide()
       return
@@ -33,7 +35,7 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
     clearTimeout(timer)
     if (!window.isDestroyed()) {
       void window.webContents.executeJavaScript('window.clearAction?.()').catch(() => {})
-      if (controlTab === undefined || !parent.isVisible() || parent.isMinimized()) window.hide()
+      if (!picking && (controlTab === undefined || !parent.isVisible() || parent.isMinimized())) window.hide()
     }
   }
   const layout = () => {
@@ -47,7 +49,21 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
     if (bounds.width <= 0 || bounds.height <= inset) return
     window.setBounds({ x: bounds.x, y: bounds.y + inset, width: bounds.width, height: bounds.height - inset })
   }
-  window.webContents.on('did-finish-load', () => { ready = true; refreshControl() })
+  window.webContents.on('did-finish-load', () => {
+    ready = true
+    refreshControl()
+    if (picking) void window.webContents.executeJavaScript('window.armPick?.()').catch(() => {})
+  })
+  window.webContents.on('console-message', (event, level, message) => {
+    const text = typeof message === 'string' ? message : (event?.message ?? level?.message)
+    if (typeof text !== 'string' || onPick === undefined) return
+    if (text === 'dsh-pick:cancel') {
+      onPick({ cancelled: true, reason: 'cancel' })
+      return
+    }
+    const match = /^dsh-pick:(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(text)
+    if (match !== null) onPick({ x: Number(match[1]), y: Number(match[2]) })
+  })
   void window.loadFile(file).catch(() => clear())
   for (const event of ['move', 'resize']) parent.on(event, layout)
   for (const event of ['restore', 'show']) parent.on(event, refreshControl)
@@ -79,6 +95,26 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       timer = setTimeout(clear, 1400)
     },
     get currentTab() { return current },
+    armPick(deliver) {
+      onPick = deliver
+      picking = true
+      if (window.isDestroyed()) return
+      window.setFocusable(true)
+      window.setIgnoreMouseEvents(false)
+      layout()
+      window.showInactive()
+      window.focus()
+      if (ready) void window.webContents.executeJavaScript('window.armPick?.()').catch(() => {})
+    },
+    disarmPick() {
+      onPick = undefined
+      picking = false
+      if (!window.isDestroyed()) {
+        window.setFocusable(false)
+        if (ready) void window.webContents.executeJavaScript('window.disarmPick?.()').catch(() => {})
+      }
+      refreshControl()
+    },
   }
 }
 module.exports = { createActionOverlay }

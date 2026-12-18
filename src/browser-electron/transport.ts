@@ -123,6 +123,30 @@ export class ElectronWindowTransport implements CdpTransport {
   /**
    * 读取已经起来的宿主。桥还没启动时返回 undefined，诊断本身不启动浏览器。
    */
+  async reattachKnown(): Promise<number> {
+    const pending = this.bridge
+    if (pending === undefined) return 0
+    try {
+      const bridge = await pending
+      if (bridge.isClosed) return 0
+      return await bridge.reattach()
+    } catch {
+      return 0
+    }
+  }
+
+  async pickElement(): Promise<Record<string, unknown>> {
+    const pending = this.bridge
+    if (pending === undefined) return { ok: false, reason: 'no-target' }
+    try {
+      const bridge = await pending
+      if (bridge.isClosed) return { ok: false, reason: 'no-target' }
+      return await bridge.pick()
+    } catch {
+      return { ok: false, reason: 'miss' }
+    }
+  }
+
   async diagnoseKnown(): Promise<Record<string, unknown> | undefined> {
     const pending = this.bridge
     if (pending === undefined) return undefined

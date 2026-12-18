@@ -12,14 +12,24 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 <script>
 // agent 持有期间，这个独立窗口覆盖网页区域并消费人工输入；事件不会进入页面 DOM。
 // CDP 注入走 Chromium 调试器，不经过此原生窗口，仍可正常驱动网页。
+let picking=false
 for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','auxclick','contextmenu','dragstart','drag','dragover','drop','touchstart','touchmove','touchend']){
-  window.addEventListener(type,event=>{event.preventDefault();event.stopImmediatePropagation()}, {capture:true,passive:false})
+  window.addEventListener(type,event=>{
+    if(picking && type==='pointerdown')console.log('dsh-pick:'+event.clientX+','+event.clientY)
+    event.preventDefault();event.stopImmediatePropagation()
+  }, {capture:true,passive:false})
 }
 window.addEventListener('wheel',event=>{event.preventDefault();event.stopImmediatePropagation()}, {capture:true,passive:false})
+window.addEventListener('keydown',event=>{
+  if(!picking || event.key!=='Escape')return
+  console.log('dsh-pick:cancel');event.preventDefault()
+}, true)
 const cursor=document.getElementById('cursor')
 cursor.hidden=true
 window.setAgentControl=active=>{document.getElementById('wash').className=active?'controlled':'';if(!active)cursor.hidden=true}
 window.clearAction=()=>{cursor.hidden=true}
+window.armPick=()=>{picking=true}
+window.disarmPick=()=>{picking=false}
 window.projectAction=({x,y,phase,sequence})=>{
   cursor.hidden=false
   cursor.style.left=`${x}%`;cursor.style.top=`${y}%`

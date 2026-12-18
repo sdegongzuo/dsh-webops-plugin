@@ -13,6 +13,7 @@
 import { BrowserError } from '../browser/types.ts'
 import type { BrowserErrorCode } from '../browser/types.ts'
 import { noteLoaded } from '../debug.ts'
+import { decideRebind } from '../browser/runtime-check.ts'
 import { isLoopbackHost, loopbackCandidates, withHost } from '../loopback.ts'
 
 /** Chrome DevTools HTTP 端点描述的一个 target。 */
@@ -413,6 +414,12 @@ function mapCdpError(error: CdpErrorPayload): BrowserError {
       },
     )
   }
+  if (detail.includes('BROWSER_PICK_ACTIVE')) {
+    return new BrowserError(
+      'an element pick is waiting for the user; the write was not sent. Wait until the pick finishes, then take a fresh webpage_snapshot.',
+      'BROWSER_PICK_ACTIVE',
+    )
+  }
   if (detail.includes('No target available')) {
     return new BrowserError(
       `the CDP debugger is detached from this target (${detail}); it re-attaches by itself once DevTools `
@@ -695,6 +702,20 @@ export class HttpCdpTransport implements CdpTransport {
     const next = this.hostIndex + 1
     const host = this.hosts[next]
     if (host === undefined) return false
+    const candidate = withHost(this.baseEndpoint, host)
+    let remote = false
+    try {
+      remote = !isLoopbackHost(new URL(this.baseEndpoint).hostname)
+    } catch {
+      return false
+    }
+    const decision = decideRebind({
+      backend: 'chrome',
+      remote,
+      endpoint: candidate,
+      originalEndpoint: this.baseEndpoint,
+    })
+    if (decision.action !== 'verify-original') return false
     const from = this.hosts[this.hostIndex]
     this.hostIndex = next
     this.endpoint = withHost(this.baseEndpoint, host)
