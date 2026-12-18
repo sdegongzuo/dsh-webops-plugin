@@ -54,7 +54,7 @@ export class WindowCdpSocket implements CdpSocket {
   /** @inheritdoc */
   send(data: string): void {
     if (this.closed) return
-    let message: { id?: unknown; method?: unknown; params?: unknown }
+    let message: { id?: unknown; method?: unknown; params?: unknown; sessionId?: unknown }
     try {
       message = JSON.parse(data) as typeof message
     } catch {
@@ -66,7 +66,8 @@ export class WindowCdpSocket implements CdpSocket {
     const params = message.params === undefined || message.params === null
       ? {}
       : message.params as Record<string, unknown>
-    void this.bridge.command(this.tabId, method, params, this.ticket).then(
+    const cdpSessionId = typeof message.sessionId === 'string' ? message.sessionId : undefined
+    void this.bridge.command(this.tabId, method, params, this.ticket, cdpSessionId).then(
       (result) => {
         this.emit('message', { data: JSON.stringify({ id, result: result ?? {} }) })
       },

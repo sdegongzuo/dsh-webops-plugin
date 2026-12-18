@@ -237,6 +237,7 @@ try {
 } finally {
   socket.close()
   fixture.server.close()
+  fixture.cross?.close()
 }
 
 const summary = summarize(rows)

@@ -144,21 +144,115 @@ el.addEventListener('input',()=>{ el.dataset.state=el.value; mark('input',{id:'c
 <input id="labeled" aria-label="快照输入" value="已填">
 <a id="lnk" href="/land">快照链接</a>
 `))
+  const srcdoc = shell('文档框', '<button id="doc" type="button" onclick="mark(\'click\',{id:\'srcdoc\'})">文档按钮</button>').replaceAll('"', '&quot;')
+  map.set('/iframe/srcdoc', shell('文档页', `<iframe title="文档框" srcdoc="${srcdoc}" style="width:440px;height:160px;border:8px solid blue"></iframe>`))
+  map.set('/iframe/form-inner', shell('表单内页', `<form onsubmit="mark('submit',{id:'form',value:document.getElementById('name').value+'/'+document.getElementById('mail').value}); document.getElementById('done').textContent='已提交 '+document.getElementById('name').value; return false">
+<label>姓名 <input id="name" aria-label="姓名" oninput="mark('input',{id:'name',value:this.value})"></label>
+<label>邮箱 <input id="mail" aria-label="邮箱" oninput="mark('input',{id:'mail',value:this.value})"></label>
+<button type="submit">提交</button></form><p id="done"></p>`))
+  map.set('/iframe/form', shell('表单页', '<p>父页没有姓名框</p><iframe title="表单框" src="/iframe/form-inner" style="width:480px;height:220px;border:6px solid #333"></iframe>'))
+  map.set('/iframe/save-a', shell('甲框页', '<button type="button" onclick="mark(\'click\',{id:\'frame-a\'})">保存</button>'))
+  map.set('/iframe/save-b', shell('乙框页', '<button type="button" onclick="mark(\'click\',{id:\'frame-b\'})">保存</button>'))
+  map.set('/iframe/saves', shell('同名页', `<button type="button" onclick="mark('click',{id:'parent-save'})">保存</button>
+<iframe title="甲框" src="/iframe/save-a" style="width:280px;height:100px;border:6px solid red"></iframe>
+<iframe title="乙框" src="/iframe/save-b" style="width:280px;height:100px;border:6px solid green"></iframe>`))
+  map.set('/iframe/deep', shell('深层页', '<button type="button" onclick="mark(\'click\',{id:\'deep\'})">深层按钮</button>'))
+  map.set('/iframe/mid', shell('中层页', '<p>中层</p><iframe title="内层框" src="/iframe/deep" style="width:260px;height:100px;border:4px solid green"></iframe>'))
+  map.set('/iframe/nest', shell('嵌套页', '<iframe title="外层框" src="/iframe/mid" style="width:360px;height:180px;border:4px solid black"></iframe>'))
+  map.set('/iframe/below-inner', shell('页底内页', '<button type="button" onclick="mark(\'click\',{id:\'below\'})">页底按钮</button>'))
+  map.set('/iframe/below', shell('页底页', '<div style="height:1500px"></div><iframe title="页底框" src="/iframe/below-inner" style="width:320px;height:120px"></iframe>'))
+  map.set('/iframe/scroll-inner', shell('框底页', '<div style="height:900px"></div><button type="button" onclick="mark(\'click\',{id:\'low\'})">框底按钮</button>'))
+  map.set('/iframe/scroll', shell('框内滚动页', '<iframe title="滚动框" src="/iframe/scroll-inner" style="width:320px;height:110px;border:8px solid #666"></iframe>'))
+  map.set('/iframe/both-scroll-inner', shell('双滚内页', '<div style="height:900px"></div><label>深处姓名 <input aria-label="深处姓名" oninput="mark(\'input\',{id:\'deep-name\',value:this.value})"></label>'))
+  map.set('/iframe/both-scroll', shell('双滚页', '<div style="height:1500px"></div><iframe title="双滚框" src="/iframe/both-scroll-inner" style="width:360px;height:120px;border:8px solid #444"></iframe>'))
+  map.set('/iframe/plain', shell('普通内页', '<button type="button" onclick="mark(\'click\',{id:\'plain\'})">框内按钮</button>'))
+  map.set('/iframe/cover', shell('遮挡页', `<button type="button" onclick="const d=document.createElement('div'); d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:9'; document.body.appendChild(d); mark('covered',{id:'mask'})">盖住页面</button>
+<iframe title="遮挡框" src="/iframe/plain" style="width:320px;height:120px"></iframe>`))
+  map.set('/iframe/cover-inner', shell('框内遮挡页', `<button type="button" onclick="const d=document.createElement('div'); d.style.cssText='position:fixed;inset:0;background:rgba(255,0,0,.25);z-index:9'; document.body.appendChild(d); mark('covered',{id:'inner-mask'})">盖住框内</button>
+<button type="button" onclick="mark('click',{id:'under'})">被盖按钮</button>`))
+  map.set('/iframe/inner-cover', shell('内遮页', '<iframe title="内遮框" src="/iframe/cover-inner" style="width:360px;height:160px"></iframe>'))
+  map.set('/iframe/next', shell('新文档页', '<button type="button" onclick="mark(\'click\',{id:\'fresh\'})">新按钮</button>'))
+  map.set('/iframe/nav-inner', shell('旧文档页', `<button type="button" onclick="mark('click',{id:'old'})">旧按钮</button>
+<button type="button" onclick="location.href='/iframe/next'">换文档</button>`))
+  map.set('/iframe/nav', shell('框导航页', '<iframe id="box" title="导航框" src="/iframe/nav-inner" style="width:360px;height:140px"></iframe>'))
+  map.set('/iframe/remove', shell('移除页', `<iframe id="box" title="可移除框" src="/iframe/plain" style="width:320px;height:120px"></iframe>
+<button type="button" onclick="document.getElementById('box').remove(); mark('removed',{})">拆掉框</button>`))
+  map.set('/iframe/recreate', shell('重建页', `<div id="slot"><iframe title="可重建框" src="/iframe/plain" style="width:320px;height:120px"></iframe></div>
+<button type="button" onclick="document.getElementById('slot').innerHTML='<iframe title=&quot;可重建框&quot; src=&quot;/iframe/next&quot; style=&quot;width:320px;height:120px&quot;></iframe>'; mark('rebuilt',{})">拆掉并重建</button>`))
+  map.set('/iframe/dynamic', shell('动态页', `<div id="slot"></div><button type="button" onclick="document.getElementById('slot').innerHTML='<iframe title=&quot;动态框&quot; src=&quot;/iframe/plain&quot; style=&quot;width:320px;height:120px&quot;></iframe>'; mark('inserted',{})">插入框</button>`))
+  map.set('/iframe/disabled-inner', shell('禁用内页', '<button type="button" disabled onclick="mark(\'click\',{id:\'dis\'})">禁用按钮</button><input aria-label="只读框" readonly value="只读值" oninput="mark(\'input\',{id:\'ro\',value:this.value})"><input aria-label="限长框" maxlength="5" oninput="mark(\'input\',{id:\'max\',value:this.value})"><select aria-label="框内下拉" onchange="mark(\'change\',{id:\'sel\',value:this.value})"><option value="cat">猫</option><option value="dog">狗</option></select>'))
+  map.set('/iframe/controls', shell('控件页', '<iframe title="控件框" src="/iframe/disabled-inner" style="width:420px;height:180px"></iframe>'))
+  map.set('/iframe/shadow-inner', shell('影子内页', `<div id="host"></div><script>
+const root=document.getElementById('host').attachShadow({mode:'open'});
+const b=document.createElement('button'); b.type='button'; b.textContent='影子保存';
+b.onclick=()=>window.mark('click',{id:'shadow-frame'}); root.appendChild(b);
+</script>`))
+  map.set('/iframe/shadow', shell('影子框页', '<iframe title="影子框" src="/iframe/shadow-inner" style="width:320px;height:140px"></iframe>'))
+  map.set('/iframe/async-inner', shell('异步内页', `<button type="button" onclick="setTimeout(()=>{const n=document.createElement('button'); n.type='button'; n.textContent='新控件'; n.onclick=()=>mark('click',{id:'next-control'}); document.body.insertBefore(n, document.getElementById('out')); mark('refreshed',{})},200)">刷新内容</button>`))
+  map.set('/iframe/async', shell('异步页', '<iframe title="异步框" src="/iframe/async-inner" style="width:360px;height:160px"></iframe>'))
+  map.set('/iframe/dead', shell('失败页', '<button type="button" onclick="mark(\'click\',{id:\'parent\'})">父按钮</button><iframe title="坏框" src="http://127.0.0.1:1/" style="width:200px;height:80px"></iframe>'))
+  const many = []
+  for (let index = 1; index <= 10; index += 1) {
+    const n = String(index).padStart(2, '0')
+    map.set(`/iframe/many-${n}`, shell(`多框${n}`, `<button type="button" onclick="mark('click',{id:'many-${n}'})">甲${n}</button>`))
+    many.push(`<iframe title="组${n}" src="/iframe/many-${n}" style="width:180px;height:64px"></iframe>`)
+  }
+  map.set('/iframe/many', shell('多框页', many.join('')))
   return map
+}
+
+function readEvent(req, res, events) {
+  const chunks = []
+  req.on('data', (chunk) => chunks.push(chunk))
+  req.on('end', () => {
+    try { events.push(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { /* 坏包不记 */ }
+    res.writeHead(204, { 'access-control-allow-origin': '*' })
+    res.end()
+  })
 }
 
 export async function startFixture() {
   const html = pages()
   const events = []
-  const server = createServer((req, res) => {
+  const ports = { main: 0, cross: 0 }
+  const serve = (req, res, allowDynamic) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type' })
+      res.end()
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/event') {
-      const chunks = []
-      req.on('data', (chunk) => chunks.push(chunk))
-      req.on('end', () => {
-        try { events.push(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { /* 坏包不记 */ }
-        res.writeHead(204); res.end()
-      })
+      readEvent(req, res, events)
+      return
+    }
+    if (url.pathname === '/events.json') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*' })
+      res.end(JSON.stringify(events))
+      return
+    }
+    if (allowDynamic && url.pathname === '/iframe/cross') {
+      const body = shell('跨源页', `<button type="button" onclick="mark('click',{id:'parent'})">父按钮</button>
+<iframe title="跨源框" src="http://127.0.0.1:${ports.cross}/iframe/cross-inner" style="width:380px;height:150px;border:8px solid orange"></iframe>`)
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(body)
+      return
+    }
+    if (allowDynamic && url.pathname === '/iframe/oopif') {
+      const body = shell('独立进程页', `<button type="button" onclick="mark('click',{id:'parent'})">父按钮</button>
+<iframe title="独立框" src="http://localhost:${ports.main}/iframe/oopif-inner" style="width:380px;height:150px;border:8px solid purple"></iframe>`)
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(body)
+      return
+    }
+    if (url.pathname === '/iframe/cross-inner') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(shell('跨源内页', '<p>跨源正文</p><button type="button" onclick="mark(\'click\',{id:\'cross\'})">跨源按钮</button><input aria-label="跨源姓名" oninput="mark(\'input\',{id:\'cross-name\',value:this.value})">'))
+      return
+    }
+    if (url.pathname === '/iframe/oopif-inner') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(shell('独立进程内页', '<p>独立进程正文</p><button type="button" onclick="mark(\'click\',{id:\'oopif\'})">独立按钮</button><input aria-label="独立姓名" oninput="mark(\'input\',{id:\'oopif-name\',value:this.value})">'))
       return
     }
     if (url.pathname === '/ping') { res.writeHead(204); res.end(); return }
@@ -203,13 +297,22 @@ export async function startFixture() {
     if (body === undefined) { res.writeHead(404); res.end('missing'); return }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(body)
-  })
+  }
+  const server = createServer((req, res) => serve(req, res, true))
+  const cross = createServer((req, res) => serve(req, res, false))
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  await new Promise((resolve) => cross.listen(0, '127.0.0.1', resolve))
   const address = server.address()
+  const crossAddress = cross.address()
   const port = typeof address === 'object' && address !== null ? address.port : 0
+  const crossPort = typeof crossAddress === 'object' && crossAddress !== null ? crossAddress.port : 0
+  ports.main = port
+  ports.cross = crossPort
   return {
     server,
+    cross,
     origin: `http://127.0.0.1:${port}`,
+    crossOrigin: `http://127.0.0.1:${crossPort}`,
     cursor: () => events.length,
     since: (cursor) => events.slice(cursor),
   }

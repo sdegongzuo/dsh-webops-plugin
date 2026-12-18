@@ -161,7 +161,7 @@ export const cases = [
   { id: 'S07', module: 'snapshot', purpose: '落地页正文在大纲里', steps: [{ open: '/land' }, { outlineIncludes: '已经到达落地页' }] },
   { id: 'S08', module: 'snapshot', purpose: '按钮页能看见普通按钮', steps: [{ open: '/buttons' }, { outlineIncludes: '普通按钮' }] },
   { id: 'S09', module: 'snapshot', purpose: '开放 Shadow 按钮在大纲里', steps: [{ open: '/shadow' }, { outlineIncludes: '影子按钮' }] },
-  { id: 'S10', module: 'snapshot', purpose: '父页不把框内按钮假装可点', special: 'iframeBoundary' },
+  { id: 'S10', module: 'snapshot', purpose: '父页快照能看见框内按钮并只点中它', special: 'iframeBoundary' },
   { id: 'S11', module: 'snapshot', purpose: '局部更新后的文本在大纲里', steps: [{ open: '/nav' }, { click: '局部更新' }, { outlineIncludes: '已局部更新' }] },
   { id: 'S12', module: 'snapshot', purpose: '视口外按钮仍在大纲里', steps: [{ open: '/snap' }, { outlineIncludes: '视口外按钮' }] },
   { id: 'S13', module: 'snapshot', purpose: '新按钮生成后出现在大纲里', steps: [{ open: '/buttons' }, { click: '生成' }, { outlineIncludes: '新按钮' }] },
@@ -172,9 +172,42 @@ export const cases = [
   { id: 'S18', module: 'snapshot', purpose: '弹框按钮出现在大纲里', steps: [{ open: '/dialogs' }, { outlineIncludes: '弹出警告' }] },
   { id: 'S19', module: 'snapshot', purpose: '上传控件出现在大纲里', steps: [{ open: '/files' }, { outlineIncludes: '上传文件' }] },
   { id: 'S20', module: 'snapshot', purpose: '长文本仍能在大纲里看到开头', steps: [{ open: '/snap' }, { outlineIncludes: '段落' }] },
+
+  // iframe 31
+  { id: 'F01', module: 'iframe', purpose: '同源 iframe 内容出现在大纲里', quick: true, steps: [{ open: '/frame' }, { outlineIncludes: '框内按钮' }, { outlineIncludes: '内框' }] },
+  { id: 'F02', module: 'iframe', purpose: 'srcdoc 按钮出现在大纲里', steps: [{ open: '/iframe/srcdoc' }, { outlineIncludes: '文档按钮' }] },
+  { id: 'F03', module: 'iframe', purpose: '点击 iframe 内按钮一次', quick: true, steps: [{ open: '/frame' }, click('框内按钮', { page: '内框页', event: 'click', id: 'iframe-btn', count: 1 })] },
+  { id: 'F04', module: 'iframe', purpose: '填写 iframe 内姓名', steps: [{ open: '/iframe/form' }, { fill: '姓名', value: '今不器', expect: { page: '表单内页', event: 'input', id: 'name', value: '今不器', count: 1 } }] },
+  { id: 'F05', module: 'iframe', purpose: '选择 iframe 内下拉', steps: [{ open: '/iframe/controls' }, { fill: '框内下拉', value: 'dog', expect: { page: '禁用内页', event: 'change', id: 'sel', value: 'dog', count: 1 } }] },
+  { id: 'F06', module: 'iframe', purpose: '提交 iframe 内表单并读到结果', quick: true, steps: [{ open: '/iframe/form' }, { fill: '姓名', value: '今不器' }, { fill: '邮箱', value: 'a@b.c' }, click('提交', { page: '表单内页', event: 'submit', id: 'form', value: '今不器/a@b.c', count: 1 }), { outlineIncludes: '已提交' }] },
+  { id: 'F07', module: 'iframe', purpose: '只点指定 iframe 的保存', quick: true, steps: [{ open: '/iframe/saves' }, click('保存', { page: '甲框页', event: 'click', id: 'frame-a', count: 1 }, { nth: 1 }), { onlyExpect: { page: '乙框页', event: 'click', count: 0 } }, { onlyExpect: { page: '同名页', event: 'click', id: 'parent-save', count: 0 } }] },
+  { id: 'F08', module: 'iframe', purpose: '两个 iframe 的同名保存互不命中', steps: [{ open: '/iframe/saves' }, click('保存', { page: '乙框页', event: 'click', id: 'frame-b', count: 1 }, { nth: 2 }), { onlyExpect: { page: '甲框页', event: 'click', count: 0 } }] },
+  { id: 'F09', module: 'iframe', purpose: '两层嵌套 iframe 的按钮可见', steps: [{ open: '/iframe/nest' }, { outlineIncludes: '深层按钮' }, { outlineIncludes: '中层' }] },
+  { id: 'F10', module: 'iframe', purpose: '点击两层嵌套 iframe 里的按钮', steps: [{ open: '/iframe/nest' }, click('深层按钮', { page: '深层页', event: 'click', id: 'deep', count: 1 })] },
+  { id: 'F11', module: 'iframe', purpose: '主页面滚到下方后再点 iframe', steps: [{ open: '/iframe/below' }, click('页底按钮', { page: '页底内页', event: 'click', id: 'below', count: 1 })] },
+  { id: 'F12', module: 'iframe', purpose: 'iframe 内部滚到底后再点', steps: [{ open: '/iframe/scroll' }, click('框底按钮', { page: '框底页', event: 'click', id: 'low', count: 1 })] },
+  { id: 'F13', module: 'iframe', purpose: '主页面浮层挡住 iframe 时不点击', steps: [{ open: '/iframe/cover' }, click('盖住页面', { page: '遮挡页', event: 'covered', id: 'mask', count: 1 }), { click: '框内按钮', reject: true, expect: { page: '普通内页', event: 'click', id: 'plain', count: 0 } }] },
+  { id: 'F14', module: 'iframe', purpose: 'iframe 内浮层挡住按钮时不点击', steps: [{ open: '/iframe/inner-cover' }, click('盖住框内', { page: '框内遮挡页', event: 'covered', id: 'inner-mask', count: 1 }), { click: '被盖按钮', reject: true, expect: { page: '框内遮挡页', event: 'click', id: 'under', count: 0 } }] },
+  { id: 'F15', module: 'iframe', purpose: 'iframe 导航后旧引用失效', steps: [{ open: '/iframe/nav' }, { remember: '旧按钮' }, { click: '换文档' }, { clickRef: 'ref', reject: true, expect: { page: '旧文档页', event: 'click', id: 'old', count: 0 } }, { onlyExpect: { page: '新文档页', event: 'click', count: 0 } }, click('新按钮', { page: '新文档页', event: 'click', id: 'fresh', count: 1 })] },
+  { id: 'F16', module: 'iframe', purpose: 'iframe 删除后旧引用失效', steps: [{ open: '/iframe/remove' }, { remember: '框内按钮' }, { click: '拆掉框' }, { clickRef: 'ref', reject: true, expect: { page: '普通内页', event: 'click', id: 'plain', count: 0 } }] },
+  { id: 'F17', module: 'iframe', purpose: 'iframe 重建后旧引用不打到新按钮', steps: [{ open: '/iframe/recreate' }, { remember: '框内按钮' }, { click: '拆掉并重建' }, { clickRef: 'ref', reject: true, expect: { page: '普通内页', event: 'click', count: 0 } }, click('新按钮', { page: '新文档页', event: 'click', id: 'fresh', count: 1 })] },
+  { id: 'F18', module: 'iframe', purpose: '动态插入的 iframe 可以再观察再点击', steps: [{ open: '/iframe/dynamic' }, { click: '插入框' }, { outlineIncludes: '框内按钮' }, click('框内按钮', { page: '普通内页', event: 'click', id: 'plain', count: 1 })] },
+  { id: 'F19', module: 'iframe', purpose: '别的标签不能使用这个 iframe 的引用', steps: [{ open: '/iframe/saves' }, { remember: '保存', nth: 1 }, { open: '/buttons' }, { clickRef: 'ref', reject: true, expect: { page: '按钮页', event: 'click', count: 0 } }, { onlyExpect: { page: '甲框页', event: 'click', count: 0 } }] },
+  { id: 'F20', module: 'iframe', purpose: 'iframe 内禁用按钮不能假成功', steps: [{ open: '/iframe/controls' }, { click: '禁用按钮', reject: true, expect: { page: '禁用内页', event: 'click', id: 'dis', count: 0 } }] },
+  { id: 'F21', module: 'iframe', purpose: 'iframe 内只读框不能改值', steps: [{ open: '/iframe/controls' }, { fill: '只读框', value: '改', reject: true, expect: { page: '禁用内页', event: 'input', id: 'ro', count: 0 } }] },
+  { id: 'F22', module: 'iframe', purpose: 'iframe 内超长填写被拒绝', steps: [{ open: '/iframe/controls' }, { fill: '限长框', value: '123456', reject: true, expect: { page: '禁用内页', event: 'input', id: 'max', count: 0 } }] },
+  { id: 'F23', module: 'iframe', purpose: '跨端口 iframe 内容可见', steps: [{ open: '/iframe/cross' }, { outlineIncludes: '跨源正文' }, { outlineIncludes: '跨源按钮' }] },
+  { id: 'F24', module: 'iframe', purpose: '跨端口 iframe 可以点击和填写', steps: [{ open: '/iframe/cross' }, click('跨源按钮', { page: '跨源内页', event: 'click', id: 'cross', count: 1 }), { fill: '跨源姓名', value: '跨源', expect: { page: '跨源内页', event: 'input', id: 'cross-name', value: '跨源', count: 1 } }] },
+  { id: 'F25', module: 'iframe', purpose: '独立进程 iframe 可观察、点击和填写', steps: [{ open: '/iframe/oopif' }, { outlineIncludes: '独立按钮' }, click('独立按钮', { page: '独立进程内页', event: 'click', id: 'oopif', count: 1 }), { fill: '独立姓名', value: '独立', expect: { page: '独立进程内页', event: 'input', id: 'oopif-name', value: '独立', count: 1 } }, { onlyExpect: { page: '独立进程页', event: 'click', id: 'parent', count: 0 } }] },
+  { id: 'F26', module: 'iframe', purpose: '打不开的 iframe 不拖垮父页', steps: [{ open: '/iframe/dead' }, { outlineIncludes: '父按钮' }, click('父按钮', { page: '失败页', event: 'click', id: 'parent', count: 1 })] },
+  { id: 'F27', module: 'iframe', purpose: '多 iframe 超出预算的框不展开', steps: [{ open: '/iframe/many' }, { outlineIncludes: '甲01' }, { outlineExcludes: '甲10' }, { outlineIncludes: '未展开' }] },
+  { id: 'F28', module: 'iframe', purpose: 'iframe 异步更新后重新观察再操作', special: 'iframeIncremental' },
+  { id: 'F29', module: 'iframe', purpose: 'iframe 内开放 Shadow 按钮可点', steps: [{ open: '/iframe/shadow' }, click('影子保存', { page: '影子内页', event: 'click', id: 'shadow-frame', count: 1 })] },
+  { id: 'F30', module: 'iframe', purpose: '关闭标签与 iframe 点击同时发生', special: 'iframeCloseRace' },
+  { id: 'F31', module: 'iframe', purpose: '记录无框、单框、多框、嵌套和大量框的观察成本', special: 'iframePerf' },
 ]
 
-const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20 }
+const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20, iframe: 31 }
 
 export function assertCatalog() {
   const ids = new Set()
@@ -185,7 +218,7 @@ export function assertCatalog() {
     counts[item.module] = (counts[item.module] ?? 0) + 1
     if (item.steps === undefined && item.special === undefined) throw new Error(`${item.id} 没有步骤`)
   }
-  if (cases.length !== 154) throw new Error(`用例 ${cases.length}，期望 154`)
+  if (cases.length !== 185) throw new Error(`用例 ${cases.length}，期望 185`)
   for (const [module, count] of Object.entries(EXPECTED)) {
     if (counts[module] !== count) throw new Error(`${module} ${counts[module] ?? 0}，期望 ${count}`)
   }

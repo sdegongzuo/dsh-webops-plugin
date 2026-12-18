@@ -20,6 +20,16 @@ Windows 200% 缩放、Chrome 154.0.8037.92 与打包态 Electron 的 MDN 复验�
 
 修复后的真实对话只用 1 次完整快照、2 次视口区域快照，分别读到 Syntax/Parameters 与 Return value；`locate` 复核返回值章节 y=98、位于视口内。原始对照证据保留在 `D:/dsh-build/context-sequential-20261001/MDN-DPI-live.json`；测试覆盖滚动视口与指定 CSS 矩形两条裁剪路径。此记录描述本次环境，不外推所有浏览器的缩放行为。
 
+### iframe（2026-12-18，Electron 44.11.5 / Chromium 152.0.7977.169，固定测试实例的 DeepSeek Harness）
+
+父页 `Accessibility.getFullAXTree` 不含框内按钮，只有角色 `Iframe`（可访问名是 title）。同一条 `webContents.debugger` 连接再带 `frameId` 取树，能读到同源、srcdoc、两层嵌套，以及不同端口但仍在同一进程的框。`Page.getFrameTree` 和 `DOM.getDocument` 的 pierce 同样不含独立进程框。
+
+`localhost` 嵌进 `127.0.0.1` 时 `webFrameMain.processId` 不同，父 frame 树里没有它。`Target.getTargets` 有 `type:iframe`。`Target.setAutoAttach({autoAttach:true, waitForDebuggerOnStart:false, flatten:true})` 之后，`Target.attachedToTarget` 的 `params.sessionId` 才是子会话；Electron `debugger` 消息的第四个参数是空的。子会话命令必须 `sendCommand(method, params, sessionId)`。子会话上的 `getFullAXTree` 能读到框内按钮名。
+
+坐标：本机 DPR=2。框内 `getBoundingClientRect` 是框内视口坐标，不能直接拿去对父页 `Input.dispatchMouseEvent`。同进程节点的 `DOM.getBoxModel` border 四边形已经是主视口 CSS 坐标；用它的中心派发 `mousePressed` / `mouseReleased`（`button:left`，`clickCount:1`）后，框内按钮收到 pointerdown、mousedown、mouseup、click。父文档 `elementFromPoint` 在 iframe 区域上停在 iframe 元素本身，适合判断主页面浮层，不能用来穿透点框内目标。乘设备像素不会多打出一次点击。独立进程框的 `getBoxModel` 仍是框内坐标，要点中必须加上父文档里该 iframe 的 content 四边形原点。
+
+不同端口不等于独立进程。上述点击、填写和文档替换已由仓库 e2e 的 F03、F11、F12、F15、F24、F25 在同一套 Electron 上复跑。临时探针不入库。
+
 **CDP 的状态作用域是逐 domain、甚至逐命令不同的，不能一概而论。**
 判据不是「哪个 domain」，而是「**这条命令写的是不是 target 级行为状态**」。
 

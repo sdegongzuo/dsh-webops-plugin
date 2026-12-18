@@ -54,6 +54,7 @@ import {
   type ViewStamp,
 } from './screenshot-marks.ts'
 import type { ResolvedConfig } from './provider-config.ts'
+import { embedChildFrames } from './frame-snapshot.ts'
 
 export class PageObservation {
   constructor(
@@ -306,7 +307,10 @@ export class PageObservation {
       limits = resolveSnapshotLimits(this.config.snapshotLimits, maxLines)
       scopeReason = 'global_overlay'
     }
-    const outline = prebuiltOutline ?? buildOutline(nodes, limits)
+    const built = prebuiltOutline ?? buildOutline(nodes, limits)
+    const outline = region?.tail === true
+      ? built
+      : await embedChildFrames(session, nodes, built, limits, signal)
     // 全页快照才查浮层：区域快照本来就是「只看这一块」，中心被别的块盖住不算异常。
     const overlay = regional ? undefined : guardedOverlay ?? await this.detectOverlay(session, signal)
     // 地址与 `loaderId` 必须**随这一份 ref 表一起落地**、不能延后再读（粗门比的就是「发布那一刻的地址」，

@@ -28,6 +28,7 @@ import {
 } from './provider-helpers.ts'
 import { LOCATE_MEASURE_SNIPPET, HIT_TEST_FUNCTION, CONTROL_STATE_FUNCTION } from './page-scripts.ts'
 import type { ResolvedConfig } from './provider-config.ts'
+import { assertFrameIdentity } from './frame-snapshot.ts'
 
 export class PageNodes {
   constructor(
@@ -65,10 +66,11 @@ export class PageNodes {
     this.metrics.noteRefCall(session.targetId)
     // 纪元校验走既有 resolve 路径：从未观察 → BROWSER_SNAPSHOT_REQUIRED，旧纪元 → BROWSER_STALE_REF。
     const target = session.refs.resolve(request.ref)
-    const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+    await assertFrameIdentity(session, target, signal)
+    const options = this.nodeOptions(signal, target.cdpSessionId)
     // 映射统一走 `resolveBackendNodeId`（detach / 连接丢失照原码上抛，其余算 ref 失效）——
     // 这里原本自己写了一份，抽出去之后 mutate 与 elementClip 才用得上同一个口径。
-    const objectId = await this.resolveBackendNodeId(session, request.ref, target.backendNodeId, signal)
+    const objectId = await this.resolveBackendNodeId(session, request.ref, target.backendNodeId, signal, target.cdpSessionId)
     if (objectId === undefined) {
       this.metrics.noteStale(session.targetId, 'node_gone')
       throw new BrowserError(
@@ -99,7 +101,7 @@ export class PageNodes {
       // 明确告诉模型页面上什么都没改过，避免它把定位失败当成一次已生效的写操作。
       let box
       try {
-        box = await this.elementViewportBox(session, objectId, signal, scroll, scroll ? 'centred' : 'visible')
+        box = await this.elementViewportBox(session, objectId, signal, scroll, scroll ? 'centred' : 'visible', target.cdpSessionId)
       } catch (error) {
         if (error instanceof BrowserError && error.code === 'BROWSER_PROTOCOL_ERROR'
           && error.message.includes('layout box')) {
@@ -219,15 +221,24 @@ export class PageNodes {
    * 节点已销毁时 Chrome 回 CDP 错误（原样上抛，由调用方决定映射）；返回体里缺
    * `objectId` 时返回 `undefined` —— 两种「拿不到句柄」的形态要分开处理。
    */
+  private nodeOptions(signal?: AbortSignal, frameSessionId?: string): { signal?: AbortSignal; timeoutMs: number; sessionId?: string } {
+    return {
+      timeoutMs: this.config.commandTimeoutMs,
+      ...signal !== undefined ? { signal } : {},
+      ...frameSessionId !== undefined && frameSessionId !== '' ? { sessionId: frameSessionId } : {},
+    }
+  }
+
   private async resolveNodeObjectId(
     session: SessionState,
     backendNodeId: number,
     signal?: AbortSignal,
+    frameSessionId?: string,
   ): Promise<string | undefined> {
     const resolved = await session.connection.send<ResolveNodeResult>(
       'DOM.resolveNode',
       { backendNodeId },
-      { signal, timeoutMs: this.config.commandTimeoutMs },
+      this.nodeOptions(signal, frameSessionId),
     )
     return resolved.object?.objectId
   }
@@ -255,9 +266,10 @@ export class PageNodes {
     ref: string,
     backendNodeId: number,
     signal?: AbortSignal,
+    frameSessionId?: string,
   ): Promise<string | undefined> {
     try {
-      return await this.resolveNodeObjectId(session, backendNodeId, signal)
+      return await this.resolveNodeObjectId(session, backendNodeId, signal, frameSessionId)
     } catch (error: unknown) {
       // 只有浏览器明确报告节点不存在才翻译为 ref 失效；超时、取消和未知协议故障保持原码。
       if (!(error instanceof BrowserError) || error.code !== 'BROWSER_PROTOCOL_ERROR'
@@ -288,9 +300,10 @@ export class PageNodes {
     options?: { allowDetached?: boolean },
   ): Promise<string> {
     const target = session.refs.resolve(ref)
+    await assertFrameIdentity(session, target, signal)
     // 走 `resolveBackendNodeId` 而不是裸调 `resolveNodeObjectId`：后者把「节点没了」的
     // 两种形态分开处理，映射交给调用方 —— 这一处以前漏了，裸协议错误会一路穿透到模型。
-    const objectId = await this.resolveBackendNodeId(session, ref, target.backendNodeId, signal)
+    const objectId = await this.resolveBackendNodeId(session, ref, target.backendNodeId, signal, target.cdpSessionId)
     if (objectId === undefined) {
       this.metrics.noteStale(session.targetId, 'node_gone')
       throw new BrowserError(
@@ -299,7 +312,7 @@ export class PageNodes {
         { reason: 'node_gone', dispatchState: 'not_dispatched' },
       )
     }
-    await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true)
+    await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true, target.cdpSessionId)
     return objectId
   }
 
@@ -333,6 +346,7 @@ export class PageNodes {
     objectId: string,
     signal?: AbortSignal,
     allowDetached = false,
+    frameSessionId?: string,
   ): Promise<void> {
     const publishedUrl = session.refs.publishedUrl
     const evaluated = await session.connection.send<EvaluateResult>(
@@ -347,7 +361,7 @@ export class PageNodes {
         functionDeclaration: 'function () { let top = null; try { top = window.top.location.href; } catch (e) { top = null; } return { url: top, connected: this.isConnected }; }',
         returnByValue: true,
       },
-      { signal, timeoutMs: this.config.commandTimeoutMs },
+      this.nodeOptions(signal, frameSessionId),
     ).catch(() => undefined)
     const value = evaluated?.result?.value
     if (typeof value !== 'object' || value === null) return
@@ -421,6 +435,7 @@ export class PageNodes {
     signal?: AbortSignal,
     scroll = true,
     waitGoal: 'visible' | 'centred' = 'visible',
+    frameSessionId?: string,
   ): Promise<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }> {
     const measure = LOCATE_MEASURE_SNIPPET
     const evaluated = await session.connection.send<EvaluateResult>(
@@ -432,7 +447,7 @@ export class PageNodes {
           : `function () {${measure}`,
         returnByValue: true,
       },
-      { signal, timeoutMs: this.config.commandTimeoutMs },
+      this.nodeOptions(signal, frameSessionId),
     )
     let value = evaluated.result?.value
     if (typeof value !== 'object' || value === null) {
@@ -478,7 +493,7 @@ export class PageNodes {
           : boxIntersectsViewport(result)
         if (settled) break
         await sleepForRetry(150, signal)
-        result = await this.measureViewportBox(session, objectId, signal)
+        result = await this.measureViewportBox(session, objectId, signal, frameSessionId)
       }
     }
     return result
@@ -489,11 +504,12 @@ export class PageNodes {
     session: SessionState,
     objectId: string,
     signal?: AbortSignal,
+    frameSessionId?: string,
   ): Promise<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }> {
     const evaluated = await session.connection.send<EvaluateResult>(
       'Runtime.callFunctionOn',
       { objectId, functionDeclaration: `function () {${LOCATE_MEASURE_SNIPPET}`, returnByValue: true },
-      { signal, timeoutMs: this.config.commandTimeoutMs },
+      this.nodeOptions(signal, frameSessionId),
     )
     const value = evaluated.result?.value
     if (typeof value !== 'object' || value === null) {
@@ -615,12 +631,12 @@ export class PageNodes {
    * 点击前确认控件没有 disabled / aria-disabled。
    * 查不出来时不拒绝：无证据不把点击打成失败。查出来是禁用则拒绝，且此时还没滚动、没派发。
    */
-  async assertEnabled(session: SessionState, objectId: string, ref: string, signal?: AbortSignal): Promise<void> {
+  async assertEnabled(session: SessionState, objectId: string, ref: string, signal?: AbortSignal, frameSessionId?: string): Promise<void> {
     try {
       const outcome = await session.connection.send<EvaluateResult>(
         'Runtime.callFunctionOn',
         { objectId, functionDeclaration: CONTROL_STATE_FUNCTION, returnByValue: true },
-        { signal, timeoutMs: this.config.commandTimeoutMs },
+        this.nodeOptions(signal, frameSessionId),
       )
       if (outcome.result?.value !== 'disabled') return
     } catch {
@@ -649,6 +665,7 @@ export class PageNodes {
     objectId: string,
     point: { x: number; y: number },
     signal?: AbortSignal,
+    frameSessionId?: string,
   ): Promise<HitTestOutcome | undefined> {
     try {
       const outcome = await session.connection.send<EvaluateResult>(
@@ -659,7 +676,7 @@ export class PageNodes {
           arguments: [{ value: { x: point.x, y: point.y } }],
           returnByValue: true,
         },
-        { signal, timeoutMs: this.config.commandTimeoutMs },
+        this.nodeOptions(signal, frameSessionId),
       )
       const value = outcome.result?.value as HitTestOutcome | undefined
       return value?.hit === undefined ? undefined : value
@@ -708,6 +725,146 @@ export class PageNodes {
       // 释放远端对象句柄，别让 V8 侧攒下一堆没人用的对象。
       await session.connection.send('DOM.releaseObject', { objectId }, { signal }).catch(() => undefined)
     }
+  }
+
+  /**
+   * iframe 内元素的点击落点，用主视口坐标。
+   *
+   * 同源框的 `DOM.getBoxModel` 边框已经是主视口坐标（2026-12-18 Electron 实测，
+   * 用这份中心派发能收到 click）。独立进程框的盒子仍是框内坐标，要加上外层 iframe
+   * 内容区的原点。主文档元素不走这里。
+   */
+  async frameClickPoint(
+    session: SessionState,
+    target: RefTarget,
+    objectId: string,
+    signal?: AbortSignal,
+  ): Promise<{ x: number; y: number; width: number; height: number } | undefined> {
+    if (target.frameId === undefined) return undefined
+    if (target.rootOwnerBackendNodeId !== undefined) {
+      const ownerId = await this.resolveNodeObjectId(session, target.rootOwnerBackendNodeId, signal).catch(() => undefined)
+      if (ownerId !== undefined) {
+        try {
+          await session.connection.send('Runtime.callFunctionOn', {
+            objectId: ownerId,
+            functionDeclaration: 'function () { this.scrollIntoView({ block: "center", inline: "center" }); }',
+          }, this.nodeOptions(signal))
+        } catch {
+          // 外层滚不到不在这里失败；下面的视口检查会拒绝打到屏幕外。
+        } finally {
+          this.releaseObject(session, ownerId, signal)
+        }
+      }
+    }
+    const local = await this.quadBox(session, objectId, signal, target.cdpSessionId, 'border')
+    if (target.cdpSessionId === undefined) {
+      await this.assertInsideTopViewport(session, local, signal)
+      return local
+    }
+    if (target.rootOwnerBackendNodeId === undefined) {
+      throw new BrowserError(
+        'the iframe is in another process and its position on the page could not be confirmed. The action was NOT dispatched.',
+        'BROWSER_STALE_REF',
+        { reason: 'stale_document', dispatchState: 'not_dispatched' },
+      )
+    }
+    const ownerObject = await this.resolveNodeObjectId(session, target.rootOwnerBackendNodeId, signal)
+    if (ownerObject === undefined) {
+      throw new BrowserError(
+        'the iframe element is gone, so the inner target cannot be clicked. The action was NOT dispatched. Run webpage_snapshot again.',
+        'BROWSER_STALE_REF',
+        { reason: 'node_gone', dispatchState: 'not_dispatched' },
+      )
+    }
+    try {
+      const origin = await this.quadBox(session, ownerObject, signal, undefined, 'content')
+      const translated = { x: origin.x + local.x, y: origin.y + local.y, width: local.width, height: local.height }
+      await this.assertInsideTopViewport(session, translated, signal)
+      return translated
+    } finally {
+      this.releaseObject(session, ownerObject, signal)
+    }
+  }
+
+  /**
+   * 主文档命中测试：落点若不是包住目标的那个 iframe，说明主页面有东西挡着。
+   * 返回 `frame` / `other` / `none`。查不到时返回 undefined，调用方不因此假拒绝。
+   */
+  async frameOwnerHit(
+    session: SessionState,
+    target: RefTarget,
+    point: { x: number; y: number },
+    signal?: AbortSignal,
+  ): Promise<'frame' | 'other' | 'none' | undefined> {
+    if (target.rootOwnerBackendNodeId === undefined) return undefined
+    const objectId = await this.resolveNodeObjectId(session, target.rootOwnerBackendNodeId, signal).catch(() => undefined)
+    if (objectId === undefined) return undefined
+    try {
+      const outcome = await session.connection.send<EvaluateResult>('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: 'function (point) {'
+          + ' const hit = document.elementFromPoint(Math.round(point.x), Math.round(point.y));'
+          + ' if (!hit) return "none";'
+          + ' return hit === this || this.contains(hit) ? "frame" : "other";'
+          + ' }',
+        arguments: [{ value: point }],
+        returnByValue: true,
+      }, this.nodeOptions(signal))
+      const value = outcome.result?.value
+      return value === 'frame' || value === 'other' || value === 'none' ? value : undefined
+    } catch {
+      return undefined
+    } finally {
+      this.releaseObject(session, objectId, signal)
+    }
+  }
+
+  private async assertInsideTopViewport(
+    session: SessionState,
+    box: { x: number; y: number; width: number; height: number },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const metrics = await session.connection.send<LayoutMetricsResult>(
+      'Page.getLayoutMetrics', {}, this.nodeOptions(signal),
+    )
+    const viewport = metrics.cssVisualViewport ?? metrics.cssLayoutViewport
+    const width = viewport?.clientWidth
+    const height = viewport?.clientHeight
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    if (typeof width === 'number' && typeof height === 'number' && (x < 0 || y < 0 || x >= width || y >= height)) {
+      throw new BrowserError(
+        'the target centre is still outside the viewport after scrolling; no mouse event was dispatched. '
+          + 'Use webpage_locate to verify its position or take a fresh snapshot before retrying.',
+        'BROWSER_PROTOCOL_ERROR',
+      )
+    }
+  }
+
+  private async quadBox(
+    session: SessionState,
+    objectId: string,
+    signal: AbortSignal | undefined,
+    frameSessionId: string | undefined,
+    which: 'border' | 'content',
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
+    const box = await session.connection.send<BoxModelResult>(
+      'DOM.getBoxModel', { objectId }, this.nodeOptions(signal, frameSessionId),
+    )
+    const quad = which === 'content' ? box.model?.content ?? box.model?.border : box.model?.border ?? box.model?.content
+    if (quad === undefined || quad.length < 8) {
+      throw new BrowserError('the element has no layout box to interact with', 'BROWSER_PROTOCOL_ERROR')
+    }
+    const xs = [quad[0], quad[2], quad[4], quad[6]] as number[]
+    const ys = [quad[1], quad[3], quad[5], quad[7]] as number[]
+    const x = Math.min(...xs)
+    const y = Math.min(...ys)
+    const width = Math.max(...xs) - x
+    const height = Math.max(...ys) - y
+    if (!(width > 0) || !(height > 0)) {
+      throw new BrowserError('the element has no usable layout box to interact with', 'BROWSER_PROTOCOL_ERROR')
+    }
+    return { x, y, width, height }
   }
 
 }

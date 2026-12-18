@@ -314,7 +314,7 @@ export interface TabHostChannel {
    */
   bar: () => Promise<BridgeTabBar>
   /** 发一条 CDP 命令。`ticket` 是窗口输入票（真实输入 / bringToFront 必带）。 */
-  command: (tabId: string, method: string, params: Record<string, unknown>, ticket?: InputTicket) => Promise<unknown>
+  command: (tabId: string, method: string, params: Record<string, unknown>, ticket?: InputTicket, cdpSessionId?: string) => Promise<unknown>
   /** 把某个标签页切到前台。`ticket` 是窗口输入票（agent 引起的激活必带）。 */
   activate: (tabId: string, ticket?: InputTicket) => Promise<void>
   /**
@@ -692,6 +692,7 @@ export class ElectronWindowBridge implements TabHostChannel {
     method: string,
     params: Record<string, unknown>,
     ticket?: InputTicket,
+    cdpSessionId?: string,
   ): Promise<unknown> {
     const response = await this.request({
       op: 'cdp',
@@ -699,6 +700,7 @@ export class ElectronWindowBridge implements TabHostChannel {
       method,
       params,
       ...ticket === undefined ? {} : { ticket },
+      ...cdpSessionId !== undefined && cdpSessionId !== '' ? { cdpSessionId } : {},
     })
     return response['result']
   }

@@ -3,6 +3,7 @@
 import { statSync } from 'node:fs'
 
 import { type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
+import { releaseFrameWatch } from './frame-snapshot.ts'
 import { StaleRefMetrics } from './metrics.ts'
 import { TargetStateRegistry, PAGE_DOCUMENT_STATE_KEY } from './state.ts'
 import { validateEndpoint, validateTargetUrl } from './url-policy.ts'
@@ -757,6 +758,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     session.consoleCollector.dispose()
     session.networkCollector.dispose()
     session.dirty.dispose()
+    releaseFrameWatch(session)
     session.connection.close()
     // 标签页可能已经被用户手动关掉了，那正是我们想要的结果，不算失败。
   }
@@ -1478,18 +1480,31 @@ export class CdpBrowserProvider implements BrowserProvider {
           this.assertInputNotRevoked(lease)
         }
         objectId = await this.nodes.resolveObjectId(session, ref, signal)
-        await this.nodes.assertEnabled(session, objectId, ref, signal)
-        const box = await this.nodes.elementViewportBox(session, objectId, signal)
-        const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-        if ((box.viewportWidth !== undefined && (point.x < 0 || point.x >= box.viewportWidth))
-          || (box.viewportHeight !== undefined && (point.y < 0 || point.y >= box.viewportHeight))) {
+        await this.nodes.assertEnabled(session, objectId, ref, signal, target.cdpSessionId)
+        const box = await this.nodes.elementViewportBox(session, objectId, signal, true, 'visible', target.cdpSessionId)
+        const localPoint = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const framed = await this.nodes.frameClickPoint(session, target, objectId, signal)
+        const point = framed === undefined
+          ? localPoint
+          : { x: framed.x + framed.width / 2, y: framed.y + framed.height / 2 }
+        if (framed === undefined && ((box.viewportWidth !== undefined && (point.x < 0 || point.x >= box.viewportWidth))
+          || (box.viewportHeight !== undefined && (point.y < 0 || point.y >= box.viewportHeight)))) {
           throw new BrowserError(
             'the target centre is still outside the viewport after scrolling; no mouse event was dispatched. '
               + 'Use webpage_locate to verify its position or take a fresh snapshot before retrying.',
             'BROWSER_PROTOCOL_ERROR',
           )
         }
-        hit = await this.nodes.hitTest(session, objectId, point, signal)
+        hit = await this.nodes.hitTest(session, objectId, framed === undefined ? point : localPoint, signal, target.cdpSessionId)
+        if (framed !== undefined) {
+          const ownerHit = await this.nodes.frameOwnerHit(session, target, point, signal)
+          if (ownerHit === 'other' || ownerHit === 'none') {
+            throw new BrowserError(this.occludedMessage({
+              hit: 'other',
+              node: { role: 'element', name: ownerHit === 'none' ? '' : 'page overlay', hint: '' },
+            }), 'BROWSER_TARGET_OCCLUDED')
+          }
+        }
         // 命中测试证实落点被别的元素盖住 → **派发前拒绝**。旧实现「事件照发、回执如实」会
         // 把鼠标事件实际打到遮罩上 —— 真实对话复验里连续三次被盖点击全部 DISPATCHED，
         // 页面可能被误触。命中测试查不出来（`undefined`）不拒绝：无证据不误拒，宁可放过
@@ -1611,11 +1626,16 @@ export class CdpBrowserProvider implements BrowserProvider {
         this.assertWritable(session)
         if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
         await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
+        const frameTarget = session.refs.resolve(ref)
         objectId = await this.nodes.resolveObjectId(session, ref, signal)
         const outcome = await session.connection.send<EvaluateResult>(
           'Runtime.callFunctionOn',
           { objectId, functionDeclaration: FILL_FUNCTION, arguments: [{ value }], returnByValue: true },
-          { signal, timeoutMs: this.config.commandTimeoutMs },
+          {
+            signal,
+            timeoutMs: this.config.commandTimeoutMs,
+            ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
+          },
         )
         const filled = outcome.result?.value
         if (filled === 'select-miss') {
@@ -1637,7 +1657,11 @@ export class CdpBrowserProvider implements BrowserProvider {
           await session.connection.send(
             'Input.insertText',
             { text: value },
-            { signal, timeoutMs: this.config.commandTimeoutMs },
+            {
+              signal,
+              timeoutMs: this.config.commandTimeoutMs,
+              ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
+            },
           )
         }
       } finally {
@@ -1671,13 +1695,18 @@ export class CdpBrowserProvider implements BrowserProvider {
         // L2（2026-10-08）：press 与 click 同一条真实输入路径 —— 后台 reload 后的键盘事件
         // 同样落不进不可见页面（MDN 第二轮六次 press/click 回执成功都不导航）。同样先准备。
         await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
+        const frameTarget = session.refs.resolve(ref)
         objectId = await this.nodes.resolveObjectId(session, ref, signal)
         const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+        const focusOptions = {
+          ...options,
+          ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
+        }
         // 聚焦放在激活**之后**：激活会改变焦点，先聚焦再激活等于白聚焦。
         await session.connection.send(
           'Runtime.callFunctionOn',
           { objectId, functionDeclaration: 'function () { this.focus(); }', returnByValue: true },
-          options,
+          focusOptions,
         )
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
         this.assertWritable(session)
@@ -1746,9 +1775,12 @@ export class CdpBrowserProvider implements BrowserProvider {
       const point = ref === undefined
         ? await this.nodes.viewportCenter(session, signal)
         : await (async (): Promise<{ x: number; y: number }> => {
+          const scrollTarget = session.refs.resolve(ref)
           const objectId = await this.nodes.resolveObjectId(session, ref, signal)
           try {
-            const box = await this.nodes.elementViewportBox(session, objectId, signal)
+            const framed = await this.nodes.frameClickPoint(session, scrollTarget, objectId, signal)
+            if (framed !== undefined) return { x: framed.x + framed.width / 2, y: framed.y + framed.height / 2 }
+            const box = await this.nodes.elementViewportBox(session, objectId, signal, true, 'visible', scrollTarget.cdpSessionId)
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
           } finally {
             this.nodes.releaseObject(session, objectId, signal)

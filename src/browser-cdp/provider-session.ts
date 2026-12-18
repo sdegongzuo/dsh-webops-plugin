@@ -95,6 +95,15 @@ export interface SessionState {
   highlightPainted: boolean
   /** 当前标签的 JS 弹框。在 Page.enable 之前建好。 */
   readonly dialog: DialogTracker
+  /** 独立进程 iframe 的扁平会话。没有这类框时不创建。 */
+  frameWatch?: FrameWatch
+}
+
+/** 一次 `Target.setAutoAttach` 之后跟住的 iframe 目标。页面关闭时退订。 */
+export interface FrameWatch {
+  attached: boolean
+  readonly targets: Map<string, { readonly sessionId: string; readonly url: string }>
+  unsubscribe?: () => void
 }
 
 /** 页面元信息，由一次 `Runtime.evaluate` 取回。 */
@@ -152,9 +161,15 @@ export interface AxTreeResult {
   readonly nodes?: readonly AxNode[]
 }
 
-/** `Page.getFrameTree` 的返回体；只取主 frame 的 `loaderId`（url 不同源，见 `readMainLoaderId`）。 */
+/** `Page.getFrameTree` 的一节。子 frame 用来观察 iframe，不拿它的 url 当主文档地址。 */
+export interface FrameTreeNode {
+  readonly frame?: { readonly id?: string; readonly loaderId?: string; readonly url?: string; readonly name?: string }
+  readonly childFrames?: readonly FrameTreeNode[]
+}
+
+/** `Page.getFrameTree` 的返回体。主 frame 的 url 与渲染进程地址不同源，见 `readMainLoaderId`。 */
 export interface FrameTreeResult {
-  readonly frameTree?: { readonly frame?: { readonly loaderId?: string } }
+  readonly frameTree?: FrameTreeNode
 }
 
 /** `Page.getLayoutMetrics` 的视口矩形。 */

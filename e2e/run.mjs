@@ -122,6 +122,7 @@ try {
   if (removed.length > 0) console.log(`已删除本次下载：${removed.join('，')}`)
   await browser.runtime.dispose().catch(() => undefined)
   fixture.server.close()
+  fixture.cross?.close()
 }
 
 const summary = summarize(rows)

@@ -1631,11 +1631,15 @@ async function handle(command) {
         })
         let result
         try {
+          const cdpParams = command.params ?? {}
+          const dispatchCdp = () => command.cdpSessionId
+            ? entry.debugger.sendCommand(command.method, cdpParams, command.cdpSessionId)
+            : entry.debugger.sendCommand(command.method, cdpParams)
           const operation = command.method === 'Page.captureScreenshot'
-            ? captureScreenshot(entry, command.params ?? {}, timeout)
+            ? captureScreenshot(entry, cdpParams, timeout)
             : command.ticket !== undefined && !command.method.startsWith('Input.')
-              ? inputQueue.enqueueWindowWrite(() => entry.debugger.sendCommand(command.method, command.params ?? {}), { ticket: command.ticket, kind: WRITE_BG_READ })
-              : entry.debugger.sendCommand(command.method, command.params ?? {})
+              ? inputQueue.enqueueWindowWrite(dispatchCdp, { ticket: command.ticket, kind: WRITE_BG_READ })
+              : dispatchCdp()
           if (command.method.startsWith('Input.')) {
             // 仅底层 promise 真正结束才核销；外层超时不会结束 Chromium 输入。
             void operation.then(() => {

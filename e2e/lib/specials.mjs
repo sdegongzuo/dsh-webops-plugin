@@ -50,22 +50,84 @@ export const specials = {
   async iframeBoundary(h) {
     const { session, observation } = await page(h, '/frame')
     const ref = h.named(observation, '框内按钮')
-    if (ref === undefined) {
-      return verdict(!(observation.outline ?? '').includes('框内按钮'), {
-        tool: '父页快照没有框内按钮',
-        expected: '父页不把框内按钮列成可点引用',
-        actual: (observation.outline ?? '').includes('框内按钮') ? '大纲有框内按钮但没有引用' : '大纲也没有',
-      })
-    }
     const cursor = h.fixture.cursor()
-    const tool = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: ref.ref }, h.A))
+    const tool = ref === undefined
+      ? { ok: false, error: '没有框内按钮引用' }
+      : await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: ref.ref }, h.A))
     await h.sleep(300)
     const hits = h.fixture.since(cursor).filter((item) => item.id === 'iframe-btn')
-    return verdict(tool.ok && hits.length === 1, {
-      falseSuccess: tool.ok && hits.length === 0,
+    const outlined = (observation.outline ?? '').includes('框内按钮')
+    return verdict(outlined && ref !== undefined && tool.ok && hits.length === 1, {
+      falseSuccess: tool.ok === true && hits.length === 0,
       tool: tool.ok ? 'click' : tool.error,
-      expected: '点中框内按钮 1 次',
+      expected: '大纲列出框内按钮，并且只点中它 1 次',
+      actual: `大纲 ${outlined ? '有' : '无'}，事件 ${hits.length}`,
+    })
+  },
+
+  async iframeCloseRace(h) {
+    const { session, observation } = await page(h, '/frame')
+    const ref = h.named(observation, '框内按钮')
+    if (ref === undefined) {
+      return verdict(false, { tool: '没有框内按钮', expected: '关闭竞争前能看到框内按钮', actual: '无引用' })
+    }
+    const cursor = h.fixture.cursor()
+    const closing = h.runtime.close(session.id, h.A)
+    const tool = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: ref.ref }, h.A))
+    await closing.catch(() => undefined)
+    await h.sleep(200)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'iframe-btn')
+    const pass = (tool.ok && hits.length === 1) || (!tool.ok && hits.length === 0)
+    return verdict(pass, {
+      falseSuccess: tool.ok === true && hits.length === 0,
+      tool: tool.ok ? 'click' : tool.error,
+      expected: '关闭竞争时要么点中 1 次，要么拒绝且 0 次',
       actual: `事件 ${hits.length}`,
+    })
+  },
+
+  async iframeIncremental(h) {
+    const { session } = await page(h, '/iframe/async')
+    const first = await h.runtime.observe({ kind: 'snapshot', sessionId: session.id, incremental: true, full: true }, h.A)
+    const refresh = h.named(first, '刷新内容')
+    await h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: refresh.ref }, h.A)
+    await h.sleep(400)
+    const second = await h.runtime.observe({ kind: 'snapshot', sessionId: session.id, incremental: true }, h.A)
+    const text = `${second.outline ?? ''}\n${second.fullOutline ?? ''}`
+    const pass = text.includes('新控件') || second.incrementalMode === 'diff'
+    const again = await h.runtime.observe({ kind: 'snapshot', sessionId: session.id, full: true }, h.A)
+    const next = h.named(again, '新控件')
+    const cursor = h.fixture.cursor()
+    const tool = next === undefined ? { ok: false } : await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: next.ref }, h.A))
+    await h.sleep(250)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'next-control')
+    return verdict(pass && tool.ok === true && hits.length === 1, {
+      falseSuccess: tool.ok === true && hits.length === 0,
+      tool: `增量 ${second.incrementalMode ?? 'full'} ${tool.ok ? 'click' : '失败'}`,
+      expected: '刷新后能重新观察到新控件并点中 1 次',
+      actual: `事件 ${hits.length}`,
+    })
+  },
+
+  async iframePerf(h) {
+    const samples = []
+    for (const path of ['/buttons', '/iframe/form', '/iframe/saves', '/iframe/nest', '/iframe/many']) {
+      const started = Date.now()
+      const { observation } = await page(h, path)
+      samples.push({
+        path,
+        ms: Date.now() - started,
+        chars: (observation.outline ?? '').length,
+        refs: (observation.refs ?? []).length,
+      })
+    }
+    const plain = samples[0]?.ms ?? 0
+    const many = samples[4]
+    const pass = samples.every((item) => item.ms < 20000) && (many?.chars ?? 0) < 40000
+    return verdict(pass, {
+      tool: samples.map((item) => `${item.path} ${item.ms}ms ${item.chars}字 ${item.refs}引用`).join('；'),
+      expected: '五类页面都能在 20 秒内观察完，多框大纲不超过 4 万字符',
+      actual: `无框 ${plain}ms`,
     })
   },
 

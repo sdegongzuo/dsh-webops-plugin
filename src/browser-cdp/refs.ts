@@ -46,6 +46,14 @@ export interface RefTarget {
    * 不出现在模型可见的 `list()` 里。
    */
   readonly semanticKey: string
+  /** 元素所在 frame。缺省表示主文档。不出现在模型看见的 ref 列表里。 */
+  readonly frameId?: string
+  /** 发布快照时该 frame 文档的 loaderId。对不上说明框已导航或被换掉。 */
+  readonly frameLoaderId?: string
+  /** 顶层文档里包住该元素的 iframe 元素，用来判断主页面浮层。 */
+  readonly rootOwnerBackendNodeId?: number
+  /** 独立进程 iframe 的扁平 CDP 会话。同源框没有这一项。 */
+  readonly cdpSessionId?: string
 }
 
 /** `publish` 的输入行：祖先路径可选，缺省按空路径哈希。 */
@@ -600,6 +608,10 @@ function bindTarget(ref: string, row: RefPublishRow, semanticKey: string): RefTa
     backendNodeId: row.backendNodeId,
     semanticKey,
     ...(row.anchor === true ? { anchor: true } : {}),
+    ...(row.frameId !== undefined ? { frameId: row.frameId } : {}),
+    ...(row.frameLoaderId !== undefined ? { frameLoaderId: row.frameLoaderId } : {}),
+    ...(row.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: row.rootOwnerBackendNodeId } : {}),
+    ...(row.cdpSessionId !== undefined ? { cdpSessionId: row.cdpSessionId } : {}),
   }
 }
 

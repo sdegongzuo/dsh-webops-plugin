@@ -40,6 +40,11 @@ export interface CdpCommandOptions {
    * 让这里跟着可选，比在每个调用点写条件展开干净得多。
    */
   readonly signal?: AbortSignal | undefined
+  /**
+   * 扁平化 CDP 会话。只有独立进程 iframe 的命令才带；
+   * 主页面和同源框仍走当前这条连接。
+   */
+  readonly sessionId?: string
 }
 
 /**
@@ -279,7 +284,10 @@ export class CdpConnection {
         detachAbort: () => signal?.removeEventListener('abort', onAbort),
       })
       try {
-        this.socket.send(JSON.stringify(params === undefined ? { id, method } : { id, method, params }))
+        const payload: { id: number; method: string; params?: Record<string, unknown>; sessionId?: string } = { id, method }
+        if (params !== undefined) payload.params = params
+        if (options?.sessionId !== undefined && options.sessionId !== '') payload.sessionId = options.sessionId
+        this.socket.send(JSON.stringify(payload))
       } catch (error: unknown) {
         this.settle(id, () => reject(new BrowserError(
           `failed to write CDP command "${method}"`,
