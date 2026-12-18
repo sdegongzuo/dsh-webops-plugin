@@ -88,8 +88,10 @@ dsh --profile <你的 profile 名> --dump-config
 [dsh-webops-plugin] root: client row registered
 [dsh-webops-plugin] browser-cdp: endpoint=http://127.0.0.1:9333
 [dsh-webops-plugin] browser-electron: enabled=true
-[dsh-webops-plugin] webpage-tools: registered webpage_open, webpage_navigate, webpage_snapshot, webpage_screenshot, ...（共 16 个，前缀统一 `webpage_`）
+[dsh-webops-plugin] webpage-tools: registered open, navigate, snapshot, screenshot, ...
 ```
+
+注册日志只列启用的操作短名。默认 18 项操作，加上 `webpage_tools` 加载入口共 19 项。对话按阶段展开，初始只看到 open、tabs、execute 和加载入口。
 
 ## 五、选 provider
 

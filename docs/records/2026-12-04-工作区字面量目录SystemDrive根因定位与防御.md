@@ -112,5 +112,5 @@ Remove-Item -LiteralPath 'D:\dev\cli\dsh-webops-plugin\.ptc-sysdrv-probe2-mx8mls
 
 ## 后续入口
 
-- 上游白名单与 run_code 直接 spawn 的遗留项见 [遗留问题](../遗留问题.md)（2026-12-04 条目）。
+- 上游白名单与 run_code 直接 spawn 的后续见 [已关闭](../遗留/已关闭.md#systemdrive)。打包态复验见 [待验收](../遗留/待验收.md#真实回执)。
 - 用户工作区的 `%SystemDrive%` 目录已由用户删除；若再次出现，先查该会话日志里 `run_code` 内是否直接 `execFileSync`/`spawn` 了 pwsh/Electron/Python 工具。
