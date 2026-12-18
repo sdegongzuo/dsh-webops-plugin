@@ -48,7 +48,9 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
     if (unknown.length > 0) {
       const example = toolName === 'webpage_execute'
         ? ' 示例：{"session_id":"t1","code":"return { title: document.title };","timeout_ms":5000}。'
-        : ''
+        : toolName === 'webpage_wait'
+          ? ' 示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。'
+          : ''
       // 会话 07e69431 的 fill 被传 observe:"true" 后只拿到「允许字段」列表，模型下一步仍不知道
       // 该把观察放在哪个工具上；这里给出可直接照做的纠正路径（不改 schema、不隐式修正参数）。
       throwInvalidParams(toolName, `未知字段 ${unknown.map(key => `"${key}"`).join(', ')}；允许字段：${allowed.join(', ') || '(无)'}。${example}`)
@@ -152,7 +154,13 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         errors.push('region_tail 与 region_ref 互斥；只能提供一种区域')
       }
       const conditions = ['time_ms', 'text', 'ref', 'url', 'until'].filter(field => args[field] !== undefined)
-      if (conditions.length !== 1) errors.push('time_ms、text、ref、url、until 必须且只能提供一个')
+      if (conditions.length !== 1) {
+        errors.push(
+          conditions.length === 0 && args.timeout_ms !== undefined
+            ? 'time_ms、text、ref、url、until 必须且只能提供一个（固定延时请用 time_ms，不要单独传 timeout_ms）'
+            : 'time_ms、text、ref、url、until 必须且只能提供一个',
+        )
+      }
       range('time_ms', 1, MAX_WAIT_TIME_MS)
       range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       if (args.ref_state !== undefined && args.ref === undefined) errors.push('ref_state 必须与 ref 一起提供')

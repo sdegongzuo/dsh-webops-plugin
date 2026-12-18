@@ -1892,9 +1892,9 @@ export class CdpBrowserProvider implements BrowserProvider {
       await delay(40, signal)
     }
     throw new BrowserError(
-      `session_id=${session.targetId} stayed visibilityState=${last} after activation — the browser window is `
-        + 'probably minimized or not shown. No input event was dispatched; show the window, activate the tab, '
-        + 'then retry.',
+      `session_id=${session.targetId} stayed visibilityState=${last} after activation — the controlled "dsh网页窗口" window is `
+        + 'probably minimized or not shown. No input event was dispatched; ask the user to restore "dsh网页窗口" '
+        + '(or click "打开网页窗口"), do not use desktop CUA to search other browsers (Chrome/Brave/Edge), then retry.',
       'BROWSER_TAB_NOT_VISIBLE',
     )
   }

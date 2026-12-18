@@ -95,7 +95,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     : []
   const disclosure = mountToolDisclosure(ctx, registeredTools, { hideHostTools })
 
-  registerSystemPrompt(ctx)
+  registerSystemPrompt(ctx, disclosure, { webFetchHidden: hideHostTools.includes('web_fetch') })
 
   // navigate 也要拿到同一份缓存与披露控制器：省略 session_id 打开/复用标签或带 session_id 导航都会作废旧 ref 纪元并展开基础组。
   if (enabled.open || enabled.navigate) {

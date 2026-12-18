@@ -246,7 +246,9 @@ export function BrowserDock(props: BrowserDockProps) {
   const summary = observation.running
     ? `${t('active')}${runningCall ? ` · ${runningCall.toolName}` : ''}`
     : observation.failures > 0
-      ? `${String(observation.failures)} ${t('failedCalls')}`
+      ? t('callsWithFailures')
+          .replace('{total}', String(calls.length))
+          .replace('{failed}', String(observation.failures))
       : idle ? t('idle') : `${String(calls.length)} ${t('completedCalls')}`
   const visibleCalls = [...calls].reverse().filter(call => !failuresOnly || (call.settled && call.isError))
 
@@ -355,9 +357,15 @@ export function BrowserDock(props: BrowserDockProps) {
             title={summary}
             style={{
               marginLeft: 8, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              color: state === 'error' ? 'var(--dsw-alias-status-error, #d04444)' : 'inherit',
             }}>
-            {summary}
+            {!observation.running && observation.failures > 0 ? (
+              <>
+                <span>{`${String(calls.length)} ${t('totalCalls')} · `}</span>
+                <span style={{ color: 'var(--dsw-alias-status-error, #d04444)' }}>
+                  {`${String(observation.failures)} ${t('failedCount')}`}
+                </span>
+              </>
+            ) : summary}
           </span>
           <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'inline-flex' }}>
             <Chevron open={expanded} />

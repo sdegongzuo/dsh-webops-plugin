@@ -169,9 +169,9 @@ export function registerNavigate(
           callerOf(exec),
           exec.signal,
         )
-        disclosure?.markOpened(exec.agent)
+        const unlocked = disclosure?.markOpened(exec.agent)
         cache.delete(session.id)
-        return toSessionOutput(session)
+        return toSessionOutput(session, unlocked)
       }
       if (!enabled.navigate) {
         throw new BrowserError(
@@ -185,9 +185,9 @@ export function registerNavigate(
         ...url !== undefined ? { url } : {},
         ...history !== undefined ? { history: history as 'back' | 'forward' | 'reload' } : {},
       }, callerOf(exec), exec.signal)
-      disclosure?.markOpened(exec.agent)
+      const unlocked = disclosure?.markOpened(exec.agent)
       cache.delete(session.id)
-      return toSessionOutput(session)
+      return toSessionOutput(session, unlocked)
     },
     presentCall: args => {
       if (args.session_id === undefined) {

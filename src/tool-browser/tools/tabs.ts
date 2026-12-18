@@ -1,7 +1,7 @@
 /** 标签列表、占用、移交与关闭：回执和关联缓存失效。 */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput } from '../common-output.ts'
+import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools } from '../common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
@@ -15,6 +15,8 @@ interface TabsOutput {
   tabs: TabOutput[]
   /** `handoff` 才有的一次性移交码。**只出现在这一条回执里**。 */
   handoff_code?: string
+  /** 首次 claim 展开基础组时列出新可用工具名。 */
+  unlocked_tools?: string[]
 }
 
 /** 一条清单行的渲染：标签 id、前台标记、地址与标题、剩余租期。 */
@@ -93,6 +95,8 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
       + 'To open a tab up for anyone instead of one specific conversation, use action=release.',
     )
   }
+  const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
+  if (unlocked.length > 0) notes.push(unlocked)
   notes.push(UNTRUSTED_PAGE_CONTENT_NOTICE)
   return [header, ...rows, '', ...notes].join('\n')
 }
@@ -107,6 +111,7 @@ const TABS_OUTPUT_SCHEMA = {
     tabs: { type: 'array', required: true, items: TAB_ITEM_SCHEMA },
     /** `handoff` 才有的一次性移交码。 */
     handoff_code: { type: 'string' },
+    unlocked_tools: { type: 'array', items: { type: 'string' } },
   },
 } as const
 
@@ -173,12 +178,13 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         for (const id of affected) cache.delete(id)
       }
       // 领到标签等价于「进入网页任务」：基础组（含 snapshot）随之展开。
-      if (result.action === 'claim') disclosure?.markOpened(exec.agent)
+      const unlocked = result.action === 'claim' ? disclosure?.markOpened(exec.agent) : undefined
       return {
         action: result.action,
         ...result.sessionId !== undefined ? { session_id: result.sessionId } : {},
         tabs: result.tabs.map(toTabOutput),
         ...result.handoffCode !== undefined ? { handoff_code: result.handoffCode } : {},
+        ...unlocked !== undefined && unlocked.length > 0 ? { unlocked_tools: [...unlocked] } : {},
       }
     },
     presentCall: args => observeCall(

@@ -115,8 +115,8 @@ export interface ToolDisclosure {
   readonly registered: readonly string[]
   /** 该对话当前可见的工具名集合。 */
   visible(agent: unknown): ReadonlySet<string>
-  /** open / claim 成功：展开基础组。只有实际成功才调用。 */
-  markOpened(agent: unknown): void
+  /** open / claim 成功：展开基础组；返回本次首次新展开的工具名列表。只有实际成功才调用。 */
+  markOpened(agent: unknown): readonly string[]
   /** 加载入口：只展开请求到的工具；返回本次新增与此前已可见。 */
   load(agent: unknown, names: readonly string[]): LoadResult
   /**
@@ -267,13 +267,16 @@ export function mountToolDisclosure(
       if (target === undefined) return new Set(registered)
       return visibleToolNames(registered, stateOf(target))
     },
-    markOpened(agent: unknown): void {
+    markOpened(agent: unknown): readonly string[] {
       const target = agentOf(agent)
-      if (target === undefined) return
+      if (target === undefined) return []
       const state = stateOf(target)
-      if (state.coreOpened) return
+      if (state.coreOpened) return []
+      const before = visibleToolNames(registered, state)
       state.coreOpened = true
       applyMask(target)
+      const after = visibleToolNames(registered, state)
+      return [...after].filter(name => !before.has(name))
     },
     load(agent: unknown, names: readonly string[]): LoadResult {
       const target = agentOf(agent)

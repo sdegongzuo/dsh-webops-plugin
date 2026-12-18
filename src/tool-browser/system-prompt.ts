@@ -3,6 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { TOOL_BROWSER_SECTION_ORDER, UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
 import { CROSS_LAYER_WARNING } from './cross-layer.ts'
+import type { ToolDisclosure } from './disclosure.ts'
 
 /**
  * 注册网页提示分段。
@@ -54,8 +55,26 @@ function visibleResolver(
   ctx: Context,
   scope: Parameters<Context['tools']['get']>[1],
   warnUnavailable: (error: unknown, scope: unknown) => void,
+  disclosure?: ToolDisclosure,
+  webFetchHidden = false,
 ): (name: string) => boolean {
+  let ptcMode: boolean | undefined
+  const isPtcMode = (): boolean => {
+    if (ptcMode !== undefined) return ptcMode
+    try {
+      // PTC 根注册表只对外暴露入口 `run_code`，对所有程序内绑定（含 webpage_*）均返回 undefined。
+      ptcMode = ctx.tools.get('run_code', scope) !== undefined
+    } catch (error: unknown) {
+      warnUnavailable(error, scope)
+      ptcMode = false
+    }
+    return ptcMode
+  }
   return (name: string): boolean => {
+    if (disclosure !== undefined && isPtcMode()) {
+      if (name === 'web_fetch') return !webFetchHidden
+      return disclosure.visible(scope).has(name)
+    }
     try {
       return ctx.tools.get(name, scope) !== undefined
     } catch (error: unknown) {
@@ -65,13 +84,17 @@ function visibleResolver(
   }
 }
 
-export function registerSystemPrompt(ctx: Context): void {
+export function registerSystemPrompt(
+  ctx: Context,
+  disclosure?: ToolDisclosure,
+  options: { readonly webFetchHidden?: boolean } = {},
+): void {
   const warnUnavailable = createUnavailableWarner(ctx)
   ctx.systemPrompt.section({
     name: 'tool:browser',
     order: TOOL_BROWSER_SECTION_ORDER,
     text: ({ scope }) => {
-      const visible = visibleResolver(ctx, scope, warnUnavailable)
+      const visible = visibleResolver(ctx, scope, warnUnavailable, disclosure, options.webFetchHidden === true)
       const ownerId = (scope as { readonly id?: unknown } | undefined)?.id
       const handbackTabs = typeof ownerId === 'string' ? ctx.browser.reobserveRequired(ownerId) : []
       return [
@@ -126,7 +149,7 @@ export function registerSystemPrompt(ctx: Context): void {
           ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find matches cached full text too; full_text=true returns original code/paragraphs. Keep returned whitespace and tail unchanged. When sufficient, continue without another regional read or execute. Raise max_lines only when truncated=true.']
           : [],
         ...visible('webpage_wait') || visible('webpage_mouse') || visible('webpage_input')
-          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次完成等待可同时证明提交，不再单独等待输入回显。已提交时用webpage_wait(text=..., region_ref=已知区域)，wait始终附观察，不接受observe参数。标记未知时，仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true；fill、select 和 scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次、导航、交还或新浮层回退全页；要看别处才传region_ref。正常超时也附观察，使用其当前refs；内容足够就继续，截断或需要精确长原文才find(full_text=true)或区域读取。连续等待：wait默认继承最近回复区，无有效区域时用region_tail=true读文档末尾有界区域，输入框所在区块不是回复区；回执最前的completion标verified/unverified，unverified时不得从截断大纲推断完整回答，tail预览的正文完整性用find(full_text=true)核对。']
+          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次完成等待可同时证明提交，不再单独等待输入回显。已提交时用webpage_wait(text=..., region_ref=已知区域)，例：webpage_wait({session_id, text:"...", timeout_ms:15000}) 或 webpage_wait({session_id, time_ms:2000})（上限30000ms；用text非wait_text，延时用time_ms非duration_ms/timeout_ms）；wait始终附观察，不接受observe参数，内容够用直接继续勿重复snapshot。标记未知时，仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true；fill、select 和 scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次、导航、交还或新浮层回退全页；要看别处才传region_ref。正常超时也附观察，使用其当前refs；内容足够就继续，截断或需要精确长原文才find(full_text=true)或区域读取。连续等待：wait默认继承最近回复区，无有效区域时用region_tail=true读文档末尾有界区域，输入框所在区块不是回复区；回执最前的completion标verified/unverified，unverified时不得从截断大纲推断完整回答，tail预览的正文完整性用find(full_text=true)核对。']
           : [],
         ...visible('webpage_mouse')
           ? ['webpage_mouse action=click confirms the pointer, not the business result. click_count=2 double-clicks; button=right opens the page menu. action=hover only moves. action=drag uses to_ref or delta_x/delta_y. action=scroll is the wheel. BROWSER_TARGET_OCCLUDED and BROWSER_TAB_NOT_VISIBLE reject before dispatch. Never bypass them with DOM clicks or synthetic input in execute.']

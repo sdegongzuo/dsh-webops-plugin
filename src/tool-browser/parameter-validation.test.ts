@@ -152,4 +152,12 @@ describe('region_tail 参数契约（会话 07e69431）', () => {
     expect(message).toContain('不接受观察或等待参数')
     expect(h.dispatched).toEqual([])
   })
+
+  it('webpage_wait 未知字段或仅传 timeout_ms 时给出合法示例与延时提示', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_wait', { session_id: 's1', wait_text: '完成' })).rejects.toThrow(/"text":"完成".*"time_ms":2000/)
+    await expect(h.execute('webpage_wait', { session_id: 's1', duration_ms: 2000 })).rejects.toThrow(/"time_ms":2000/)
+    await expect(h.execute('webpage_wait', { session_id: 's1', timeout_ms: 5000 })).rejects.toThrow(/固定延时请用 time_ms/)
+    expect(h.dispatched).toEqual([])
+  })
 })

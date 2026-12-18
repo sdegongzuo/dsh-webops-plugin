@@ -109,6 +109,8 @@ function mount(
   projections: FakeProjections | null = new FakeProjections(),
   /** 模拟宿主已注册的内置工具（真实宿主有 `web_fetch`）；空数组表示宿主没这个工具。 */
   hostTools: readonly string[] = ['web_fetch'],
+  /** 模拟 PTC 根注册表：tools.get() 仅对 run_code 返回定义，对所有程序内绑定返回 undefined。 */
+  ptcMode = false,
 ): TestBed {
   const tools = new Map<string, ToolDefinition>()
   /** 宿主内置工具名：不在 `tools` 里，但在同一条可见性继承面上。 */
@@ -206,6 +208,7 @@ function mount(
         return () => tools.delete(definition.name)
       },
       get: (name: string, scope?: unknown) => {
+        if (ptcMode) return name === 'run_code' ? { name: 'run_code' } as ToolDefinition : undefined
         const set = scope === undefined ? undefined : hidden.get(scope as object)
         if (set !== undefined && set.has(name)) return undefined
         // 宿主内置工具也在继承面上，只是定义不归本插件管：判据只需「能不能解析到」。
@@ -222,6 +225,7 @@ function mount(
       onLeaseRelease: () => () => undefined,
       reobserveRequired: () => [],
       open: () => bed.failOpen ? Promise.reject(new Error('BROWSER_NAVIGATION_FAILED')) : Promise.resolve(SESSION),
+      navigate: () => Promise.resolve(SESSION),
       tabs: (request: { kind: string; sessionId?: string }) => Promise.resolve({
         action: request.kind,
         ...request.sessionId !== undefined ? { sessionId: request.sessionId } : {},
@@ -550,5 +554,49 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     expect(bed.disposals).toEqual(['alice', 'alice'])
     expect(bed.hidden.get(alice)?.size).toBe(0)
     expect(bed.hostVisible(alice)).toEqual(['web_fetch'])
+  })
+
+  it('PTC 模式下 tool:browser 系统提示词随披露阶段动态展开，不再卡在初始占位段', async () => {
+    const bed = mount({}, [], new FakeProjections(), ['web_fetch'], true)
+    const alice = bed.createAgent('alice')
+    const initial = bed.prompt(alice)
+    expect(initial).toContain('Webpage tools appear in stages')
+    expect(initial).toContain('webpage_navigate without session_id')
+    expect(initial).toContain('web_fetch is unavailable here')
+    expect(initial).not.toContain('webpage_wait({session_id, text:"..."')
+
+    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
+    const afterOpen = bed.prompt(alice)
+    expect(afterOpen).not.toContain('Webpage tools appear in stages')
+    expect(afterOpen).toContain('webpage_wait({session_id, text:"...", timeout_ms:15000})')
+    expect(afterOpen).toContain('webpage_mouse({session_id, action:"click"')
+    expect(afterOpen).toContain('webpage_execute 仅在专用网页工具无法表达任务时使用')
+    expect(afterOpen).not.toContain('webpage_debug console/network_list')
+
+    await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] })
+    expect(bed.prompt(alice)).toContain('webpage_debug console/network_list')
+  })
+
+  it('首次 navigate 与 webpage_tools 回执附紧凑参数签名，二次 navigate 不重复输出', async () => {
+    const bed = mount({}, [], new FakeProjections(), ['web_fetch'], true)
+    const alice = bed.createAgent('alice')
+    const navDef = bed.tools.get('webpage_navigate')!
+    const first = await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' }) as { unlocked_tools?: string[] }
+    expect(first.unlocked_tools).toEqual(expect.arrayContaining(['webpage_snapshot', 'webpage_mouse', 'webpage_input', 'webpage_wait', 'webpage_execute']))
+    const firstText = (navDef.output.render({ url: 'https://example.com/' }, first) as { text: string }[])[0]!.text
+    expect(firstText).toContain('Basic webpage tools unlocked')
+    expect(firstText).toContain('webpage_wait({session_id, text?|time_ms?')
+    expect(firstText).toContain('webpage_input({session_id, action:"fill"|"press"|"select"')
+
+    const second = await bed.run(alice, 'webpage_navigate', { session_id: 's1', url: 'https://example.com/2' }) as { unlocked_tools?: string[] }
+    expect(second.unlocked_tools).toBeUndefined()
+    const secondText = (navDef.output.render({ session_id: 's1', url: 'https://example.com/2' }, second) as { text: string }[])[0]!.text
+    expect(secondText).not.toContain('Basic webpage tools unlocked')
+
+    const loaderDef = bed.tools.get('webpage_tools')!
+    const loaded = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find', 'webpage_element'] }) as never
+    const loadedText = (loaderDef.output.render({ tools: ['webpage_find', 'webpage_element'] }, loaded) as { text: string }[])[0]!.text
+    expect(loadedText).toContain('webpage_find: ({session_id, query, regex?, full_text?, limit?, read?})')
+    expect(loadedText).toContain('webpage_element: ({session_id, ref, scroll?, highlight?})')
   })
 })

@@ -21,9 +21,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BrowserDock } from './BrowserDock.tsx'
 import { BrowserToolRow } from './BrowserToolRow.tsx'
 import { BROWSER_NS, en, zh } from './locales.ts'
-import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
-import type { RuntimeCheckReport } from '../window-rpc.ts'
-import type { PickResolution } from '../browser/pick-target.ts'
+import { BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 
 /** 需要浏览器服务、slot 注册表与文案。 */
 export const inject = ['slots', 'locale', 'connection']
@@ -91,34 +89,12 @@ export function apply(ctx: ClientContext): void {
       if (!result.ok) throw new Error(result.error.message)
     }
     : undefined
-  const runCheck = desktop
-    ? async () => {
-      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, null)
-      if (!result.ok) throw new Error(result.error.message)
-      return result.value as RuntimeCheckReport
-    }
-    : undefined
-  const recoverTab = desktop
-    ? async () => {
-      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, RECOVER_BROWSER, null)
-      if (!result.ok) throw new Error(result.error.message)
-      const value = result.value as { kept?: unknown; opened?: unknown }
-      return { kept: typeof value.kept === 'number' ? value.kept : 0, opened: typeof value.opened === 'string' ? value.opened : '' }
-    }
-    : undefined
-  const pickElement = desktop
-    ? async () => {
-      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, PICK_ELEMENT, null)
-      if (!result.ok) throw new Error(result.error.message)
-      return result.value as PickResolution
-    }
-    : undefined
-
+  // 调试/运维动作（运行检查、新开标签、选取元素）默认不在用户顶栏露出，后端 RPC 保留供后续命令入口复用。
   ctx.slots.inject('conversation.input.dock', () => {
     const dispose = ctx.slots.register(
       {
         name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS,
-        inject: () => ({ showWindow, runCheck, recoverTab, pickElement }),
+        inject: () => ({ showWindow, runCheck: undefined, recoverTab: undefined, pickElement: undefined }),
       },
       BrowserDock,
     )

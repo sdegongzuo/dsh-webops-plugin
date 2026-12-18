@@ -763,7 +763,14 @@ describe('argument and output contracts', () => {
     expect(harness.browserCalls).toEqual([
       { method: 'navigate', args: { sessionId: 's1', url: 'https://example.com/next' } },
     ])
-    expect(value).toEqual({ session_id: 's1', url: 'https://example.com/', title: 'Example', epoch: 4, durationMs: expect.any(Number) })
+    expect(value).toEqual({
+      session_id: 's1',
+      url: 'https://example.com/',
+      title: 'Example',
+      epoch: 4,
+      unlocked_tools: ['webpage_snapshot', 'webpage_mouse', 'webpage_input', 'webpage_wait', 'webpage_execute'],
+      durationMs: expect.any(Number),
+    })
   })
 
   it('walks the browser history without webpage_execute (B2-b · J4)', async () => {

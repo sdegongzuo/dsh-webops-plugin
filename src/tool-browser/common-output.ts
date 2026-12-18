@@ -15,6 +15,24 @@ export interface SessionOutput {
   epoch: number
   dialog_generation?: number
   dialog_type?: string
+  /** 首次展开基础组时列出新可用工具名，供冻结 SDK 的 PTC 环境直接获取调用签名。 */
+  unlocked_tools?: string[]
+}
+
+/** 基础组工具的一行紧凑参数速查：仅在首次解锁基础组的那次 navigate / claim 回执里输出一次。 */
+const BASE_TOOL_SIGNATURES: Readonly<Record<string, string>> = Object.freeze({
+  webpage_snapshot: 'webpage_snapshot({session_id, region_ref?, region_viewport?, region_tail?, max_lines?}) — accessibility outline & refs',
+  webpage_mouse: 'webpage_mouse({session_id, action:"click"|"hover"|"drag"|"scroll", ref?, button?, click_count?, to_ref?, delta_x?, delta_y?, observe?, wait_text?, timeout_ms?, region_ref?})',
+  webpage_input: 'webpage_input({session_id, action:"fill"|"press"|"select", ref, value?, key?, observe?, wait_text?, timeout_ms?, region_ref?}) — observe/wait_text only for press',
+  webpage_wait: 'webpage_wait({session_id, text?|time_ms?|ref?|url?|until:"stable", ref_state?, timeout_ms?(1-30000), region_ref?, region_tail?}) — always returns observation; use text (not wait_text), time_ms (not duration_ms/timeout_ms)',
+  webpage_execute: 'webpage_execute({session_id, code, timeout_ms?(1-30000)}) — async function body returning plain JSON',
+})
+
+/** 渲染首次解锁基础组工具的紧凑签名块；未解锁新工具时返回空串。 */
+export function formatUnlockedBaseTools(unlocked?: readonly string[]): string {
+  if (unlocked === undefined || unlocked.length === 0) return ''
+  const rows = unlocked.map(name => `- ${BASE_TOOL_SIGNATURES[name] ?? name}`)
+  return `Basic webpage tools unlocked (callable from your next request):\n${rows.join('\n')}`
 }
 
 /**
@@ -35,7 +53,7 @@ export interface PageChangedOutput {
 }
 
 /** 把一个会话投影成工具输出。 */
-export function toSessionOutput(session: BrowserSession): SessionOutput {
+export function toSessionOutput(session: BrowserSession, unlockedTools?: readonly string[]): SessionOutput {
   return {
     session_id: session.id,
     url: session.url,
@@ -45,6 +63,7 @@ export function toSessionOutput(session: BrowserSession): SessionOutput {
       dialog_generation: session.dialogGeneration,
       dialog_type: session.dialogType,
     },
+    ...unlockedTools !== undefined && unlockedTools.length > 0 ? { unlocked_tools: [...unlockedTools] } : {},
   }
 }
 
@@ -58,7 +77,9 @@ export function formatSessionOutput(session: SessionOutput): string {
   const dialog = session.dialog_generation === undefined
     ? ''
     : `\njavascript_dialog generation=${session.dialog_generation} type=${session.dialog_type ?? 'unknown'}. Use webpage_dialog. The page message is not included here.`
-  return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
+  const unlocked = formatUnlockedBaseTools(session.unlocked_tools)
+  const unlockedBlock = unlocked.length > 0 ? `\n\n${unlocked}` : ''
+  return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}${unlockedBlock}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
 }
 
 /**
@@ -504,6 +525,7 @@ export const SESSION_OUTPUT_SCHEMA = {
     epoch: { type: 'integer', required: true },
     dialog_generation: { type: 'integer' },
     dialog_type: { type: 'string' },
+    unlocked_tools: { type: 'array', items: { type: 'string' } },
   },
 } as const
 

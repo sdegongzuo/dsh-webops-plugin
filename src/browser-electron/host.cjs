@@ -885,10 +885,13 @@ function handleNav(action, url) {
  * `layout()` → 视图全成 0 宽 → 用户把窗口恢复回来时**没有任何代码会再跑 layout**
  * （当时只挂了 `'resize'`），于是永远白着。
  */
+let lastNormalContentSize
+
 function layout() {
   if (shell === undefined || shell.isDestroyed()) return
   const bounds = shell.getContentBounds()
   if (shell.isMinimized() || !shell.isVisible() || bounds.width <= 0 || bounds.height <= 0) return
+  lastNormalContentSize = { width: bounds.width, height: bounds.height }
   const topInset = tabBarHeight()
   // 面板打开时窗口可能很矮。保留原布局，避免给网页视图 0 高度。
   if (bounds.height <= topInset) return
@@ -952,7 +955,13 @@ function ensureShell(size) {
     sendVideoDownloadState()
   })
   void tabBar.webContents.loadFile(TAB_BAR_FILE)
-  shell.on('resize', () => { inputQueue.revokeAll('window-resized'); layout() })
+  shell.on('resize', () => {
+    const bounds = shell !== undefined && !shell.isDestroyed() ? shell.getContentBounds() : undefined
+    const sameSize = lastNormalContentSize !== undefined && bounds !== undefined
+      && bounds.width === lastNormalContentSize.width && bounds.height === lastNormalContentSize.height
+    if (!sameSize) inputQueue.revokeAll('window-resized')
+    layout()
+  })
   shell.on('minimize', () => { inputQueue.revokeAll('window-minimized') })
   // 恢复 / 重新显示时补跑一次。两道保险各管一类：
   //   - `layout()` 的最小化守卫会跳过「窗口不可见期间的 layout」，那期间新开的标签
@@ -970,6 +979,7 @@ function ensureShell(size) {
     downloadPanelHeight = undefined
     downloadSetup = undefined
     downloadSetupNotice = undefined
+    lastNormalContentSize = undefined
     shell = undefined
     // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
     inputQueue.bumpWindowEpoch()
@@ -1700,6 +1710,12 @@ async function handle(command) {
           error: { message: `BROWSER_WINDOW_INPUT_${verdict.toUpperCase().replace(/-/g, '_')}: activation refused (${verdict})` },
         })
         return
+      }
+      // 窗口被最小化或隐藏时，带有效票的激活先将「dsh网页窗口」恢复可见再切标签与重排，
+      // 避免真实输入卡在 BROWSER_TAB_NOT_VISIBLE 或诱发模型误用 CUA 翻找外部浏览器。
+      if (shell !== undefined && !shell.isDestroyed()) {
+        if (shell.isMinimized()) shell.restore()
+        if (!shell.isVisible()) shell.showInactive()
       }
       activateTab(command.tabId)
       send({ type: 'activated', id: command.id, tabId: command.tabId })
