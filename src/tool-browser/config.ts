@@ -27,9 +27,9 @@ export const UNTRUSTED_PAGE_CONTENT_NOTICE =
 
 /** 插件配置：可以整体关掉某个工具。 */
 export interface Config {
-  /** 注册 `webpage_open`。默认 true。 */
+  /** 允许 `webpage_navigate` 省略 `session_id` 打开页面。默认 true。 */
   open?: boolean
-  /** 注册 `webpage_navigate`。默认 true。 */
+  /** 允许 `webpage_navigate` 在已有会话上导航/历史切换。默认 true。 */
   navigate?: boolean
   /** 注册 `webpage_snapshot`。默认 true。 */
   snapshot?: boolean
@@ -37,25 +37,31 @@ export interface Config {
   screenshot?: boolean
   /** 注册 `webpage_tabs`。默认 true。 */
   tabs?: boolean
-  /** 注册 `webpage_click`。默认 true。 */
+  /** 允许 `webpage_mouse` 的 click。默认 true。关掉后该 action 在派发前拒绝。 */
   click?: boolean
-  /** 注册 `webpage_fill`。默认 true。 */
+  /** 允许 `webpage_mouse` 的 hover。默认 true。 */
+  hover?: boolean
+  /** 允许 `webpage_mouse` 的 drag。默认 true。 */
+  drag?: boolean
+  /** 允许 `webpage_input` 的 fill 与 select。默认 true。 */
   fill?: boolean
-  /** 注册 `webpage_press`。默认 true。 */
+  /** 允许 `webpage_input` 的 press。默认 true。 */
   press?: boolean
-  /** 注册 `webpage_scroll`。默认 true。 */
+  /** 允许 `webpage_mouse` 的 scroll。默认 true。 */
   scroll?: boolean
   /** 注册 `webpage_wait`。默认 true。 */
   wait?: boolean
-  /** 注册 `webpage_console`。默认 true。 */
+  /** 允许 `webpage_debug` 的 console。默认 true。 */
   console?: boolean
-  /** 注册 `webpage_network`。默认 true。 */
+  /** 允许 `webpage_debug` 的 network_*。默认 true。 */
   network?: boolean
   /** 注册 `webpage_execute`。默认 true。 */
   execute?: boolean
   /** 注册 `webpage_find`。默认 true。 */
   find?: boolean
-  /** 注册 `webpage_locate`。默认 true。 */
+  /** 注册 `webpage_element`。默认 true。 */
+  element?: boolean
+  /** `element` 的旧别名；仅在未传 `element` 时生效。 */
   locate?: boolean
   /** 注册 `webpage_dialog`。默认 true。 */
   dialog?: boolean
@@ -79,6 +85,8 @@ export const Config: z<Config> = z.object({
   screenshot: z.boolean().default(true),
   tabs: z.boolean().default(true),
   click: z.boolean().default(true),
+  hover: z.boolean().default(true),
+  drag: z.boolean().default(true),
   fill: z.boolean().default(true),
   press: z.boolean().default(true),
   scroll: z.boolean().default(true),
@@ -87,7 +95,8 @@ export const Config: z<Config> = z.object({
   network: z.boolean().default(true),
   execute: z.boolean().default(true),
   find: z.boolean().default(true),
-  locate: z.boolean().default(true),
+  element: z.boolean().default(true),
+  locate: z.boolean(),
   dialog: z.boolean().default(true),
   upload: z.boolean().default(true),
   download: z.boolean().default(true),
@@ -104,25 +113,21 @@ export const Config: z<Config> = z.object({
  * 没观察过页面就是 `BROWSER_SNAPSHOT_REQUIRED`。
  */
 export const BROWSER_TOOL_CAPABILITIES: Readonly<Record<string, 'read' | 'mutate'>> = Object.freeze({
-  webpage_open: 'read',
   webpage_navigate: 'read',
   webpage_snapshot: 'read',
   webpage_screenshot: 'read',
   webpage_wait: 'read',
-  webpage_console: 'read',
-  webpage_network: 'read',
+  webpage_debug: 'read',
   // `webpage_find` 是纯本地检索，天然 read。
   webpage_find: 'read',
-  // `webpage_locate` 也是 read：它只观察，不 mutate 页面语义。默认**不滚动视口**
+  // `webpage_element` 也是 read：它只做元素实时检查，不 mutate 页面语义。默认**不滚动视口**
   // （`scroll` 默认 false，2026-09-14 改）：只量当下坐标；即使显式 scroll=true，那也只是
-  // scrollIntoView 观察辅助（不派发事件、不改 DOM、不提交表单），与 webpage_scroll 的真实
+  // scrollIntoView 观察辅助（不派发事件、不改 DOM、不提交表单），与 webpage_mouse scroll 的真实
   // 滚轮事件性质不同；highlight 是本 client 自己的 Overlay 层，也不属于页面状态。
-  webpage_locate: 'read',
+  webpage_element: 'read',
   webpage_tabs: 'mutate',
-  webpage_click: 'mutate',
-  webpage_fill: 'mutate',
-  webpage_press: 'mutate',
-  webpage_scroll: 'mutate',
+  webpage_mouse: 'mutate',
+  webpage_input: 'mutate',
   // `webpage_execute` 是逃生舱：允许列表里有 `Page.navigate`（会改页面 / 作废 ref 纪元），
   // 按最坏情况归为 mutate。
   webpage_execute: 'mutate',

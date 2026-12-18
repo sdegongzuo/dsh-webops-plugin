@@ -61,7 +61,7 @@ function formatFindOutput(value: FindOutput): string {
       const tag = match.ref.length > 0 ? `[${match.ref}] ${match.role} "${match.name}" — ` : ''
       // 只读锚点要当场讲破用法与边界：能读不能点（项 3 补正）。
       const anchorNote = match.anchor === true
-        ? '\n  (read-only anchor: webpage_snapshot(region_ref=this ref) reads this section, webpage_locate/'
+        ? '\n  (read-only anchor: webpage_snapshot(region_ref=this ref) reads this section, webpage_element/'
           + 'screenshot work too; click/fill/press are rejected with BROWSER_READ_ONLY_ANCHOR)'
         : ''
       const context = match.context === undefined ? '' : `  ← context: ${match.context}`
@@ -111,7 +111,7 @@ function formatLocateOutput(value: LocateOutput): string {
   return [
     `ref=${value.ref} is at x=${value.x} y=${value.y}, ${value.width}x${value.height} px in viewport `
     + `coordinates on session_id=${value.session_id}.${visibility}`,
-    scrollFact + ' It reflects the page as it is NOW, not the snapshot, and it is how you verify a webpage_scroll.',
+    scrollFact + ' It reflects the page as it is NOW, not the snapshot, and it is how you verify webpage_mouse action=scroll.',
     UNTRUSTED_PAGE_CONTENT_NOTICE,
   ].join('\n')
 }
@@ -185,27 +185,17 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_find',
     description:
-      '搜索最近快照的大纲与缓存正文（含折叠项），先snapshot。返回refs、上下文、scope/observation_id；full_text保留原文空白，超长按read续读。heading anchor=true只读，用region_ref读对应章节（含同名标题）。无缓存：BROWSER_SNAPSHOT_REQUIRED。不发页面命令。',
+      '搜最近快照缓存（先snapshot，不发页面命令）。full_text返原文，超长按read续读；heading anchor=true只读（用region_ref）。无缓存：BROWSER_SNAPSHOT_REQUIRED。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      query: {
-        type: 'string',
-        required: true,
-        description: '子串；regex=true时为JavaScript正则。',
-      },
-      regex: {
-        type: 'boolean',
-        description: '正则模式，默认false。',
-      },
-      limit: { type: 'integer', description: '命中数1–100，默认20。' },
-      full_text: {
-        type: 'boolean',
-        description: '返回缓存原文：text或完整代码block，每项最多4000字符；默认false。',
-      },
+      query: { type: 'string', required: true, description: '子串或正则。' },
+      regex: { type: 'boolean', description: '正则（默认false）。' },
+      limit: { type: 'integer', description: '1–100（默认20）。' },
+      full_text: { type: 'boolean', description: '返原文/完整代码块（每项≤4000字）。' },
       read: {
         type: 'object',
         additionalProperties: false,
-        description: '仅full_text=true续读：复制observation_id、line_index为line、next_text_offset为offset。缓存已变则拒绝。',
+        description: '仅full_text续读：observation_id、line、offset。',
         properties: {
           observation_id: { type: 'integer', required: true },
           line: { type: 'integer', required: true },
@@ -294,27 +284,21 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
 }
 
 /**
- * 注册 `webpage_locate`：按 ref 现算视口坐标盒（方案 4.3 / 4.4，backendNodeId 路线）。
+ * 注册 `webpage_element`：针对单个 ref 的实时元素检查（坐标盒、可见性、可选居中与高亮，方案 4.3 / 4.4）。
  *
  * 转发到 provider.locate —— 三道失效守卫（resolveNode / isConnected / 零尺寸）与
  * 「每次现算 rect」都在 provider 侧执法，工具层只做参数与结果的 snake_case 投影。
  */
-export function registerLocate(ctx: Context, cache: SnapshotCache): void {
+export function registerElement(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
-    name: 'webpage_locate',
+    name: 'webpage_element',
     description:
-      'Measure viewport x/y/width/height and in_viewport. scroll=false keeps the viewport; scroll=true centres within 16px. Stale refs need a fresh snapshot. highlight is local only.',
+      'Inspect one ref live: viewport x/y/width/height & in_viewport. scroll=false keeps viewport; scroll=true centres (±16px). highlight draws/clears local outline. Stale refs need fresh snapshot.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      ref: { type: 'string', required: true, description: 'Element ref, like e12.' },
-      highlight: {
-        type: 'boolean',
-        description: 'Draw outline; false clears it. Navigation also clears it.',
-      },
-      scroll: {
-        type: 'boolean',
-        description: 'Centre before measuring; default false (measure without scrolling).',
-      },
+      ref: { type: 'string', required: true, description: 'Element ref.' },
+      highlight: { type: 'boolean', description: 'Draw/clear outline.' },
+      scroll: { type: 'boolean', description: 'Centre first (default false).' },
     },
     output: {
       schema: LOCATE_OUTPUT_SCHEMA,
@@ -340,6 +324,6 @@ export function registerLocate(ctx: Context, cache: SnapshotCache): void {
         ...result.inViewport !== undefined ? { in_viewport: result.inViewport } : {},
       }
     },
-    presentCall: args => observeCall(`Locate ${args.ref} in ${args.session_id}`, 'read', args.ref),
+    presentCall: args => observeCall(`Inspect element ${args.ref} in ${args.session_id}`, 'read', args.ref),
   }, cache))
 }

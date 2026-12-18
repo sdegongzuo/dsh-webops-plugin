@@ -53,7 +53,7 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
       `${String(value.tabs.length)} idle controlled tab(s). Titles and URLs are withheld until you claim one:`,
       ...rows,
       '',
-      'Either open your own tab with webpage_open, or claim one with webpage_tabs(action=claim, session_id=...) — '
+      'Either open your own tab with webpage_navigate, or claim one with webpage_tabs(action=claim, session_id=...) — '
       + 'a successful claim invalidates every ref the previous owner held, so run a FULL webpage_snapshot before using any ref. '
       + 'An idle tab is first-come-first-served: if another conversation claims it first you get BROWSER_TAB_OCCUPIED, which is not retryable — pick another.',
       UNTRUSTED_PAGE_CONTENT_NOTICE,
@@ -76,7 +76,7 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
     }
   })()
   const rows = value.tabs.length === 0
-    ? ['(none — open one with webpage_open)']
+    ? ['(none — open one with webpage_navigate)']
     : value.tabs.map(formatTabRow)
   const notes: string[] = []
   if (value.action === 'claim') {
@@ -126,9 +126,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
   ctx.tools.register(defineTool({
     name: 'webpage_tabs',
     description:
-      'Manage this plugin\'s tabs; they are owned per conversation — only your own are listed. '
-      + 'list (scope=held default, or available for idle ids); claim an idle tab — it kills every ref, so re-snapshot after; '
-      + 'release returns it open; handoff gives a one-time code and ends your access; activate; close. ',
+      'Manage controlled tabs (owned per conversation): list (scope held/available), claim (kills every ref — re-snapshot), release, handoff (one-time code, ends your access), activate, close.',
     parameters: {
       action: {
         type: 'string',
@@ -136,8 +134,8 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         enum: ['list', 'claim', 'release', 'handoff', 'activate', 'close'],
       },
       session_id: { type: 'string', description: 'Omit for list.' },
-      scope: { type: 'string', enum: ['held', 'available'], description: 'list only; default held.' },
-      handoff_code: { type: 'string', description: 'For claim on a handed-over tab.' },
+      scope: { type: 'string', enum: ['held', 'available'], description: 'list only (default held).' },
+      handoff_code: { type: 'string', description: 'For handed-over claim.' },
     },
     output: {
       schema: TABS_OUTPUT_SCHEMA,

@@ -30,24 +30,20 @@ export const inject = ['slots', 'locale', 'connection']
 
 /** 本插件认领的公开网页工具，与服务端能力清单保持一致（含加载入口 `webpage_tools`）。 */
 export const BROWSER_TOOLS = [
-  'webpage_open',
   'webpage_navigate',
   'webpage_snapshot',
   'webpage_screenshot',
   'webpage_tabs',
-  'webpage_click',
-  'webpage_fill',
-  'webpage_press',
-  'webpage_scroll',
+  'webpage_mouse',
+  'webpage_input',
   'webpage_wait',
-  'webpage_console',
-  'webpage_network',
+  'webpage_debug',
   'webpage_dialog',
   'webpage_upload',
   'webpage_download',
   'webpage_execute',
   'webpage_find',
-  'webpage_locate',
+  'webpage_element',
   'webpage_tools',
 ] as const
 

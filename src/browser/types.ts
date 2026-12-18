@@ -284,7 +284,7 @@ export function isBrowserError(value: unknown): value is BrowserError {
  * 不在抛出点逐个拼句；具体细节（如哪个 CDP method 被拒）仍由抛出点写在 message 里。
  */
 const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>> = {
-  BROWSER_TARGET_NOT_FOUND: 'the session is gone; open the page again with webpage_open.',
+  BROWSER_TARGET_NOT_FOUND: 'the session is gone; open the page again with webpage_navigate.',
   BROWSER_SNAPSHOT_REQUIRED: 'take a webpage_snapshot first, then act on the fresh refs.',
   BROWSER_STALE_REF: 'this ref is obsolete — take a fresh webpage_snapshot and use the new refs; do not retry this ref.',
   BROWSER_OBSERVATION_CHANGED: 'discard the old read cursor and find the target in the current cached scope; do not re-snapshot only to resume old text.',
@@ -294,7 +294,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_PROTOCOL_ERROR: 'the browser connection or protocol could not complete this command; inspect the current page and connection state, then retry only when the action is safe.',
   BROWSER_CDP_COMMAND_TIMEOUT: 'the CDP command did not return within its wait budget; the result is unknown, so inspect state before repeating any potentially mutating action.',
   BROWSER_INVALID_PARAMS: 'fix the tool arguments exactly as described in the message — this is a malformed tool call, not a page problem; no snapshot, retry or page inspection can fix it.',
-  BROWSER_CONNECTION_LOST: 'the connection dropped; re-open the page with webpage_open.',
+  BROWSER_CONNECTION_LOST: 'the connection dropped; re-open the page with webpage_navigate.',
   BROWSER_DEBUGGER_DETACHED: 'the debugger briefly detached (e.g. DevTools opened); this recovers automatically — retry once after a moment.',
   BROWSER_STATE_CONTENDED: 'the state is held by someone else; do not retry the same write — coordinate or use force only if you mean to override.',
   // 这条 recovery 会拼在 message 尾部，而同一个错误码来自两条互不相同的路径：页面侧包装器
@@ -750,6 +750,39 @@ export type BrowserMutationRequest =
     readonly waitText?: string
     /** 等待期限：wait_text 的完成等待，或 observe=true 的页面安静等待（至多该毫秒）。省略时用默认等待时长。 */
     readonly timeoutMs?: number
+    /** 省略时为左键。右键只打开网页自己的菜单。 */
+    readonly button?: 'left' | 'right'
+    /** 省略时为 1。2 表示同一次输入里的双击，不是两次独立点击。 */
+    readonly clickCount?: 1 | 2
+  }
+  | {
+    readonly kind: 'hover'
+    readonly sessionId: string
+    readonly ref: string
+    readonly observe?: boolean
+    readonly observeRef?: string
+    readonly observeRegion?: BrowserObserveRegion
+    readonly waitText?: string
+    readonly timeoutMs?: number
+  }
+  | {
+    readonly kind: 'drag'
+    readonly sessionId: string
+    readonly ref: string
+    readonly toRef?: string
+    readonly deltaX?: number
+    readonly deltaY?: number
+    /** 起点元素内部的相对位置，0–1，默认中心。 */
+    readonly fromX?: number
+    readonly fromY?: number
+    /** 终点元素内部的相对位置，0–1，默认中心。只在 toRef 时使用。 */
+    readonly toX?: number
+    readonly toY?: number
+    readonly observe?: boolean
+    readonly observeRef?: string
+    readonly observeRegion?: BrowserObserveRegion
+    readonly waitText?: string
+    readonly timeoutMs?: number
   }
   | { readonly kind: 'fill'; readonly sessionId: string; readonly ref: string; readonly value: string }
   | {
@@ -842,11 +875,22 @@ export interface BrowserOcclusion {
   readonly hint?: string
 }
 
+/** 悬停、双击、右键或拖拽实际派发到的程度。 */
+export interface BrowserPointerFact {
+  readonly gesture: 'move' | 'click' | 'double-click' | 'context-menu' | 'drag'
+  readonly dispatched: boolean
+  /** 第二击或拖动中途停下的原因。没有则请求的指针序列已经发完。 */
+  readonly stopped?: string
+  readonly steps?: number
+  /** up：按钮已抬起；unknown：按下后无法确认抬起。 */
+  readonly buttonState?: 'up' | 'unknown'
+}
+
 /** 一次页面操作的结果。 */
 export interface BrowserMutationResult {
   readonly kind: 'mutation'
   readonly sessionId: string
-  readonly action: 'click' | 'fill' | 'press' | 'scroll' | 'wait'
+  readonly action: 'click' | 'hover' | 'drag' | 'fill' | 'press' | 'scroll' | 'wait'
   /**
    * 操作落地后的 ref 纪元。click/press 引发导航时会**先作废旧纪元再推进**，
    * 所以旧 ref 在结果返回后就已经不可用。
@@ -907,8 +951,13 @@ export interface BrowserMutationResult {
    * 模型点完弹窗链接会一直以为只有一个标签，整条弯路都从这儿开始。
    */
   readonly openedTabs?: readonly BrowserTabInfo[]
-  /** 被点击目标的身份（只有 click 填）：未导航回执要用它报「点的是什么」。 */
+  /** 被点击目标的身份（指针动作填）：未导航回执要用它报「点的是什么」。 */
   readonly target?: BrowserMutationTarget
+  /**
+   * 指针动作的派发事实。普通左键单击不带此字段。
+   * 它只说明鼠标事件发到了哪里，不说明菜单出现或业务拖动已经完成。
+   */
+  readonly pointer?: BrowserPointerFact
   /**
    * 落点被别的元素盖住（只有 click 填）。
    *

@@ -801,7 +801,7 @@ function sendControlState() {
  * @param tabId - 标签 id。
  * @param holder - `'agent'` 或 `'human'`。
  */
-function setHolder(tabId, holder) {
+async function setHolder(tabId, holder) {
   const entry = tabs.get(tabId)
   if (entry === undefined || entry.holder === holder) return
   entry.holder = holder
@@ -811,6 +811,14 @@ function setHolder(tabId, holder) {
   send({ type: 'control', tabId, holder })
   sendControlState()
   inputQueue.foregroundChanged()
+  // 交还 agent 时，把拖拽留下的按下状态在原标签上抬起，再放开窗口。
+  // 人工持有期间不抬起，避免把一次放下打进人工正在操作的页面。
+  if (holder === 'agent') {
+    const current = inputQueue.current
+    if (current?.stage === 'blocked' && current.tabId === tabId) {
+      await finishBlockedInput(current.view.ticketId)
+    }
+  }
 }
 
 /** 原生编辑菜单不保证经过页面的 before-input-event；agent 持有时禁止向页面派发菜单编辑。 */
@@ -1036,6 +1044,9 @@ function openTab(url, size, options) {
   view.setVisible(false)
   window.contentView.addChildView(view, 0)
   view.webContents.on('focus', () => { if (downloadPanelOpen) setDownloadPanel(false) })
+  // 网页自己的 contextmenu 仍在页面里触发。这里只挡住 Electron 的原生菜单，
+  // 避免右键之后菜单占住窗口，后续工具一直等不到输入。
+  view.webContents.on('context-menu', (event) => { event.preventDefault() })
 
   const entry = {
     id,
@@ -1789,7 +1800,7 @@ async function handle(command) {
         return
       }
       const holder = command.holder === 'human' ? 'human' : 'agent'
-      setHolder(tabId, holder)
+      await setHolder(tabId, holder)
       send({ type: 'control-ack', id: command.id, tabId, holder })
       return
     }

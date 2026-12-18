@@ -51,14 +51,7 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
         : ''
       // 会话 07e69431 的 fill 被传 observe:"true" 后只拿到「允许字段」列表，模型下一步仍不知道
       // 该把观察放在哪个工具上；这里给出可直接照做的纠正路径（不改 schema、不隐式修正参数）。
-      const fillHint = toolName === 'webpage_fill'
-        && unknown.some(key => ['observe', 'wait_text', 'region_ref', 'observe_ref', 'region_tail', 'region_viewport', 'timeout_ms', 'tail_lines'].includes(key))
-        ? ' webpage_fill 只负责写字段，没有观察/等待参数。要观察提交后的结果，请在其后的 webpage_press'
-          + '(observe=true 或 wait_text=本轮独有完成原文，结果区用 region_ref)'
-          + '，或在 webpage_wait(text=本轮独有完成原文, region_tail=true) 上设置；webpage_snapshot 也支持 region_tail。'
-          + '本次未派发任何浏览器操作。'
-        : ''
-      throwInvalidParams(toolName, `未知字段 ${unknown.map(key => `"${key}"`).join(', ')}；允许字段：${allowed.join(', ') || '(无)'}。${example}${fillHint}`)
+      throwInvalidParams(toolName, `未知字段 ${unknown.map(key => `"${key}"`).join(', ')}；允许字段：${allowed.join(', ') || '(无)'}。${example}`)
     }
   }
   const violations = validateJsonSchemaValue(schema as never, args, '')
@@ -110,15 +103,15 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
   }
 
   switch (toolName) {
-    case 'webpage_open':
-      nonEmpty('url')
-      httpUrl('url')
-      break
     case 'webpage_navigate':
       nonEmpty('session_id', 'url')
       httpUrl('url')
       onlyOne(['url', 'history'])
-      if (args.url === undefined && args.history === undefined) errors.push('必须提供 url 或 history 之一')
+      if (args.session_id === undefined) {
+        if (args.history !== undefined) errors.push('history 必须提供 session_id')
+      } else if (args.url === undefined && args.history === undefined) {
+        errors.push('提供 session_id 时必须提供 url 或 history 之一')
+      }
       break
     case 'webpage_snapshot':
       nonEmpty('session_id', 'region_ref')
@@ -144,47 +137,19 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       if (args.ref !== undefined && args.full_page === true) errors.push('ref 与 full_page=true 互斥')
       if (args.marks === true && (args.ref !== undefined || args.full_page === true)) errors.push('marks 与 ref、full_page 互斥')
       break
-    case 'webpage_click':
-    case 'webpage_fill':
-    case 'webpage_press':
-    case 'webpage_locate':
+    case 'webpage_element':
       nonEmpty('session_id', 'ref')
-      if (toolName === 'webpage_click' || toolName === 'webpage_press') {
-        nonEmpty('wait_text')
-        nonEmpty('region_ref', 'observe_ref')
-        onlyOne(['region_ref', 'observe_ref'])
-        if (args.region_ref !== undefined && args.observe !== true && args.wait_text === undefined) errors.push('region_ref 必须与 observe=true 或 wait_text 同用')
-        if (args.observe_ref !== undefined && args.observe !== true && args.wait_text === undefined) errors.push('observe_ref 必须与 observe=true 或 wait_text 同用')
-        // click/press 不暴露 region_tail：尾部读取属于 webpage_wait / webpage_snapshot。
-        // 误传会在上面的未知字段校验处直接拒绝，并给出纠正路径。
-        range('timeout_ms', 1, MAX_WAIT_TIME_MS)
-        // timeout_ms 有两种合法用法：wait_text 的完成等待期限，或 observe=true 的「动作后等待页面安静」期限。
-        // 既不等完成也不观察时单独的 timeout_ms 没有意义，也不静默忽略。
-        if (args.timeout_ms !== undefined && args.wait_text === undefined && args.observe !== true) {
-          errors.push('timeout_ms 仅在 wait_text（完成等待）或 observe=true（动作后等待页面安静）时允许')
-        }
-      }
-      if (toolName === 'webpage_press') {
-        const key = args.key
-        const named = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space', ' ']
-        if (typeof key === 'string' && key.length === 0) errors.push('key 不能为空；请使用命名键或单个可打印 ASCII 字符')
-        if (typeof key === 'string' && !named.includes(key) && key.length !== 1) {
-          errors.push('key 必须是支持的命名键（如 Enter、Tab、ArrowDown）或单个 ASCII 字符')
-        }
-        if (typeof key === 'string' && key.length === 1 && (key.charCodeAt(0) < 32 || key.charCodeAt(0) > 0x7e)) {
-          errors.push('key 的单字符形式必须是可打印 ASCII 字符；空格请传 " " 或 "Space"')
-        }
-      }
       break
-    case 'webpage_scroll':
-      nonEmpty('session_id', 'ref')
-      if (args.delta_x === undefined && args.delta_y === undefined) errors.push('必须提供 delta_x 或 delta_y')
+    case 'webpage_mouse':
+      errors.push(...mouseParameterErrors(args, nonEmpty, range))
+      break
+    case 'webpage_input':
+      errors.push(...inputParameterErrors(args, nonEmpty, range))
       break
     case 'webpage_wait': {
-      nonEmpty('session_id', 'text', 'ref', 'url', 'region_ref', 'observe_ref')
-      onlyOne(['region_ref', 'observe_ref'])
-      if (args.region_tail === true && (args.region_ref !== undefined || args.observe_ref !== undefined)) {
-        errors.push('region_tail 与 region_ref / observe_ref 互斥；只能提供一种区域')
+      nonEmpty('session_id', 'text', 'ref', 'url', 'region_ref')
+      if (args.region_tail === true && args.region_ref !== undefined) {
+        errors.push('region_tail 与 region_ref 互斥；只能提供一种区域')
       }
       const conditions = ['time_ms', 'text', 'ref', 'url', 'until'].filter(field => args[field] !== undefined)
       if (conditions.length !== 1) errors.push('time_ms、text、ref、url、until 必须且只能提供一个')
@@ -201,28 +166,35 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       onlyWith('scope', 'action', 'list')
       onlyWith('handoff_code', 'action', 'claim')
       break
-    case 'webpage_console':
-      nonEmpty('session_id')
-      range('limit', 1, MAX_P2_LIMIT)
-      break
-    case 'webpage_network':
+    case 'webpage_debug': {
       nonEmpty('session_id', 'request_id')
       range('limit', 1, MAX_P2_LIMIT)
-      if (args.action === 'body' && args.request_id === undefined) errors.push('action=body 必须提供非空 request_id')
-      if (args.action === 'body' && (args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
-        errors.push('action=body 仅接受 request_id，不接受 limit、url 或 all_documents')
+      const action = args.action
+      if (action === 'console') {
+        for (const field of ['request_id', 'url', 'method', 'timeout_ms', 'action_ref']) {
+          if (args[field] !== undefined) errors.push(`${field} 不能与 action=console 同用`)
+        }
+      } else {
+        for (const field of ['level', 'text']) {
+          if (args[field] !== undefined) errors.push(`${field} 仅在 action=console 时允许`)
+        }
       }
-      if (args.action === 'list' && (args.request_id !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
-        errors.push('request_id 仅用于 action=body')
+      if (action === 'network_body' && args.request_id === undefined) errors.push('action=network_body 必须提供非空 request_id')
+      if (action === 'network_body' && (args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
+        errors.push('action=network_body 仅接受 request_id，不接受 limit、url 或 all_documents')
       }
-      if (args.action === 'mark' && (args.request_id !== undefined || args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
-        errors.push('action=mark 只接受 session_id')
+      if (action === 'network_list' && (args.request_id !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
+        errors.push('request_id 仅用于 action=network_body')
       }
-      if (args.action === 'wait' && (args.request_id !== undefined || args.limit !== undefined || args.all_documents !== undefined)) {
-        errors.push('action=wait 不接受 request_id、limit 或 all_documents')
+      if (action === 'network_mark' && (args.request_id !== undefined || args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
+        errors.push('action=network_mark 只接受 session_id')
       }
-      if (args.action === 'wait') range('timeout_ms', 1, MAX_WAIT_TIME_MS)
+      if (action === 'network_wait' && (args.request_id !== undefined || args.limit !== undefined || args.all_documents !== undefined)) {
+        errors.push('action=network_wait 不接受 request_id、limit 或 all_documents')
+      }
+      if (action === 'network_wait') range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       break
+    }
     case 'webpage_execute':
       nonEmpty('session_id')
       if (typeof args.code !== 'string' || args.code.trim().length === 0) errors.push('code 必须是非空 async 函数体，例如 return { title: document.title };')
@@ -266,6 +238,126 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       }
       break
 
+  }
+  return errors
+}
+
+const NAMED_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space', ' ']
+const OBSERVE_FIELDS = ['observe', 'wait_text', 'timeout_ms', 'region_ref'] as const
+
+function observeParameterErrors(
+  args: Record<string, unknown>,
+  nonEmpty: (...fields: string[]) => void,
+  range: (field: string, min: number, max: number) => void,
+): string[] {
+  const errors: string[] = []
+  nonEmpty('wait_text', 'region_ref')
+  if (args.region_ref !== undefined && args.observe !== true && args.wait_text === undefined) errors.push('region_ref 必须与 observe=true 或 wait_text 同用')
+  range('timeout_ms', 1, MAX_WAIT_TIME_MS)
+  if (args.timeout_ms !== undefined && args.wait_text === undefined && args.observe !== true) {
+    errors.push('timeout_ms 仅在 wait_text（完成等待）或 observe=true（动作后等待页面安静）时允许')
+  }
+  return errors
+}
+
+function mouseParameterErrors(
+  args: Record<string, unknown>,
+  nonEmpty: (...fields: string[]) => void,
+  range: (field: string, min: number, max: number) => void,
+): string[] {
+  const errors: string[] = []
+  nonEmpty('session_id')
+  const action = args.action
+  if (action !== 'click' && action !== 'hover' && action !== 'drag' && action !== 'scroll') {
+    errors.push('action 必须是 click、hover、drag 或 scroll')
+    return errors
+  }
+  if (action !== 'scroll') nonEmpty('ref')
+  if (action === 'scroll' && args.ref !== undefined) nonEmpty('ref')
+  if (action === 'scroll') {
+    if (OBSERVE_FIELDS.some(field => args[field] !== undefined)) {
+      errors.push('action=scroll 不接受观察或等待参数。滚动后请用 webpage_element 或 webpage_snapshot 确认页面位置。本次未派发任何浏览器操作。')
+    }
+    if (args.delta_x === undefined && args.delta_y === undefined) errors.push('必须提供 delta_x 或 delta_y')
+  } else {
+    errors.push(...observeParameterErrors(args, nonEmpty, range))
+  }
+  if (action === 'click' && args['click_count'] === 2 && args['button'] === 'right') {
+    errors.push('click_count=2 不能与 button=right 同用')
+  }
+  if (action !== 'click') {
+    for (const field of ['button', 'click_count']) {
+      if (args[field] !== undefined) errors.push(`${field} 仅在 action=click 时允许`)
+    }
+  }
+  if (action !== 'drag') {
+    for (const field of ['to_ref', 'from_x', 'from_y', 'to_x', 'to_y']) {
+      if (args[field] !== undefined) errors.push(`${field} 仅在 action=drag 时允许`)
+    }
+    if (action !== 'scroll' && (args.delta_x !== undefined || args.delta_y !== undefined)) {
+      errors.push('delta_x/delta_y 仅在 action=drag 或 action=scroll 时允许')
+    }
+  }
+  if (action === 'drag') {
+    nonEmpty('to_ref')
+    const hasTo = typeof args['to_ref'] === 'string' && args['to_ref'].trim().length > 0
+    const hasDelta = args['delta_x'] !== undefined || args['delta_y'] !== undefined
+    if (hasTo === hasDelta) errors.push('to_ref 与 delta_x/delta_y 必须二选一')
+    for (const field of ['delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y']) {
+      const value = args[field]
+      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) errors.push(`${field} 必须是有限数值`)
+    }
+    for (const field of ['from_x', 'from_y', 'to_x', 'to_y']) {
+      const value = args[field]
+      if (typeof value === 'number' && (value < 0 || value > 1)) errors.push(`${field} 必须在 0 到 1 之间`)
+    }
+    if (!hasTo && (args['delta_x'] ?? 0) === 0 && (args['delta_y'] ?? 0) === 0) errors.push('delta_x 或 delta_y 不能为 0')
+  }
+  if (action === 'scroll') {
+    for (const field of ['delta_x', 'delta_y']) {
+      const value = args[field]
+      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) errors.push(`${field} 必须是有限数值`)
+    }
+  }
+  return errors
+}
+
+function keyErrors(key: unknown): string[] {
+  const errors: string[] = []
+  if (typeof key === 'string' && key.length === 0) errors.push('key 不能为空；请使用命名键或单个可打印 ASCII 字符')
+  if (typeof key === 'string' && !NAMED_KEYS.includes(key) && key.length !== 1) {
+    errors.push('key 必须是支持的命名键（如 Enter、Tab、ArrowDown）或单个 ASCII 字符')
+  }
+  if (typeof key === 'string' && key.length === 1 && (key.charCodeAt(0) < 32 || key.charCodeAt(0) > 0x7e)) {
+    errors.push('key 的单字符形式必须是可打印 ASCII 字符；空格请传 " " 或 "Space"')
+  }
+  if (typeof key !== 'string') errors.push('press 必须提供 key')
+  return errors
+}
+
+function inputParameterErrors(
+  args: Record<string, unknown>,
+  nonEmpty: (...fields: string[]) => void,
+  range: (field: string, min: number, max: number) => void,
+): string[] {
+  const errors: string[] = []
+  nonEmpty('session_id', 'ref')
+  const action = args.action
+  if (action !== 'fill' && action !== 'press' && action !== 'select') {
+    errors.push('action 必须是 fill、press 或 select')
+    return errors
+  }
+  const observeOn = OBSERVE_FIELDS.some(field => args[field] !== undefined)
+  if (action === 'press') errors.push(...observeParameterErrors(args, nonEmpty, range))
+  else if (observeOn) {
+    errors.push('action=fill 与 action=select 不接受观察或等待参数。请改用 action=press（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
+  }
+  if (action === 'press') {
+    if (args.value !== undefined) errors.push('press 不能提供 value')
+    errors.push(...keyErrors(args.key))
+  } else {
+    if (args.key !== undefined) errors.push(`${String(action)} 不能提供 key`)
+    if (typeof args.value !== 'string') errors.push(`${String(action)} 必须提供 value；清空请传 value:""`)
   }
   return errors
 }

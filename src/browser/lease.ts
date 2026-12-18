@@ -272,7 +272,7 @@ export class TabLeaseRegistry {
       throw new BrowserError(
         `session "${targetId}" is not held by this conversation and is not in the controlled `
         + 'tab ledger at all — it was closed, or it belongs to a window this plugin did not open. '
-        + 'Open your own tab with webpage_open; a tab that is not in the ledger can never be claimed.',
+        + 'Open your own tab with webpage_navigate; a tab that is not in the ledger can never be claimed.',
         'BROWSER_TAB_NOT_HELD',
       )
     }
@@ -451,7 +451,7 @@ export class TabLeaseRegistry {
     if (entry === undefined) {
       throw new BrowserError(
         `session "${targetId}" is not in the controlled tab ledger, so it cannot be claimed — `
-        + 'it was closed, or this plugin never owned it. Open your own tab with webpage_open.',
+        + 'it was closed, or this plugin never owned it. Open your own tab with webpage_navigate.',
         'BROWSER_TAB_NOT_HELD',
       )
     }

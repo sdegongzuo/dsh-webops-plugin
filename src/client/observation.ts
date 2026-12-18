@@ -241,9 +241,13 @@ export function observedPage(call: BrowserCall): PageObservation | undefined {
       return { url, title, sessionId, epoch }
     }
     case 'webpage_click':
+    case 'webpage_hover':
+    case 'webpage_drag':
     case 'webpage_fill':
     case 'webpage_press':
     case 'webpage_scroll':
+    case 'webpage_mouse':
+    case 'webpage_input':
     case 'webpage_wait': {
       if (!/^\S+ done on session_id=/.test(firstLine)) return undefined
       const at = firstLine.indexOf('(now at ')

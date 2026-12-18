@@ -268,7 +268,7 @@ function mount(
   return bed
 }
 
-const INITIAL_STAGE = ['webpage_execute', 'webpage_open', 'webpage_tabs', 'webpage_tools']
+const INITIAL_STAGE = ['webpage_navigate', 'webpage_tabs', 'webpage_tools']
 
 describe('逐步披露：工具按对话分阶段可见', () => {
   it('新建对话只看到初始四项，加载入口始终可见', () => {
@@ -313,24 +313,24 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     expect(bed.prompt(bob)).not.toContain('web_fetch is unavailable')
   })
 
-  it('open 成功展开基础组；只装一次屏蔽，旧屏蔽先释放', async () => {
+  it('navigate 打开页成功展开基础组；只装一次屏蔽，旧屏蔽先释放', async () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
-    await bed.run(alice, 'webpage_open', { url: 'https://example.com/' })
+    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
     expect(bed.visible(alice)).toEqual([
-      'webpage_click', 'webpage_execute', 'webpage_fill', 'webpage_navigate', 'webpage_open',
-      'webpage_press', 'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_wait',
+      'webpage_execute', 'webpage_input', 'webpage_mouse', 'webpage_navigate',
+      'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_wait',
     ])
-    // 创建时 2 次（网页 + 宿主），open 成功重算网页那次（先释放旧的）。
+    // 创建时 2 次（网页 + 宿主），navigate 成功重算网页那次（先释放旧的）。
     expect(bed.restrictCalls).toHaveLength(3)
     expect(bed.disposals).toEqual(['alice'])
   })
 
-  it('open 失败不提升：模型仍停在初始四项', async () => {
+  it('navigate 打开失败不提升：模型仍停在初始四项', async () => {
     const bed = mount()
     bed.failOpen = true
     const alice = bed.createAgent('alice')
-    await expect(bed.run(alice, 'webpage_open', { url: 'https://example.com/' })).rejects.toThrow()
+    await expect(bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })).rejects.toThrow()
     expect(bed.visible(alice)).toEqual(INITIAL_STAGE)
     expect(bed.restrictCalls).toHaveLength(2)
   })
@@ -351,16 +351,16 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const alice = bed.createAgent('alice')
     const value = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find'] }) as { loaded: string[]; visible: string[] }
     expect(value.loaded).toEqual(['webpage_find'])
-    expect(bed.visible(alice)).toEqual(['webpage_execute', 'webpage_find', 'webpage_open', 'webpage_tabs', 'webpage_tools'])
+    expect(bed.visible(alice)).toEqual(['webpage_find', 'webpage_navigate', 'webpage_tabs', 'webpage_tools'])
     expect(value.visible).not.toContain('webpage_snapshot')
   })
 
-  it('一次可以列出多项，console 与 network 互不捆绑', async () => {
+  it('一次可以列出多项，debug 与 screenshot 互不捆绑', async () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
-    await bed.run(alice, 'webpage_tools', { tools: ['webpage_console', 'webpage_screenshot'] })
+    await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug', 'webpage_screenshot'] })
     expect(bed.visible(alice)).toEqual([
-      'webpage_console', 'webpage_execute', 'webpage_open', 'webpage_screenshot', 'webpage_tabs', 'webpage_tools',
+      'webpage_debug', 'webpage_navigate', 'webpage_screenshot', 'webpage_tabs', 'webpage_tools',
     ])
   })
 
@@ -368,9 +368,9 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
     const first = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find'] }) as { loaded: string[]; already_visible: string[] }
-    const second = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find', 'webpage_locate'] }) as { loaded: string[]; already_visible: string[] }
+    const second = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find', 'webpage_element'] }) as { loaded: string[]; already_visible: string[] }
     expect(first.loaded).toEqual(['webpage_find'])
-    expect(second.loaded).toEqual(['webpage_locate'])
+    expect(second.loaded).toEqual(['webpage_element'])
     expect(second.already_visible).toEqual(['webpage_find'])
   })
 
@@ -390,9 +390,9 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     expect(value.loaded).toEqual(['webpage_find'])
     expect(bed.visible(alice)).toContain('webpage_find')
     // 只放宽这一个字段：其他未知字段照样整次拒绝。
-    await expect(bed.run(alice, 'webpage_tools', { tools: ['webpage_locate'], tab: 't1' }))
+    await expect(bed.run(alice, 'webpage_tools', { tools: ['webpage_element'], tab: 't1' }))
       .rejects.toThrow(/BROWSER_INVALID_PARAMS/)
-    expect(bed.visible(alice)).not.toContain('webpage_locate')
+    expect(bed.visible(alice)).not.toContain('webpage_element')
   })
 
   it('配置关掉的工具不谎报成已加载', async () => {
@@ -406,9 +406,9 @@ describe('逐步披露：工具按对话分阶段可见', () => {
   it('加载过的工具不回缩：同一对话后续请求仍然可见', async () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
-    await bed.run(alice, 'webpage_tools', { tools: ['webpage_locate'] })
-    await bed.run(alice, 'webpage_open', { url: 'https://example.com/' })
-    expect(bed.visible(alice)).toContain('webpage_locate')
+    await bed.run(alice, 'webpage_tools', { tools: ['webpage_element'] })
+    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
+    expect(bed.visible(alice)).toContain('webpage_element')
     expect(bed.visible(alice)).toContain('webpage_snapshot')
   })
 
@@ -416,8 +416,8 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
     const bob = bed.createAgent('bob')
-    await bed.run(alice, 'webpage_tools', { tools: ['webpage_console'] })
-    expect(bed.visible(alice)).toContain('webpage_console')
+    await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] })
+    expect(bed.visible(alice)).toContain('webpage_debug')
     expect(bed.visible(bob)).toEqual(INITIAL_STAGE)
     expect(bed.restrictCalls.map(call => call.agent)).toEqual(['alice', 'alice', 'bob', 'bob', 'alice'])
   })
@@ -456,7 +456,7 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     expect(initial).toContain('Webpage tools appear in stages')
     expect(initial).toContain('webpage_tools(tools=["webpage_find"])')
     expect(initial).not.toContain('webpage_snapshot gives a compact accessibility outline')
-    await bed.run(alice, 'webpage_open', { url: 'https://example.com/' })
+    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
     const upgraded = bed.prompt(alice)
     expect(upgraded).toContain('webpage_snapshot gives a compact accessibility outline')
     expect(upgraded).not.toContain('Webpage tools appear in stages')
@@ -478,9 +478,9 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
   it('重启后恢复：新对话从投影拿回已展开的状态，不用重新加载', () => {
     const projections = new FakeProjections()
     const bed = mount({}, [], projections)
-    // 上一代进程里发生过的事：open 成功 + 加载过 find。
+    // 上一代进程里发生过的事：navigate 成功 + 加载过 find。
     const session = { id: 'restarted' }
-    projections.commit(session, toolCall('c1', 'webpage_open', { url: 'https://example.com/' }))
+    projections.commit(session, toolCall('c1', 'webpage_navigate', { url: 'https://example.com/' }))
     projections.commit(session, toolResult('c1'))
     projections.commit(session, toolCall('c2', 'webpage_tools', { tools: ['webpage_find'] }))
     projections.commit(session, toolResult('c2'))
@@ -488,7 +488,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     const agent = bed.createRestoredAgent('restarted', session)
     expect(bed.visible(agent)).toContain('webpage_snapshot')
     expect(bed.visible(agent)).toContain('webpage_find')
-    expect(bed.visible(agent)).not.toContain('webpage_console')
+    expect(bed.visible(agent)).not.toContain('webpage_debug')
   })
 
   it('fork 出的对话只拿到继承前缀里的提升：加载过 find 但没 open 就没有基础组', () => {
@@ -516,19 +516,19 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     const projections = new FakeProjections()
     const bed = mount({}, [], projections)
     const alice = bed.createAgent('alice')
-    await bed.run(alice, 'webpage_tools', { tools: ['webpage_console'] })
+    await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] })
     // 播种之后再往日志里补事件（真实里对应别的进程/回放路径），不得回缩或改判。
     projections.commit(alice.session, toolCall('c9', 'webpage_open', { url: 'https://example.com/' }))
     projections.commit(alice.session, toolResult('c9'))
     expect(bed.visible(alice)).not.toContain('webpage_snapshot')
-    expect(bed.visible(alice)).toContain('webpage_console')
+    expect(bed.visible(alice)).toContain('webpage_debug')
   })
 
-  it('投影缺位时退化为纯内存披露：open 仍然展开，不报错', async () => {
+  it('投影缺位时退化为纯内存披露：navigate 仍然展开，不报错', async () => {
     const bed = mount({}, [], null)
     expect(bed.projections).toBeNull()
     const alice = bed.createAgent('alice')
-    await bed.run(alice, 'webpage_open', { url: 'https://example.com/' })
+    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
     expect(bed.visible(alice)).toContain('webpage_snapshot')
   })
 

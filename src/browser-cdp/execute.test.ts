@@ -51,8 +51,8 @@ describe('assertExecuteAllowed', () => {
     } catch (error: unknown) {
       if (!(error instanceof BrowserError)) throw error
       expect(error.code).toBe('BROWSER_EXECUTE_NOT_ALLOWED')
-      expect(error.message).toContain('webpage_press')
-      expect(error.message).toContain('webpage_fill')
+      expect(error.message).toContain('webpage_mouse')
+      expect(error.message).toContain('webpage_input')
     }
   })
 

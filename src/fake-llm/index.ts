@@ -197,7 +197,7 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
   const fallbackText = config.fallbackText ?? DEFAULT_FALLBACK_TEXT
 
   const script: ((request: unknown) => StreamChunk[] | undefined)[] = [
-    () => toolCallTurn([{ id: 'c1', name: 'webpage_open', args: { url } }]),
+    () => toolCallTurn([{ id: 'c1', name: 'webpage_navigate', args: { url } }]),
     (request) => {
       const sessionId = firstSessionId(historyText(request))
       return sessionId === undefined
@@ -218,7 +218,7 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
       const sessionId = firstSessionId(history)
       const ref = lastRef(history)
       if (sessionId === undefined || ref === undefined) return undefined
-      return toolCallTurn([{ id: 'c4', name: 'webpage_click', args: { session_id: sessionId, ref } }])
+      return toolCallTurn([{ id: 'c4', name: 'webpage_mouse', args: { session_id: sessionId, action: 'click', ref } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
@@ -243,8 +243,8 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
       const ref = lastRef(history)
       if (sessionId === undefined || ref === undefined) return undefined
       return toolCallTurn([
-        { id: 'c7', name: 'webpage_fill', args: { session_id: sessionId, ref, value: question } },
-        { id: 'c8', name: 'webpage_press', args: { session_id: sessionId, ref, key: 'Enter' } },
+        { id: 'c7', name: 'webpage_input', args: { session_id: sessionId, action: 'fill', ref, value: question } },
+        { id: 'c8', name: 'webpage_input', args: { session_id: sessionId, action: 'press', ref, key: 'Enter' } },
       ])
     },
     (request) => {

@@ -53,6 +53,16 @@ function matchEvents(events, expect) {
     if (expect.type !== undefined && item.type !== expect.type) return false
     if (expect.value !== undefined && item.value !== expect.value) return false
     if (expect.ok !== undefined && item.ok !== expect.ok) return false
+    if (expect.trusted !== undefined && item.trusted !== expect.trusted) return false
+    if (expect.detail !== undefined && item.detail !== expect.detail) return false
+    if (expect.button !== undefined && item.button !== expect.button) return false
+    if (expect.buttons !== undefined && item.buttons !== expect.buttons) return false
+    if (expect.min !== undefined || expect.max !== undefined) {
+      const numeric = Number(item.value)
+      if (!Number.isFinite(numeric)) return false
+      if (expect.min !== undefined && numeric < expect.min) return false
+      if (expect.max !== undefined && numeric > expect.max) return false
+    }
     return true
   })
 }
@@ -160,6 +170,49 @@ export async function runSteps(h, steps) {
       } else if (unmet) problems.push(waited.error || '等待条件没有满足')
       continue
     }
+    if (step.hover !== undefined || step.drag !== undefined || step.dragRef !== undefined) {
+      if (observation === undefined) await refresh()
+      let ref = step.dragRef !== undefined ? remembered.get(step.dragRef) : undefined
+      if (step.hover !== undefined) ref = h.named(observation, step.hover, step.nth ?? 0)?.ref
+      if (step.drag !== undefined) ref = h.named(observation, step.drag, step.nth ?? 0)?.ref
+      let toRef
+      if (step.to !== undefined) {
+        toRef = h.named(observation, step.to, step.toNth ?? 0)?.ref
+        if (toRef === undefined && step.reject !== true) problems.push(`没有落点 ${step.to}`)
+      }
+      if (ref === undefined) {
+        if (step.reject !== true) problems.push(`没有引用 ${step.hover ?? step.drag ?? step.dragRef}`)
+        continue
+      }
+      const moved = await h.tryCall(() => h.runtime.mutate(step.hover !== undefined
+        ? { kind: 'hover', sessionId: session.id, ref }
+        : {
+          kind: 'drag',
+          sessionId: session.id,
+          ref,
+          ...toRef !== undefined ? { toRef } : {},
+          ...step.deltaX !== undefined ? { deltaX: step.deltaX } : {},
+          ...step.deltaY !== undefined ? { deltaY: step.deltaY } : {},
+          ...step.toX !== undefined ? { toX: step.toX } : {},
+          ...step.toY !== undefined ? { toY: step.toY } : {},
+        }, h.callerOf(who)))
+      tools.push(moved.ok ? (moved.value?.action ?? 'ok') : moved.error)
+      if (moved.timeout) timeout = true
+      await sleep(step.settle ?? 280)
+      const hits = step.expect === undefined ? [] : matchEvents(h.fixture.since(cursor), step.expect)
+      if (step.reject === true) {
+        if (moved.ok) { falseSuccess = true; problems.push('应当拒绝但返回成功') }
+        else if (step.expect !== undefined && hits.length !== (step.expect.count ?? 0)) problems.push(`拒绝后事件 ${hits.length}`)
+      } else if (!moved.ok) {
+        problems.push(moved.error || '操作失败')
+      } else if (step.expect !== undefined && hits.length !== (step.expect.count ?? 1)) {
+        problems.push(`期望 ${step.expect.event ?? ''} ×${step.expect.count ?? 1}，实际 ${hits.length}`)
+        if (hits.length === 0) falseSuccess = true
+      }
+      if (step.stopped === true && !moved.value?.pointer?.stopped) problems.push('应当在中途停下')
+      observation = undefined
+      continue
+    }
     if (step.expectHeld !== undefined) {
       const held = await h.runtime.tabs({ kind: 'list', scope: 'held' }, caller)
       if ((held.tabs ?? []).length < step.expectHeld) problems.push(`持有 ${(held.tabs ?? []).length}，期望至少 ${step.expectHeld}`)
@@ -193,7 +246,13 @@ export async function runSteps(h, steps) {
     const mutate = (signal) => {
       if (isFill) return h.runtime.mutate({ kind: 'fill', sessionId: session.id, ref, value: step.value }, caller, signal)
       if (isPress) return h.runtime.mutate({ kind: 'press', sessionId: session.id, ref, key: step.key }, caller, signal)
-      return h.runtime.mutate({ kind: 'click', sessionId: session.id, ref }, caller, signal)
+      return h.runtime.mutate({
+        kind: 'click',
+        sessionId: session.id,
+        ref,
+        ...step.button !== undefined ? { button: step.button } : {},
+        ...step.clickCount !== undefined ? { clickCount: step.clickCount } : {},
+      }, caller, signal)
     }
     let result
     if (step.dialog !== undefined) {
@@ -260,6 +319,7 @@ export async function runSteps(h, steps) {
       if (cleared && step.allowEmpty !== true) falseSuccess = true
       if (hits.length > expectedCount) duplicate = true
     }
+    if (step.stopped === true && !result.value?.pointer?.stopped) problems.push('应当在中途停下')
     observation = undefined
   }
 

@@ -251,23 +251,7 @@ const CONSOLE_ENTRY_SCHEMA = {
   },
 } as const
 
-/** `webpage_console` 的输出契约。 */
-const CONSOLE_OUTPUT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    session_id: { type: 'string', required: true },
-    buffered: { type: 'integer', required: true },
-    truncated: { type: 'boolean', required: true },
-    replay_truncated: { type: 'boolean', required: true },
-    document: { type: 'integer', required: true },
-    earlier_documents: { type: 'integer', required: true },
-    truncated_by_budget: { type: 'boolean', required: true },
-    entries: { type: 'array', required: true, items: CONSOLE_ENTRY_SCHEMA },
-  },
-} as const
-
-/** `webpage_network` list 里的一条。 */
+/** `webpage_debug` network_list 里的一条。 */
 const NETWORK_REQUEST_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -284,21 +268,45 @@ const NETWORK_REQUEST_SCHEMA = {
   },
 } as const
 
-/** `webpage_network` 的输出契约（list 与 body 共用一份宽 schema）。 */
-const NETWORK_OUTPUT_SCHEMA = {
+/** `webpage_debug` 的统一输出（console 与 network 分支按 action 呈现）。 */
+interface DebugOutput {
+  session_id: string
+  action: 'console' | 'network_list' | 'network_body' | 'network_mark' | 'network_wait'
+  buffered?: number
+  truncated?: boolean
+  replay_truncated?: boolean
+  document?: number
+  earlier_documents?: number
+  truncated_by_budget?: boolean
+  entries?: { level: string; text: string; timestamp: number; source: string }[]
+  requests?: NetworkOutput['requests']
+  request_id?: string
+  body?: string
+  base64_encoded?: boolean
+  action_ref?: string
+  evidence_status?: string
+  http_status?: number
+  note?: string
+}
+
+/** `webpage_debug` 的输出契约。 */
+const DEBUG_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
     session_id: { type: 'string', required: true },
     action: { type: 'string', required: true },
-    requests: { type: 'array', required: true, items: NETWORK_REQUEST_SCHEMA },
-    request_id: { type: 'string' },
-    body: { type: 'string' },
-    base64_encoded: { type: 'boolean' },
+    buffered: { type: 'integer' },
     truncated: { type: 'boolean' },
+    replay_truncated: { type: 'boolean' },
     document: { type: 'integer' },
     earlier_documents: { type: 'integer' },
     truncated_by_budget: { type: 'boolean' },
+    entries: { type: 'array', items: CONSOLE_ENTRY_SCHEMA },
+    requests: { type: 'array', items: NETWORK_REQUEST_SCHEMA },
+    request_id: { type: 'string' },
+    body: { type: 'string' },
+    base64_encoded: { type: 'boolean' },
     action_ref: { type: 'string' },
     evidence_status: { type: 'string' },
     http_status: { type: 'integer' },
@@ -342,98 +350,78 @@ function toNetworkRequestOutput(entry: BrowserNetworkEntry): NetworkOutput['requ
 }
 
 /**
- * 注册 `webpage_console`：读会话的 console 环形缓冲。
+ * 注册 `webpage_debug`：合并控制台日志与网络请求诊断（单层扁平 action 枚举）。
  *
- * 采集在会话建立时就已开启（provider 侧订阅 `Runtime.consoleAPICalled` + `Log.entryAdded`）；
- * 每次读取前 provider 会补发 `Runtime.enable` / `Log.enable` 找回 re-attach 后可能丢失的
- * enable 状态，ephemeral 的全量重放由高水位去重吃掉。
+ * 只读采集，不做任何请求拦截；保留 `console` / `network` 细粒度配置开关不扩大权限。
  */
-export function registerConsole(ctx: Context): void {
+export function registerDebug(
+  ctx: Context,
+  enabled: { console: boolean; network: boolean } = { console: true, network: true },
+): void {
   ctx.tools.register(defineTool({
-    name: 'webpage_console',
+    name: 'webpage_debug',
     description:
-      'Recent JS console and browser logs, merged/deduplicated, newest first. Keeps 1000 entries; older history may be lost. replay_truncated reports dropped Log replay.',
+      'Read console or network (action required). console: merged JS/browser logs (1000 cap; replay_truncated flags dropped Log replay). '
+      + 'network_list: newest first with mime_type; network_body: one response by request_id; network_mark/network_wait: requests after mark (HTTP status is not task success). Detach drops events.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
+      action: {
+        type: 'string',
+        required: true,
+        enum: ['console', 'network_list', 'network_body', 'network_mark', 'network_wait'],
+      },
       limit: {
         type: 'integer',
-        description: `Entries 1-${String(MAX_P2_LIMIT)}; default ${String(DEFAULT_P2_LIMIT)}. On truncated_by_budget, filter level/text instead of increasing limit.`,
+        description: `console/network_list: 1-${String(MAX_P2_LIMIT)} (default ${String(DEFAULT_P2_LIMIT)}). On truncated_by_budget, filter instead.`,
       },
-      level: { type: 'string', description: 'Exact level filter, e.g. info or error.' },
-      text: { type: 'string', description: 'Substring filter on the entry text (case-insensitive).' },
-      all_documents: {
-        type: 'boolean',
-        description: 'Include pre-navigation history; default false (current document only).',
-      },
+      level: { type: 'string', description: 'console level.' },
+      text: { type: 'string', description: 'console substring.' },
+      request_id: { type: 'string', description: 'network_body only.' },
+      url: { type: 'string', description: 'network_list/wait URL substring.' },
+      all_documents: { type: 'boolean', description: 'Include pre-navigation history (default false).' },
+      method: { type: 'string', description: 'network_wait method.' },
+      timeout_ms: { type: 'integer', description: 'network_wait 1-30000ms.' },
+      action_ref: { type: 'string', description: 'network_wait mark ref.' },
     },
     output: {
-      schema: CONSOLE_OUTPUT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: formatConsoleOutput(value as ConsoleOutput) }],
-    },
-    timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
-    async execute(args, exec) {
-      const result = await ctx.browser.console({
-        sessionId: args.session_id,
-        ...args.limit !== undefined ? { limit: args.limit } : {},
-        ...args.level !== undefined ? { level: args.level } : {},
-        ...args.text !== undefined ? { text: args.text } : {},
-        ...args.all_documents !== undefined ? { allDocuments: args.all_documents } : {},
-      }, callerOf(exec), exec.signal)
-      return {
-        session_id: result.sessionId,
-        buffered: result.buffered,
-        truncated: result.truncated,
-        replay_truncated: result.replayTruncated,
-        document: result.document,
-        earlier_documents: result.earlierDocuments,
-        truncated_by_budget: result.truncatedByBudget,
-        entries: result.entries.map(entry => ({
-          level: entry.level,
-          text: entry.text,
-          timestamp: entry.timestamp,
-          source: entry.source,
-        })),
-      }
-    },
-    presentCall: args => observeCall(`Console ${args.session_id}`, 'read', args.session_id),
-  }))
-}
-
-/**
- * 注册 `webpage_network`：list（列请求）/ body（按 requestId 取响应体）。
- *
- * 只读采集，不做任何请求拦截：禁止 `Fetch.enable`，也不调 `Network.emulateNetworkConditions` /
- * `setExtraHTTPHeaders`（`[V25][V26]` 会跨 client 污染人工会话）。
- */
-export function registerNetwork(ctx: Context): void {
-  ctx.tools.register(defineTool({
-    name: 'webpage_network',
-    description:
-      'Read network. list is newest first and includes mime_type; body reads one response. mark, then wait, counts only requests that start after the mark. HTTP status is not task success. Detach drops events.',
-    parameters: {
-      session_id: SESSION_ID_PARAMETER,
-      action: { type: 'string', required: true, enum: ['list', 'body', 'mark', 'wait'] },
-      request_id: { type: 'string', description: 'Fetch the response body of this request_id (action=body only).' },
-      limit: {
-        type: 'integer',
-        description: `list: requests 1-${String(MAX_P2_LIMIT)}; default ${String(DEFAULT_P2_LIMIT)}. On truncated_by_budget, filter url instead of increasing limit.`,
-      },
-      url: { type: 'string', description: 'URL substring for list or wait.' },
-      all_documents: {
-        type: 'boolean',
-        description: 'Include pre-navigation history; default false (current document only).',
-      },
-      method: { type: 'string' },
-      timeout_ms: { type: 'integer' },
-      action_ref: { type: 'string' },
-    },
-    output: {
-      schema: NETWORK_OUTPUT_SCHEMA,
+      schema: DEBUG_OUTPUT_SCHEMA,
       render: (_args, value) => {
-        const network = value as NetworkOutput
-        const text = network.action === 'body'
+        const debug = value as DebugOutput
+        if (debug.action === 'console') {
+          return [{
+            type: 'text',
+            text: formatConsoleOutput({
+              session_id: debug.session_id,
+              buffered: debug.buffered ?? 0,
+              truncated: debug.truncated === true,
+              replay_truncated: debug.replay_truncated === true,
+              document: debug.document ?? 0,
+              earlier_documents: debug.earlier_documents ?? 0,
+              truncated_by_budget: debug.truncated_by_budget === true,
+              entries: debug.entries ?? [],
+            }),
+          }]
+        }
+        const netAction = debug.action.replace(/^network_/, '') as NetworkOutput['action']
+        const network: NetworkOutput = {
+          session_id: debug.session_id,
+          action: netAction,
+          requests: debug.requests ?? [],
+          ...debug.request_id !== undefined ? { request_id: debug.request_id } : {},
+          ...debug.body !== undefined ? { body: debug.body } : {},
+          ...debug.base64_encoded !== undefined ? { base64_encoded: debug.base64_encoded } : {},
+          ...debug.truncated !== undefined ? { truncated: debug.truncated } : {},
+          ...debug.document !== undefined ? { document: debug.document } : {},
+          ...debug.earlier_documents !== undefined ? { earlier_documents: debug.earlier_documents } : {},
+          ...debug.truncated_by_budget !== undefined ? { truncated_by_budget: debug.truncated_by_budget } : {},
+          ...debug.action_ref !== undefined ? { action_ref: debug.action_ref } : {},
+          ...debug.evidence_status !== undefined ? { evidence_status: debug.evidence_status } : {},
+          ...debug.http_status !== undefined ? { http_status: debug.http_status } : {},
+          ...debug.note !== undefined ? { note: debug.note } : {},
+        }
+        const text = netAction === 'body'
           ? formatNetworkBody(network)
-          : network.action === 'list'
+          : netAction === 'list'
             ? formatNetworkList(network)
             : formatNetworkWindow(network)
         return [{ type: 'text', text }]
@@ -441,18 +429,55 @@ export function registerNetwork(ctx: Context): void {
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
-      if (args.action === 'mark' || args.action === 'wait') {
-        const result = await ctx.browser.network({
-          kind: args.action,
+      const action = args.action
+      if (action === 'console') {
+        if (!enabled.console) {
+          throw new BrowserError('webpage_debug 的 action=console 在当前配置中已关闭。未派发任何浏览器操作。', 'BROWSER_INVALID_PARAMS', {
+            dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never',
+          })
+        }
+        const result = await ctx.browser.console({
           sessionId: args.session_id,
-          ...args.action === 'wait' && args.action_ref !== undefined ? { actionRef: args.action_ref } : {},
-          ...args.action === 'wait' && args.url !== undefined ? { url: args.url } : {},
-          ...args.action === 'wait' && args.method !== undefined ? { method: args.method } : {},
-          ...args.action === 'wait' && args.timeout_ms !== undefined ? { timeoutMs: args.timeout_ms } : {},
+          ...args.limit !== undefined ? { limit: args.limit } : {},
+          ...args.level !== undefined ? { level: args.level } : {},
+          ...args.text !== undefined ? { text: args.text } : {},
+          ...args.all_documents !== undefined ? { allDocuments: args.all_documents } : {},
         }, callerOf(exec), exec.signal)
         return {
           session_id: result.sessionId,
-          action: result.action,
+          action: 'console',
+          buffered: result.buffered,
+          truncated: result.truncated,
+          replay_truncated: result.replayTruncated,
+          document: result.document,
+          earlier_documents: result.earlierDocuments,
+          truncated_by_budget: result.truncatedByBudget,
+          entries: result.entries.map(entry => ({
+            level: entry.level,
+            text: entry.text,
+            timestamp: entry.timestamp,
+            source: entry.source,
+          })),
+        }
+      }
+      if (!enabled.network) {
+        throw new BrowserError(`webpage_debug 的 action=${String(action)} 在当前配置中已关闭。未派发任何浏览器操作。`, 'BROWSER_INVALID_PARAMS', {
+          dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never',
+        })
+      }
+      if (action === 'network_mark' || action === 'network_wait') {
+        const kind = action === 'network_mark' ? 'mark' : 'wait'
+        const result = await ctx.browser.network({
+          kind,
+          sessionId: args.session_id,
+          ...kind === 'wait' && args.action_ref !== undefined ? { actionRef: args.action_ref } : {},
+          ...kind === 'wait' && args.url !== undefined ? { url: args.url } : {},
+          ...kind === 'wait' && args.method !== undefined ? { method: args.method } : {},
+          ...kind === 'wait' && args.timeout_ms !== undefined ? { timeoutMs: args.timeout_ms } : {},
+        }, callerOf(exec), exec.signal)
+        return {
+          session_id: result.sessionId,
+          action,
           requests: [],
           ...result.document !== undefined ? { document: result.document } : {},
           ...result.actionRef !== undefined ? { action_ref: result.actionRef } : {},
@@ -462,16 +487,15 @@ export function registerNetwork(ctx: Context): void {
           ...result.note !== undefined ? { note: result.note } : {},
         }
       }
-      if (args.action === 'body') {
+      if (action === 'network_body') {
         const result = await ctx.browser.network(
-          // action=body 的条件必填已在公共参数边界验证。
           { kind: 'body', sessionId: args.session_id, requestId: args.request_id as string },
           callerOf(exec),
           exec.signal,
         )
         return {
           session_id: result.sessionId,
-          action: result.action,
+          action: 'network_body',
           requests: [],
           ...result.requestId !== undefined ? { request_id: result.requestId } : {},
           ...result.body !== undefined ? { body: result.body } : {},
@@ -488,7 +512,7 @@ export function registerNetwork(ctx: Context): void {
       }, callerOf(exec), exec.signal)
       return {
         session_id: result.sessionId,
-        action: result.action,
+        action: 'network_list',
         requests: result.requests.map(toNetworkRequestOutput),
         ...result.document !== undefined ? { document: result.document } : {},
         ...result.earlierDocuments !== undefined ? { earlier_documents: result.earlierDocuments } : {},
@@ -496,7 +520,11 @@ export function registerNetwork(ctx: Context): void {
         ...result.truncatedByBudget !== undefined ? { truncated_by_budget: result.truncatedByBudget } : {},
       }
     },
-    presentCall: args => observeCall(`Network ${args.action} ${args.session_id}`, 'read', args.action),
+    presentCall: args => observeCall(
+      args.action === 'console' ? `Console ${args.session_id}` : `Network ${String(args.action).replace(/^network_/, '')} ${args.session_id}`,
+      'read',
+      args.action === 'console' ? args.session_id : args.action,
+    ),
   }))
 }
 
@@ -510,13 +538,13 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      '仅在专用网页工具无法表达任务时使用：在当前页面执行一次 async 函数体。用 return 返回普通数据，用 await 等待异步结果。例如：`const title = document.title; return { title, links: document.links.length };` 默认等待 5000 毫秒；timeout_ms 可设为 1–30000。页面代码可能产生副作用，超时后也可能继续运行。文本优先用 webpage_find/snapshot，输入用 click/fill/press，导航用 navigate，等待用 wait。',
+      '在当前页面运行一次 async 函数体（用 return 返回普通数据，可用 await），适合批量数据提取或专用工具无法表达的查询。默认 5000ms（timeout_ms 1–30000），超时副作用不回滚。点击/输入仍走 mouse/input。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      code: { type: 'string', required: true, description: '必填的 async 函数体；使用 return 返回数据，可使用 await。空白字符串无效。' },
+      code: { type: 'string', required: true, description: '非空 async 函数体；用 return 返回普通 JSON。' },
       timeout_ms: {
         type: 'integer',
-        description: '等待上限，单位毫秒（1–30000），默认 5000。超时不会取消页面代码。',
+        description: '1–30000ms，默认 5000。',
       },
     },
     output: {

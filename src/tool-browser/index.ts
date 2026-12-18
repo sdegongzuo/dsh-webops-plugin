@@ -5,13 +5,13 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '../browser/index.ts'
 import type { Config } from './config.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
-import { registerOpen, registerNavigate, registerSnapshot, registerScreenshot } from './tools/observation.ts'
+import { registerNavigate, registerSnapshot, registerScreenshot } from './tools/observation.ts'
 import { registerTabs } from './tools/tabs.ts'
 import { registerMutations } from './tools/mutations.ts'
-import { registerConsole, registerNetwork, registerExecute } from './tools/diagnostics.ts'
+import { registerDebug, registerExecute } from './tools/diagnostics.ts'
 import { registerDialog } from './tools/dialog.ts'
 import { registerFiles } from './tools/files.ts'
-import { registerFind, registerLocate } from './tools/discovery.ts'
+import { registerFind, registerElement } from './tools/discovery.ts'
 import { registerToolLoader } from './tools/loader.ts'
 import { registerSystemPrompt } from './system-prompt.ts'
 import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure, webpageToolName } from './disclosure.ts'
@@ -51,6 +51,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     screenshot: config.screenshot ?? true,
     tabs: config.tabs ?? true,
     click: config.click ?? true,
+    hover: config.hover ?? true,
+    drag: config.drag ?? true,
     fill: config.fill ?? true,
     press: config.press ?? true,
     scroll: config.scroll ?? true,
@@ -59,7 +61,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     network: config.network ?? true,
     execute: config.execute ?? true,
     find: config.find ?? true,
-    locate: config.locate ?? true,
+    element: config.element ?? config.locate ?? true,
     dialog: config.dialog ?? true,
     upload: config.upload ?? true,
     download: config.download ?? true,
@@ -81,8 +83,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   // 逐步披露：状态属于对话。先建控制器（装屏蔽要用「已注册的网页工具名」），
   // 注册完工具后再给已存在的对话补装。
   const registeredTools = (Object.keys(enabled) as (keyof typeof enabled)[])
-    .filter(key => enabled[key])
+    .filter(key => enabled[key] && !['open', 'navigate', 'click', 'hover', 'drag', 'scroll', 'fill', 'press', 'console', 'network'].includes(key))
     .map(webpageToolName)
+  if (enabled.open || enabled.navigate) registeredTools.push('webpage_navigate')
+  if (enabled.click || enabled.hover || enabled.drag || enabled.scroll) registeredTools.push('webpage_mouse')
+  if (enabled.fill || enabled.press) registeredTools.push('webpage_input')
+  if (enabled.console || enabled.network) registeredTools.push('webpage_debug')
   // 宿主内置抓取工具与网页工具重复：本插件真提供了网页能力时才屏蔽（全关时不夺走唯一抓手）。
   const hideHostTools = registeredTools.length > 0 && config.hideHostWebFetch !== false
     ? HOST_WEB_FETCH_TOOLS
@@ -91,20 +97,25 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   registerSystemPrompt(ctx)
 
-  // open 也要拿到同一份缓存：它领取空闲标签 / 新建标签都会推进 ref 纪元（见 registerOpen 内注释）。
-  if (enabled.open) registerOpen(ctx, snapshotCache, disclosure)
-  if (enabled.navigate) registerNavigate(ctx, snapshotCache)
+  // navigate 也要拿到同一份缓存与披露控制器：省略 session_id 打开/复用标签或带 session_id 导航都会作废旧 ref 纪元并展开基础组。
+  if (enabled.open || enabled.navigate) {
+    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate })
+  }
   if (enabled.snapshot) registerSnapshot(ctx, snapshotCache)
   if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)
   if (enabled.tabs) registerTabs(ctx, snapshotCache, disclosure)
-  if (enabled.click || enabled.fill || enabled.press || enabled.scroll || enabled.wait) {
-    registerMutations(ctx, snapshotCache, { click: enabled.click, fill: enabled.fill, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait })
+  if (enabled.click || enabled.hover || enabled.drag || enabled.fill || enabled.press || enabled.scroll || enabled.wait) {
+    registerMutations(ctx, snapshotCache, {
+      click: enabled.click, hover: enabled.hover, drag: enabled.drag,
+      fill: enabled.fill, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
+    })
   }
-  if (enabled.console) registerConsole(ctx)
-  if (enabled.network) registerNetwork(ctx)
+  if (enabled.console || enabled.network) {
+    registerDebug(ctx, { console: enabled.console, network: enabled.network })
+  }
   if (enabled.execute) registerExecute(ctx, snapshotCache)
   if (enabled.find) registerFind(ctx, snapshotCache)
-  if (enabled.locate) registerLocate(ctx, snapshotCache)
+  if (enabled.element) registerElement(ctx, snapshotCache)
   if (enabled.dialog) registerDialog(ctx)
   if (enabled.upload || enabled.download) registerFiles(ctx, { upload: enabled.upload, download: enabled.download })
   // 加载入口始终注册：初始阶段就可见，是展开按需工具的唯一通道。

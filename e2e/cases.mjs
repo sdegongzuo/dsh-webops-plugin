@@ -206,9 +206,53 @@ export const cases = [
   { id: 'F30', module: 'iframe', purpose: '关闭标签与 iframe 点击同时发生', special: 'iframeCloseRace' },
   { id: 'F31', module: 'iframe', purpose: '记录无框、单框、多框、嵌套和大量框的观察成本', special: 'iframePerf' },
   { id: 'F32', module: 'iframe', purpose: 'iframe 内 pushState 后旧引用失效', steps: [{ open: '/iframe/push' }, { remember: '留下' }, { click: '换地址', expect: { page: '换址内页', event: 'pushed', count: 1 } }, { clickRef: 'ref', reject: true, expect: { page: '换址内页', event: 'click', id: 'stay', count: 0 } }, click('留下', { page: '换址内页', event: 'click', id: 'stay', count: 1 })] },
+
+  // 指针 42。右键用 K，避免和恢复模块的 R 编号撞车。
+  { id: 'H01', module: 'pointer', purpose: 'CSS 悬停出现结果且不点击', quick: true, steps: [{ open: '/pointer' }, { hover: '悬停按钮', expect: { page: '指针页', event: 'mouseenter', id: 'css', count: 1 } }, { outlineIncludes: '悬停结果' }, { onlyExpect: { page: '指针页', event: 'click', id: 'css', count: 0 } }] },
+  { id: 'H02', module: 'pointer', purpose: 'mouseenter 到达目标', steps: [{ open: '/pointer' }, { hover: '进入目标', expect: { page: '指针页', event: 'mouseenter', id: 'enter', count: 1, trusted: true } }] },
+  { id: 'H03', module: 'pointer', purpose: 'pointerenter 到达目标', steps: [{ open: '/pointer' }, { hover: '指针进入', expect: { page: '指针页', event: 'pointerenter', id: 'ptr', count: 1, trusted: true } }] },
+  { id: 'H04', module: 'pointer', purpose: '悬停后出现更多按钮', steps: [{ open: '/pointer' }, { hover: '项目乙' }, { outlineIncludes: '更多' }] },
+  { id: 'H05', module: 'pointer', purpose: '延迟菜单在悬停后出现', steps: [{ open: '/pointer' }, { hover: '延迟菜单', settle: 500 }, { outlineIncludes: '延迟项' }] },
+  { id: 'H06', module: 'pointer', purpose: '二级菜单可以继续悬停并点击', steps: [{ open: '/pointer' }, { hover: '产品' }, { hover: '方案' }, { click: '企业服务', expect: { page: '指针页', event: 'click', id: 'ent', count: 1 } }, { outlineIncludes: '企业服务已打开' }] },
+  { id: 'H07', module: 'pointer', purpose: '挂到页面上的菜单可以被看到和点击', steps: [{ open: '/pointer' }, { hover: '门户菜单' }, { outlineIncludes: '门户项' }, { click: '门户项', expect: { page: '指针页', event: 'click', id: 'portal-item', count: 1 } }] },
+  { id: 'H08', module: 'pointer', purpose: '悬停后读到提示', steps: [{ open: '/pointer' }, { hover: '提示按钮', expect: { page: '指针页', event: 'mouseenter', id: 'tip', count: 1 } }, { outlineIncludes: '提示正文' }] },
+  { id: 'H09', module: 'pointer', purpose: 'iframe 内悬停展开菜单', steps: [{ open: '/pointer-frame' }, { hover: '框内悬停', expect: { page: '指针内页', event: 'mouseenter', id: 'ih', count: 1 } }, { outlineIncludes: '框内菜单' }] },
+  { id: 'H10', module: 'pointer', purpose: '被遮住的悬停目标不移动指针', steps: [{ open: '/pointer' }, { click: '盖住悬停', expect: { page: '指针页', event: 'covered', id: 'mask', count: 1 } }, { hover: '被盖悬停', reject: true, expect: { page: '指针页', event: 'mouseenter', id: 'under', count: 0 } }] },
+  { id: 'H11', module: 'pointer', purpose: '悬停后再次观察菜单还在', steps: [{ open: '/pointer' }, { hover: '产品' }, { outlineIncludes: '方案' }, { outlineIncludes: '方案' }] },
+  { id: 'H12', module: 'pointer', purpose: '悬停后点击出现的操作', steps: [{ open: '/pointer' }, { hover: '项目乙' }, { click: '更多', expect: { page: '指针页', event: 'click', id: 'more', count: 1 } }, { click: '查看详情', expect: { page: '指针页', event: 'detail', id: 'yi', count: 1 } }, { outlineIncludes: '项目乙的说明' }] },
+  { id: 'H13', module: 'pointer', purpose: '开放 Shadow 内悬停', steps: [{ open: '/pointer' }, { hover: '影子悬停', expect: { page: '指针页', event: 'mouseenter', id: 'shadow', count: 1 } }, { outlineIncludes: '影子已悬停' }] },
+  { id: 'H14', module: 'pointer', purpose: '滚到视口外后再悬停', steps: [{ open: '/pointer' }, { hover: '远处悬停', expect: { page: '指针页', event: 'mouseenter', id: 'far', count: 1 } }, { outlineIncludes: '远处结果' }] },
+  { id: 'B01', module: 'pointer', purpose: '双击产生 dblclick 且 detail 为 2', quick: true, steps: [{ open: '/pointer' }, { click: '双击格', clickCount: 2, expect: { page: '指针页', event: 'dblclick', id: 'cell', count: 1, detail: 2, trusted: true } }, { onlyExpect: { page: '指针页', event: 'click', id: 'cell', count: 2 } }] },
+  { id: 'B02', module: 'pointer', purpose: '双击表格名称后改成测试项目', steps: [{ open: '/pointer' }, { click: '原名称丙', clickCount: 2, expect: { page: '指针页', event: 'dblclick', id: 'name', count: 1 } }, { fill: '编辑名称', value: '测试项目' }, { click: '保存名称', expect: { page: '指针页', event: 'save', id: 'name', value: '测试项目', count: 1 } }, { outlineIncludes: '已保存 测试项目' }] },
+  { id: 'B03', module: 'pointer', purpose: '双击 iframe 内项目', steps: [{ open: '/pointer-frame' }, { click: '框内项目', clickCount: 2, expect: { page: '指针内页', event: 'dblclick', id: 'idbl', count: 1, detail: 2 } }, { outlineIncludes: '编辑中' }] },
+  { id: 'B04', module: 'pointer', purpose: '第一击移除目标后不再第二击', steps: [{ open: '/pointer' }, { click: '点掉格', clickCount: 2, stopped: true, expect: { page: '指针页', event: 'click', id: 'gone', count: 1 } }, { onlyExpect: { page: '指针页', event: 'dblclick', count: 0 } }] },
+  { id: 'B05', module: 'pointer', purpose: '第一击导航后不再第二击', steps: [{ open: '/pointer' }, { click: '点了就走', clickCount: 2, stopped: true, expect: { page: '指针页', event: 'click', id: 'nav', count: 1 } }] },
+  { id: 'B06', module: 'pointer', purpose: '第一击出现遮罩后不再第二击', steps: [{ open: '/pointer' }, { click: '点出遮罩', clickCount: 2, stopped: true, expect: { page: '指针页', event: 'click', id: 'mask-cell', count: 1 } }, { onlyExpect: { page: '指针页', event: 'dblclick', count: 0 } }] },
+  { id: 'K01', module: 'pointer', purpose: '右键产生 contextmenu', quick: true, steps: [{ open: '/pointer' }, { click: '报告.txt', button: 'right', expect: { page: '指针页', event: 'contextmenu', id: 'file', button: 2, count: 1, trusted: true } }] },
+  { id: 'K02', module: 'pointer', purpose: '自定义菜单里查看属性', steps: [{ open: '/pointer' }, { click: '报告.txt', button: 'right' }, { click: '查看属性', expect: { page: '指针页', event: 'click', id: 'prop', count: 1 } }, { outlineIncludes: '大小 12KB' }] },
+  { id: 'K03', module: 'pointer', purpose: '右键不触发普通点击', steps: [{ open: '/pointer' }, { click: '报告.txt', button: 'right', expect: { page: '指针页', event: 'contextmenu', id: 'file', count: 1 } }, { onlyExpect: { page: '指针页', event: 'click', id: 'file', count: 0 } }] },
+  { id: 'K04', module: 'pointer', purpose: 'iframe 内右键', steps: [{ open: '/pointer-frame' }, { click: '框内文件', button: 'right', expect: { page: '指针内页', event: 'contextmenu', id: 'ifile', button: 2, count: 1 } }, { onlyExpect: { page: '指针内页', event: 'click', id: 'ifile', count: 0 } }] },
+  { id: 'G01', module: 'pointer', purpose: '鼠标按下移动抬起', quick: true, steps: [{ open: '/pointer' }, { drag: '鼠标块', deltaX: 70, deltaY: 0, expect: { page: '指针页', event: 'move', id: 'mouse', count: 1, min: 20 } }] },
+  { id: 'G02', module: 'pointer', purpose: 'Pointer Events 拖动', steps: [{ open: '/pointer' }, { drag: '指针块', deltaX: 60, deltaY: 0, expect: { page: '指针页', event: 'move', id: 'pdrag', count: 1, min: 15, trusted: true } }] },
+  { id: 'G03', module: 'pointer', purpose: 'pointer capture 后仍能拖动', steps: [{ open: '/pointer' }, { drag: '捕获块', deltaX: 50, deltaY: 0, expect: { page: '指针页', event: 'capture', id: 'cap', count: 1, trusted: true } }] },
+  { id: 'G04', module: 'pointer', purpose: '水平滑块拖到指定范围', steps: [{ open: '/pointer' }, { drag: '水平滑块', deltaX: 40, deltaY: 0, expect: { page: '指针页', event: 'slide', id: 'h', count: 1, min: 55, max: 85 } }] },
+  { id: 'G05', module: 'pointer', purpose: '垂直滑块拖到指定范围', steps: [{ open: '/pointer' }, { drag: '垂直滑块', deltaX: 0, deltaY: 40, expect: { page: '指针页', event: 'slide', id: 'v', count: 1, min: 60, max: 90 } }] },
+  { id: 'G06', module: 'pointer', purpose: '分隔条拖宽', steps: [{ open: '/pointer' }, { drag: '分隔条', deltaX: 36, deltaY: 0, expect: { page: '指针页', event: 'resize', id: 'sep', count: 1, min: 140, max: 180 } }, { outlineIncludes: '宽度' }] },
+  { id: 'G07', module: 'pointer', purpose: '列表第三项拖到第一项前', steps: [{ open: '/pointer' }, { drag: '第三项', to: '第一项', expect: { page: '指针页', event: 'sorted', id: 'list', value: '第三项,第一项,第二项', count: 1 } }, { outlineIncludes: '顺序：第三项、第一项、第二项' }] },
+  { id: 'G08', module: 'pointer', purpose: '看板卡片拖到进行中', steps: [{ open: '/pointer' }, { drag: '任务乙', to: '进行中', expect: { page: '指针页', event: 'drop', id: 'card', value: '空>任务乙', count: 1 } }, { outlineIncludes: '进行中：任务乙' }] },
+  { id: 'G09', module: 'pointer', purpose: 'HTML5 原生拖放', steps: [{ open: '/pointer' }, { drag: '原生拖源', to: '原生落点', expect: { page: '指针页', event: 'drop', id: 'html5', count: 1, trusted: true } }] },
+  { id: 'G10', module: 'pointer', purpose: '同一 iframe 内拖动', steps: [{ open: '/pointer-frame' }, { drag: '框内乙', to: '框内甲', expect: { page: '指针内页', event: 'sorted', id: 'inner', value: '框内乙,框内甲', count: 1 } }] },
+  { id: 'G11', module: 'pointer', purpose: '拖动途中取消后按钮抬起', special: 'dragCancel' },
+  { id: 'G12', module: 'pointer', purpose: '拖动途中超时后仍能点击', special: 'dragTimeout' },
+  { id: 'G13', module: 'pointer', purpose: '拖动途中关闭页面后队列可用', special: 'dragClose' },
+  { id: 'G14', module: 'pointer', purpose: '拖动后普通点击和填写仍正常', steps: [{ open: '/pointer' }, { drag: '鼠标块', deltaX: 40, deltaY: 0, expect: { page: '指针页', event: 'move', id: 'mouse', count: 1 } }, { click: '收尾按钮', expect: { page: '指针页', event: 'click', id: 'after', count: 1, buttons: 0 } }, { fill: '收尾输入', value: '恢复', expect: { page: '指针页', event: 'input', id: 'after', value: '恢复', count: 1 } }] },
+  { id: 'G15', module: 'pointer', purpose: '别的页面的引用不能拿来拖', steps: [{ open: '/buttons' }, { remember: '普通按钮' }, { open: '/pointer' }, { dragRef: 'ref', deltaX: 30, reject: true, expect: { page: '指针页', event: 'slide', count: 0 } }] },
+  { id: 'G16', module: 'pointer', purpose: '拖动时另一个标签的点击排队落地', special: 'dragConcurrent' },
+  { id: 'G17', module: 'pointer', purpose: '拖动途中人工接管后恢复点击', special: 'dragTakeover' },
+  { id: 'G18', module: 'pointer', purpose: '拖动途中页面跳走后仍能操作新页', special: 'dragNavigate' },
 ]
 
-const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20, iframe: 32 }
+const EXPECTED = { locate: 21, input: 26, nav: 20, dialog: 17, concurrency: 20, files: 15, recover: 15, snapshot: 20, iframe: 32, pointer: 42 }
 
 export function assertCatalog() {
   const ids = new Set()
@@ -219,7 +263,7 @@ export function assertCatalog() {
     counts[item.module] = (counts[item.module] ?? 0) + 1
     if (item.steps === undefined && item.special === undefined) throw new Error(`${item.id} 没有步骤`)
   }
-  if (cases.length !== 186) throw new Error(`用例 ${cases.length}，期望 186`)
+  if (cases.length !== 228) throw new Error(`用例 ${cases.length}，期望 228`)
   for (const [module, count] of Object.entries(EXPECTED)) {
     if (counts[module] !== count) throw new Error(`${module} ${counts[module] ?? 0}，期望 ${count}`)
   }

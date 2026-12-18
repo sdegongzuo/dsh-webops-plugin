@@ -255,6 +255,12 @@ export const BROWSER_PROVIDER_ENV = 'DSH_BROWSER_PROVIDER'
  */
 export const DEFAULT_MAX_OWNED_TABS = 8
 
+function isPointerPost(
+  request: BrowserMutationRequest,
+): request is Extract<BrowserMutationRequest, { kind: 'click' | 'press' | 'hover' | 'drag' }> {
+  return request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag'
+}
+
 export class BrowserRuntime extends Service {
   static Config: z<BrowserRuntimeConfig> = z.object({
     provider: z.string(),
@@ -712,12 +718,12 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserMutationResult> {
-    if ((request.kind === 'wait' || request.kind === 'click' || request.kind === 'press') && request.observeRef !== undefined) {
+    if ((request.kind === 'wait' || isPointerPost(request)) && request.observeRef !== undefined) {
       if (request.observeRef.trim().length === 0 || (request.kind !== 'wait' && request.observe !== true && request.waitText === undefined)) {
         throw new BrowserError('observe_ref requires a non-empty ref and post-action observation', 'BROWSER_INVALID_PARAMS')
       }
     }
-    if (request.kind === 'click' || request.kind === 'press') {
+    if (isPointerPost(request)) {
       if (request.waitText !== undefined && request.waitText.trim().length === 0) {
         throw new BrowserError('wait_text must contain non-whitespace text', 'BROWSER_INVALID_PARAMS')
       }
@@ -735,7 +741,7 @@ export class BrowserRuntime extends Service {
       let filtered = this.filterOpenedTabs(provider, ownerId, result)
       // 动作后的等待条件：已知本轮完成原文时等文本；只给 observe=true+timeout_ms 时等页面安静（至多 timeout_ms）。
       const followUpWait: Extract<BrowserMutationRequest, { kind: 'wait' }> | undefined =
-        request.kind === 'click' || request.kind === 'press'
+        isPointerPost(request)
           ? request.waitText !== undefined
             ? { kind: 'wait', sessionId: request.sessionId, text: request.waitText,
               ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}) }
@@ -783,12 +789,11 @@ export class BrowserRuntime extends Service {
         })
       }
       const shouldSnapshot = request.kind === 'wait'
-        || ((request.kind === 'click' || request.kind === 'press')
-          && (request.observe === true || request.waitText !== undefined))
+        || (isPointerPost(request) && (request.observe === true || request.waitText !== undefined))
       if (!shouldSnapshot) return filtered
       try {
-        const observeRef = request.kind === 'wait' || request.kind === 'click' || request.kind === 'press' ? request.observeRef : undefined
-        const observeRegion = request.kind === 'wait' || request.kind === 'click' || request.kind === 'press' ? request.observeRegion : undefined
+        const observeRef = request.kind === 'wait' || isPointerPost(request) ? request.observeRef : undefined
+        const observeRegion = request.kind === 'wait' || isPointerPost(request) ? request.observeRegion : undefined
         const requiresFull = filtered.navigated || (filtered.pageChanged?.navigated ?? 0) > 0
           || provider.needsReobserve?.(request.sessionId) === true || provider.hasFullObservation?.(request.sessionId) !== true
         // 显式区域最优先：已知结果区用 region_ref，未知但回复在文档尾部用 region_tail=true，
@@ -800,7 +805,7 @@ export class BrowserRuntime extends Service {
             : observeRegion?.viewport === true ? { viewport: true } : undefined
         // 动作后的默认落点仍是**被操作元素所在的区块**（2026-10-18），但独立 wait 不再回退整页：
         // `previous` 由 provider 按可继承区域重算，无有效区域时默认落文档尾部有界区域。
-        const actionRef = request.kind === 'click' || request.kind === 'press' ? request.ref : undefined
+        const actionRef = isPointerPost(request) ? request.ref : undefined
         const region = explicitRegion ?? (actionRef !== undefined ? { enclosing: actionRef }
           : request.kind === 'wait' ? { previous: true } : undefined)
         const snapshot = await provider.observe({ kind: 'snapshot', sessionId: request.sessionId,
@@ -811,7 +816,7 @@ export class BrowserRuntime extends Service {
         }
         return withCompletion({ ...filtered, epoch: snapshot.epoch, url: snapshot.url, title: snapshot.title, snapshot })
       } catch (error) {
-        if (request.kind === 'click' || request.kind === 'press') {
+        if (isPointerPost(request)) {
           return withCompletion({ ...filtered, actionDispatched: true, observationError: observationFailure(error) })
         }
         throw error

@@ -39,15 +39,18 @@ describe('披露投影：fold 语义', () => {
     expect(initialDisclosureState()).toEqual({ coreOpened: false, loaded: [], pending: {} })
   })
 
-  it('open 成功结算：基础组展开', () => {
-    const state = fold(toolCall('c1', 'webpage_open', { url: 'https://example.com/' }), toolResult('c1'))
+  it('navigate 成功结算：基础组展开（同时兼容旧会话 webpage_open 事件）', () => {
+    const state = fold(toolCall('c1', 'webpage_navigate', { url: 'https://example.com/' }), toolResult('c1'))
     expect(state.coreOpened).toBe(true)
     expect(state.pending).toEqual({})
+    const legacy = fold(toolCall('c2', 'webpage_open', { url: 'https://example.com/' }), toolResult('c2'))
+    expect(legacy.coreOpened).toBe(true)
+    expect(legacy.pending).toEqual({})
   })
 
-  it('open 失败不结算：可见性不变，pending 清掉', () => {
+  it('navigate 失败不结算：可见性不变，pending 清掉', () => {
     const before = initialDisclosureState()
-    const state = fold(toolCall('c1', 'webpage_open', { url: 'https://example.com/' }), toolResult('c1', true))
+    const state = fold(toolCall('c1', 'webpage_navigate', { url: 'https://example.com/' }), toolResult('c1', true))
     expect(state.coreOpened).toBe(false)
     expect(state.pending).toEqual({})
     expect(state).not.toBe(before)
@@ -70,13 +73,18 @@ describe('披露投影：fold 语义', () => {
     }
   })
 
-  it('加载入口按请求展开，枚举外名字不进状态', () => {
+  it('加载入口按请求展开，枚举外名字不进状态（旧会话 console/network 映射到 webpage_debug）', () => {
     const state = fold(
-      toolCall('c1', 'webpage_tools', { tools: ['webpage_console', 'webpage_find', 'webpage_snapshot'] }),
+      toolCall('c1', 'webpage_tools', { tools: ['webpage_debug', 'webpage_find', 'webpage_snapshot'] }),
       toolResult('c1'),
     )
-    expect(state.loaded).toEqual(['webpage_console', 'webpage_find'])
+    expect(state.loaded).toEqual(['webpage_debug', 'webpage_find'])
     expect(state.coreOpened).toBe(false)
+    const legacy = fold(
+      toolCall('c2', 'webpage_tools', { tools: ['webpage_console', 'webpage_network'] }),
+      toolResult('c2'),
+    )
+    expect(legacy.loaded).toEqual(['webpage_debug'])
   })
 
   it('加载失败（未知名整次拒绝）不加载任何工具', () => {
@@ -88,14 +96,19 @@ describe('披露投影：fold 语义', () => {
     expect(state.pending).toEqual({})
   })
 
-  it('重复加载幂等：loaded 去重有序', () => {
+  it('重复加载幂等：loaded 去重有序（旧会话 webpage_locate 映射为 webpage_element）', () => {
     const state = fold(
       toolCall('c1', 'webpage_tools', { tools: ['webpage_find'] }),
       toolResult('c1'),
-      toolCall('c2', 'webpage_tools', { tools: ['webpage_find', 'webpage_locate'] }),
+      toolCall('c2', 'webpage_tools', { tools: ['webpage_find', 'webpage_element'] }),
       toolResult('c2'),
     )
-    expect(state.loaded).toEqual(['webpage_find', 'webpage_locate'])
+    expect(state.loaded).toEqual(['webpage_element', 'webpage_find'])
+    const legacy = fold(
+      toolCall('c3', 'webpage_tools', { tools: ['webpage_locate'] }),
+      toolResult('c3'),
+    )
+    expect(legacy.loaded).toEqual(['webpage_element'])
   })
 
   it('没有配对的 result 不结算；来路不明的 result 被忽略', () => {

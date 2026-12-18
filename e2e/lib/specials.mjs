@@ -761,6 +761,138 @@ export const specials = {
     })
   },
 
+  async dragCancel(h) {
+    const { session, observation } = await page(h, '/pointer')
+    const ref = h.named(observation, '水平滑块')
+    const controller = new AbortController()
+    const cursor = h.fixture.cursor()
+    const pending = h.runtime.mutate({ kind: 'drag', sessionId: session.id, ref: ref.ref, deltaX: 160, deltaY: 0 }, h.A, controller.signal)
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      const down = h.fixture.since(cursor).some((item) => item.event === 'pointerdown' || item.id === 'h')
+      if (down) break
+      await h.sleep(20)
+    }
+    controller.abort()
+    const tool = await h.tryCall(() => pending)
+    const again = await h.runtime.observe({ kind: 'snapshot', sessionId: session.id, full: true }, h.A)
+    const button = h.named(again, '收尾按钮')
+    const clicked = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: button.ref }, h.A))
+    await h.sleep(250)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'after' && item.event === 'click')
+    return verdict(clicked.ok && hits.length === 1 && hits[0].buttons === 0, {
+      falseSuccess: clicked.ok && hits.length === 0,
+      tool: tool.ok ? '拖动已完成' : tool.error,
+      expected: '取消后仍能点击一次，且点击时没有残留按下',
+      actual: `点击 ${hits.length} buttons=${hits[0]?.buttons}`,
+    })
+  },
+
+  async dragTimeout(h) {
+    const { session, observation } = await page(h, '/pointer')
+    const ref = h.named(observation, '水平滑块')
+    const cursor = h.fixture.cursor()
+    const tool = await h.tryCall(() => h.runtime.mutate({
+      kind: 'drag', sessionId: session.id, ref: ref.ref, deltaX: 160, deltaY: 0,
+    }, h.A, AbortSignal.timeout(350)))
+    const again = await h.runtime.observe({ kind: 'snapshot', sessionId: session.id, full: true }, h.A)
+    const button = h.named(again, '收尾按钮')
+    const clicked = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: button.ref }, h.A))
+    await h.sleep(250)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'after' && item.event === 'click')
+    return verdict(clicked.ok && hits.length === 1, {
+      timeout: tool.timeout === true,
+      falseSuccess: clicked.ok && hits.length === 0,
+      tool: tool.ok ? '拖动赶在超时前完成' : tool.error,
+      expected: '超时或完成后仍能点击一次',
+      actual: `点击 ${hits.length}`,
+    })
+  },
+
+  async dragClose(h) {
+    const { session, observation } = await page(h, '/pointer')
+    const ref = h.named(observation, '水平滑块')
+    const pending = h.runtime.mutate({ kind: 'drag', sessionId: session.id, ref: ref.ref, deltaX: 140, deltaY: 0 }, h.A)
+    await h.sleep(80)
+    const closed = await h.tryCall(() => h.runtime.close(session.id, h.A))
+    const tool = await h.tryCall(() => pending)
+    const next = await page(h, '/recover')
+    const button = h.named(next.observation, '恢复按钮')
+    const cursor = h.fixture.cursor()
+    const clicked = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: next.session.id, ref: button.ref }, h.A))
+    await h.sleep(250)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'ok')
+    return verdict(clicked.ok && hits.length === 1, {
+      falseSuccess: clicked.ok && hits.length === 0,
+      tool: `关闭 ${closed.ok ? '成功' : '拒绝'} 拖动 ${tool.ok ? '完成' : '结束'}`,
+      expected: '关闭竞争之后新页面仍能点击一次',
+      actual: `事件 ${hits.length}`,
+    })
+  },
+
+  async dragConcurrent(h) {
+    const dragPage = await page(h, '/pointer')
+    const clickPage = await page(h, '/recover')
+    const slider = h.named(dragPage.observation, '水平滑块')
+    const button = h.named(clickPage.observation, '恢复按钮')
+    const cursor = h.fixture.cursor()
+    const both = await Promise.all([
+      h.tryCall(() => h.runtime.mutate({ kind: 'drag', sessionId: dragPage.session.id, ref: slider.ref, deltaX: 50, deltaY: 0 }, h.A)),
+      h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: clickPage.session.id, ref: button.ref }, h.A)),
+    ])
+    await h.sleep(300)
+    const clicks = h.fixture.since(cursor).filter((item) => item.id === 'ok' && item.event === 'click')
+    const slides = h.fixture.since(cursor).filter((item) => item.id === 'h' && item.event === 'slide')
+    return verdict(both.every((item) => item.ok) && clicks.length === 1 && slides.length === 1, {
+      duplicate: clicks.length > 1,
+      falseSuccess: both.some((item) => item.ok) && (clicks.length === 0 || slides.length === 0),
+      tool: `拖动 ${slides.length} 点击 ${clicks.length}`,
+      expected: '拖动和另一个标签的点击都落地一次',
+      actual: `拖动成功 ${both[0].ok} 点击成功 ${both[1].ok}`,
+    })
+  },
+
+  async dragTakeover(h) {
+    const { session, observation } = await page(h, '/pointer')
+    const ref = h.named(observation, '水平滑块')
+    const pending = h.runtime.mutate({ kind: 'drag', sessionId: session.id, ref: ref.ref, deltaX: 120, deltaY: 0 }, h.A)
+    await h.sleep(60)
+    const switched = await h.transport.setControl(session.id, 'human')
+    const tool = await h.tryCall(() => pending)
+    await h.transport.setControl(session.id, 'agent')
+    const again = await h.runtime.observe({ kind: 'snapshot', sessionId: session.id, full: true }, h.A)
+    const button = h.named(again, '收尾按钮')
+    const cursor = h.fixture.cursor()
+    const clicked = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: session.id, ref: button.ref }, h.A))
+    await h.sleep(250)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'after' && item.event === 'click')
+    return verdict(switched.holder === 'human' && clicked.ok && hits.length === 1, {
+      falseSuccess: clicked.ok && hits.length === 0,
+      tool: `接管 ${switched.holder} 拖动 ${tool.ok ? '完成' : '停下'}`,
+      expected: '交还后仍能点击一次',
+      actual: `事件 ${hits.length}`,
+    })
+  },
+
+  async dragNavigate(h) {
+    const { session, observation } = await page(h, '/pointer')
+    const ref = h.named(observation, '途中跳转')
+    const cursor = h.fixture.cursor()
+    const tool = await h.tryCall(() => h.runtime.mutate({ kind: 'drag', sessionId: session.id, ref: ref.ref, deltaX: 80, deltaY: 0 }, h.A))
+    await h.sleep(300)
+    const next = await page(h, '/recover')
+    const button = h.named(next.observation, '恢复按钮')
+    const clicked = await h.tryCall(() => h.runtime.mutate({ kind: 'click', sessionId: next.session.id, ref: button.ref }, h.A))
+    await h.sleep(250)
+    const hits = h.fixture.since(cursor).filter((item) => item.id === 'ok' && item.event === 'click')
+    return verdict(clicked.ok && hits.length === 1, {
+      falseSuccess: clicked.ok && hits.length === 0,
+      tool: tool.ok ? '拖动在跳转前完成' : tool.error,
+      expected: '页面跳走后新页面仍能点击一次',
+      actual: `事件 ${hits.length}`,
+    })
+  },
+
   async activateFront(h) {
     const back = await page(h, '/recover')
     const front = await page(h, '/buttons')

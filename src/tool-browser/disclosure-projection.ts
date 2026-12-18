@@ -27,7 +27,7 @@ export const DISCLOSURE_PROJECTION_KEY = 'webpageToolDisclosure'
  * 序列化状态或 fold 语义变更时 +1：宿主持久化缓存行带 `ver`，版本不匹配的行
  * 会被丢弃并从头重折，不会被前向应用成垃圾。
  */
-export const DISCLOSURE_PROJECTION_STATE_VERSION = 1
+export const DISCLOSURE_PROJECTION_STATE_VERSION = 3
 
 /** 一个待结算的网页工具调用：`tool/call` 已入日志、`tool/result` 未到。 */
 interface PendingCall {
@@ -133,15 +133,25 @@ function parseArguments(raw: unknown): Record<string, unknown> | undefined {
  * 不进入网页任务，不记录。加载项只收枚举内的名字 —— 未知名在工具层就被整次
  * 拒绝，这里过滤只是让 fold 与回执保持一致。
  */
+/** 历史会话曾加载过的旧工具名 → 当前可加载名（重启/重载无缝恢复）。 */
+const LEGACY_LOADABLE_ALIAS: Readonly<Record<string, string>> = Object.freeze({
+  webpage_locate: 'webpage_element',
+  webpage_console: 'webpage_debug',
+  webpage_network: 'webpage_debug',
+})
+
 function pendingCallFor(name: string, rawArguments: unknown): PendingCall | undefined {
-  if (name === webpageToolName('open')) return { kind: 'open', tools: [] }
+  if (name === webpageToolName('navigate') || name === webpageToolName('open')) return { kind: 'open', tools: [] }
   if (name === webpageToolName('tabs')) {
     return parseArguments(rawArguments)?.action === 'claim' ? { kind: 'claim', tools: [] } : undefined
   }
   if (name === WEBPAGE_LOADER_TOOL) {
     const requested = parseArguments(rawArguments)?.tools
     const tools = Array.isArray(requested)
-      ? requested.filter(entry => typeof entry === 'string' && WEBPAGE_LOADABLE_TOOLS.includes(entry))
+      ? requested
+        .filter((entry): entry is string => typeof entry === 'string')
+        .map(entry => LEGACY_LOADABLE_ALIAS[entry] ?? entry)
+        .filter(entry => WEBPAGE_LOADABLE_TOOLS.includes(entry))
       : []
     // 一个可加载名字都不剩的调用（空数组 / 全未知名 / 畸形参数）不记录：
     // 它要么被工具层整次拒绝，要么什么也不加载，进状态只会留下垃圾 pending。

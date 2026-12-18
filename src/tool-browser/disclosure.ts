@@ -26,13 +26,13 @@ import {
 export const WEBPAGE_LOADER_TOOL = 'webpage_tools'
 
 /** 首次进入网页任务就可见的工具（不含加载入口）。 */
-export const WEBPAGE_INITIAL_KEYS = ['open', 'tabs', 'execute'] as const
+export const WEBPAGE_INITIAL_KEYS = ['navigate', 'tabs'] as const
 
-/** open 或 claim **成功**之后自动展开的基础操作。 */
-export const WEBPAGE_BASE_KEYS = ['navigate', 'snapshot', 'click', 'fill', 'press', 'wait'] as const
+/** navigate 或 claim **成功**之后自动展开的基础操作。 */
+export const WEBPAGE_BASE_KEYS = ['snapshot', 'mouse', 'input', 'wait', 'execute'] as const
 
-/** 只能逐项加载的工具：搜索、滚动、定位、视觉、控制台、网络。 */
-export const WEBPAGE_LOADABLE_KEYS = ['find', 'scroll', 'locate', 'screenshot', 'console', 'network', 'dialog', 'upload', 'download'] as const
+/** 只能逐项加载的工具：搜索、元素检查、视觉、诊断、弹窗与文件。 */
+export const WEBPAGE_LOADABLE_KEYS = ['find', 'element', 'screenshot', 'debug', 'dialog', 'upload', 'download'] as const
 
 /**
  * 与网页工具重复的**宿主内置**工具：装了网页能力的对话里一律屏蔽。

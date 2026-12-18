@@ -112,74 +112,39 @@ const ATTACHMENT_SCHEMA = {
 } as const
 
 /**
- * 注册 `webpage_open`。
+ * 注册 `webpage_navigate`：合并「打开/复用受控标签」与「已有标签导航/历史切换」。
  *
- * 打开**成功**才把该对话提升到基础组（逐步披露）：失败不提升，模型看到的仍是初始四项。
+ * - 省略 `session_id`：打开或复用受控标签（可省略 `url` 打开空白页），成功后展开基础组（逐步披露）。
+ * - 提供 `session_id`：在该标签上按 `url` 或 `history`（二选一）跳转。
+ * - 成功即清空对应会话的本地大纲缓存（打开、复用、跳转均推进 ref 纪元）；失败不清理缓存，也不提升披露阶段。
  *
- * @param ctx - 上下文；其 `browser` 服务执行打开动作。
- * @param cache - find 的 snapshot 缓存；打开成功即删（理由见 execute 内的注释）。
+ * @param ctx - 上下文；其 `browser` 服务执行打开与跳转。
+ * @param cache - find 的 snapshot 缓存；成功即删。
  * @param disclosure - 逐步披露控制器；缺省时不接线（单测与未启用披露的场景）。
+ * @param enabled - 细粒度开关：保持原有 `open` / `navigate` 配置不扩大权限。
  */
-export function registerOpen(ctx: Context, cache: SnapshotCache, disclosure?: ToolDisclosure): void {
-  ctx.tools.register(defineTool({
-    name: 'webpage_open',
-    description:
-      'Open a controlled webpage and return its session id. Reuse an idle tab with the same full URL, or a tab this conversation already holds (see system prompt). Omit url for a blank page.',
-    parameters: {
-      url: {
-        type: 'string',
-        description: 'Absolute http(s) URL to load. Omit to open a blank page.',
-      },
-    },
-    output: {
-      schema: SESSION_OUTPUT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: formatSessionOutput(value) }],
-    },
-    timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
-    async execute(args, exec) {
-      const session = await ctx.browser.open(
-        args.url === undefined ? {} : { url: args.url },
-        callerOf(exec),
-        exec.signal,
-      )
-      // 只有真的拿到会话才展开基础组：打开失败时模型仍应停在初始四项。
-      disclosure?.markOpened(exec.agent)
-      // 打开成功同样要让旧大纲作废：open 既可能「领取空闲的同 URL 标签」，也可能新建标签，
-      // 两种落点在 provider 侧都会作废 ref 纪元并重拍快照 —— 缓存里那份大纲属于**上一个纪元**，
-      // 甚至可能属于上一个 owner（领取时），留着它等于让本对话越过「先 snapshot」直接检索别人的页面大纲。
-      // 与 navigate 同一条规则（见 registerNavigate）：成功即删，不判断 key 是否存在（Map.delete 本身幂等）。
-      //
-      // 失败路径**刻意不删**：open 抛错时没有产生新会话、纪元也没推进，缓存里那份仍是当前有效的观察；
-      // 此时删掉只会让模型「打开失败 → 连原有的 find 也不能用了」再多付一次快照成本，
-      // 而它并没有得到任何新的页面事实。
-      cache.delete(session.id)
-      return toSessionOutput(session)
-    },
-    presentCall: args => observeCall(
-      args.url === undefined ? 'Open browser tab' : `Open browser tab: ${args.url}`,
-      'fetch',
-      args.url,
-    ),
-  }))
-}
-
-/**
- * 注册 `webpage_navigate`。
- * @param ctx - 上下文；其 `browser` 服务执行跳转。
- * @param cache - find 的 snapshot 缓存；导航成功即删（旧大纲的 ref 已全部作废）。
- */
-export function registerNavigate(ctx: Context, cache: SnapshotCache): void {
+export function registerNavigate(
+  ctx: Context,
+  cache: SnapshotCache,
+  disclosure?: ToolDisclosure,
+  enabled: { open: boolean; navigate: boolean } = { open: true, navigate: true },
+): void {
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
     description:
-      'Navigate with exactly one of url or history. Prefer history over executing history.back(); unavailable history fails BROWSER_NAVIGATION_FAILED. Every navigation invalidates refs: take a full webpage_snapshot before ref use to avoid BROWSER_STALE_REF.',
+      'Open or reuse a controlled tab (omit session_id; omit url for a blank page) or navigate an existing tab with session_id and exactly one of url or history. '
+      + 'Prefer history over history.back(); unavailable history fails BROWSER_NAVIGATION_FAILED. '
+      + 'Invalidates refs: take a full webpage_snapshot before ref use to avoid BROWSER_STALE_REF.',
     parameters: {
-      session_id: SESSION_ID_PARAMETER,
-      url: { type: 'string', description: 'Absolute http(s) URL to load. Exclusive with history.' },
+      session_id: {
+        type: 'string',
+        description: 'Omit to open/reuse a tab; required for history.',
+      },
+      url: { type: 'string', description: 'Absolute http(s) URL; exclusive with history.' },
       history: {
         type: 'string',
         enum: ['back', 'forward', 'reload'],
-        description: 'Browser history; exclusive with url.',
+        description: 'Exclusive with url.',
       },
     },
     output: {
@@ -188,21 +153,56 @@ export function registerNavigate(ctx: Context, cache: SnapshotCache): void {
     },
     timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
     async execute(args, exec) {
+      const sessionId = args.session_id === undefined ? undefined : String(args.session_id)
       const url = args.url === undefined ? undefined : String(args.url)
       const history = args.history === undefined ? undefined : String(args.history)
+      if (sessionId === undefined) {
+        if (!enabled.open) {
+          throw new BrowserError(
+            'webpage_navigate 的打开新页能力（open）在当前配置中已关闭。未派发任何浏览器操作。',
+            'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
+        const session = await ctx.browser.open(
+          url === undefined ? {} : { url },
+          callerOf(exec),
+          exec.signal,
+        )
+        disclosure?.markOpened(exec.agent)
+        cache.delete(session.id)
+        return toSessionOutput(session)
+      }
+      if (!enabled.navigate) {
+        throw new BrowserError(
+          'webpage_navigate 的已有标签导航能力（navigate）在当前配置中已关闭。未派发任何浏览器操作。',
+          'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+        )
+      }
       const session = await ctx.browser.navigate({
-        sessionId: args.session_id,
+        sessionId,
         ...url !== undefined ? { url } : {},
         ...history !== undefined ? { history: history as 'back' | 'forward' | 'reload' } : {},
       }, callerOf(exec), exec.signal)
+      disclosure?.markOpened(exec.agent)
       cache.delete(session.id)
       return toSessionOutput(session)
     },
-    presentCall: args => observeCall(
-      args.history === undefined ? `Navigate to ${String(args.url)}` : `Navigate ${String(args.history)}`,
-      'fetch',
-      args.history === undefined ? args.url : undefined,
-    ),
+    presentCall: args => {
+      if (args.session_id === undefined) {
+        return observeCall(
+          args.url === undefined ? 'Open browser tab' : `Open browser tab: ${String(args.url)}`,
+          'fetch',
+          args.url === undefined ? undefined : String(args.url),
+        )
+      }
+      return observeCall(
+        args.history === undefined ? `Navigate to ${String(args.url)}` : `Navigate ${String(args.history)}`,
+        'fetch',
+        args.history === undefined ? String(args.url) : undefined,
+      )
+    },
   }))
 }
 

@@ -80,6 +80,7 @@ import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
 import { normalizeLimit, capResult, describeKey } from './provider-helpers.ts'
 import { FILL_FUNCTION } from './page-scripts.ts'
+import { performClick, performDrag, performHover, type PointerEnv } from './pointer-actions.ts'
 
 function rejectFill(kind: unknown): BrowserError {
   const reason = kind === 'disabled'
@@ -90,7 +91,7 @@ function rejectFill(kind: unknown): BrowserError {
         ? 'the text is longer than the control maxlength (UTF-16 code units)'
         : 'the target does not accept text'
   return new BrowserError(
-    `webpage_fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
+    `webpage_input action=fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
     'BROWSER_FILL_REJECTED',
     { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
   )
@@ -819,7 +820,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     // 在**派发之前**记一笔赊账，让那一刻的 `Page.frameNavigated` / `navigatedWithinDocument`
     // 到达时不进脏累加器 —— 那一次换文档是本次动作自己造成的，回执里的 `navigated: true`
     // 已经报过，重复报会让模型以为「有人在旁边动过页面」（§6.3 要求与 `detectNavigation` 去重）。
-    if (request.kind === 'click' || request.kind === 'press') session.dirty.expectSelfNavigation()
+    if (request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag') {
+      session.dirty.expectSelfNavigation()
+    }
     const result = await this.dispatchMutation(session, request, signal)
     // fill / scroll 不监视弹窗：输入与滚动不触发 window.open，等在这里纯属白付
     // TAB_OPEN_WATCH_MS（250ms）—— 每次操作都付。真有怪页面在 input/scroll 里开窗，
@@ -838,7 +841,23 @@ export class CdpBrowserProvider implements BrowserProvider {
   ): Promise<BrowserMutationResult> {
     switch (request.kind) {
       case 'click':
-        return this.click(session, request.ref, signal)
+        return this.click(session, request.ref, signal, {
+          ...request.button !== undefined ? { button: request.button } : {},
+          ...request.clickCount !== undefined ? { clickCount: request.clickCount } : {},
+        })
+      case 'hover':
+        return performHover(this.pointerEnv(), session, request.ref, signal)
+      case 'drag':
+        return performDrag(this.pointerEnv(), session, {
+          ref: request.ref,
+          ...request.toRef !== undefined ? { toRef: request.toRef } : {},
+          ...request.deltaX !== undefined ? { deltaX: request.deltaX } : {},
+          ...request.deltaY !== undefined ? { deltaY: request.deltaY } : {},
+          ...request.fromX !== undefined ? { fromX: request.fromX } : {},
+          ...request.fromY !== undefined ? { fromY: request.fromY } : {},
+          ...request.toX !== undefined ? { toX: request.toX } : {},
+          ...request.toY !== undefined ? { toY: request.toY } : {},
+        }, signal)
       case 'fill':
         return this.fill(session, request.ref, request.value, signal)
       case 'press':
@@ -997,7 +1016,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const parsed = request.actionRef === undefined ? undefined : parseActionRef(request.actionRef)
     if (request.actionRef !== undefined && (parsed === undefined || parsed.sessionId !== session.targetId)) {
       throw new BrowserError(
-        'webpage_network action_ref must be a mark from this session',
+        'webpage_debug action_ref must be a mark from this session',
         'BROWSER_INVALID_PARAMS',
         { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
       )
@@ -1005,7 +1024,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const timeoutMs = request.timeoutMs ?? 5000
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_WAIT_TIME_MS) {
       throw new BrowserError(
-        `webpage_network timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`,
+        `webpage_debug timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`,
         'BROWSER_INVALID_PARAMS',
         { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
       )
@@ -1413,7 +1432,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session = this.sessions.get(sessionId)
     if (session === undefined) {
       throw new BrowserError(
-        `unknown browser session "${sessionId}"; open one with webpage_open and reuse the session id it returns`,
+        `unknown browser session "${sessionId}"; open one with webpage_navigate and reuse the session id it returns`,
         'BROWSER_TARGET_NOT_FOUND',
       )
     }
@@ -1456,97 +1475,33 @@ export class CdpBrowserProvider implements BrowserProvider {
    * 全部 DISPATCHED，页面可能被误触，这不是零副作用。命中测试**查不出来**（跨源 / CSP 拦下
    * evaluate）时不拒绝：无证据不误拒，宁可放过一次遮挡，也不许把 click 打成失败。
    */
-  private async click(session: SessionState, ref: string, signal?: AbortSignal): Promise<BrowserMutationResult> {
-    const beforeUrl = session.url
-    const target = session.refs.resolve(ref)
-    this.assertInteractive(target, 'webpage_click')
-    let objectId: string | undefined
-    let hit: HitTestOutcome | undefined
-    try {
-      // 窗口输入权（方案 §4）：一个窗口同时最多一个有效票，候补至预算到期。
-      const lease = await this.acquireWindowInput(session.targetId, signal)
-      try {
-        // 取得票后重新过门禁：排队期间可能已释放 / 移交 / 人工接管 / 交还待重观察。
-        this.assertWritable(session)
-        if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
-        // 后台页面的 smooth 滚动可能暂停；先准备可见标签，再滚动和量落点。
-        // 否则激活后布局已经改变，却仍把之前的视口外坐标用于真实输入。
-        await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
-        if (lease !== undefined) {
-          // Electron 新视图可先报告 visible，再准备好输入帧。先同步两帧再测量，
-          // 避免首击已回包但页面没有收到；等待使用原调用的信号与命令预算。
-          await this.waitForInputFrames(session, signal)
-          this.assertWritable(session)
-          this.assertInputNotRevoked(lease)
-        }
-        objectId = await this.nodes.resolveObjectId(session, ref, signal)
-        await this.nodes.assertEnabled(session, objectId, ref, signal, target.cdpSessionId)
-        const box = await this.nodes.elementViewportBox(session, objectId, signal, true, 'visible', target.cdpSessionId)
-        const localPoint = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-        const framed = await this.nodes.frameClickPoint(session, target, objectId, signal)
-        const point = framed === undefined
-          ? localPoint
-          : { x: framed.x + framed.width / 2, y: framed.y + framed.height / 2 }
-        if (framed === undefined && ((box.viewportWidth !== undefined && (point.x < 0 || point.x >= box.viewportWidth))
-          || (box.viewportHeight !== undefined && (point.y < 0 || point.y >= box.viewportHeight)))) {
-          throw new BrowserError(
-            'the target centre is still outside the viewport after scrolling; no mouse event was dispatched. '
-              + 'Use webpage_locate to verify its position or take a fresh snapshot before retrying.',
-            'BROWSER_PROTOCOL_ERROR',
-          )
-        }
-        hit = await this.nodes.hitTest(session, objectId, framed === undefined ? point : localPoint, signal, target.cdpSessionId)
-        if (framed !== undefined) {
-          const ownerHit = await this.nodes.frameOwnerHit(session, target, point, signal)
-          if (ownerHit === 'other' || ownerHit === 'none') {
-            throw new BrowserError(this.occludedMessage({
-              hit: 'other',
-              node: { role: 'element', name: ownerHit === 'none' ? '' : 'page overlay', hint: '' },
-            }), 'BROWSER_TARGET_OCCLUDED')
-          }
-        }
-        // 命中测试证实落点被别的元素盖住 → **派发前拒绝**。旧实现「事件照发、回执如实」会
-        // 把鼠标事件实际打到遮罩上 —— 真实对话复验里连续三次被盖点击全部 DISPATCHED，
-        // 页面可能被误触。命中测试查不出来（`undefined`）不拒绝：无证据不误拒，宁可放过
-        // 一次遮挡。
-        // 措辞只说「鼠标事件没发出去」：上面 `:1343` 的量点已经先 `scrollIntoView` 过，
-        // 所以这里**不是**零页面副作用（2026-11-28 核对；回执原文见 {@link occludedMessage}）。
-        if (hit?.hit === 'other') {
-          throw new BrowserError(this.occludedMessage(hit), 'BROWSER_TARGET_OCCLUDED')
-        }
-        // L2（2026-10-08 独立验收）：后台 reload 后的标签 `visibilityState=hidden` —— 布局、
-        // elementFromPoint 全都正常，但真实鼠标事件派给一个不可见页面后**页面收不到**：
-        // 回执 done、页面计数不动（submits=0）。innerWidth>0 与命中测试都判不出这个坑，
-        // 所以派发前把本标签切到前台并确认页面真的可见；
-        // 激活后仍不可见就在派发前拒绝 —— 只保证「没有输入替你发出」，量点时的滚动
-        // 与激活本身可能已经动过页面（2026-11-28 核对）。
-        this.assertWritable(session)
-        this.assertInputNotRevoked(lease)
-        // 量点后若被另一会话切到后台，拒绝而不再次激活，避免恢复滚动后复用旧坐标。
-        await this.ensureInputDispatchable(session, signal, false, lease?.ticket)
-        const options = { signal, timeoutMs: this.config.commandTimeoutMs }
-        await session.connection.send('Input.dispatchMouseEvent', {
-          type: 'mousePressed', ...point, button: 'left', clickCount: 1,
-        }, options)
-        this.assertInputNotRevoked(lease)
-        await session.connection.send('Input.dispatchMouseEvent', {
-          type: 'mouseReleased', ...point, button: 'left', clickCount: 1,
-        }, options)
-      } catch (error) {
-        this.assertInputNotRevoked(lease)
-        throw error
-      } finally {
-        // 临界区结束：清票上下文并释放窗口资源（释放 ≠ 业务动作成功）。
-        if (lease !== undefined) {
-          session.connection.setWindowTicket(undefined)
-          await lease.release()
-        }
-      }
-    } finally {
-      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
+  private pointerEnv(): PointerEnv {
+    return {
+      commandTimeoutMs: this.config.commandTimeoutMs,
+      assertInteractive: (target, action) => { this.assertInteractive(target, action) },
+      assertWritable: (session) => { this.assertWritable(session) },
+      assertInputNotRevoked: (lease) => { this.assertInputNotRevoked(lease) },
+      acquireWindowInput: (tabId, signal) => this.acquireWindowInput(tabId, signal),
+      ensureInputDispatchable: (session, signal, allowActivation, ticket) => this.ensureInputDispatchable(session, signal, allowActivation, ticket),
+      waitForInputFrames: (session, signal) => this.waitForInputFrames(session, signal),
+      occludedMessage: (hit) => this.occludedMessage(hit),
+      nodes: this.nodes,
+      settle: (session, action, beforeUrl, awaitNavigation, signal) => this.navigation.settleMutation(session, action, beforeUrl, awaitNavigation, signal),
+      describeTarget: (result, target, hit) => this.describeClick(result, target, hit),
     }
-    const result = await this.navigation.settleMutation(session, 'click', beforeUrl, true, signal)
-    return this.describeClick(result, target, hit)
+  }
+
+  /**
+   * 点击、双击与右键。默认左键单击的事件序列与原先一致。
+   * 瞄准、遮挡和输入权在 {@link performClick}。
+   */
+  private async click(
+    session: SessionState,
+    ref: string,
+    signal?: AbortSignal,
+    gesture: { readonly button?: 'left' | 'right'; readonly clickCount?: 1 | 2 } = {},
+  ): Promise<BrowserMutationResult> {
+    return performClick(this.pointerEnv(), session, ref, gesture, signal)
   }
 
   /** 被盖点击的拒绝理由：点名遮罩、说明为什么拒绝、给可执行的恢复路径（方案 §3.1）。 */
@@ -1578,7 +1533,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     throw new BrowserError(
       `${action} needs an actionable element; ref=${target.ref} (${target.role} "${target.name}") is a `
         + 'read-only text anchor for locating content. Use it with webpage_snapshot(region_ref=...), '
-        + 'webpage_locate or a screenshot; to interact, take a webpage_snapshot and use a '
+        + 'webpage_element or a screenshot; to interact, take a webpage_snapshot and use a '
         + 'link/button/textbox ref instead. Nothing was dispatched.',
       'BROWSER_READ_ONLY_ANCHOR',
     )
@@ -1618,7 +1573,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     signal?: AbortSignal,
   ): Promise<BrowserMutationResult> {
     const beforeUrl = session.url
-    this.assertInteractive(session.refs.resolve(ref), 'webpage_fill')
+    this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=fill')
     let objectId: string | undefined
     try {
       const lease = await this.acquireWindowInput(session.targetId, signal)
@@ -1640,7 +1595,7 @@ export class CdpBrowserProvider implements BrowserProvider {
         const filled = outcome.result?.value
         if (filled === 'select-miss') {
           throw new BrowserError(
-            'webpage_fill did not change the dropdown: no option value or label matched the requested text. '
+            'webpage_input action=fill did not change the dropdown: no option value or label matched the requested text. '
             + 'Existing options were left intact and nothing was written. Choose a value or label from the latest snapshot.',
             'BROWSER_OPTION_NOT_FOUND',
             { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve' },
@@ -1685,7 +1640,7 @@ export class CdpBrowserProvider implements BrowserProvider {
   ): Promise<BrowserMutationResult> {
     const beforeUrl = session.url
     const keyInfo = describeKey(key)
-    this.assertInteractive(session.refs.resolve(ref), 'webpage_press')
+    this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=press')
     let objectId: string | undefined
     try {
       const lease = await this.acquireWindowInput(session.targetId, signal)
@@ -1763,7 +1718,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const dx = typeof deltaX === 'number' && Number.isFinite(deltaX) ? deltaX : 0
     const dy = typeof deltaY === 'number' && Number.isFinite(deltaY) ? deltaY : 0
     if (dx === 0 && dy === 0) {
-      throw new BrowserError('webpage_scroll needs a non-zero deltaX or deltaY', 'BROWSER_PROTOCOL_ERROR')
+      throw new BrowserError('webpage_mouse action=scroll needs a non-zero deltaX or deltaY', 'BROWSER_PROTOCOL_ERROR')
     }
     const lease = await this.acquireWindowInput(session.targetId, signal)
     try {

@@ -178,7 +178,14 @@ function shortLocation(url: string, title: string): string {
 /** mutation 工具的输出。 */
 export interface MutationOutput {
   session_id: string
-  action: 'click' | 'fill' | 'press' | 'scroll' | 'wait'
+  action: 'click' | 'hover' | 'drag' | 'fill' | 'press' | 'scroll' | 'wait'
+  pointer?: {
+    gesture: 'move' | 'click' | 'double-click' | 'context-menu' | 'drag'
+    dispatched: boolean
+    stopped?: string
+    steps?: number
+    button_state?: 'up' | 'unknown'
+  }
   epoch: number
   url: string
   title: string
@@ -226,7 +233,7 @@ function formatNoNavigation(value: MutationOutput): string {
   const target = value.target
   if (target !== undefined && target.href !== undefined) {
     return `\nThe click did NOT navigate. Target: role=${target.role}, name="${target.name}", href=${target.href}. `
-      + 'Next step: press Enter on the same ref (webpage_press) — links that rewrite on mousedown or open in a new tab often need it — '
+      + 'Next step: press Enter via webpage_input action=press on the same ref — links that rewrite on mousedown or open in a new tab often need it — '
       + `or navigate straight to that href with webpage_navigate.`
   }
   const who = target === undefined
@@ -311,7 +318,25 @@ export function formatReboundRefs(refs: { ref: string; role: string; name: strin
     + `${listed}${more}. A regional snapshot does not invalidate refs, so these kept their numbers — but each now `
     + 'points at a newly created node carrying the same role and name. That is what a plain re-render looks like, so '
     + 'it is usually harmless; it is also what a list reorder / replacement looks like, and those two cannot be told '
-    + 'apart from here. Verify one of them with webpage_locate, or take a full webpage_snapshot, before acting on them.'
+    + 'apart from here. Verify one of them with webpage_element, or take a full webpage_snapshot, before acting on them.'
+}
+
+function formatPointerFact(pointer: MutationOutput['pointer']): string {
+  if (pointer === undefined) return ''
+  const lead = pointer.gesture === 'move'
+    ? '\nPointer moved onto the target. This does not confirm that a menu, tooltip, or hover style appeared.'
+    : pointer.gesture === 'double-click'
+      ? '\nDouble-click was sent as one input action. This confirms the events were dispatched, not that editing started.'
+      : pointer.gesture === 'context-menu'
+        ? '\nRight-click was sent. This confirms the page context-menu action, not that a menu item was chosen.'
+        : pointer.gesture === 'drag'
+          ? `\nDrag path was sent in ${String(pointer.steps ?? 0)} steps. This confirms the pointer travel, not that the business move finished.`
+          : ''
+  const stopped = pointer.stopped === undefined ? '' : `\nSTOPPED: ${pointer.stopped}`
+  const button = pointer.button_state === 'unknown'
+    ? '\nMouse button state is UNKNOWN. Check the page before another click or drag.'
+    : ''
+  return `${lead}${stopped}${button}`
 }
 
 /** mutation 结果的文本渲染：模型最需要知道的是「页面是否被导航、ref 是否还活着」。 */
@@ -357,7 +382,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
   const unconfirmed = value.unconfirmed !== true
     ? ''
     : '\nDELIVERED BUT NOT ACKNOWLEDGED: the wheel event was sent, but the browser did not answer in time — '
-      + 'the scroll may or may not have happened. Confirm the position with webpage_snapshot or webpage_locate '
+      + 'the scroll may or may not have happened. Confirm the position with webpage_snapshot or webpage_element '
       + 'instead of scrolling again (repeating it blindly overshoots).'
   const waitSignals = value.signals === undefined
     ? ''
@@ -394,6 +419,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
           ? ' The page is still busy (network or document), so waiting longer for "stable" is unlikely to help: '
             + 'switch to webpage_wait(text=...) for the text you actually expect, or wait for a specific ref.'
           : '')
+  const pointer = formatPointerFact(value.pointer)
   const stall = value.stall_hint === undefined ? '' : `\n${value.stall_hint}`
   const scroll = value.scroll_top === undefined
     ? ''
@@ -410,6 +436,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
     pageChanged,
     noNavigation,
     unconfirmed,
+    pointer,
     scroll,
     stall,
     crossLayer,

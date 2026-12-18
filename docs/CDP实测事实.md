@@ -30,6 +30,16 @@ Windows 200% 缩放、Chrome 154.0.8037.92 与打包态 Electron 的 MDN 复验�
 
 不同端口不等于独立进程。上述点击、填写和文档替换已由仓库 e2e 的 F03、F11、F12、F15、F24、F25 在同一套 Electron 上复跑。临时探针不入库。
 
+### 指针事件（2026-12-18，同一套 Electron e2e）
+
+夹具页记录 `event.isTrusted`、`button`、`buttons`、`detail` 和业务状态。通过的用例说明：
+
+- 悬停只移动指针。CSS `:hover`、`mouseenter`、`pointerenter` 都会到，并且没有 click。观察快照不再发鼠标事件，悬停菜单还在。
+- 双击在同一次调用里发出。页面收到两次 click（`detail` 到 2）和一次 `dblclick`。第一下把目标删掉、导航走或盖住之后，没有第二下，也没有 `dblclick`。
+- 右键收到 `contextmenu`，`button` 为 2，同一元素的 click 次数为 0。宿主 `context-menu` 上的 `preventDefault` 只挡原生菜单，页面菜单仍出现。
+- 拖拽过程中移动事件的 `buttons` 为 1，抬起后为 0。鼠标拖动、Pointer Events、`setPointerCapture`、滑块、分隔条、列表排序、看板和同一 iframe 内排序都由页面状态证明，不是只看工具 `ok`。HTML5 `dragstart` / `drop` 也能由这条可信鼠标路径触发，本轮没有再调用 `Input.setInterceptDrags`。
+- 跨 frame 的拖拽在按下前拒绝。拖拽途中取消、超时、关页、另一标签点击、人工接管和页面跳转之后，后续点击的 `buttons` 为 0。人工接管时若按钮还按着，窗口先保持 blocked；交还 agent 后才在原标签抬起并放开队列。
+
 **CDP 的状态作用域是逐 domain、甚至逐命令不同的，不能一概而论。**
 判据不是「哪个 domain」，而是「**这条命令写的是不是 target 级行为状态**」。
 

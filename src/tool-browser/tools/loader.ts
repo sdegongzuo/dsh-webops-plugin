@@ -34,11 +34,9 @@ const LOADER_OUTPUT_SCHEMA = {
 /** 每个可加载工具的一句话用途；回执与描述共用，避免两处措辞分叉。 */
 const LOADABLE_PURPOSE: Readonly<Record<string, string>> = Object.freeze({
   webpage_find: 'search the last observation (query or regex, optional full text) — no page command',
-  webpage_scroll: 'real wheel input over a ref or the viewport',
-  webpage_locate: 'measure or verify where a ref is; does not scroll by default',
+  webpage_element: 'inspect one ref live: measure viewport box, visibility, scroll-to-centre, or highlight',
   webpage_screenshot: 'capture the viewport, full page, or one element as a PNG attachment',
-  webpage_console: 'read console entries of the current document',
-  webpage_network: 'read network requests of the current document',
+  webpage_debug: 'read console entries and network requests/bodies of the current document',
   webpage_dialog: 'read or close the current JavaScript dialog',
   webpage_upload: 'set a named file input; filenames only, no form submit',
   webpage_download: 'arm or save a browser download; not the video downloader',
@@ -76,16 +74,14 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
   ctx.tools.register(defineTool({
     name: WEBPAGE_LOADER_TOOL,
     description:
-      'Load extra webpage tools by name (they stay available for the rest of this conversation): '
-      + 'webpage_find — search the last observation; webpage_scroll — real wheel input; '
-      + 'webpage_locate — measure or verify a ref; webpage_screenshot — capture a PNG; '
-      + 'webpage_console — console entries; webpage_network — network requests; webpage_dialog; '
-      + 'webpage_upload; webpage_download. Load only names this step needs.',
+      'Load extra webpage tools by name (stay available in this conversation): '
+      + 'webpage_find (search cache/full text); webpage_element (ref box/centre/highlight); '
+      + 'webpage_screenshot; webpage_debug (console/network); webpage_dialog; webpage_upload; webpage_download. Load only needed.',
     parameters: {
       tools: {
         type: 'array',
         required: true,
-        description: 'Tool names to load, e.g. ["webpage_find"]. Unknown names are rejected.',
+        description: 'Tool names to load.',
         items: { type: 'string', enum: [...WEBPAGE_LOADABLE_TOOLS] },
       },
       // 其余网页工具都按标签收 session_id，模型会顺手一起传（打包态重复出现）。

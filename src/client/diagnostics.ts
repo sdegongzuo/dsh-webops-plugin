@@ -833,7 +833,9 @@ function sameTabOrUnknown(failedTab: string | undefined, successTab: string | un
  */
 const SESSION_ID_IS_TARGET_TOOLS: ReadonlySet<string> = new Set([
   'webpage_find',
+  'webpage_element',
   'webpage_locate',
+  'webpage_debug',
   'webpage_console',
   'webpage_network',
   'webpage_screenshot',
