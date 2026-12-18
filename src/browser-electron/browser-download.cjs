@@ -118,19 +118,34 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     return { claimed: true, id, phase: task.phase, name: task.name }
   }
 
-  function owned(task, ownerId) {
-    return task !== undefined && task.ownerId === ownerId
+  function rejectUnlessOwned(task, ownerId) {
+    if (task === undefined) return { phase: 'rejected', reason: 'missing' }
+    if (task.ownerId !== ownerId) return { phase: 'rejected', reason: 'owner' }
+    return undefined
   }
 
   function status(taskId, ownerId) {
     const task = tasks.get(taskId)
-    if (!owned(task, ownerId)) return { phase: 'rejected', reason: 'owner' }
+    const rejected = rejectUnlessOwned(task, ownerId)
+    if (rejected !== undefined) return rejected
     return publicTask(task, false)
+  }
+
+  function latest(sessionId, ownerId) {
+    const armed = arms.get(sessionId)
+    if (armed !== undefined && armed.ownerId === ownerId) return { phase: 'listening' }
+    let found
+    for (const task of tasks.values()) {
+      if (task.sessionId === sessionId && task.ownerId === ownerId) found = task
+    }
+    if (found !== undefined) return publicTask(found, false)
+    return { phase: 'rejected', reason: 'missing' }
   }
 
   function cancel(taskId, ownerId) {
     const task = tasks.get(taskId)
-    if (!owned(task, ownerId)) return { phase: 'rejected', reason: 'owner' }
+    const rejected = rejectUnlessOwned(task, ownerId)
+    if (rejected !== undefined) return rejected
     if (task.phase === 'downloading' || task.phase === 'interrupted') {
       try { task.cancel?.() } catch { /* 取消失败仍记成取消，不自动重下。 */ }
       task.phase = 'cancelled'
@@ -160,7 +175,8 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
 
   function reveal(taskId, ownerId) {
     const task = tasks.get(taskId)
-    if (!owned(task, ownerId)) return { phase: 'rejected', reason: 'owner' }
+    const rejected = rejectUnlessOwned(task, ownerId)
+    if (rejected !== undefined) return rejected
     return publicTask(task, true)
   }
 
@@ -220,7 +236,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     }
   }
 
-  return { arm, receive, status, cancel, cancelLocal, markUnknown, reveal, saveInline, panelRows, location, acceptUrl }
+  return { arm, receive, status, latest, cancel, cancelLocal, markUnknown, reveal, saveInline, panelRows, location, acceptUrl }
 }
 
 module.exports = { createBrowserDownloadManager }

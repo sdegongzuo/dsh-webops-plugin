@@ -1582,7 +1582,11 @@ async function handle(command) {
           const taskId = String(command.params?.taskId ?? '')
           let result
           if (command.method === 'Dsh.armDownload') result = browserDownloads.arm(entry.id, ownerId)
-          else if (command.method === 'Dsh.downloadStatus') result = browserDownloads.status(taskId, ownerId)
+          else if (command.method === 'Dsh.downloadStatus') {
+            result = taskId.length > 0
+              ? browserDownloads.status(taskId, ownerId)
+              : browserDownloads.latest(entry.id, ownerId)
+          }
           else if (command.method === 'Dsh.cancelDownload') result = browserDownloads.cancel(taskId, ownerId)
           else if (command.method === 'Dsh.revealDownload') result = browserDownloads.reveal(taskId, ownerId)
           else result = await browserDownloads.saveInline({

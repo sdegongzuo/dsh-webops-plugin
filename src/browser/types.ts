@@ -155,6 +155,16 @@ export type BrowserErrorCode =
    */
   | 'BROWSER_TARGET_OCCLUDED'
   /**
+   * 目标控件是 disabled 或 aria-disabled="true"。点击没有派发。
+   * 重试同一次点击不会让它变成可点；先启用控件或改点别的，再重拍。
+   */
+  | 'BROWSER_TARGET_DISABLED'
+  /**
+   * `webpage_fill` 写入 `<select>` 时，请求的文字对不上任何选项的 value 或可见标签。
+   * 控件和 option 都没被改。恢复路径是按最新快照里的选项再填一次。
+   */
+  | 'BROWSER_OPTION_NOT_FOUND'
+  /**
    * 窗口当前报告零尺寸视口（innerWidth/innerHeight = 0，通常是最小化或隐藏）。
    * 此状态下布局坐标、命中测试与输入派发都没有意义（坐标全为负、事件落不到真实内容上），
    * 动作**没有派发**（2026-10-07 独立验收：禁止假成功）。
@@ -300,6 +310,8 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_TOO_MANY_TABS: 'you hold the maximum number of controlled tabs (see the receipt for which one to close) — close the tabs you no longer need with webpage_tabs(action=close, session_id=…), or navigate an existing one with webpage_navigate instead of opening another. Retrying the same open changes nothing.',
   BROWSER_HANDOFF_INVALID: 'this handoff code is used or expired — ask the previous holder for a fresh code.',
   BROWSER_TARGET_OCCLUDED: 'do not retry the same click — close the overlay or act on the element on top of the target first, then take a fresh webpage_snapshot and click the target again.',
+  BROWSER_TARGET_DISABLED: 'the control is disabled — do not report a successful click and do not retry the same ref until the page enables it or you choose another control, then take a fresh webpage_snapshot.',
+  BROWSER_OPTION_NOT_FOUND: 'no dropdown option matched that text. Read the options from the latest snapshot and fill one of those values or labels; the control was not changed.',
   BROWSER_WINDOW_NOT_VISIBLE: 'restore the browser window (un-minimize or show it), then retry; do not retry while the window stays hidden or minimized.',
   BROWSER_TAB_NOT_VISIBLE: 'real mouse/keyboard input only lands on a visible tab (visibilityState=hidden) — activate the tab with webpage_tabs(action=activate), make sure the browser window itself is shown, then retry; do not dispatch input into a hidden tab.',
   BROWSER_READ_ONLY_ANCHOR: 'this [anchor=eN] only locates content for reading. Click/fill/press need an actionable [ref=eN] control (button/link/textbox) from your latest observation; choose that control without re-snapshotting if it is already present.',

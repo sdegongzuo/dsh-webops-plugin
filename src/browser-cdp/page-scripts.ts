@@ -51,10 +51,19 @@ export const HIT_TEST_FUNCTION = 'function (point) {'
   + ' const element = this;'
   // P0-a：取名口径与浮层探测同源，改这里要一并改 READABLE_NAME_SNIPPET 的另一处调用点。
   + ' const nameOf = ' + READABLE_NAME_SNIPPET + ';'
-  + ' const top = document.elementFromPoint(Math.round(point.x), Math.round(point.y));'
+  + ' const x = Math.round(point.x);'
+  + ' const y = Math.round(point.y);'
+  + ' let top = document.elementFromPoint(x, y);'
+  // 开放 Shadow：`elementFromPoint` 有时停在宿主上，宿主的 shadowRoot 还能再问一次。
+  // 封闭 Shadow 没有 shadowRoot，仍按宿主遮挡拒绝，不把点透进去。
+  + ' const root = top && top.shadowRoot;'
+  + ' if (root && typeof root.elementFromPoint === "function") {'
+  + '   try { const inner = root.elementFromPoint(x, y); if (inner) top = inner; } catch (e) {}'
+  + ' }'
   + ' let href = null;'
   + ' try { href = (element.href && String(element.href).length > 0) ? String(element.href) : element.getAttribute("href"); } catch (e) { href = null; }'
   // 命中判定只认「就是它」与「它的子孙」；命中**祖先**算 other —— 那时鼠标事件打不到它身上。
+  // 开放影子里的节点不是宿主的 contains 子孙，所以上面先把命中点穿透到影子内部。
   + ' const hit = top === null ? "none" : (top === element || element.contains(top) ? "target" : "other");'
   + ' let node = null;'
   + ' if (hit === "other" && top !== null) {'
@@ -191,6 +200,8 @@ export const OVERLAY_PROBE_EXPRESSION = '(() => {'
  * - `'value'`：`input` / `textarea` —— 原生 setter + `input`/`change`，本框架听得懂。
  * - `'editable'`：`contenteditable` —— **只聚焦 + 全选**，真正的写入交给调用方随后发的
  *   `Input.insertText`。
+ * - `'select'`：`<select>` 按选项的 value 或可见文字选中，不改写 `textContent`（那会拆掉 option）。
+ * - `'select-miss'`：没有匹配项，控件保持原样。
  * - `'text'`：其它元素 —— 保持既有的 `textContent` 行为。
  *
  * 为什么 `contenteditable` 不能直接写 `textContent`（2026-09-18 修）：Lexical / ProseMirror /
@@ -202,13 +213,32 @@ export const OVERLAY_PROBE_EXPRESSION = '(() => {'
  */
 export const FILL_FUNCTION = 'function (value) {'
   + ' const element = this;'
-  + ' if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {'
-  + '   const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;'
+  + ' const input = typeof HTMLInputElement === "function" && element instanceof HTMLInputElement;'
+  + ' const area = typeof HTMLTextAreaElement === "function" && element instanceof HTMLTextAreaElement;'
+  + ' if (input || area) {'
+  + '   const prototype = input ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;'
   + '   const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");'
   + '   if (descriptor && descriptor.set) { descriptor.set.call(element, value); } else { element.value = value; }'
   + '   element.dispatchEvent(new Event("input", { bubbles: true }));'
   + '   element.dispatchEvent(new Event("change", { bubbles: true }));'
   + '   return "value";'
+  + ' }'
+  + ' if (String(element.tagName || "").toUpperCase() === "SELECT") {'
+  + '   const wanted = String(value);'
+  + '   const options = element.options || [];'
+  + '   let match = null;'
+  + '   for (let i = 0; i < options.length; i++) {'
+  + '     const option = options[i];'
+  + '     const label = String((option && (option.label || option.textContent)) || "").trim();'
+  + '     if (option && (option.value === wanted || label === wanted)) { match = option; break; }'
+  + '   }'
+  + '   if (!match) return "select-miss";'
+  + '   const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");'
+  + '   if (descriptor && descriptor.set) { descriptor.set.call(element, match.value); } else { element.value = match.value; }'
+  + '   match.selected = true;'
+  + '   element.dispatchEvent(new Event("input", { bubbles: true }));'
+  + '   element.dispatchEvent(new Event("change", { bubbles: true }));'
+  + '   return "select";'
   + ' }'
   + ' if (element.isContentEditable === true) {'
   + '   element.focus();'
@@ -225,6 +255,13 @@ export const FILL_FUNCTION = 'function (value) {'
   + ' element.dispatchEvent(new Event("input", { bubbles: true }));'
   + ' element.dispatchEvent(new Event("change", { bubbles: true }));'
   + ' return "text"; }'
+
+/** 点击前问控件是否被禁用。只认元素自身的 disabled / aria-disabled。 */
+export const CONTROL_STATE_FUNCTION = 'function () {'
+  + ' const element = this;'
+  + ' if (element.disabled === true || element.getAttribute("aria-disabled") === "true") return "disabled";'
+  + ' return "ok";'
+  + ' }'
 
 /** 只读挑战事实。标记只供宿主认出这份结构，页面不能靠它自称已经阻塞。 */
 export const CHALLENGE_PROBE_EXPRESSION = '(() => {'

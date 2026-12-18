@@ -1452,6 +1452,7 @@ export class CdpBrowserProvider implements BrowserProvider {
           this.assertInputNotRevoked(lease)
         }
         objectId = await this.nodes.resolveObjectId(session, ref, signal)
+        await this.nodes.assertEnabled(session, objectId, ref, signal)
         const box = await this.nodes.elementViewportBox(session, objectId, signal)
         const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         if ((box.viewportWidth !== undefined && (point.x < 0 || point.x >= box.viewportWidth))
@@ -1590,6 +1591,14 @@ export class CdpBrowserProvider implements BrowserProvider {
           { objectId, functionDeclaration: FILL_FUNCTION, arguments: [{ value }], returnByValue: true },
           { signal, timeoutMs: this.config.commandTimeoutMs },
         )
+        if (outcome.result?.value === 'select-miss') {
+          throw new BrowserError(
+            'webpage_fill did not change the dropdown: no option value or label matched the requested text. '
+            + 'Existing options were left intact and nothing was written. Choose a value or label from the latest snapshot.',
+            'BROWSER_OPTION_NOT_FOUND',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve' },
+          )
+        }
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
         this.assertWritable(session)
         this.assertInputNotRevoked(lease)

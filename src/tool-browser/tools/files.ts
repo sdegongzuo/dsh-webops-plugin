@@ -104,7 +104,7 @@ export function registerFiles(ctx: Context, enabled: { upload: boolean; download
   if (!enabled.download) return
   ctx.tools.register(defineTool({
     name: 'webpage_download',
-    description: 'Arm, query, cancel or save a browser download. listen and status do not click.',
+    description: 'Arm, query, cancel or save a download. No click. No task_id means this tab\'s latest.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['listen', 'status', 'cancel', 'reveal', 'save_link'] },
@@ -117,8 +117,8 @@ export function registerFiles(ctx: Context, enabled: { upload: boolean; download
     },
     timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
     async execute(args, exec) {
-      if ((args.action === 'status' || args.action === 'cancel' || args.action === 'reveal') && args.task_id === undefined) {
-        throw new BrowserError('webpage_download status/cancel/reveal 需要 task_id。未派发。', 'BROWSER_INVALID_PARAMS', {
+      if ((args.action === 'cancel' || args.action === 'reveal') && args.task_id === undefined) {
+        throw new BrowserError('webpage_download cancel/reveal 需要 task_id。未派发。', 'BROWSER_INVALID_PARAMS', {
           dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never',
         })
       }

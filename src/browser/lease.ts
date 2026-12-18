@@ -119,6 +119,8 @@ interface LeaseEntry {
   generation: number
   /** 执行中的调用数。非零时禁止释放 / 移交 / 关闭，也禁止超时回收。 */
   activeCalls: number
+  /** 关闭已通过空闲检查、页面关闭尚未结束。期间禁止新调用、释放、移交和领取。 */
+  closing: boolean
   /** 单调时钟上的期限：`held` 是空闲截止，`handoff` 是码截止，`available` 无意义。 */
   deadline: number
   /** 移交码的 sha256（十六进制）。**明文永不落表**。 */
@@ -204,6 +206,7 @@ export class TabLeaseRegistry {
       ownerId,
       generation: this.allocateGeneration(),
       activeCalls: 0,
+      closing: false,
       deadline: now + this.config.idleMs,
       handoffHash: undefined,
       parentKey: undefined,
@@ -236,6 +239,7 @@ export class TabLeaseRegistry {
       ownerId: parent.ownerId,
       generation: this.allocateGeneration(),
       activeCalls: 0,
+      closing: false,
       deadline: parent.deadline,
       handoffHash: parent.handoffHash,
       parentKey,
@@ -296,6 +300,7 @@ export class TabLeaseRegistry {
   beginCall(providerId: string, targetId: string, ownerId: string): number {
     this.assertHeld(providerId, targetId, ownerId)
     const entry = this.entries.get(leaseKey(providerId, targetId)) as LeaseEntry
+    this.throwIfClosing(entry, targetId)
     entry.activeCalls += 1
     return entry.generation
   }
@@ -334,6 +339,7 @@ export class TabLeaseRegistry {
     this.expire()
     const key = leaseKey(providerId, targetId)
     const entry = this.requireHeld(key, targetId, ownerId, 'release')
+    this.throwIfFamilyClosing(key, targetId)
     this.assertFamilyIdle(key, 'release')
     this.setAvailable(key, entry)
     this.armTimer()
@@ -354,6 +360,7 @@ export class TabLeaseRegistry {
     this.expire()
     const key = leaseKey(providerId, targetId)
     this.requireHeld(key, targetId, ownerId, 'handoff')
+    this.throwIfFamilyClosing(key, targetId)
     this.assertFamilyIdle(key, 'handoff')
     const code = mintHandoffCode()
     const now = this.clock.now()
@@ -380,8 +387,51 @@ export class TabLeaseRegistry {
    */
   assertClosable(providerId: string, targetId: string, ownerId: string): void {
     this.expire()
-    this.requireHeld(leaseKey(providerId, targetId), targetId, ownerId, 'close')
-    this.assertFamilyIdle(leaseKey(providerId, targetId), 'close')
+    const key = leaseKey(providerId, targetId)
+    const entry = this.requireHeld(key, targetId, ownerId, 'close')
+    this.throwIfClosing(entry, targetId)
+    this.assertFamilyIdle(key, 'close')
+  }
+
+  /** 这个标签正在关闭时拒绝操作。记录不存在时不抛，交给前面的持有检查。 */
+  assertNotClosing(providerId: string, targetId: string): void {
+    const entry = this.entries.get(leaseKey(providerId, targetId))
+    if (entry === undefined) return
+    this.throwIfClosing(entry, targetId)
+  }
+
+  /**
+   * 开始关闭：先通过 {@link assertClosable}，再把记录标成关闭中。
+   *
+   * 关闭页面是异步的。标上之后，释放、移交、领取和新的调用都拒绝，避免关闭途中
+   * 换了主人再被 `finishClose` 摘掉，或把操作派进正在关掉的页面。
+   * 页面关闭失败时调用 {@link abortClose} 把标记清掉。
+   * @returns 关闭开始时的归属代次。`finishClose` 代次不一致就不摘记录。
+   */
+  beginClose(providerId: string, targetId: string, ownerId: string): number {
+    this.assertClosable(providerId, targetId, ownerId)
+    const entry = this.entries.get(leaseKey(providerId, targetId)) as LeaseEntry
+    entry.closing = true
+    return entry.generation
+  }
+
+  /** 页面关闭失败：只清掉同代次的关闭标记，记录和页面都留着。 */
+  abortClose(providerId: string, targetId: string, generation: number): void {
+    const entry = this.entries.get(leaseKey(providerId, targetId))
+    if (entry === undefined || entry.generation !== generation) return
+    entry.closing = false
+  }
+
+  /**
+   * 页面已经关掉：仅当记录仍是开始关闭时的主人、代次和关闭标记时才摘掉。
+   * 对不上就留下记录，不删掉关闭期间新出现的占用。
+   */
+  finishClose(providerId: string, targetId: string, ownerId: string, generation: number): void {
+    const key = leaseKey(providerId, targetId)
+    const entry = this.entries.get(key)
+    if (entry === undefined) return
+    if (entry.generation !== generation || entry.ownerId !== ownerId || entry.closing !== true) return
+    this.entries.delete(key)
   }
 
   /**
@@ -405,6 +455,7 @@ export class TabLeaseRegistry {
         'BROWSER_TAB_NOT_HELD',
       )
     }
+    this.throwIfFamilyClosing(key, targetId)
     // 带码领取只能消费当前有效的移交；不能退回普通空闲领取或同 owner 的幂等领取。
     if (handoffCode !== undefined && entry.state !== 'handoff') {
       throw new BrowserError(
@@ -536,6 +587,33 @@ export class TabLeaseRegistry {
    * 为什么不排队等：等待会把「一次工具调用」变成「不确定时长」的阻塞（对方可能正在跑
    * 30 秒的 wait），而模型需要的恰恰是一个能立刻决策的答案 —— 报忙、让它下轮再来。
    */
+  private throwIfClosing(entry: LeaseEntry, targetId: string): void {
+    if (!entry.closing) return
+    throw new BrowserError(
+      `session "${targetId}" is closing. New calls, release, handoff and claim are refused until that close finishes, `
+      + 'and nothing was dispatched.',
+      'BROWSER_TAB_BUSY',
+    )
+  }
+
+  /** 家族里有一条正在关闭时，释放、移交和领取会改写整族，所以整族都拒绝。 */
+  private throwIfFamilyClosing(key: string, targetId: string): void {
+    if (!this.familyClosing(key)) return
+    throw new BrowserError(
+      `session "${targetId}" is closing, or a popup in its family is closing. Release, handoff and claim are refused `
+      + 'until that close finishes, and nothing was dispatched.',
+      'BROWSER_TAB_BUSY',
+    )
+  }
+
+  /** 家族里是否有一条正在关闭。回收以家族为单位，关闭中的成员不能被一起转走。 */
+  private familyClosing(key: string): boolean {
+    for (const memberKey of this.familyOf(key)) {
+      if (this.entries.get(memberKey)?.closing === true) return true
+    }
+    return false
+  }
+
   private assertIdle(entry: LeaseEntry, targetId: string, action: string): void {
     if (entry.activeCalls === 0) return
     // `release` 直接加 `ed` 会拼出 "releaseed"，`close` 加 `d` 才是 "closed"（既有文案）。
@@ -684,14 +762,15 @@ export class TabLeaseRegistry {
       const entry = this.entries.get(key)
       if (entry === undefined || this.familyBusy(key)) continue
       // 同一族里可能好几条一起到期：第一条 `retire` 已经把整族转走了，后面的不该再跑一遍
-      // （那会白白再推进一次代次）。
-      if (entry.state !== 'held') continue
+      // （那会白白再推进一次代次）。关闭中的标签也不回收，免得和正在进行的关闭抢记录。
+      if (entry.state !== 'held' || this.familyClosing(key)) continue
       this.retire(key, entry, 'idle')
     }
     // 移交码过期不涉及活动调用：能进入 handoff 状态本身就说明当时全族都是闲的。
+    // 第一条 retire 会把整族转成 available，后面的条目必须再看一眼状态，否则同一家族会被作废两次。
     for (const key of dueHandoff) {
       const entry = this.entries.get(key)
-      if (entry === undefined) continue
+      if (entry === undefined || entry.state !== 'handoff' || this.familyClosing(key)) continue
       this.retire(key, entry, 'handoff-expired')
     }
     this.armTimer()

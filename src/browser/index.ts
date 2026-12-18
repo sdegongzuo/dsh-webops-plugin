@@ -668,6 +668,7 @@ export class BrowserRuntime extends Service {
       }
       case 'activate': {
         this.lease.assertHeld(provider.id, request.sessionId, owner.ownerId)
+        this.lease.assertNotClosing(provider.id, request.sessionId)
         const result = await provider.tabs(request, signal)
         // 回执清单按归属过滤：provider 的 activate 回执带的是**全量**受控标签，直接透传会
         // 让 A 激活自己的标签就拿到 B 的 id、标题与地址。与 `list` / `close` 同口径。
@@ -679,16 +680,21 @@ export class BrowserRuntime extends Service {
         }
       }
       case 'close': {
-        this.lease.assertClosable(provider.id, request.sessionId, owner.ownerId)
-        const result = await provider.tabs(request, signal)
-        // 会话没了 ⇒ 记录也摘掉。顺序不能反：先摘记录的话，provider 关闭失败就留下一张
-        // 「谁都碰不了但页面还在」的僵尸记录。
-        this.lease.forget(provider.id, request.sessionId)
-        return {
-          action: 'close',
-          sessionId: request.sessionId,
-          // 同样是关闭后的清单：关掉的那个已经从 `held` 里摘掉了，不会再出现在回执里。
-          tabs: await this.heldTabs(provider, owner.ownerId, signal, result.tabs),
+        const generation = this.lease.beginClose(provider.id, request.sessionId, owner.ownerId)
+        try {
+          const result = await provider.tabs(request, signal)
+          // 会话没了 ⇒ 记录也摘掉。顺序不能反：先摘记录的话，provider 关闭失败就留下一张
+          // 「谁都碰不了但页面还在」的僵尸记录。代次或主人变了就不摘，避免关掉别人刚领走的记录。
+          this.lease.finishClose(provider.id, request.sessionId, owner.ownerId, generation)
+          return {
+            action: 'close',
+            sessionId: request.sessionId,
+            // 同样是关闭后的清单：关掉的那个已经从 `held` 里摘掉了，不会再出现在回执里。
+            tabs: await this.heldTabs(provider, owner.ownerId, signal, result.tabs),
+          }
+        } catch (error) {
+          this.lease.abortClose(provider.id, request.sessionId, generation)
+          throw error
         }
       }
     }
@@ -973,9 +979,14 @@ export class BrowserRuntime extends Service {
   async close(sessionId: string, caller: BrowserCaller | undefined): Promise<void> {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()
-    this.lease.assertClosable(provider.id, sessionId, owner.ownerId)
-    await provider.close(sessionId)
-    this.lease.forget(provider.id, sessionId)
+    const generation = this.lease.beginClose(provider.id, sessionId, owner.ownerId)
+    try {
+      await provider.close(sessionId)
+      this.lease.finishClose(provider.id, sessionId, owner.ownerId, generation)
+    } catch (error) {
+      this.lease.abortClose(provider.id, sessionId, generation)
+      throw error
+    }
   }
 
   /**

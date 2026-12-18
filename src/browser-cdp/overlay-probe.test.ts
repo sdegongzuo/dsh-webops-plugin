@@ -270,6 +270,37 @@ describe('浮层取名（P0-a）', () => {
     expect(outcome.node?.name).toContain('登录')
   })
 
+  it('开放 Shadow 的宿主不是遮挡：命中落到影子里的按钮', () => {
+    const host = new FakeEl({ id: 'host', tag: 'DIV' })
+    const button = new FakeEl({ tag: 'BUTTON', id: 'inner' })
+    Object.assign(host, {
+      shadowRoot: {
+        elementFromPoint: () => button,
+        contains: (node: unknown) => node === button,
+      },
+    })
+    const outcome = runHitTestScript(button, { body: new FakeEl().add(host), topAtCenter: host })
+    expect(outcome.hit).toBe('target')
+  })
+
+  it('影子里另有元素挡住时仍拒绝', () => {
+    const host = new FakeEl({ id: 'host', tag: 'DIV' })
+    const button = new FakeEl({ tag: 'BUTTON' })
+    const cover = new FakeEl({ id: 'cover', tag: 'DIV' })
+    Object.assign(host, { shadowRoot: { elementFromPoint: () => cover } })
+    const outcome = runHitTestScript(button, { body: new FakeEl().add(host), topAtCenter: host })
+    expect(outcome.hit).toBe('other')
+    expect(outcome.node?.hint).toBe('#cover')
+  })
+
+  it('封闭 Shadow 没有 shadowRoot 时仍按宿主遮挡拒绝', () => {
+    const host = new FakeEl({ id: 'closed-host', tag: 'DIV' })
+    const button = new FakeEl({ tag: 'BUTTON' })
+    const outcome = runHitTestScript(button, { body: new FakeEl().add(host), topAtCenter: host })
+    expect(outcome.hit).toBe('other')
+    expect(outcome.node?.hint).toBe('#closed-host')
+  })
+
   it('有 aria-label 时仍以它为准（不被整段文本盖过）', () => {
     const overlay = zhihuLikeOverlay({ attrs: { 'aria-label': '请登录后查看' } })
     const probe = runOverlayScript(pageWith(overlay, overlay.children[1]?.children[0] ?? null))

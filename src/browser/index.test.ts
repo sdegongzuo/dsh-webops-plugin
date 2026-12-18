@@ -363,6 +363,36 @@ describe('BrowserRuntime forwarding', () => {
       .resolves.toMatchObject({ action: 'close', sessionId: session.id, tabs: [] })
   })
 
+  it('关闭进行中不派发新操作，关闭失败后标签仍可操作', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const session = await browser.open({}, ALICE)
+    let releaseClose: () => void = () => {}
+    const gate = new Promise<void>(resolve => { releaseClose = resolve })
+    const original = provider.close.bind(provider)
+    provider.close = (sessionId: string) => gate.then(() => original(sessionId))
+    const closing = browser.close(session.id, ALICE)
+    await Promise.resolve()
+    provider.calls.length = 0
+    const closingText = `session "${session.id}" is closing. New calls, release, handoff and claim are refused until that close finishes, and nothing was dispatched.`
+    const familyText = `session "${session.id}" is closing, or a popup in its family is closing. Release, handoff and claim are refused until that close finishes, and nothing was dispatched.`
+    await expect(browser.mutate({ kind: 'click', sessionId: session.id, ref: 'e1' }, ALICE)).rejects.toThrow(closingText)
+    await expect(browser.tabs({ kind: 'activate', sessionId: session.id }, ALICE)).rejects.toThrow(closingText)
+    expect(provider.calls).not.toContain(`mutate:${session.id}`)
+    expect(provider.calls).not.toContain('tabs:activate')
+    await expect(browser.tabs({ kind: 'release', sessionId: session.id }, ALICE)).rejects.toThrow(familyText)
+    await expect(browser.tabs({ kind: 'claim', sessionId: session.id }, BOB)).rejects.toThrow(familyText)
+    releaseClose()
+    await closing
+    expect(provider.sessions.has(session.id)).toBe(false)
+
+    const again = await browser.open({}, ALICE)
+    provider.close = () => Promise.reject(new Error('close failed'))
+    await expect(browser.close(again.id, ALICE)).rejects.toThrow('close failed')
+    await expect(browser.mutate({ kind: 'click', sessionId: again.id, ref: 'e1' }, ALICE))
+      .resolves.toMatchObject({ action: 'click' })
+    await browser.dispose()
+  })
+
   it('forwards console, network and execute to the selected provider (P2)', async () => {
     const { browser } = await mountWithProvider()
     const session = await browser.open({}, ALICE)

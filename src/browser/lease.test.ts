@@ -219,6 +219,48 @@ describe('TabLeaseRegistry handoff', () => {
     registry.claim(PROVIDER, 't1', BOB)
     expect(registry.listHeld(PROVIDER, BOB).map(view => view.targetId)).toEqual(['t1'])
   })
+
+  it('家族移交一起到期时每个标签只作废一次', () => {
+    const { registry, clock } = makeRegistry({ handoffTtlMs: 1_000 })
+    const released: string[] = []
+    registry.onRelease((_providerId, targetId, reason) => { released.push(`${targetId}:${reason}`) })
+    registry.register(PROVIDER, 't1', ALICE)
+    registry.adoptChild(PROVIDER, 't2', 't1')
+    registry.handoff(PROVIDER, 't1', ALICE)
+    clock.advance(1_001)
+    expect(released.sort()).toEqual(['t1:handoff-expired', 't2:handoff-expired'])
+    expect(registry.listAvailable(PROVIDER).sort()).toEqual(['t1', 't2'])
+  })
+
+  it('关闭进行中拒绝新调用、释放和领取，失败后可以继续用', () => {
+    const { registry } = makeRegistry()
+    registry.register(PROVIDER, 't1', ALICE)
+    const generation = registry.beginClose(PROVIDER, 't1', ALICE)
+    const closing = 'session "t1" is closing. New calls, release, handoff and claim are refused until that close finishes, and nothing was dispatched.'
+    expect(() => registry.beginCall(PROVIDER, 't1', ALICE)).toThrow(closing)
+    const family = 'session "t1" is closing, or a popup in its family is closing. Release, handoff and claim are refused until that close finishes, and nothing was dispatched.'
+    expect(() => registry.release(PROVIDER, 't1', ALICE)).toThrow(family)
+    expect(() => registry.claim(PROVIDER, 't1', BOB)).toThrow(family)
+    registry.abortClose(PROVIDER, 't1', generation)
+    expect(registry.beginCall(PROVIDER, 't1', ALICE)).toBe(generation)
+    registry.endCall(PROVIDER, 't1', generation)
+    const again = registry.beginClose(PROVIDER, 't1', ALICE)
+    registry.finishClose(PROVIDER, 't1', ALICE, again)
+    expect(registry.has(PROVIDER, 't1')).toBe(false)
+  })
+
+  it('关闭父标签时，释放或领取子标签不能改写父记录', () => {
+    const { registry } = makeRegistry()
+    registry.register(PROVIDER, 'parent', ALICE)
+    registry.adoptChild(PROVIDER, 'child', 'parent')
+    const generation = registry.beginClose(PROVIDER, 'parent', ALICE)
+    const family = 'session "child" is closing, or a popup in its family is closing. Release, handoff and claim are refused until that close finishes, and nothing was dispatched.'
+    expect(() => registry.release(PROVIDER, 'child', ALICE)).toThrow(family)
+    expect(() => registry.handoff(PROVIDER, 'child', ALICE)).toThrow(family)
+    expect(() => registry.claim(PROVIDER, 'child', BOB)).toThrow(family)
+    registry.abortClose(PROVIDER, 'parent', generation)
+    expect(registry.beginCall(PROVIDER, 'parent', ALICE)).toBe(generation)
+  })
 })
 
 describe('TabLeaseRegistry idle recycling', () => {

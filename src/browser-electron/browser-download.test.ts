@@ -8,7 +8,8 @@ const { createBrowserDownloadManager } = createRequire(import.meta.url)('./brows
   createBrowserDownloadManager: (options: { directory: string }) => {
     arm: (sessionId: string, ownerId: string) => { listening: boolean }
     receive: (event: Record<string, unknown>) => { claimed: boolean; id?: string; name?: string }
-    status: (id: string, ownerId: string) => { phase: string; name?: string; path?: string; reason?: string }
+    status: (id: string, ownerId: string) => { phase: string; id?: string; name?: string; path?: string; reason?: string }
+    latest: (sessionId: string, ownerId: string) => { phase: string; id?: string; reason?: string }
     cancel: (id: string, ownerId: string) => { phase: string }
     markUnknown: (sessionId: string) => void
     reveal: (id: string, ownerId: string) => { path?: string; phase: string }
@@ -51,7 +52,15 @@ describe('browser download', () => {
     const claimed = download(manager, 's', 'a.txt', 4)
     expect(claimed.claimed).toBe(true)
     expect(manager.receive({ sessionId: 's', filename: 'b.txt', setSavePath: () => {} }).claimed).toBe(false)
-    expect(manager.status(claimed.id ?? '', 'other').phase).toBe('rejected')
+    expect(manager.status(claimed.id ?? '', 'other')).toMatchObject({ phase: 'rejected', reason: 'owner' })
+    expect(manager.status('file-missing', 'agent-1')).toMatchObject({ phase: 'rejected', reason: 'missing' })
+    expect(manager.latest('s', 'agent-1').id).toBe(claimed.id)
+    expect(manager.latest('s', 'other')).toMatchObject({ phase: 'rejected', reason: 'missing' })
+    manager.arm('s', 'other')
+    expect(manager.latest('s', 'agent-1').id).toBe(claimed.id)
+    expect(manager.latest('s', 'other').phase).toBe('listening')
+    manager.arm('s', 'agent-1')
+    expect(manager.latest('s', 'agent-1').phase).toBe('listening')
     expect(manager.status(claimed.id ?? '', 'agent-1').phase).toBe('complete')
     expect(manager.status(claimed.id ?? '', 'agent-1').path).toBeUndefined()
     expect(manager.reveal(claimed.id ?? '', 'agent-1').path).toContain('a.txt')

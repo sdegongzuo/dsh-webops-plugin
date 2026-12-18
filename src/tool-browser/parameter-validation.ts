@@ -242,8 +242,8 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     case 'webpage_download':
       nonEmpty('session_id', 'action')
-      if ((args['action'] === 'status' || args['action'] === 'cancel' || args['action'] === 'reveal') && (typeof args['task_id'] !== 'string' || args['task_id'].length === 0)) {
-        errors.push('status、cancel、reveal 需要 task_id')
+      if ((args['action'] === 'cancel' || args['action'] === 'reveal') && (typeof args['task_id'] !== 'string' || args['task_id'].length === 0)) {
+        errors.push('cancel、reveal 需要 task_id')
       }
       if (args['action'] === 'save_link' && (typeof args['url'] !== 'string' || args['url'].length === 0)) {
         errors.push('save_link 需要 url')

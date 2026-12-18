@@ -26,7 +26,7 @@ import {
   boxIntersectsViewport,
   sleepForRetry,
 } from './provider-helpers.ts'
-import { LOCATE_MEASURE_SNIPPET, HIT_TEST_FUNCTION } from './page-scripts.ts'
+import { LOCATE_MEASURE_SNIPPET, HIT_TEST_FUNCTION, CONTROL_STATE_FUNCTION } from './page-scripts.ts'
 import type { ResolvedConfig } from './provider-config.ts'
 
 export class PageNodes {
@@ -609,6 +609,29 @@ export class PageNodes {
     await session.connection.send('Overlay.enable', {}, options)
     await session.connection.send('Overlay.hideHighlight', {}, options)
     session.highlightPainted = false
+  }
+
+  /**
+   * 点击前确认控件没有 disabled / aria-disabled。
+   * 查不出来时不拒绝：无证据不把点击打成失败。查出来是禁用则拒绝，且此时还没滚动、没派发。
+   */
+  async assertEnabled(session: SessionState, objectId: string, ref: string, signal?: AbortSignal): Promise<void> {
+    try {
+      const outcome = await session.connection.send<EvaluateResult>(
+        'Runtime.callFunctionOn',
+        { objectId, functionDeclaration: CONTROL_STATE_FUNCTION, returnByValue: true },
+        { signal, timeoutMs: this.config.commandTimeoutMs },
+      )
+      if (outcome.result?.value !== 'disabled') return
+    } catch {
+      return
+    }
+    throw new BrowserError(
+      `ref=${ref} is disabled (disabled or aria-disabled="true"). The click was NOT dispatched. `
+      + 'Do not report a successful click. Enable the control or choose another one, then take a fresh snapshot.',
+      'BROWSER_TARGET_DISABLED',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+    )
   }
 
   /**

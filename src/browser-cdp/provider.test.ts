@@ -147,6 +147,10 @@ class FakeChrome {
    */
   hitTest: { hit: 'target' | 'other' | 'none'; href?: string | null; node?: { role: string; name: string; hint: string } | null } | undefined
     = { hit: 'target', href: null, node: null }
+  /** 点击目标是 disabled / aria-disabled。 */
+  elementDisabled = false
+  /** fill 的 select 分支没有匹配项。 */
+  fillSelectMiss = false
   /** B1-e：`Input.dispatchMouseEvent` 的 `mouseWheel` 是否回包（Electron 上实测不回）。 */
   wheelAcks = true
   /**
@@ -419,6 +423,12 @@ class FakeChrome {
         if (fn.includes('isConnected')) {
           // locate 的守卫判据：true = 元素还连在文档上。
           return { result: { value: this.elementConnected } }
+        }
+        if (fn.includes('aria-disabled')) {
+          return { result: { value: this.elementDisabled ? 'disabled' : 'ok' } }
+        }
+        if (fn.includes('SELECT') && this.fillSelectMiss) {
+          return { result: { value: 'select-miss' } }
         }
         if (fn.includes('isContentEditable')) {
           // fill 的分支判定：'editable' = 富文本（调用方随后发 Input.insertText）。
@@ -1641,6 +1651,23 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
       expect(message).toContain('#login-modal')
       expect(message).toContain('NOT dispatched')
     }
+  })
+
+  it('rejects a disabled control before any mouse event', async () => {
+    const ref = await firstRef()
+    chrome.elementDisabled = true
+    await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })).rejects.toThrow(
+      `ref=${ref} is disabled (disabled or aria-disabled="true"). The click was NOT dispatched. `
+      + 'Do not report a successful click. Enable the control or choose another one, then take a fresh snapshot.',
+    )
+    expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
+  })
+
+  it('rejects a dropdown fill that matches no option', async () => {
+    const ref = await firstRef()
+    chrome.fillSelectMiss = true
+    await expect(provider.mutate({ kind: 'fill', sessionId: 'tab-1', ref, value: '丙' }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_OPTION_NOT_FOUND' }))
   })
 
   it('clicks through when the point really is the target (反向验证 · 不误拒)', async () => {
