@@ -71,6 +71,7 @@
     padding: 0;
   }
   #navbar button:hover:not(:disabled) { background: rgba(127,127,127,0.14); color: var(--fg); }
+  #navbar button[aria-expanded="true"] { background: rgba(127,127,127,0.2); color: var(--accent); }
   #navbar button:disabled { opacity: 0.35; cursor: default; }
   #navbar #download-video {
     width: auto; padding: 0 7px; font-size: 12px; white-space: nowrap;
@@ -141,6 +142,7 @@
     <input id="url" type="text" spellcheck="false" placeholder="输入网址，回车跳转" />
     <button id="download-video" type="button" disabled>下载视频</button>
     <button id="download-panel-toggle" type="button" title="下载" aria-label="下载" aria-expanded="false">↓</button>
+    <button id="history-panel-toggle" type="button" title="历史记录 (Ctrl+H)" aria-label="历史记录" aria-expanded="false">◷</button>
   </div>
 <script>
   const bar = document.getElementById('bar')
@@ -214,7 +216,29 @@
     downloadVideo.disabled = !state.canDownloadVideo
     downloadVideo.title = state.canDownloadVideo ? '下载当前视频' : '请先打开 YouTube 视频或 X 视频帖子'
   })
+  let suggestState = { open: false, items: [], selectedIndex: -1 }
+  window.dshTabBar?.onUrlSuggestState((state) => {
+    suggestState = state ?? { open: false, items: [], selectedIndex: -1 }
+  })
+
+  function getUrlAnchor() {
+    const rect = urlInput.getBoundingClientRect()
+    return { x: Math.round(rect.left), width: Math.round(rect.width) }
+  }
+
+  function requestSuggest(query) {
+    window.dshTabBar?.urlSuggest('query', { query, anchor: getUrlAnchor() })
+  }
+
+  urlInput.addEventListener('focus', () => {
+    urlInput.select()
+    requestSuggest(urlInput.value === lastNavState.url ? '' : urlInput.value)
+  })
+  urlInput.addEventListener('input', () => {
+    requestSuggest(urlInput.value)
+  })
   urlInput.addEventListener('blur', () => {
+    window.dshTabBar?.urlSuggest('close')
     if (document.activeElement !== urlInput && urlInput.value !== lastNavState.url) {
       urlInput.value = lastNavState.url
     }
@@ -255,9 +279,36 @@
     window.dshTabBar?.control(control.holder === 'human' ? 'hand' : 'take', control.tabId)
   })
 
-  // 回车 = 导航：trim 后不含 `://` 就补 `https://`；空串忽略；导航后让输入框失焦。
+  // 地址栏键盘交互：上下键选择历史联想，Escape 收起下拉，回车跳转（若有高亮联想则打开联想项）。
   urlInput.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' && suggestState.open && suggestState.items?.length > 0) {
+      event.preventDefault()
+      window.dshTabBar?.urlSuggest('move', { delta: 1 })
+      return
+    }
+    if (event.key === 'ArrowUp' && suggestState.open && suggestState.items?.length > 0) {
+      event.preventDefault()
+      window.dshTabBar?.urlSuggest('move', { delta: -1 })
+      return
+    }
+    if (event.key === 'Escape') {
+      if (suggestState.open) {
+        event.preventDefault()
+        window.dshTabBar?.urlSuggest('close')
+      } else {
+        urlInput.value = lastNavState.url
+        urlInput.blur()
+      }
+      return
+    }
     if (event.key !== 'Enter') return
+    if (suggestState.open && suggestState.selectedIndex >= 0 && suggestState.items?.[suggestState.selectedIndex]) {
+      event.preventDefault()
+      window.dshTabBar?.urlSuggest('select')
+      urlInput.blur()
+      return
+    }
+    window.dshTabBar?.urlSuggest('close')
     const raw = urlInput.value.trim()
     if (raw === '') return
     const target = raw.includes('://') ? raw : `https://${raw}`
@@ -278,6 +329,12 @@
   })
   downloadVideo.addEventListener('click', () => { window.dshTabBar?.videoDownload('start') })
   downloadPanelToggle.addEventListener('click', () => { window.dshTabBar?.videoDownload('toggle') })
+
+  const historyPanelToggle = document.getElementById('history-panel-toggle')
+  window.dshTabBar?.onHistoryState(state => {
+    historyPanelToggle.setAttribute('aria-expanded', String(Boolean(state?.open)))
+  })
+  historyPanelToggle.addEventListener('click', () => { window.dshTabBar?.history('toggle') })
 </script>
 </body>
 </html>

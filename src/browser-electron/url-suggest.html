@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>地址栏建议</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --surface: #fff; --fg: #202124; --muted: #5f6368; --line: #dfe3ea;
+    --hover: #eef2f7; --active-bg: #e8f0fe; --accent: #165ed0;
+    --human-bg: #e8f0fe; --human-fg: #165ed0;
+    --agent-bg: #f3e8fd; --agent-fg: #7627bb;
+    font: 13px system-ui, "Microsoft YaHei UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #25272d; --fg: #edf0f5; --muted: #aeb5c2; --line: #434854;
+      --hover: #323743; --active-bg: #263a5c; --accent: #8ab4ff;
+      --human-bg: #1e3252; --human-fg: #8ab4ff;
+      --agent-bg: #3b2454; --agent-fg: #d7aefb;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 2px 4px 6px; background: transparent; color: var(--fg); overflow: hidden; }
+  #box {
+    border: 1px solid var(--line); border-radius: 10px;
+    background: var(--surface); box-shadow: 0 4px 12px #0003; overflow: hidden;
+  }
+  ul { list-style: none; margin: 0; padding: 4px 0; }
+  li {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 12px; cursor: pointer; user-select: none;
+  }
+  li:hover { background: var(--hover); }
+  li[data-selected="1"] { background: var(--active-bg); }
+  .main { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+  .title {
+    flex: 0 1 auto; max-width: 48%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    font-weight: 500;
+  }
+  .sep { color: var(--muted); flex: 0 0 auto; }
+  .url {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    color: var(--accent); font-size: 12px;
+  }
+  .badge {
+    flex: 0 0 auto; padding: 1px 5px; border-radius: 4px; font-size: 11px; line-height: 1.3;
+  }
+  .badge[data-actor="human"] { background: var(--human-bg); color: var(--human-fg); }
+  .badge[data-actor="agent"] { background: var(--agent-bg); color: var(--agent-fg); }
+  mark { background: transparent; color: inherit; font-weight: 700; text-decoration: underline; }
+</style>
+</head>
+<body>
+<div id="box">
+  <ul id="list" role="listbox" aria-label="历史网址建议"></ul>
+</div>
+<script>
+  const list = document.getElementById('list')
+  const box = document.getElementById('box')
+  const send = (action, payload) => window.dshTabBar?.urlSuggest(action, payload)
+  let measuredHeight
+  let frame
+
+  function appendHighlighted(container, text, query) {
+    const needle = String(query ?? '').trim()
+    if (!needle) {
+      container.textContent = text
+      return
+    }
+    const lower = text.toLowerCase()
+    const needleLower = needle.toLowerCase()
+    const idx = lower.indexOf(needleLower)
+    if (idx < 0) {
+      container.textContent = text
+      return
+    }
+    if (idx > 0) container.appendChild(document.createTextNode(text.slice(0, idx)))
+    const mark = document.createElement('mark')
+    mark.textContent = text.slice(idx, idx + needle.length)
+    container.appendChild(mark)
+    if (idx + needle.length < text.length) {
+      container.appendChild(document.createTextNode(text.slice(idx + needle.length)))
+    }
+  }
+
+  function reportHeight() {
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      const height = Math.min(320, box.offsetHeight + 8)
+      if (height === measuredHeight) return
+      measuredHeight = height
+      send('panel-size', height)
+    })
+  }
+
+  function render(state) {
+    list.innerHTML = ''
+    const items = state?.items ?? []
+    const selectedIndex = typeof state?.selectedIndex === 'number' ? state.selectedIndex : -1
+    const query = state?.query ?? ''
+    items.forEach((item, index) => {
+      const li = document.createElement('li')
+      li.role = 'option'
+      li.dataset.selected = index === selectedIndex ? '1' : '0'
+      li.title = item.url
+
+      const main = document.createElement('div')
+      main.className = 'main'
+
+      const title = document.createElement('span')
+      title.className = 'title'
+      appendHighlighted(title, item.title || item.url, query)
+      main.appendChild(title)
+
+      if (item.title && item.title !== item.url) {
+        const sep = document.createElement('span')
+        sep.className = 'sep'
+        sep.textContent = '—'
+        main.appendChild(sep)
+      }
+
+      const url = document.createElement('span')
+      url.className = 'url'
+      appendHighlighted(url, item.url, query)
+      main.appendChild(url)
+
+      li.appendChild(main)
+
+      const badge = document.createElement('span')
+      badge.className = 'badge'
+      badge.dataset.actor = item.actor === 'human' ? 'human' : 'agent'
+      badge.textContent = item.actor === 'human' ? '人工' : 'Agent'
+      li.appendChild(badge)
+
+      // 用 mousedown + preventDefault：避免先让地址栏失焦把下拉关掉。
+      li.addEventListener('mousedown', (event) => {
+        event.preventDefault()
+        send('select', { url: item.url })
+      })
+      li.addEventListener('mousemove', () => {
+        if (index !== selectedIndex) send('hover', { index })
+      })
+      list.appendChild(li)
+    })
+    reportHeight()
+  }
+
+  window.dshTabBar?.onUrlSuggestState(render)
+</script>
+</body>
+</html>

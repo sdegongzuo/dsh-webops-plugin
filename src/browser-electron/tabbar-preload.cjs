@@ -24,6 +24,8 @@ let latestNavState = { url: '', canGoBack: false, canForward: false }
  */
 let latestControlState = { tabId: '', holder: 'agent' }
 let latestDownloadState = { open: false, status: 'idle' }
+let latestHistoryState = { open: false, items: [], closedTabs: [], total: 0, closedCount: 0, search: '', actor: 'all', activeIsHuman: false }
+let latestUrlSuggestState = { open: false, query: '', items: [], selectedIndex: -1 }
 
 contextBridge.exposeInMainWorld('dshTabBar', {
   /**
@@ -61,6 +63,28 @@ contextBridge.exposeInMainWorld('dshTabBar', {
     ipcRenderer.on('dsh-video-download-state', handler)
     listener(latestDownloadState)
     return () => { ipcRenderer.removeListener('dsh-video-download-state', handler) }
+  },
+  /** 历史记录面板指令与状态订阅。 */
+  history: (action, payload) => { ipcRenderer.send('dsh-history', action, payload) },
+  onHistoryState: (listener) => {
+    const handler = (_event, state) => {
+      latestHistoryState = state
+      listener(state)
+    }
+    ipcRenderer.on('dsh-history-state', handler)
+    listener(latestHistoryState)
+    return () => { ipcRenderer.removeListener('dsh-history-state', handler) }
+  },
+  /** 地址栏历史联想指令与状态订阅。 */
+  urlSuggest: (action, payload) => { ipcRenderer.send('dsh-url-suggest', action, payload) },
+  onUrlSuggestState: (listener) => {
+    const handler = (_event, state) => {
+      latestUrlSuggestState = state
+      listener(state)
+    }
+    ipcRenderer.on('dsh-url-suggest-state', handler)
+    listener(latestUrlSuggestState)
+    return () => { ipcRenderer.removeListener('dsh-url-suggest-state', handler) }
   },
   /**
    * 订阅地址栏状态变化（`{ url, canGoBack, canForward }`）；注册时会立刻用

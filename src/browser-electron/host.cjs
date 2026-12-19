@@ -116,6 +116,8 @@ const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('.
 const { humanBlocksCommand, pickBlocksCommand } = require('./command-guard.cjs')
 const { probeTab, describePick } = require('./diagnose-probe.cjs')
 const { createBrowserDownloadManager } = require('./browser-download.cjs')
+const { createBrowserHistory } = require('./browser-history.cjs')
+const { createHistoryController } = require('./history-controller.cjs')
 const { createPromptBridge } = require('./prompt-bridge.cjs')
 const net = require('node:net')
 const path = require('node:path')
@@ -128,6 +130,7 @@ const { pathToFileURL } = require('node:url')
 let persistenceFlushStarted = false
 let persistenceFlushComplete = false
 app.on('before-quit', event => {
+  browserHistory?.flush()
   if (persistenceFlushComplete) return
   event.preventDefault()
   if (persistenceFlushStarted) return
@@ -356,6 +359,34 @@ const browserDownloads = createBrowserDownloadManager({
   directory: () => path.join(app.getPath('downloads'), 'dsh-pages'),
 })
 const hookedDownloadSessions = new WeakSet()
+let browserHistory
+let historyController
+
+function getHistoryController() {
+  if (historyController) return historyController
+  browserHistory = createBrowserHistory({
+    app,
+    onChange: () => { historyController?.sendHistoryState() },
+  })
+  historyController = createHistoryController({
+    WebContentsView,
+    tabBarHeight,
+    getShell: () => shell,
+    getTabBar: () => tabBar,
+    getActiveTab: () => (activeTabId !== undefined ? tabs.get(activeTabId) : undefined),
+    openTab: (url, options) => openTab(url, undefined, options),
+    navigateActiveTab: (url) => handleNav('navigate', url),
+    enqueueHumanWrite: (fn) => { void inputQueue.enqueueWindowWrite(fn, { kind: WRITE_HUMAN }) },
+    closeOtherPanels: () => {
+      if (!downloadPanelOpen) return
+      downloadPanelOpen = false
+      if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
+      sendVideoDownloadState()
+    },
+    history: browserHistory,
+  })
+  return historyController
+}
 
 function mergedDownloadPanel() {
   const video = downloadManager.getPanelState(getActiveDownloadPage)
@@ -419,6 +450,10 @@ function layoutDownloadPanel(bounds) {
 function setDownloadPanel(open) {
   void inputQueue.enqueueWindowWrite(() => {
     if (shell === undefined || shell.isDestroyed()) return
+    if (open) {
+      historyController?.closeHistoryPanel()
+      historyController?.closeSuggest()
+    }
     if (downloadPanelOpen !== open) {
       downloadPanelOpen = open
       layoutDownloadPanel(shell.getContentBounds())
@@ -817,6 +852,7 @@ async function setHolder(tabId, holder) {
   clearAction()
   send({ type: 'control', tabId, holder })
   sendControlState()
+  historyController?.sendHistoryState()
   inputQueue.foregroundChanged()
   // 交还 agent 时，把拖拽留下的按下状态在原标签上抬起，再放开窗口。
   // 人工持有期间不抬起，避免把一次放下打进人工正在操作的页面。
@@ -914,6 +950,7 @@ function layout() {
   }
   actionOverlay?.layout()
   layoutDownloadPanel(bounds)
+  historyController?.layout(bounds)
 }
 
 /**
@@ -956,10 +993,12 @@ function ensureShell(size) {
   shell.contentView.addChildView(downloadPanel)
   downloadPanel.webContents.on('did-finish-load', sendVideoDownloadState)
   void downloadPanel.webContents.loadFile(DOWNLOAD_PANEL_FILE)
+  getHistoryController().attachViews(shell)
   layout()
   tabBar.webContents.on('did-finish-load', () => {
     sendTabBar()
     sendVideoDownloadState()
+    historyController?.sendHistoryState()
   })
   void tabBar.webContents.loadFile(TAB_BAR_FILE)
   shell.on('resize', () => {
@@ -1148,12 +1187,24 @@ function openTab(url, size, options) {
   view.webContents.on('devtools-opened', () => { send({ type: 'takeover', tabId: id, active: true }) })
   view.webContents.on('devtools-closed', () => { send({ type: 'takeover', tabId: id, active: false }) })
 
-  // 标题与地址随时会变，标签条要跟着变。
-  view.webContents.on('page-title-updated', () => { sendTabBar() })
+  // 标题与地址随时会变，标签条与历史记录都要跟着变。
+  view.webContents.on('page-title-updated', (_event, title) => {
+    sendTabBar()
+    if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), title)
+  })
   view.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame && id === activeTabId) clearAction() })
-  view.webContents.on('did-navigate', () => { sendTabBar() })
-  view.webContents.on('did-navigate-in-page', () => { sendTabBar() })
-  view.webContents.on('did-finish-load', () => { sendTabBar() })
+  view.webContents.on('did-navigate', (_event, url) => {
+    sendTabBar()
+    browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
+  })
+  view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    sendTabBar()
+    if (isMainFrame) browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
+  })
+  view.webContents.on('did-finish-load', () => {
+    sendTabBar()
+    if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), view.webContents.getTitle())
+  })
 
   tabs.set(id, entry)
   // 新后台视图只设置自己的尺寸，不在 A 测量/派发期间重排所有已有视图。
@@ -1223,10 +1274,12 @@ function openTab(url, size, options) {
 function activateTab(id) {
   if (!tabs.has(id)) return
   clearAction()
+  historyController?.closeSuggest()
   if (pickArmed && activeTabId !== id) cancelPick('switched')
   activeTabId = id
   layout()
   sendTabBar()
+  historyController?.sendHistoryState()
   inputQueue.foregroundChanged()
 }
 
@@ -1240,6 +1293,13 @@ function activateTab(id) {
 function closeTab(id) {
   const entry = tabs.get(id)
   if (entry === undefined) return
+  if (!entry.view.webContents.isDestroyed()) {
+    browserHistory?.pushClosedTab({
+      url: entry.view.webContents.getURL(),
+      title: entry.view.webContents.getTitle(),
+      actor: entry.holder,
+    })
+  }
   browserDownloads.markUnknown(id)
   prompts().cancel(id)
   const wasActive = id === activeTabId
@@ -1868,6 +1928,7 @@ async function handle(command) {
     }
     case 'dispose': {
       // 窗口销毁：旧票全部失效（宿主退出后它们不可能再落地）。
+      browserHistory?.flush()
       inputQueue.revokeAll('disposed')
       send({ type: 'disposed', id: command.id })
       for (const id of [...tabs.keys()]) closeTab(id)
@@ -1890,7 +1951,10 @@ app.on('window-all-closed', () => {
 
 app.whenReady().then(() => {
   announce('host-ready')
+  getHistoryController()
   ipcMain.on('dsh-video-download', handleVideoDownload)
+  ipcMain.on('dsh-history', (event, action, payload) => { getHistoryController().handleHistoryIpc(event, action, payload) })
+  ipcMain.on('dsh-url-suggest', (event, action, payload) => { getHistoryController().handleUrlSuggestIpc(event, action, payload) })
   // 人工切标签：更新选择代次（迟到自动展示据此取消），切换本身进写队列 ——
   // 在输入临界区结束后应用，且连续多次只保留最后一次明确选择（方案 §6）。
   let selectTarget
@@ -1951,6 +2015,13 @@ app.whenReady().then(() => {
         { role: 'resetZoom' },
         { role: 'zoomIn' },
         { role: 'zoomOut' },
+      ],
+    },
+    {
+      label: '历史',
+      submenu: [
+        { label: '历史记录', accelerator: 'CmdOrCtrl+H', click: () => { getHistoryController().toggleHistoryPanel() } },
+        { label: '重新打开关闭的标签页', accelerator: 'CmdOrCtrl+Shift+T', click: () => { getHistoryController().reopenClosedTab() } },
       ],
     },
     { role: 'windowMenu' },
