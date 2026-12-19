@@ -403,15 +403,18 @@ export class BrowserRuntime extends Service {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()
     const target = normalizedUrl(request.url)
-    // 档 1（既有行为，一字不改）：空闲且同址的受控标签直接领取，页面原样保留。
-    if (request.url !== undefined && target !== undefined && this.lease.listAvailable(provider.id).length > 0) {
-      const idle = await this.claimIdleSameUrl(provider, owner, target, signal)
-      if (idle !== undefined) return idle
-    }
-    // 档 2（新增）：本对话已经持有标签时，挑一个复用并导航过去，返回**同一个** session_id。
-    if (this.reuseOwnTabOnOpen && request.url !== undefined && target !== undefined) {
-      const reused = await this.reuseOwnTab(provider, owner, target, signal)
-      if (reused !== undefined) return reused
+    // 显式请求新标签（newTab=true）时跳过空闲领取与复用，直接进入档 3 新建（仍受硬顶约束）。
+    if (request.newTab !== true) {
+      // 档 1（既有行为，一字不改）：空闲且同址的受控标签直接领取，页面原样保留。
+      if (request.url !== undefined && target !== undefined && this.lease.listAvailable(provider.id).length > 0) {
+        const idle = await this.claimIdleSameUrl(provider, owner, target, signal)
+        if (idle !== undefined) return idle
+      }
+      // 档 2（新增）：本对话已经持有标签时，挑一个复用并导航过去，返回**同一个** session_id。
+      if (this.reuseOwnTabOnOpen && request.url !== undefined && target !== undefined) {
+        const reused = await this.reuseOwnTab(provider, owner, target, signal)
+        if (reused !== undefined) return reused
+      }
     }
     // 档 3 前的硬顶检查：档 1/档 2 都不增加标签数，只有走到「真要新建」这一步才数。
     // 用 listHeld 而不是 provider.tabs()：占用表是归属的权威，provider 清单里还混着别人的标签，

@@ -245,8 +245,8 @@ function registerMutationTool(
             ...result.pointer.buttonState !== undefined ? { button_state: result.pointer.buttonState } : {},
           },
         } : {},
-        ...result.scrollTop !== undefined ? { scroll_top: result.scrollTop } : {},
-        ...result.scrollHeight !== undefined ? { scroll_height: result.scrollHeight } : {},
+        ...result.scrollTop !== undefined ? { scroll_top: Math.round(result.scrollTop) } : {},
+        ...result.scrollHeight !== undefined ? { scroll_height: Math.round(result.scrollHeight) } : {},
         ...completion !== undefined ? { completion } : {},
         ...stallHint !== undefined ? { stall_hint: stallHint } : {},
       }

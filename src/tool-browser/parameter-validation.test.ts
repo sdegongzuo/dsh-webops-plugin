@@ -160,4 +160,13 @@ describe('region_tail 参数契约（会话 07e69431）', () => {
     await expect(h.execute('webpage_wait', { session_id: 's1', timeout_ms: 5000 })).rejects.toThrow(/固定延时请用 time_ms/)
     expect(h.dispatched).toEqual([])
   })
+
+  it('webpage_navigate 的 new_tab 仅在省略 session_id 时允许', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_navigate', { session_id: 's1', url: 'https://example.com', new_tab: true }))
+      .rejects.toThrow(/BROWSER_INVALID_PARAMS[\s\S]*new_tab 仅在省略 session_id 时允许/)
+    expect(h.dispatched).toEqual([])
+    await expect(h.execute('webpage_navigate', { url: 'https://example.com', new_tab: true })).rejects.toBe(h.sentinel)
+    expect(h.dispatched).toHaveLength(1)
+  })
 })

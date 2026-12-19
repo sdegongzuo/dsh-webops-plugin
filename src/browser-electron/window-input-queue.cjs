@@ -470,6 +470,36 @@ class WindowInputQueue {
     return [...current.pressed.values()]
   }
 
+  /**
+   * 同步 JS 弹框打开（Page.javascriptDialogOpening）导致该标签的 Input.* 响应被渲染线程挂起：
+   * 底层点击/按键事件已送达渲染器并触发了业务回调，共享窗口不再存在未抬起的 OS 按钮，
+   * 立即解除该票的在途占用，避免拖死并发标签的输入队列。
+   */
+  noteDialogBlocked(tabId) {
+    const current = this.current
+    if (current === undefined || current.tabId !== tabId) return false
+    if (current.inFlight === 0 && current.pressed.size === 0 && current.stage !== BLOCKED) return false
+    current.inFlight = 0
+    current.settled = true
+    current.pressed.clear()
+    if (current.stage === DISPATCHING) {
+      current.stage = FINISHING
+      return true
+    }
+    if (current.stage === BLOCKED) {
+      const ticketId = current.view.ticketId
+      current.stage = RELEASED
+      this.current = undefined
+      this.lastBlocked = undefined
+      this.cancelledWrites.delete(ticketId)
+      this.notifyRelease()
+      this.startNext()
+      this.onStateChange?.()
+      return true
+    }
+    return false
+  }
+
   /** 宿主观察到真正的 WebContents 销毁，才允许 endpoint-destroyed 恢复。 */
   confirmEndpointDestroyed(tabId) {
     const current = this.current

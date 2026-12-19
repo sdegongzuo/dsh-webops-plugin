@@ -210,7 +210,7 @@ export function toSnapshotOutput(observation: BrowserSnapshot): SnapshotOutput {
     ...observation.outsideRegion !== undefined ? { outside_region: observation.outsideRegion } : {},
     ...observation.tailOmittedLines !== undefined ? { tail_omitted_lines: observation.tailOmittedLines } : {},
     ...observation.tailLines !== undefined ? { tail_lines: observation.tailLines } : {},
-    ...observation.scrollTop !== undefined ? { scroll_top: observation.scrollTop } : {},
+    ...observation.scrollTop !== undefined ? { scroll_top: Math.round(observation.scrollTop) } : {},
     refs: observation.refs.map(({ ref, role, name, anchor }) => ({ ref, role, name, ...anchor === true ? { anchor: true } : {} })),
     ...observation.takeover === true ? { takeover: true } : {},
     ...observation.challenge !== undefined ? {

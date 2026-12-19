@@ -12,6 +12,10 @@ const BLOCKED_METHODS = new Set([
   'Runtime.callFunctionOn',
   'Runtime.awaitPromise',
   'Page.navigate',
+  'Input.dispatchMouseEvent',
+  'Input.dispatchKeyEvent',
+  'Accessibility.getFullAXTree',
+  'DOMSnapshot.captureSnapshot',
 ])
 
 export type DialogType = 'alert' | 'confirm' | 'prompt' | 'beforeunload' | 'unknown'

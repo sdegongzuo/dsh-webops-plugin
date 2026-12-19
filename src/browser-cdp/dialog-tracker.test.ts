@@ -81,4 +81,20 @@ describe('dialog tracker', () => {
     await expect(closed).resolves.toMatchObject({ action: 'dismiss', nextOpen: false })
     expect(sent).toEqual([{ method: 'Page.handleJavaScriptDialog', params: { accept: false } }])
   })
+
+  it('点击或快照期间弹出同步弹框立即中止等待，已开弹框时直接拒绝后续快照与输入', async () => {
+    const connection = fakeConnection()
+    const tracker = new DialogTracker(connection)
+    let rejected: unknown
+    const mouseOpts = tracker.guard('Input.dispatchMouseEvent', {})
+    const waiting = new Promise((_resolve, reject) => {
+      mouseOpts.signal?.addEventListener('abort', () => reject(mouseOpts.signal?.reason))
+    }).catch(error => { rejected = error })
+    connection.emit('Page.javascriptDialogOpening', { type: 'confirm', message: '确认删除？' })
+    await waiting
+    expect(rejected).toBeInstanceOf(BrowserError)
+    expect(rejected).toMatchObject({ code: 'BROWSER_JAVASCRIPT_DIALOG', actionSent: 'unknown' })
+    expect(() => tracker.guard('Accessibility.getFullAXTree')).toThrow(BrowserError)
+    expect(() => tracker.guard('Input.dispatchKeyEvent')).toThrow(BrowserError)
+  })
 })

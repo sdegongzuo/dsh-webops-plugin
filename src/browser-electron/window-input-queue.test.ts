@@ -425,4 +425,20 @@ describe('实测回归：窗口占用与终止事实', () => {
     await Promise.all([old, latest, next])
     expect(order).toEqual(['latest', 'ticket'])
   })
+
+  it('同步 JS 弹框打开时通过 noteDialogBlocked 立即解除占用，不拖死并发标签', async () => {
+    const { queue } = makeQueue()
+    const first = await queue.acquire({ requestId: 'click-dialog', tabId: 't1', budgetMs: 1000 })
+    const id = first.ticket.ticketId
+    queue.noteDispatched(id, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })
+    queue.noteSettled(id)
+    queue.noteDispatched(id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left' })
+
+    const secondPromise = queue.acquire({ requestId: 'parallel-click', tabId: 't2', budgetMs: 1000 })
+    expect(queue.noteDialogBlocked('t2')).toBe(false)
+    expect(queue.noteDialogBlocked('t1')).toBe(true)
+    expect(queue.release(id)).toMatchObject({ ok: true })
+    const second = await secondPromise
+    expect(second).toMatchObject({ status: 'acquired', ticket: { tabId: 't2' } })
+  })
 })

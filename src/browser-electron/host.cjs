@@ -721,7 +721,14 @@ function send(message) {
 
 let promptBridge
 function prompts() {
-  if (promptBridge === undefined) promptBridge = createPromptBridge(send)
+  if (promptBridge === undefined) {
+    promptBridge = createPromptBridge((message) => {
+      if (message?.type === 'event' && message.method === 'Page.javascriptDialogOpening' && typeof message.tabId === 'string') {
+        inputQueue.noteDialogBlocked(message.tabId)
+      }
+      send(message)
+    })
+  }
   return promptBridge
 }
 
@@ -1078,6 +1085,7 @@ function openTab(url, size, options) {
   }
   // 调试器的监听只注册一次（对象与 view 同生命周期），attach/detach 可反复。
   entry.debugger.on('message', (_event, method, params) => {
+    if (method === 'Page.javascriptDialogOpening') inputQueue.noteDialogBlocked(id)
     send({ type: 'event', tabId: id, method, params })
   })
   entry.debugger.on('detach', (_event, reason) => {
@@ -1290,6 +1298,7 @@ function attachDebugger(entry) {
       (method, params) => entry.debugger.sendCommand(method, params),
       entry.id,
       () => entry.view.webContents.isDestroyed() ? '' : entry.view.webContents.getURL(),
+      () => entry.holder !== 'human',
     ).catch(() => undefined)
   } catch (error) {
     send({ type: 'error', tabId: entry.id, message: `debugger.attach failed: ${String(error?.message ?? error)}` })

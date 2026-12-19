@@ -1802,7 +1802,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       const record = value as { top?: unknown; height?: unknown }
       if (typeof record.top !== 'number' || typeof record.height !== 'number') return undefined
       if (!Number.isFinite(record.top) || !Number.isFinite(record.height)) return undefined
-      return { top: record.top, height: record.height }
+      return { top: Math.round(record.top), height: Math.round(record.height) }
     } catch (error) {
       if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
       if (signal?.aborted === true) throw error

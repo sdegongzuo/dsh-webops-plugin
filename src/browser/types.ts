@@ -381,6 +381,8 @@ export function presentBrowserError(error: unknown): unknown {
  */
 export interface BrowserOpenRequest {
   readonly url?: string
+  /** 为 true 时跳过空闲领取与已有标签复用，显式新建受控标签（仍受 maxOwnedTabs 上限约束）。 */
+  readonly newTab?: boolean
   /** 内部生命周期回调：创建后、导航前登记归属，不作为模型参数公开。 */
   readonly onCreated?: (sessionId: string) => void
 }

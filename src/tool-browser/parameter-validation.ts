@@ -111,8 +111,11 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       onlyOne(['url', 'history'])
       if (args.session_id === undefined) {
         if (args.history !== undefined) errors.push('history 必须提供 session_id')
-      } else if (args.url === undefined && args.history === undefined) {
-        errors.push('提供 session_id 时必须提供 url 或 history 之一')
+      } else {
+        if (args.new_tab !== undefined) errors.push('new_tab 仅在省略 session_id 时允许')
+        if (args.url === undefined && args.history === undefined) {
+          errors.push('提供 session_id 时必须提供 url 或 history 之一')
+        }
       }
       break
     case 'webpage_snapshot':

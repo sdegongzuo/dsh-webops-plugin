@@ -1184,6 +1184,21 @@ describe('open 复用本对话已有标签（档 2）', () => {
     await browser.dispose()
   })
 
+  it('newTab:true 跳过已有标签复用并显式新建受控标签（仍受 maxOwnedTabs 约束）', async () => {
+    const { browser, provider } = await mountWithProvider({ reuseOwnTabOnOpen: true, maxOwnedTabs: 2 })
+    const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
+    provider.calls.length = 0
+
+    const second = await browser.open({ url: 'https://example.com/b', newTab: true }, ALICE)
+    expect(second.id).not.toBe(first.id)
+    expect(provider.sessions.size).toBe(2)
+    expect(provider.calls.filter(call => call.startsWith('navigate:'))).toEqual([])
+
+    await expect(browser.open({ url: 'https://example.com/c', newTab: true }, ALICE))
+      .rejects.toMatchObject({ code: 'BROWSER_TOO_MANY_TABS' })
+    await browser.dispose()
+  })
+
   it('别人的标签永不被复用（哪怕它就在 provider 清单里）', async () => {
     const { browser, provider } = await mountWithProvider()
     const alice = await browser.open({ url: 'https://example.com/a' }, ALICE)

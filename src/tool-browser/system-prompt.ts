@@ -113,7 +113,7 @@ export function registerSystemPrompt(
             + 'After a successful webpage_navigate (or claiming an idle tab) the basic operation tools — snapshot, mouse, input, wait, execute — appear automatically. '
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
-          ? ['webpage_navigate without session_id opens or reuses a held tab (same session_id, navigated) and returns session_id; pass session_id to navigate or use history explicitly. At maxOwnedTabs, close some or reuse first. webpage_tools only loads tools for this conversation: pass tools only, without session_id.']
+          ? ['webpage_navigate without session_id opens or reuses a held tab (pass new_tab=true to keep existing tabs and open a new one) and returns session_id; pass session_id to navigate or use history explicitly. At maxOwnedTabs, close some or reuse first. webpage_tools only loads tools for this conversation: pass tools only, without session_id.']
           : [],
         ...visible('webpage_snapshot')
           ? ['webpage_snapshot gives a compact accessibility outline and refs such as [ref=e12]. Navigation and full snapshots invalidate refs; regional snapshots (region_ref / region_viewport / region_box) preserve other refs.',

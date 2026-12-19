@@ -132,7 +132,7 @@ export function registerNavigate(
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
     description:
-      'Open or reuse a controlled tab (omit session_id; omit url for a blank page) or navigate an existing tab with session_id and exactly one of url or history. '
+      'Open or reuse a controlled tab (omit session_id; set new_tab=true to force a new tab without overwriting held tabs; omit url for a blank page) or navigate an existing tab with session_id and exactly one of url or history. '
       + 'Prefer history over history.back(); unavailable history fails BROWSER_NAVIGATION_FAILED. '
       + 'Invalidates refs: take a full webpage_snapshot before ref use to avoid BROWSER_STALE_REF.',
     parameters: {
@@ -146,6 +146,10 @@ export function registerNavigate(
         enum: ['back', 'forward', 'reload'],
         description: 'Exclusive with url.',
       },
+      new_tab: {
+        type: 'boolean',
+        description: 'Open a new tab instead of reusing a held tab (only when session_id is omitted).',
+      },
     },
     output: {
       schema: SESSION_OUTPUT_SCHEMA,
@@ -156,6 +160,7 @@ export function registerNavigate(
       const sessionId = args.session_id === undefined ? undefined : String(args.session_id)
       const url = args.url === undefined ? undefined : String(args.url)
       const history = args.history === undefined ? undefined : String(args.history)
+      const newTab = args.new_tab === true
       if (sessionId === undefined) {
         if (!enabled.open) {
           throw new BrowserError(
@@ -165,7 +170,10 @@ export function registerNavigate(
           )
         }
         const session = await ctx.browser.open(
-          url === undefined ? {} : { url },
+          {
+            ...url !== undefined ? { url } : {},
+            ...newTab ? { newTab: true } : {},
+          },
           callerOf(exec),
           exec.signal,
         )
