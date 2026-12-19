@@ -49,6 +49,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_TAB_NOT_HELD: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_TAB_OCCUPIED: { actionSent: 'false', retry: 'never' },
   BROWSER_TAB_BUSY: { actionSent: 'false', retry: 'retry' },
+  BROWSER_TAB_SLEEPING: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_TOO_MANY_TABS: { actionSent: 'false', retry: 'never' },
   BROWSER_HANDOFF_INVALID: { actionSent: 'false', retry: 'never' },
   BROWSER_TARGET_OCCLUDED: { actionSent: 'false', retry: 'reobserve' },

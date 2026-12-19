@@ -158,4 +158,28 @@ describe('browser download', () => {
     expect(rows.some(r => r.title === 'file-1.txt')).toBe(false)
     expect(rows.some(r => r.title === 'file-110.txt')).toBe(true)
   })
+
+  it('error_page 与 empty 失败早退分支同样触发已完成任务数量上限裁剪', () => {
+    const manager = createBrowserDownloadManager({
+      directory: 'D:/downloads/dsh-pages',
+      mkdir: () => {},
+      exists: () => false,
+      writeFile: () => {},
+    })
+    for (let i = 1; i <= 105; i += 1) {
+      let onDone: ((state: string, received: number) => void) | undefined
+      manager.arm('s-fail', 'agent-1')
+      manager.receive({
+        sessionId: 's-fail',
+        filename: `fail-${i}.bin`,
+        mime: i % 2 === 0 ? 'text/html' : 'application/octet-stream',
+        total: 10,
+        setSavePath: () => {},
+        cancel: () => {},
+        listen: (_onProgress: unknown, done: (state: string, received: number) => void) => { onDone = done },
+      })
+      onDone?.('completed', 0)
+    }
+    expect(manager.panelRows()).toHaveLength(100)
+  })
 })

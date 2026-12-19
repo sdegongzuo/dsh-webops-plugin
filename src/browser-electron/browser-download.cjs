@@ -130,8 +130,8 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
         task.received = received
         if (state === 'cancelled') { task.phase = 'cancelled'; return }
         if (state === 'interrupted') { task.phase = 'interrupted'; return }
-        if ((event.mime ?? '').toLowerCase().includes('text/html')) { task.phase = 'failed'; task.reason = 'error_page'; return }
-        if (received === 0) { task.phase = 'failed'; task.reason = 'empty'; return }
+        if ((event.mime ?? '').toLowerCase().includes('text/html')) { task.phase = 'failed'; task.reason = 'error_page'; pruneFinished(); return }
+        if (received === 0) { task.phase = 'failed'; task.reason = 'empty'; pruneFinished(); return }
         if (task.total !== undefined && received !== task.total) { task.phase = 'partial'; pruneFinished(); return }
         task.phase = 'complete'
         pruneFinished()

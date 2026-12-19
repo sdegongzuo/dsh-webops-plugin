@@ -286,6 +286,11 @@ export class ElectronWindowTransport implements CdpTransport {
     return bridge.onTabCreated?.(listener) ?? (() => {})
   }
 
+  async onTabWoken(listener: (tabId: string) => void): Promise<() => void> {
+    const bridge = await this.requireBridge()
+    return bridge.onTabWoken?.(listener) ?? (() => {})
+  }
+
   /**
    * 当前前台标签 id。宿主的标签条自己维护「谁在前台」，问它要就行；
    * 这也是 electron provider 的 `webpage_tabs(list)` 能标出 `active` 的原因。

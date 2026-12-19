@@ -227,4 +227,21 @@ describe('setPageFiles', () => {
       async send() { throw new Error("method wasn't found") },
     }, { kind: 'listen', ownerId: 'a', sessionId: 's' })).rejects.toBeInstanceOf(BrowserError)
   })
+
+  it('trigger_text 失败且 finally 关闭文件框拦截也断连时保留原始错误', async () => {
+    const { clickPicker } = await import('./upload-trigger.ts')
+    const fakeCommand = {
+      mark: () => ({ document: 1, url: 'https://example.com' }),
+      onChooser: () => () => {},
+      async send(method: string, params?: Record<string, unknown>) {
+        if (method === 'Page.setInterceptFileChooserDialog' && params?.['enabled'] === true) return {}
+        if (method === 'Runtime.evaluate') throw new BrowserError('primary boom', 'BROWSER_CONNECTION_LOST')
+        if (method === 'Page.setInterceptFileChooserDialog' && params?.['enabled'] === false) {
+          throw new Error('socket already closed')
+        }
+        return {}
+      },
+    }
+    await expect(clickPicker(fakeCommand as never, '上传文件', [])).rejects.toThrow('primary boom')
+  })
 })

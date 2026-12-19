@@ -57,8 +57,10 @@ export async function clickPicker(
   const doc = page.mark().document
   const normalized = label.trim().replace(/\s+/g, ' ')
   const off = page.onChooser(event => events.push(event))
+  let intercepting = false
   try {
     await page.send('Page.setInterceptFileChooserDialog', { enabled: true }, options)
+    intercepting = true
     page.checkWritable?.()
     signal?.throwIfAborted()
     if (page.mark().document !== doc || events.length) return { reason: 'chooser_context_changed' }
@@ -82,7 +84,9 @@ export async function clickPicker(
     return { objectId: result.objectId, backendNodeId: id }
   } finally {
     off()
-    // 即使调用者已取消，也必须恢复本标签的原生文件框。
-    await page.send('Page.setInterceptFileChooserDialog', { enabled: false })
+    // 即使调用者已取消，也必须恢复本标签的原生文件框；清理异常不掩盖主流程错误。
+    if (intercepting) {
+      await page.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
+    }
   }
 }

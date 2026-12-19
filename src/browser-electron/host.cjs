@@ -171,15 +171,17 @@ async function captureScreenshot(entry, params, timeout) {
   if (background) {
     // 任务的结果（截图数据）原样带回；可见性恢复在 finally 里，不覆盖返回值。
     return inputQueue.enqueueWindowWrite(async () => {
-      // 排队期间标签可能已被关掉 / 掉出视图树：没了就直接失败，别动一个不存在的视图。
-      if (tabs.get(entry.id) !== entry) throw Error('元素截图目标标签已关闭')
+      // 排队期间标签可能已被关掉或休眠：视图不存在就直接失败，别碰空引用。
+      if (tabs.get(entry.id) !== entry || entry.sleeping === true || !entry.view || entry.view.webContents.isDestroyed()) {
+        throw Error('元素截图目标标签已关闭或休眠')
+      }
       shell.contentView.addChildView(entry.view, 0)
       entry.view.setVisible(true)
       try {
         return await captureBackgroundBody(entry, params, timeout)
       } finally {
         // 用户可能在截图期间切标签，按当前活动状态恢复，不能覆盖用户选择。
-        if (!entry.view.webContents.isDestroyed()) entry.view.setVisible(entry.id === activeTabId)
+        if (entry.view && !entry.view.webContents.isDestroyed()) entry.view.setVisible(entry.id === activeTabId)
       }
     }, { kind: WRITE_BG_READ })
   }
@@ -359,9 +361,14 @@ function stopBackgroundTimers() {
   }
 }
 
+/** 每个标签页当前在途 CDP 命令数，避免休眠扫把在执行中的非输入调用期间销毁视图。 */
+const inFlightCdpCounts = new Map()
+
 function isTabBusy(tabId) {
   if (inputQueue.current?.tabId === tabId) return true
   if (typeof browserDownloads.hasActive === 'function' && browserDownloads.hasActive(tabId)) return true
+  if (promptBridge?.hasPending(tabId) === true) return true
+  if ((inFlightCdpCounts.get(tabId) ?? 0) > 0) return true
   return false
 }
 
@@ -1443,9 +1450,9 @@ async function fetchDownload(webContents, url) {
   return { body, mime, ...Number.isFinite(declared) ? { expectedSize: declared } : {}, name }
 }
 
-function openTab(url, size, options) {
-  const window = ensureShell(size)
-  const id = `t${++sequence}`
+/** 为新建或唤醒的标签创建 WebContentsView 并挂载公共监听器。 */
+function attachTabView(entry, window) {
+  const id = entry.id
   const view = new WebContentsView({
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   })
@@ -1455,27 +1462,9 @@ function openTab(url, size, options) {
   // 网页自己的 contextmenu 仍在页面里触发。这里只挡住 Electron 的原生菜单，
   // 避免右键之后菜单占住窗口，后续工具一直等不到输入。
   view.webContents.on('context-menu', (event) => { event.preventDefault() })
-
-  const entry = {
-    id,
-    view,
-    debugger: view.webContents.debugger,
-    ready: undefined,
-    debuggerAttached: false,
-    // 「这次 detach 是我们自己为了开 DevTools 让位」—— 见下面的监听器与 `toggleDevTools`。
-    // 用状态位区分，不靠 reason（Electron 给的 reason 恒为 `target closed`）。
-    lettingGo: false,
-    // §6.5 控制权：谁在操作这个页面。agent 时原生 overlay 拦鼠标且输入钩子拦键盘；
-    // human 时放开，并且父进程侧会作废 ref 纪元、拒掉 agent 的写操作。
-    // 与 `lettingGo` 一样是**幂等状态位**，不是计数器。
-    holder: options?.humanForeground === true ? 'human' : 'agent',
-    creationId: `${inputQueue.epoch}:${id}`,
-    openerTabId: options?.openerTabId,
-    openerControlEpoch: inputQueue.controlEpoch,
-    displayRegistered: options?.openerTabId === undefined,
-    lastActiveAt: Date.now(),
-    sleeping: false,
-  }
+  entry.view = view
+  entry.debugger = view.webContents.debugger
+  entry.debuggerAttached = false
   // 调试器的监听只注册一次（对象与 view 同生命周期），attach/detach 可反复。
   entry.debugger.on('message', (_event, method, params) => {
     if (method === 'Page.javascriptDialogOpening') inputQueue.noteDialogBlocked(id)
@@ -1497,8 +1486,6 @@ function openTab(url, size, options) {
     if (!/^https?:/i.test(url ?? '')) return { action: 'deny' }
     try {
       // 带上 `openerTabId`：父进程据此把**标签占用**从父标签继承到子标签（实施方案 §5.2）。
-      // 不带的话弹窗会变成一个无主的标签 —— 既不在任何对话的清单里、也领不走，
-      // 只能靠人重新开一个。
       openTab(url, undefined, { announce: true, openerTabId: id })
     } catch {
       // 开不出来就只拒绝：页面侧表现为 window.open 返回 null，与弹窗拦截一致。
@@ -1506,15 +1493,11 @@ function openTab(url, size, options) {
     return { action: 'deny' }
   })
   // §6.5 控制权：键盘在 Chromium 输入边界拦截，鼠标由独立原生 overlay 消费。
-  // 不豁免 Ctrl/Alt/Meta：否则 Ctrl+V、Shift+Insert 和浏览器快捷键仍能改变 agent 页面。
-  // 只拦 keyDown / char，保留 keyUp；Electron 44 实测 CDP 注入只触发此钩子的 keyUp，
-  // 所以 agent 的 webpage_press 仍可用。char 拦截同时覆盖经键盘事件提交的输入法字符。
+  // 只拦 keyDown / char，保留 keyUp；Electron 44 实测 CDP 注入只触发此钩子的 keyUp。
   view.webContents.on('before-input-event', (event, input) => {
-    // 拦截快捷键（含粘贴）、Shift+Insert、普通按键及字符输入；放行 keyUp 以保持 CDP 按键完整。
     if (!shouldBlockPageInput(inputQueue.status().blocked ? 'agent' : entry.holder, input)) return
     event.preventDefault()
   })
-
   entry.ready = new Promise((resolveReady) => {
     view.webContents.once('dom-ready', () => {
       attachDebugger(entry)
@@ -1530,18 +1513,9 @@ function openTab(url, size, options) {
     browserDownloads.markUnknown(id)
   })
   watchDownloads(view.webContents)
-  // 兜底：正常情况下 `toggleDevTools` 在 `devtools-opened` 时就把调试器接回来了，
-  // 这一条只保证「关掉 DevTools 之后一定还连着」（`attachDebugger` 是幂等的）。
   view.webContents.on('devtools-closed', () => { attachDebugger(entry) })
-
-  // 「观察失效」的通知通道（方案 4.1.1）。这两个事件对「agent 触发」与「人工走菜单 / 快捷键 触发」
-  // 一视同仁 —— 正是 `toggleDevTools()` 返回值覆盖不到的缺口。必须是**持久**的 `on`（不是 `once`）：
-  // 每次开 / 关都要报，`active` 是幂等状态位而非计数器。
-  // 与 `waitForDevTools` 里那两个 `once` 并存不冲突 —— `once` 只消费它自己那一次。
   view.webContents.on('devtools-opened', () => { send({ type: 'takeover', tabId: id, active: true }) })
   view.webContents.on('devtools-closed', () => { send({ type: 'takeover', tabId: id, active: false }) })
-
-  // 标题与地址随时会变，标签条与历史记录都要跟着变。
   view.webContents.on('page-title-updated', (_event, title) => {
     sendTabBar()
     if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), title)
@@ -1559,6 +1533,32 @@ function openTab(url, size, options) {
     sendTabBar()
     if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), view.webContents.getTitle())
   })
+  return view
+}
+
+function openTab(url, size, options) {
+  const window = ensureShell(size)
+  const id = `t${++sequence}`
+  const entry = {
+    id,
+    view: undefined,
+    debugger: undefined,
+    ready: undefined,
+    debuggerAttached: false,
+    // 「这次 detach 是我们自己为了开 DevTools 让位」—— 见下面的监听器与 `toggleDevTools`。
+    // 用状态位区分，不靠 reason（Electron 给的 reason 恒为 `target closed`）。
+    lettingGo: false,
+    // §6.5 控制权：谁在操作这个页面。agent 时原生 overlay 拦鼠标且输入钩子拦键盘；
+    // human 时放开，并且父进程侧会作废 ref 纪元、拒掉 agent 的写操作。
+    holder: options?.humanForeground === true ? 'human' : 'agent',
+    creationId: `${inputQueue.epoch}:${id}`,
+    openerTabId: options?.openerTabId,
+    openerControlEpoch: inputQueue.controlEpoch,
+    displayRegistered: options?.openerTabId === undefined,
+    lastActiveAt: Date.now(),
+    sleeping: false,
+  }
+  const view = attachTabView(entry, window)
 
   tabs.set(id, entry)
   // 新后台视图只设置自己的尺寸，不在 A 测量/派发期间重排所有已有视图。
@@ -1629,73 +1629,12 @@ function openTab(url, size, options) {
  */
 function wakeTab(entry) {
   if (!entry || entry.sleeping !== true || shell === undefined || shell.isDestroyed()) return
-  const view = new WebContentsView({
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
-  })
-  view.setVisible(false)
-  shell.contentView.addChildView(view, 0)
-  view.webContents.on('focus', () => { if (downloadPanelOpen) setDownloadPanel(false) })
-  view.webContents.on('context-menu', (event) => { event.preventDefault() })
-  view.webContents.setWindowOpenHandler(({ url }) => {
-    if (!/^https?:/i.test(url ?? '')) return { action: 'deny' }
-    try { openTab(url, undefined, { announce: true, openerTabId: entry.id }) } catch { /* ignore */ }
-    return { action: 'deny' }
-  })
-  view.webContents.on('before-input-event', (event, input) => {
-    if (!shouldBlockPageInput(inputQueue.status().blocked ? 'agent' : entry.holder, input)) return
-    event.preventDefault()
-  })
-  entry.view = view
-  entry.debugger = view.webContents.debugger
-  entry.debuggerAttached = false
+  const view = attachTabView(entry, shell)
   entry.sleeping = false
   entry.lastActiveAt = Date.now()
-  entry.debugger.on('message', (_event, method, params) => {
-    if (method === 'Page.javascriptDialogOpening') inputQueue.noteDialogBlocked(entry.id)
-    send({ type: 'event', tabId: entry.id, method, params })
-  })
-  entry.debugger.on('detach', (_event, reason) => {
-    entry.debuggerAttached = false
-    if (entry.lettingGo) { entry.lettingGo = false; return }
-    send({ type: 'event', tabId: entry.id, method: 'Inspector.detached', params: { reason } })
-  })
-  entry.ready = new Promise((resolveReady) => {
-    view.webContents.once('dom-ready', () => {
-      attachDebugger(entry)
-      resolveReady()
-    })
-    view.webContents.once('render-process-gone', (_event, details) => {
-      lastSymptom = 'renderer gone'
-      send({ type: 'error', tabId: entry.id, message: `renderer gone: ${JSON.stringify(details)}` })
-    })
-  })
-  view.webContents.once('destroyed', () => {
-    inputQueue.confirmEndpointDestroyed(entry.id)
-    browserDownloads.markUnknown(entry.id)
-  })
-  watchDownloads(view.webContents)
-  view.webContents.on('devtools-closed', () => { attachDebugger(entry) })
-  view.webContents.on('devtools-opened', () => { send({ type: 'takeover', tabId: entry.id, active: true }) })
-  view.webContents.on('devtools-closed', () => { send({ type: 'takeover', tabId: entry.id, active: false }) })
-  view.webContents.on('page-title-updated', (_event, title) => {
-    sendTabBar()
-    if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), title)
-  })
-  view.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame && entry.id === activeTabId) clearAction() })
-  view.webContents.on('did-navigate', (_event, url) => {
-    sendTabBar()
-    browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
-  })
-  view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-    sendTabBar()
-    if (isMainFrame) browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
-  })
-  view.webContents.on('did-finish-load', () => {
-    sendTabBar()
-    if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), view.webContents.getTitle())
-  })
   const targetUrl = entry.savedUrl || 'about:blank'
   void view.webContents.loadURL(targetUrl).catch(() => undefined)
+  send({ type: 'tab-woken', tabId: entry.id })
   logLifecycleMemory('tab-woke', { tabId: entry.id })
 }
 
@@ -2097,6 +2036,7 @@ async function handle(command) {
         return
       }
       entry.lastActiveAt = Date.now()
+      inFlightCdpCounts.set(entry.id, (inFlightCdpCounts.get(entry.id) ?? 0) + 1)
       try {
         await entry.ready
         // 在最后投递边界裁决，防止父进程检查后、异步准备期间发生接管。
@@ -2210,6 +2150,10 @@ async function handle(command) {
           message,
           ...(hostTimeout ? { code: error.code, timeoutMs: error.timeoutMs, method: error.method } : {}),
         } })
+      } finally {
+        const nextCount = (inFlightCdpCounts.get(entry.id) ?? 1) - 1
+        if (nextCount <= 0) inFlightCdpCounts.delete(entry.id)
+        else inFlightCdpCounts.set(entry.id, nextCount)
       }
       return
     }
@@ -2297,7 +2241,7 @@ async function handle(command) {
       const current = inputQueue.current
       if (command.evidence === 'endpoint-destroyed' && current?.view.ticketId === command.ticketId) {
         const entry = tabs.get(current.tabId)
-        if (current.tabId !== '' && (entry === undefined || entry.view.webContents.isDestroyed())) inputQueue.confirmEndpointDestroyed(current.tabId)
+        if (current.tabId !== '' && (entry === undefined || entry.view === undefined || entry.view.webContents.isDestroyed())) inputQueue.confirmEndpointDestroyed(current.tabId)
       }
       const ok = inputQueue.resolveBlocked(String(command.ticketId), String(command.evidence))
       send({ type: 'input-block-resolved', id: command.id, ok })

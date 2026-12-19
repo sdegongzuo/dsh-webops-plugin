@@ -736,7 +736,7 @@ export class BrowserRuntime extends Service {
               throw new BrowserError(`claim observation returned "${observed.kind}" instead of snapshot`, 'BROWSER_PROTOCOL_ERROR')
             }
             snapshot = observed
-            writeReady = owner.executionBatch === undefined
+            writeReady = owner.executionBatch === undefined && provider.needsReobserve?.(request.sessionId) !== true
           } catch (error) {
             observationError = observationFailure(error)
             writeReady = false

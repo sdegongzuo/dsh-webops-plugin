@@ -71,6 +71,7 @@ function makeProvider(id: string, available: boolean): StubProvider {
     },
     observe: (request: BrowserObserveRequest) => {
       calls.push(`observe:${request.sessionId}`)
+      if (request.kind === 'snapshot' && request.region === undefined) pendingReobserve.delete(request.sessionId)
       // 地址 / 标题取自**这个会话当前的状态**，不是常量：`open` 复用路径的回执要求
       // 「url/title 是本次真的观察到的值」，桩若一律回常量，那条要求就没法被证伪。
       const known = sessions.get(request.sessionId)
@@ -1657,6 +1658,25 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     expect(provider.calls).toContain(`observe:${parent.id}`)
     expect(provider.calls).not.toContain('observe:popup-1')
 
+    await browser.dispose()
+  })
+
+  it('claim 自动观察期间若被人工再次接管（needsReobserve 未清），writeReady 为 false', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const tab = await browser.open({ url: SESSION.url }, ALICE)
+    await browser.tabs({ kind: 'release', sessionId: tab.id }, ALICE)
+    provider.pendingReobserve.add(tab.id)
+    const origObserve = provider.observe
+    provider.observe = async (request, signal) => {
+      const snap = await origObserve(request, signal)
+      // 模拟观察期间被人工再次接管：快照返回了，但 provider 未清除 needsReobserve
+      provider.pendingReobserve.add(request.sessionId)
+      return snap
+    }
+
+    const claimed = await browser.tabs({ kind: 'claim', sessionId: tab.id }, BOB)
+    expect(claimed.snapshot?.sessionId).toBe(tab.id)
+    expect(claimed.writeReady).toBe(false)
     await browser.dispose()
   })
 })

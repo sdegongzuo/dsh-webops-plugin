@@ -132,6 +132,8 @@ export type BrowserErrorCode =
    * **可重试**：等执行中的调用结束后重发即可。
    */
   | 'BROWSER_TAB_BUSY'
+  /** 后台标签已休眠释放渲染进程；需先激活唤醒并重新拍快照。 */
+  | 'BROWSER_TAB_SLEEPING'
   /**
    * 本对话持有的受控标签已达上限，`open` 不再新建。
    *
@@ -315,6 +317,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_TAB_NOT_HELD: 'if the tab is idle, claim it with webpage_tabs(action=claim); if another conversation holds it, wait for release or an explicit handover instead of trying to take it over. After acquiring it, take a fresh webpage_snapshot.',
   BROWSER_TAB_OCCUPIED: 'another conversation holds this tab — do not fight for it; use another tab or wait for release.',
   BROWSER_TAB_BUSY: 'a call is still running on this tab; wait for it to finish, then retry.',
+  BROWSER_TAB_SLEEPING: 'this background tab was put to sleep to save memory — activate it with webpage_tabs(action=activate, session_id=...) to reload, then take a fresh webpage_snapshot (old refs are invalid).',
   BROWSER_TOO_MANY_TABS: 'you hold the maximum number of controlled tabs (see the receipt for which one to close) — close the tabs you no longer need with webpage_tabs(action=close, session_id=…), or navigate an existing one with webpage_navigate instead of opening another. Retrying the same open changes nothing.',
   BROWSER_HANDOFF_INVALID: 'this handoff code is used or expired — ask the previous holder for a fresh code.',
   BROWSER_TARGET_OCCLUDED: 'do not retry the same click — close the overlay or act on the element on top of the target first, then take a fresh webpage_snapshot and click the target again.',

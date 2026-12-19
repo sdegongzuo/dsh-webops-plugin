@@ -379,6 +379,8 @@ export interface TabHostChannel {
   /** 订阅「宿主自己开的新标签」通报（页面弹窗 / 标签条「+」）。 */
   onTabOpened: (listener: TabOpenedListener) => () => void
   onTabCreated?: (listener: TabCreatedListener) => () => void
+  /** 订阅休眠标签唤醒事件，用于作废父进程侧旧 ref 纪元。 */
+  onTabWoken?: (listener: (tabId: string) => void) => () => void
   /** 订阅通道断开。 */
   onClose: (listener: () => void) => () => void
 }
@@ -398,6 +400,7 @@ export class ElectronWindowBridge implements TabHostChannel {
   private readonly listeners = new Map<string, Set<EventListener>>()
   private readonly takeoverListeners = new Set<TakeoverListener>()
   private readonly controlListeners = new Set<ControlListener>()
+  private readonly tabWokenListeners = new Set<(tabId: string) => void>()
   private readonly tabOpenedListeners = new Set<TabOpenedListener>()
   private readonly tabCreatedListeners = new Set<TabCreatedListener>()
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
@@ -588,6 +591,11 @@ export class ElectronWindowBridge implements TabHostChannel {
   onTabCreated(listener: TabCreatedListener): () => void {
     this.tabCreatedListeners.add(listener)
     return () => { this.tabCreatedListeners.delete(listener) }
+  }
+
+  onTabWoken(listener: (tabId: string) => void): () => void {
+    this.tabWokenListeners.add(listener)
+    return () => { this.tabWokenListeners.delete(listener) }
   }
 
   /** @inheritdoc */
@@ -952,6 +960,12 @@ export class ElectronWindowBridge implements TabHostChannel {
       return
     }
 
+    if (type === 'tab-woken') {
+      const tabId = String(message['tabId'])
+      for (const listener of [...this.tabWokenListeners]) listener(tabId)
+      return
+    }
+
     if (type === 'created') {
       const tabId = String(message['tabId']), openerTabId = String(message['openerTabId'])
       const accepted = [...this.tabCreatedListeners].some(listener => listener(tabId, openerTabId))
@@ -1041,6 +1055,7 @@ export class ElectronWindowBridge implements TabHostChannel {
     this.listeners.clear()
     this.takeoverListeners.clear()
     this.controlListeners.clear()
+    this.tabWokenListeners.clear()
     this.tabOpenedListeners.clear()
     this.inputRevokedListeners.clear()
     try {

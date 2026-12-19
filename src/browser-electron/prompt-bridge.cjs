@@ -143,6 +143,9 @@ function createPromptBridge(send) {
       pending.res.end(JSON.stringify({ accept, text: accept ? text : '' }))
       return true
     },
+    hasPending(tabId) {
+      return waits.has(tabId)
+    },
     cancel(tabId) {
       tabs.delete(tabId)
       const pending = waits.get(tabId)

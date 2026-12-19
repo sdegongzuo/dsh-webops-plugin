@@ -62,6 +62,7 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
       this.takeoverChannel = undefined
       this.tabOpenedChannel = undefined
       this.tabCreatedChannel = undefined
+      this.tabWokenChannel = undefined
       this.controlChannel = undefined
     })
   }
@@ -155,6 +156,7 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     const transport = this.windowTransport
     if (transport === undefined) return
     this.tabCreatedChannel ??= transport.onTabCreated((tabId, openerTabId) => this.registerCreatedSession(tabId, openerTabId)).then(() => undefined)
+    this.tabWokenChannel ??= transport.onTabWoken((tabId) => this.invalidateSession(tabId)).then(() => undefined, () => undefined)
     this.tabOpenedChannel ??= transport.onTabOpened((tabId, url, title, openerTabId) => {
       // open 命令自己开的标签不会发通报（宿主侧只对非命令创建的标签 announce），
       // 所以这里不存在「把 open 的会话再收编一遍」的去重问题。
@@ -170,6 +172,7 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
   }
 
   private tabCreatedChannel: Promise<void> | undefined
+  private tabWokenChannel: Promise<void> | undefined
 
   /**
    * 订阅宿主的人工接管通道（只挂一次）。

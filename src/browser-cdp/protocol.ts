@@ -422,6 +422,13 @@ function mapCdpError(error: CdpErrorPayload): BrowserError {
       },
     )
   }
+  if (detail.includes('BROWSER_TAB_SLEEPING')) {
+    return new BrowserError(
+      `background tab is sleeping (${detail}); activate it to reload, then take a fresh webpage_snapshot.`,
+      'BROWSER_TAB_SLEEPING',
+      { dispatchState: 'not_dispatched' },
+    )
+  }
   if (detail.includes('BROWSER_PICK_ACTIVE')) {
     return new BrowserError(
       'an element pick is waiting for the user; the write was not sent. Wait until the pick finishes, then take a fresh webpage_snapshot.',
