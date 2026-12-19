@@ -21,7 +21,8 @@ const IDLE_EXIT_MS = 10 * 60 * 1000
  * 创建空闲退出控制器。
  *
  * @param {object} options
- * @param {number} [options.idleExitMs] - 空闲多久后退出（毫秒），默认 10 分钟。
+ * @param {number} [options.idleExitMs] - 默认空闲多久后退出（毫秒），默认 10 分钟。
+ * @param {() => ({ idleExitMs: number, reason?: string } | number)} [options.resolveIdleExitMs] - 动态计算当前允许的待机退出时长（内存压力/待机内存偏高/长跑重建）。
  * @param {() => boolean} [options.hasActiveDownloads] - 是否存在进行中/排队中的下载任务。
  * @param {(reason: string) => void} options.onIdleExit - 空闲到期回调。
  * @param {() => number} [options.now] - 时间源（单测注入）。
@@ -29,9 +30,12 @@ const IDLE_EXIT_MS = 10 * 60 * 1000
  * @param {(handle: any) => void} [options.clearTimer] - 定时器清理（单测注入）。
  */
 function createHostIdleController(options = {}) {
-  const idleExitMs = typeof options.idleExitMs === 'number' && Number.isFinite(options.idleExitMs) && options.idleExitMs > 0
+  const defaultIdleExitMs = typeof options.idleExitMs === 'number' && Number.isFinite(options.idleExitMs) && options.idleExitMs > 0
     ? options.idleExitMs
     : IDLE_EXIT_MS
+  const resolveIdleExitMs = typeof options.resolveIdleExitMs === 'function'
+    ? options.resolveIdleExitMs
+    : undefined
   const hasActiveDownloads = typeof options.hasActiveDownloads === 'function'
     ? options.hasActiveDownloads
     : () => false
@@ -46,7 +50,30 @@ function createHostIdleController(options = {}) {
   let exiting = false
   let timer
   let idleSince
+  let activeIdleExitMs = defaultIdleExitMs
+  let activeReason = 'idle-timeout'
   let deferredByDownload = false
+
+  function computeEffective() {
+    if (resolveIdleExitMs === undefined) {
+      return { idleExitMs: defaultIdleExitMs, reason: 'idle-timeout' }
+    }
+    try {
+      const resolved = resolveIdleExitMs()
+      if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0) {
+        return { idleExitMs: Math.min(defaultIdleExitMs, resolved), reason: 'idle-timeout' }
+      }
+      if (resolved && typeof resolved.idleExitMs === 'number' && Number.isFinite(resolved.idleExitMs) && resolved.idleExitMs > 0) {
+        return {
+          idleExitMs: Math.min(defaultIdleExitMs, resolved.idleExitMs),
+          reason: typeof resolved.reason === 'string' && resolved.reason !== '' ? resolved.reason : 'idle-timeout',
+        }
+      }
+    } catch {
+      // 策略评估失败时回退默认时长，不阻塞退出逻辑。
+    }
+    return { idleExitMs: defaultIdleExitMs, reason: 'idle-timeout' }
+  }
 
   function stopTimer() {
     if (timer !== undefined) {
@@ -54,13 +81,19 @@ function createHostIdleController(options = {}) {
       timer = undefined
     }
     idleSince = undefined
+    activeIdleExitMs = defaultIdleExitMs
+    activeReason = 'idle-timeout'
   }
 
-  function startTimer() {
-    stopTimer()
-    if (hasWindow || exiting) return
-    deferredByDownload = false
-    idleSince = now()
+  function scheduleFrom(originMs, durationMs, reason) {
+    if (timer !== undefined) {
+      clearTimer(timer)
+      timer = undefined
+    }
+    idleSince = originMs
+    activeIdleExitMs = durationMs
+    activeReason = reason
+    const delayMs = Math.max(0, originMs + durationMs - now())
     timer = setTimer(() => {
       timer = undefined
       if (hasWindow || exiting) return
@@ -71,8 +104,27 @@ function createHostIdleController(options = {}) {
       }
       exiting = true
       idleSince = undefined
-      onIdleExit('idle-timeout')
-    }, idleExitMs)
+      onIdleExit(activeReason)
+    }, delayMs)
+  }
+
+  function startTimer() {
+    stopTimer()
+    if (hasWindow || exiting) return
+    deferredByDownload = false
+    const effective = computeEffective()
+    scheduleFrom(now(), effective.idleExitMs, effective.reason)
+  }
+
+  /**
+   * 仅收紧、不延长当前已运行的倒计时（用于关窗后 renderer 退出落定或压力升高后重评）。
+   */
+  function reevaluateDeadline() {
+    if (hasWindow || exiting || deferredByDownload || timer === undefined || idleSince === undefined) return
+    const effective = computeEffective()
+    if (effective.idleExitMs < activeIdleExitMs) {
+      scheduleFrom(idleSince, effective.idleExitMs, effective.reason)
+    }
   }
 
   function markWindowOpened() {
@@ -138,7 +190,8 @@ function createHostIdleController(options = {}) {
       standby: !hasWindow && !exiting,
       hasWindow,
       idleSince,
-      idleExitMs,
+      idleExitMs: activeIdleExitMs,
+      exitReason: activeReason,
       deferredByDownload,
       exiting,
     }
@@ -149,6 +202,7 @@ function createHostIdleController(options = {}) {
     markWindowClosed,
     noteActivity,
     syncDownloadState,
+    reevaluateDeadline,
     cancel,
     status,
   }

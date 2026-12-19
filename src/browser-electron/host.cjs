@@ -120,6 +120,8 @@ const { createBrowserHistory } = require('./browser-history.cjs')
 const { HISTORY_PANEL_FILE, HISTORY_TAB_URL, createHistoryController } = require('./history-controller.cjs')
 const { createPromptBridge } = require('./prompt-bridge.cjs')
 const { createHostIdleController } = require('./host-idle.cjs')
+const { evaluateMemoryPressure } = require('./memory-pressure.cjs')
+const { selectTabsToSleep } = require('./tab-sleeper.cjs')
 const net = require('node:net')
 const path = require('node:path')
 const { constants: fsConstants } = require('node:fs')
@@ -132,6 +134,7 @@ let persistenceFlushStarted = false
 let persistenceFlushComplete = false
 app.on('before-quit', event => {
   idleController.cancel()
+  stopBackgroundTimers()
   browserHistory?.flush()
   promptBridge?.close()
   if (persistenceFlushComplete) return
@@ -334,6 +337,115 @@ let downloadSetupNotice
 let checkingDownloadTools = false
 let selectTarget
 let selectWriteActive = false
+let startupBaselineMB
+let standbySettleTimer
+let tabSleepTimer
+
+const LONG_RUN_RECYCLE_MS = 6 * 60 * 60 * 1000
+const ELEVATED_STANDBY_EXIT_MS = 2 * 60 * 1000
+const STANDBY_ABSOLUTE_HIGH_MB = 700
+const STANDBY_DELTA_HIGH_MB = 250
+const TAB_SLEEP_SWEEP_MS = 30 * 1000
+const STANDBY_SETTLE_CHECK_MS = 2 * 1000
+
+function stopBackgroundTimers() {
+  if (standbySettleTimer !== undefined) {
+    clearTimeout(standbySettleTimer)
+    standbySettleTimer = undefined
+  }
+  if (tabSleepTimer !== undefined) {
+    clearInterval(tabSleepTimer)
+    tabSleepTimer = undefined
+  }
+}
+
+function isTabBusy(tabId) {
+  if (inputQueue.current?.tabId === tabId) return true
+  if (typeof browserDownloads.hasActive === 'function' && browserDownloads.hasActive(tabId)) return true
+  return false
+}
+
+function sleepTab(entry) {
+  if (!entry || entry.sleeping === true || entry.isHistoryTab === true) return false
+  try {
+    entry.savedUrl = !entry.view?.webContents?.isDestroyed() ? entry.view.webContents.getURL() : (entry.savedUrl ?? 'about:blank')
+    entry.savedTitle = !entry.view?.webContents?.isDestroyed() ? entry.view.webContents.getTitle() : (entry.savedTitle ?? '')
+  } catch {
+    entry.savedUrl = entry.savedUrl ?? 'about:blank'
+    entry.savedTitle = entry.savedTitle ?? ''
+  }
+  clearTimeout(entry.registrationTimer)
+  prompts().cancel(entry.id)
+  try {
+    if (shell !== undefined && !shell.isDestroyed() && entry.view !== undefined) {
+      shell.contentView.removeChildView(entry.view)
+    }
+  } catch { /* 壳可能已在关闭中 */ }
+  try {
+    entry.debugger?.removeAllListeners?.()
+    if (entry.debuggerAttached) {
+      entry.debuggerAttached = false
+      entry.debugger.detach()
+    }
+  } catch { /* 调试器可能已分离 */ }
+  destroyWebContentsNow(entry.view?.webContents)
+  entry.view = undefined
+  entry.debugger = undefined
+  entry.ready = undefined
+  entry.foregroundReady = Promise.resolve()
+  entry.sleeping = true
+  send({ type: 'event', tabId: entry.id, method: 'Inspector.detached', params: { reason: 'tab-sleeping' } })
+  sendTabList()
+  logLifecycleMemory('tab-slept', { tabId: entry.id })
+  return true
+}
+
+function sweepSleepingTabs() {
+  if (shell === undefined || shell.isDestroyed()) return 0
+  const pressure = evaluateMemoryPressure()
+  const candidates = selectTabsToSleep(tabs.values(), {
+    activeTabId,
+    now: Date.now(),
+    sleepAfterMs: pressure.tabSleepMs,
+    isBusy: isTabBusy,
+  })
+  let slept = 0
+  for (const tabId of candidates) {
+    const entry = tabs.get(tabId)
+    if (entry !== undefined && sleepTab(entry)) slept += 1
+  }
+  return slept
+}
+
+function startTabSleepSweep() {
+  if (tabSleepTimer !== undefined) return
+  tabSleepTimer = setInterval(() => { sweepSleepingTabs() }, TAB_SLEEP_SWEEP_MS)
+  if (typeof tabSleepTimer.unref === 'function') tabSleepTimer.unref()
+}
+
+function resolveIdleExitPolicy() {
+  const pressure = evaluateMemoryPressure()
+  let bestMs = pressure.standbyExitMs
+  let reason = pressure.level === 'normal' ? 'idle-timeout' : `memory-pressure-${pressure.level}`
+
+  const uptimeMs = Math.round(process.uptime() * 1000)
+  const needsRecycle = uptimeMs >= LONG_RUN_RECYCLE_MS
+  if (needsRecycle && ELEVATED_STANDBY_EXIT_MS < bestMs) {
+    bestMs = ELEVATED_STANDBY_EXIT_MS
+    reason = 'long-running-recycle'
+  }
+
+  const memory = collectMemorySummary()
+  if (memory !== undefined && (shell === undefined || shell.isDestroyed())) {
+    const highAbs = memory.totalWorkingSetMB >= STANDBY_ABSOLUTE_HIGH_MB
+    const highDelta = startupBaselineMB !== undefined && (memory.totalWorkingSetMB - startupBaselineMB) >= STANDBY_DELTA_HIGH_MB
+    if ((highAbs || highDelta) && ELEVATED_STANDBY_EXIT_MS < bestMs) {
+      bestMs = ELEVATED_STANDBY_EXIT_MS
+      reason = 'elevated-memory'
+    }
+  }
+  return { idleExitMs: bestMs, reason }
+}
 
 function hasActiveDownloads() {
   const toolbar = downloadManager.getToolbarState()
@@ -358,6 +470,9 @@ function collectMemorySummary() {
       totalWorkingSetMB: Math.round((totalKB / 1024) * 10) / 10,
       byType,
       uptimeMs: Math.round(process.uptime() * 1000),
+      needsRecycle: Math.round(process.uptime() * 1000) >= LONG_RUN_RECYCLE_MS,
+      ...(startupBaselineMB === undefined ? {} : { startupBaselineMB }),
+      pressure: evaluateMemoryPressure(),
     }
   } catch {
     return undefined
@@ -379,11 +494,13 @@ function logLifecycleMemory(phase, extra = {}) {
 const configuredIdleExitMs = Number(process.env.DSH_BROWSER_IDLE_EXIT_MS)
 const idleController = createHostIdleController({
   ...(Number.isFinite(configuredIdleExitMs) && configuredIdleExitMs > 0 ? { idleExitMs: configuredIdleExitMs } : {}),
+  resolveIdleExitMs: resolveIdleExitPolicy,
   hasActiveDownloads,
-  onIdleExit: () => {
-    logLifecycleMemory('idle-exit')
+  onIdleExit: (reason) => {
+    logLifecycleMemory('idle-exit', { reason })
+    stopBackgroundTimers()
     browserHistory?.flush()
-    inputQueue.revokeAll('idle-exit')
+    inputQueue.revokeAll(reason || 'idle-exit')
     promptBridge?.close()
     if (connection !== undefined && !connection.destroyed) connection.end()
     setTimeout(() => { app.quit() }, 100)
@@ -405,6 +522,7 @@ function destroyWebContentsNow(wc) {
 function releaseWindowResources() {
   const closedTabs = tabs.size
   const before = collectMemorySummary()
+  stopBackgroundTimers()
   cancelPick('window-closed')
   clearAction()
   actionOverlay = undefined
@@ -448,6 +566,12 @@ function releaseWindowResources() {
   }
   browserHistory?.flush()
   idleController.markWindowClosed()
+  if (standbySettleTimer !== undefined) clearTimeout(standbySettleTimer)
+  standbySettleTimer = setTimeout(() => {
+    standbySettleTimer = undefined
+    idleController.reevaluateDeadline()
+  }, STANDBY_SETTLE_CHECK_MS)
+  if (typeof standbySettleTimer.unref === 'function') standbySettleTimer.unref()
   logLifecycleMemory('window-closed', {
     releasedTabs: closedTabs,
     ...(before === undefined ? {} : { beforeWorkingSetMB: before.totalWorkingSetMB, beforeProcessCount: before.processCount }),
@@ -467,7 +591,8 @@ const downloadToolSites = {
 }
 
 function getActiveDownloadPage() {
-  const contents = tabs.get(activeTabId)?.view.webContents
+  const entry = tabs.get(activeTabId)
+  const contents = entry && !entry.sleeping ? entry.view?.webContents : undefined
   if (!contents || contents.isDestroyed()) return undefined
   const pageUrl = contents.getURL()
   return { contents, pageUrl, pageTitle: contents.getTitle() || pageUrl }
@@ -970,9 +1095,10 @@ function sendTabList() {
   if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
   tabBar.webContents.send('dsh-tabs', [...tabs.values()].map(tab => ({
     id: tab.id,
-    title: tab.isHistoryTab ? '历史记录' : tab.view.webContents.getTitle(),
-    url: tab.isHistoryTab ? HISTORY_TAB_URL : tab.view.webContents.getURL(),
+    title: tab.isHistoryTab ? '历史记录' : tab.sleeping ? (tab.savedTitle || '休眠标签') : tab.view.webContents.getTitle(),
+    url: tab.isHistoryTab ? HISTORY_TAB_URL : tab.sleeping ? (tab.savedUrl || 'about:blank') : tab.view.webContents.getURL(),
     active: tab.id === activeTabId,
+    ...(tab.sleeping ? { sleeping: true } : {}),
   })))
 }
 
@@ -1075,9 +1201,9 @@ async function setHolder(tabId, holder) {
 
 /** 原生编辑菜单不保证经过页面的 before-input-event；agent 持有时禁止向页面派发菜单编辑。 */
 function runEditAction(action) {
-  const page = [...tabs.values()].find(tab => tab.view.webContents.isFocused())
+  const page = [...tabs.values()].find(tab => !tab.sleeping && tab.view?.webContents && !tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused())
   if (shouldBlockEditAction(inputQueue.status().blocked ? 'agent' : page?.holder, action)) return
-  const target = page?.view.webContents
+  const target = page?.view?.webContents
     ?? (tabBar !== undefined && !tabBar.webContents.isDestroyed() && tabBar.webContents.isFocused()
       ? tabBar.webContents : undefined)
   target?.[action]?.()
@@ -1165,6 +1291,7 @@ function layout() {
   container.addChildView(tabBar)
   if (downloadPanel) container.addChildView(downloadPanel)
   for (const tab of tabs.values()) {
+    if (tab.sleeping || !tab.view) continue
     tab.view.setBounds({ x: 0, y: topInset, width: bounds.width, height: contentHeight })
     if (typeof tab.view.setVisible === 'function') tab.view.setVisible(tab.id === activeTabId)
   }
@@ -1181,9 +1308,15 @@ function layout() {
 function ensureShell(size) {
   if (shell !== undefined && !shell.isDestroyed()) {
     idleController.markWindowOpened()
+    startTabSleepSweep()
     return shell
   }
+  if (standbySettleTimer !== undefined) {
+    clearTimeout(standbySettleTimer)
+    standbySettleTimer = undefined
+  }
   idleController.markWindowOpened()
+  startTabSleepSweep()
   logLifecycleMemory('window-opened')
   shell = new BaseWindow({
     width: size?.width ?? 1200,
@@ -1263,7 +1396,7 @@ function watchDownloads(webContents) {
   if (ses === undefined || hookedDownloadSessions.has(ses)) return
   hookedDownloadSessions.add(ses)
   ses.on('will-download', (_event, item, contents) => {
-    const tab = [...tabs.values()].find(entry => entry.view.webContents === contents)
+    const tab = [...tabs.values()].find(entry => !entry.sleeping && entry.view?.webContents === contents)
     if (tab === undefined) return
     const claimed = browserDownloads.receive({
       sessionId: tab.id,
@@ -1329,6 +1462,8 @@ function openTab(url, size, options) {
     openerTabId: options?.openerTabId,
     openerControlEpoch: inputQueue.controlEpoch,
     displayRegistered: options?.openerTabId === undefined,
+    lastActiveAt: Date.now(),
+    sleeping: false,
   }
   // 调试器的监听只注册一次（对象与 view 同生命周期），attach/detach 可反复。
   entry.debugger.on('message', (_event, method, params) => {
@@ -1481,8 +1616,83 @@ function openTab(url, size, options) {
  * 切到某个标签页。
  * @param id - 标签 id。
  */
+function wakeTab(entry) {
+  if (!entry || entry.sleeping !== true || shell === undefined || shell.isDestroyed()) return
+  const view = new WebContentsView({
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  })
+  view.setVisible(false)
+  shell.contentView.addChildView(view, 0)
+  view.webContents.on('focus', () => { if (downloadPanelOpen) setDownloadPanel(false) })
+  view.webContents.on('context-menu', (event) => { event.preventDefault() })
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (!/^https?:/i.test(url ?? '')) return { action: 'deny' }
+    try { openTab(url, undefined, { announce: true, openerTabId: entry.id }) } catch { /* ignore */ }
+    return { action: 'deny' }
+  })
+  view.webContents.on('before-input-event', (event, input) => {
+    if (!shouldBlockPageInput(inputQueue.status().blocked ? 'agent' : entry.holder, input)) return
+    event.preventDefault()
+  })
+  entry.view = view
+  entry.debugger = view.webContents.debugger
+  entry.debuggerAttached = false
+  entry.sleeping = false
+  entry.lastActiveAt = Date.now()
+  entry.debugger.on('message', (_event, method, params) => {
+    if (method === 'Page.javascriptDialogOpening') inputQueue.noteDialogBlocked(entry.id)
+    send({ type: 'event', tabId: entry.id, method, params })
+  })
+  entry.debugger.on('detach', (_event, reason) => {
+    entry.debuggerAttached = false
+    if (entry.lettingGo) { entry.lettingGo = false; return }
+    send({ type: 'event', tabId: entry.id, method: 'Inspector.detached', params: { reason } })
+  })
+  entry.ready = new Promise((resolveReady) => {
+    view.webContents.once('dom-ready', () => {
+      attachDebugger(entry)
+      resolveReady()
+    })
+    view.webContents.once('render-process-gone', (_event, details) => {
+      lastSymptom = 'renderer gone'
+      send({ type: 'error', tabId: entry.id, message: `renderer gone: ${JSON.stringify(details)}` })
+    })
+  })
+  view.webContents.once('destroyed', () => {
+    inputQueue.confirmEndpointDestroyed(entry.id)
+    browserDownloads.markUnknown(entry.id)
+  })
+  watchDownloads(view.webContents)
+  view.webContents.on('devtools-closed', () => { attachDebugger(entry) })
+  view.webContents.on('devtools-opened', () => { send({ type: 'takeover', tabId: entry.id, active: true }) })
+  view.webContents.on('devtools-closed', () => { send({ type: 'takeover', tabId: entry.id, active: false }) })
+  view.webContents.on('page-title-updated', (_event, title) => {
+    sendTabBar()
+    if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), title)
+  })
+  view.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame && entry.id === activeTabId) clearAction() })
+  view.webContents.on('did-navigate', (_event, url) => {
+    sendTabBar()
+    browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
+  })
+  view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    sendTabBar()
+    if (isMainFrame) browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
+  })
+  view.webContents.on('did-finish-load', () => {
+    sendTabBar()
+    if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), view.webContents.getTitle())
+  })
+  const targetUrl = entry.savedUrl || 'about:blank'
+  void view.webContents.loadURL(targetUrl).catch(() => undefined)
+  logLifecycleMemory('tab-woke', { tabId: entry.id })
+}
+
 function activateTab(id) {
-  if (!tabs.has(id)) return
+  const entry = tabs.get(id)
+  if (entry === undefined) return
+  if (entry.sleeping) wakeTab(entry)
+  entry.lastActiveAt = Date.now()
   clearAction()
   historyController?.closeHistoryPopover()
   historyController?.closeSuggest()
@@ -1504,10 +1714,16 @@ function activateTab(id) {
 function closeTab(id) {
   const entry = tabs.get(id)
   if (entry === undefined) return
-  if (!entry.isHistoryTab && !entry.view.webContents.isDestroyed()) {
+  if (!entry.isHistoryTab && !entry.sleeping && entry.view?.webContents && !entry.view.webContents.isDestroyed()) {
     browserHistory?.pushClosedTab({
       url: entry.view.webContents.getURL(),
       title: entry.view.webContents.getTitle(),
+      actor: entry.holder,
+    })
+  } else if (!entry.isHistoryTab && entry.sleeping && entry.savedUrl) {
+    browserHistory?.pushClosedTab({
+      url: entry.savedUrl,
+      title: entry.savedTitle || '',
       actor: entry.holder,
     })
   }
@@ -1518,12 +1734,12 @@ function closeTab(id) {
   tabs.delete(id)
   const next = wasActive ? [...tabs.keys()].at(-1) : undefined
   try {
-    if (shell !== undefined && !shell.isDestroyed()) shell.contentView.removeChildView(entry.view)
+    if (shell !== undefined && !shell.isDestroyed() && entry.view !== undefined) shell.contentView.removeChildView(entry.view)
   } catch {
     // 壳可能已经在关的过程中。
   }
   // `close()` 走的是「页面请求关闭」的路径，比直接 destroy 温和；关不掉再强杀。
-  if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close()
+  if (entry.view?.webContents && !entry.view.webContents.isDestroyed()) entry.view.webContents.close()
   if (wasActive) {
     // 先摘掉活动位：等待替补期间没有活动标签，别让旧 id 继续当前台。
     if (pickArmed) cancelPick('closed')
@@ -1708,6 +1924,7 @@ async function probeOpenTabs() {
   const tabProbes = []
   let symptom
   for (const entry of probed) {
+    if (entry?.sleeping) continue
     const send = entry?.debugger?.sendCommand === undefined
       ? undefined
       : (method, params) => entry.debugger.sendCommand(method, params)
@@ -1864,6 +2081,11 @@ async function handle(command) {
         send({ type: 'cdp', id: command.id, error: { message: `unknown tab ${String(command.tabId)}` } })
         return
       }
+      if (entry.sleeping) {
+        send({ type: 'cdp', id: command.id, error: { message: `BROWSER_TAB_SLEEPING: tab ${entry.id} is sleeping; activate it to reload` } })
+        return
+      }
+      entry.lastActiveAt = Date.now()
       try {
         await entry.ready
         // 在最后投递边界裁决，防止父进程检查后、异步准备期间发生接管。
@@ -2128,9 +2350,10 @@ async function handle(command) {
         id: command.id,
         tabs: [...tabs.values()].filter(entry => !entry.isHistoryTab).map(entry => ({
           id: entry.id,
-          url: entry.view.webContents.getURL(),
-          title: entry.view.webContents.getTitle(),
+          url: entry.sleeping ? (entry.savedUrl || 'about:blank') : entry.view.webContents.getURL(),
+          title: entry.sleeping ? (entry.savedTitle || '') : entry.view.webContents.getTitle(),
           active: entry.id === activeTabId,
+          ...(entry.sleeping ? { sleeping: true } : {}),
         })),
       })
       return
@@ -2153,6 +2376,7 @@ async function handle(command) {
     case 'dispose': {
       // 窗口销毁：旧票全部失效（宿主退出后它们不可能再落地）。
       idleController.cancel()
+      stopBackgroundTimers()
       browserHistory?.flush()
       promptBridge?.close()
       inputQueue.revokeAll('disposed')
@@ -2176,6 +2400,7 @@ app.on('window-all-closed', () => {
 
 app.whenReady().then(() => {
   announce('host-ready')
+  startupBaselineMB = collectMemorySummary()?.totalWorkingSetMB
   getHistoryController()
   ipcMain.on('dsh-video-download', (...args) => { idleController.noteActivity(); handleVideoDownload(...args) })
   ipcMain.on('dsh-history', (event, action, payload) => { idleController.noteActivity(); getHistoryController().handleHistoryIpc(event, action, payload) })

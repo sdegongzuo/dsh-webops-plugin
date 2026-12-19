@@ -6,6 +6,7 @@ const { IDLE_EXIT_MS, createHostIdleController } = nodeRequire('./host-idle.cjs'
   IDLE_EXIT_MS: number
   createHostIdleController: (options: {
     idleExitMs?: number
+    resolveIdleExitMs?: () => { idleExitMs: number; reason?: string } | number
     hasActiveDownloads?: () => boolean
     onIdleExit: (reason: string) => void
     now?: () => number
@@ -16,12 +17,14 @@ const { IDLE_EXIT_MS, createHostIdleController } = nodeRequire('./host-idle.cjs'
     markWindowClosed: () => void
     noteActivity: () => void
     syncDownloadState: () => void
+    reevaluateDeadline: () => void
     cancel: () => void
     status: () => {
       standby: boolean
       hasWindow: boolean
       idleSince: number | undefined
       idleExitMs: number
+      exitReason: string
       deferredByDownload: boolean
       exiting: boolean
     }
@@ -229,5 +232,37 @@ describe('createHostIdleController', () => {
     controller.cancel()
     clock.advance(IDLE_EXIT_MS * 2)
     expect(onIdleExit).not.toHaveBeenCalled()
+  })
+
+  it('reevaluateDeadline 仅收紧不延长已运行的待机倒计时', () => {
+    const clock = createClock()
+    let dynamicPolicy = { idleExitMs: 10 * 60 * 1000, reason: 'idle-timeout' }
+    const onIdleExit = vi.fn()
+    const controller = createHostIdleController({
+      resolveIdleExitMs: () => dynamicPolicy,
+      onIdleExit,
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    })
+
+    controller.markWindowClosed()
+    expect(controller.status().idleExitMs).toBe(10 * 60 * 1000)
+
+    clock.advance(30 * 1000)
+    // 待机内存偏高：收紧到 2 分钟（从 idleSince 起算）
+    dynamicPolicy = { idleExitMs: 2 * 60 * 1000, reason: 'elevated-memory' }
+    controller.reevaluateDeadline()
+    expect(controller.status().idleExitMs).toBe(2 * 60 * 1000)
+    expect(controller.status().exitReason).toBe('elevated-memory')
+
+    // 即使之后内存回落，也不延长已收紧的倒计时
+    dynamicPolicy = { idleExitMs: 10 * 60 * 1000, reason: 'idle-timeout' }
+    controller.reevaluateDeadline()
+    expect(controller.status().idleExitMs).toBe(2 * 60 * 1000)
+
+    clock.advance(90 * 1000)
+    expect(onIdleExit).toHaveBeenCalledTimes(1)
+    expect(onIdleExit).toHaveBeenCalledWith('elevated-memory')
   })
 })

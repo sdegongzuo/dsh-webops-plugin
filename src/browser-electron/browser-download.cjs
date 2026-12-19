@@ -263,7 +263,14 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     }
   }
 
-  return { arm, receive, status, latest, cancel, cancelLocal, markUnknown, reveal, saveInline, panelRows, location, acceptUrl }
+  function hasActive(sessionId) {
+    for (const task of tasks.values()) {
+      if (task.sessionId === sessionId && (task.phase === 'downloading' || task.phase === 'interrupted')) return true
+    }
+    return false
+  }
+
+  return { arm, receive, status, latest, cancel, cancelLocal, markUnknown, reveal, saveInline, panelRows, location, acceptUrl, hasActive }
 }
 
 module.exports = { createBrowserDownloadManager }

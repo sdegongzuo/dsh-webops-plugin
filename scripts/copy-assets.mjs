@@ -26,6 +26,8 @@ const ASSETS = [
   ['src/browser-electron/child-environment.cjs', 'lib/browser-electron/child-environment.cjs'],
   ['src/browser-electron/host.cjs', 'lib/browser-electron/host.cjs'],
   ['src/browser-electron/host-idle.cjs', 'lib/browser-electron/host-idle.cjs'],
+  ['src/browser-electron/memory-pressure.cjs', 'lib/browser-electron/memory-pressure.cjs'],
+  ['src/browser-electron/tab-sleeper.cjs', 'lib/browser-electron/tab-sleeper.cjs'],
   ['src/browser-electron/tabbar.html', 'lib/browser-electron/tabbar.html'],
   ['src/browser-electron/tabbar-preload.cjs', 'lib/browser-electron/tabbar-preload.cjs'],
   ['src/browser-electron/video-download-config.cjs', 'lib/browser-electron/video-download-config.cjs'],
