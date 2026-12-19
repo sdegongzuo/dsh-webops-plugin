@@ -441,4 +441,43 @@ describe('实测回归：窗口占用与终止事实', () => {
     const second = await secondPromise
     expect(second).toMatchObject({ status: 'acquired', ticket: { tabId: 't2' } })
   })
+
+  it('弹框出现在 mousePressed 期间且旧输入迟到回包时，不残留按键也不污染接管后的并发标签', async () => {
+    const { queue } = makeQueue()
+    const first = await queue.acquire({ requestId: 'a-mousedown', tabId: 't1', budgetMs: 1000 })
+    const idA = first.ticket.ticketId
+    queue.noteDispatched(idA, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })
+
+    const bPromise = queue.acquire({ requestId: 'b-type', tabId: 't2', budgetMs: 1000 })
+    expect(queue.noteDialogBlocked('t1')).toBe(true)
+    expect(queue.pendingReleases(idA)).toEqual([])
+    expect(queue.release(idA)).toMatchObject({ ok: true })
+
+    const second = await bPromise
+    const idB = second.ticket.ticketId
+    queue.noteDispatched(idB, 'Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyA' })
+
+    // A 的旧 mousePressed 响应在弹框关闭后迟到回来，必须被忽略，不能影响 B 的在途计数
+    expect(queue.noteSettled(idA, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })).toBe(false)
+    expect(queue.status().current).toMatchObject({ requestId: 'b-type', tabId: 't2', inFlight: 1, pressed: 1 })
+    queue.noteSettled(idB, 'Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyA' })
+    queue.noteDispatched(idB, 'Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyA' })
+    queue.noteSettled(idB, 'Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyA' })
+    expect(queue.release(idB)).toMatchObject({ ok: true })
+  })
+
+  it('取消操作导致队列 BLOCKED 后再收到 noteDialogBlocked，立即解除并放行候补标签', async () => {
+    const { queue } = makeQueue()
+    const first = await queue.acquire({ requestId: 'a-cancel', tabId: 't1', budgetMs: 1000 })
+    const idA = first.ticket.ticketId
+    queue.noteDispatched(idA, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })
+
+    const bPromise = queue.acquire({ requestId: 'b-wait', tabId: 't2', budgetMs: 1000 })
+    await expect(queue.cancel(idA)).resolves.toMatchObject({ status: 'blocked', stage: 'dispatching' })
+    expect(queue.status().blocked).toBe(true)
+
+    expect(queue.noteDialogBlocked('t1')).toBe(true)
+    expect(queue.status().blocked).toBe(false)
+    await expect(bPromise).resolves.toMatchObject({ status: 'acquired', ticket: { tabId: 't2' } })
+  })
 })
