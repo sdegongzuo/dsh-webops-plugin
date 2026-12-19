@@ -15,19 +15,19 @@ export interface UploadNodeFacts {
 export interface UploadFileFact {
   readonly index: number
   readonly name: string
-  readonly kind: 'file' | 'missing' | 'directory' | 'remote' | 'empty'
+  readonly kind: 'file' | 'missing' | 'directory' | 'remote' | 'empty' | 'relative'
 }
 
 export type UploadDecision =
   | { readonly action: 'set'; readonly names: readonly string[] }
-  | { readonly action: 'human'; readonly reason: 'hidden_unassociated' | 'ambiguous' | 'not_file' | 'too_many' | 'missing' | 'not_regular' | 'remote' }
+  | { readonly action: 'human'; readonly reason: 'hidden_unassociated' | 'ambiguous' | 'not_file' | 'too_many' | 'missing' | 'not_regular' | 'remote' | 'absolute_path_required' }
 
 const MAX_INLINE_BYTES = 32 * 1024 * 1024
 
-export function inspectUploadPath(input: string): { ok: true; name: string } | { ok: false; kind: 'remote' | 'empty' } {
+export function inspectUploadPath(input: string): { ok: true; name: string } | { ok: false; kind: 'remote' | 'empty' | 'relative' } {
   if (typeof input !== 'string' || input.trim().length === 0) return { ok: false, kind: 'empty' }
   if (input.includes('\0') || input.startsWith('\\\\') || input.startsWith('//')) return { ok: false, kind: 'remote' }
-  if (!path.isAbsolute(input)) return { ok: false, kind: 'remote' }
+  if (!path.isAbsolute(input)) return { ok: false, kind: 'relative' }
   const name = path.basename(input)
   if (name.length === 0 || name === '.' || name === '..') return { ok: false, kind: 'remote' }
   return { ok: true, name }
@@ -35,6 +35,7 @@ export function inspectUploadPath(input: string): { ok: true; name: string } | {
 
 export function decideUpload(facts: UploadNodeFacts, files: readonly UploadFileFact[]): UploadDecision {
   const bad = files.find(file => file.kind !== 'file')
+  if (bad?.kind === 'relative') return { action: 'human', reason: 'absolute_path_required' }
   if (bad?.kind === 'missing') return { action: 'human', reason: 'missing' }
   if (bad?.kind === 'directory') return { action: 'human', reason: 'not_regular' }
   if (bad !== undefined) return { action: 'human', reason: 'remote' }

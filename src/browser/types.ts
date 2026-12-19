@@ -1267,16 +1267,17 @@ export interface BrowserDialogRequest {
   readonly promptText?: string
 }
 
-/** 把用户点名的文件设进当前 ref。回执只有文件名。 */
+/** 指定文件控件或可见上传入口，二选一。回执只有文件名。 */
 export interface BrowserUploadRequest {
   readonly sessionId: string
-  readonly ref: string
+  readonly ref?: string
+  readonly triggerText?: string
   readonly files: readonly string[]
 }
 
 /** 设置结果。`human` 表示没有发出设置命令。 */
 export interface BrowserUploadResult {
-  readonly stage: 'set' | 'transferring' | 'transfer_observed' | 'page_failed' | 'human'
+  readonly stage: 'set' | 'transferring' | 'transfer_observed' | 'page_failed' | 'human' | 'unconfirmed'
   readonly reason?: string
   readonly names: readonly string[]
   readonly count: number

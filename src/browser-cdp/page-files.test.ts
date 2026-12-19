@@ -42,6 +42,74 @@ function page(facts: Record<string, unknown>, options?: { nodeName?: string; len
 }
 
 describe('setPageFiles', () => {
+  it.each(['cancel', 'ambiguous_trigger', 'trigger_occluded', 'unsafe_trigger'])('入口拒绝或取消后撤掉拦截：%s', async reason => {
+    const fake = page({ kind: 'input' })
+    const abort = new AbortController()
+    const calls: unknown[] = []
+    const command: PageFileCommand = {
+      ...fake.command,
+      onChooser() { return () => { calls.push('off') } },
+      async send<T>(method: string, params?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined }): Promise<T> {
+        if (method === 'Page.setInterceptFileChooserDialog') {
+          options?.signal?.throwIfAborted()
+          calls.push(params?.['enabled'])
+          if (reason === 'cancel') abort.abort(new Error('取消上传'))
+          return {} as T
+        }
+        if (method === 'Runtime.evaluate') return { result: { value: reason } } as T
+        throw new Error(method)
+      },
+    }
+    const result = setPageFiles(command, { triggerText: '上传视频', files: ['C:\\docs\\a.txt'] }, abort.signal)
+    if (reason === 'cancel') await expect(result).rejects.toThrow('取消上传')
+    else await expect(result).resolves.toMatchObject({ stage: 'human', action_sent: 'false', reason })
+    expect(calls).toEqual([true, 'off', false])
+  })
+
+  it.each([42, 43, undefined])('只向本次点击且与选择事件一致的控件发送文件：%s', async backendNodeId => {
+    const fake = page({ kind: 'input', hidden: true })
+    const intercept: unknown[] = []
+    let listener: ((event: unknown) => void) | undefined
+    const command: PageFileCommand = {
+      ...fake.command,
+      onChooser(cb) { listener = cb; return () => { listener = undefined } },
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Page.setInterceptFileChooserDialog') {
+          intercept.push(params?.['enabled'])
+          return {} as T
+        }
+        if (method === 'Runtime.evaluate') {
+          expect(JSON.stringify(params)).not.toContain('a.txt')
+          if (backendNodeId) listener?.({ backendNodeId })
+          return { result: { objectId: 'input-1' } } as T
+        }
+        return fake.command.send<T>(method, params)
+      },
+    }
+    const result = await setPageFiles(command, { triggerText: '上传视频', files: ['C:\\docs\\a.txt'] })
+    expect(intercept).toEqual([true, false])
+    expect(listener).toBeUndefined()
+    expect(fake.addressed).toBe(backendNodeId === 42 ? 42 : undefined)
+    expect(result.stage).toBe(backendNodeId === 42 ? 'set' : 'human')
+  })
+
+  it('相对路径提示本机绝对路径，不发送命令', async () => {
+    const fake = page({ kind: 'input' })
+    const result = await setPageFiles(fake.command, { ref: 'e1', files: ['Bright.mp4'] })
+    expect(result).toMatchObject({ reason: 'absolute_path_required', action_sent: 'false' })
+    expect(fake.methods).toEqual([])
+  })
+
+  it.each([[0, 'input_empty'], [-2, 'input_detached'], [2, 'count_mismatch']] as const)(
+    '发送后控件状态 %s 不等于上传失败，也不能自动重试', async (length, reason) => {
+      const fake = page({ kind: 'input' }, {
+        length, entries: [{ seq: 4, document: 1, requestId: 'r1', url: 'https://example.org/preupload', phase: 'headers' }],
+      })
+      const result = await setPageFiles(fake.command, { ref: 'e1', files: ['C:\\docs\\a.txt'] })
+      expect(result).toMatchObject({ stage: 'unconfirmed', reason, count: 0, action_sent: 'true', retry: 'never' })
+      expect(result.note).toBe('Network observation: headers. Check page progress, filename or errors before closing. Do not upload again.')
+      expect(fake.methods.filter(m => m === 'DOM.setFileInputFiles')).toHaveLength(1)
+    })
   it('只设置点名的文件控件，不提交，回执不含路径', async () => {
     const fake = page({ kind: 'input', multiple: false, hidden: true })
     const result = await setPageFiles(fake.command, { ref: 'e1', files: ['C:\\docs\\报告.txt'] })

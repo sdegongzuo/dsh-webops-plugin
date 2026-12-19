@@ -1,6 +1,6 @@
 /** provider 内部会话状态、协议返回体和文档变化通知；同一会话由入口持有。 */
 
-import type { CdpConnection } from './protocol.ts'
+import type { CdpConnection, CdpWindowTicket } from './protocol.ts'
 import { RefRegistry } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { NetworkCollector } from './network.ts'
@@ -20,6 +20,34 @@ import type { IncrementalBaseline } from './incremental-snapshot.ts'
  * 合并的后果是真实的：「人在接管期间开一次 DevTools 又关掉」会把他自己的接管一起撤掉。
  */
 export type BrowserHolder = 'agent' | 'human'
+
+/**
+ * 窗口输入权租约（方案 §4）：provider 侧的临界区凭证。
+ *
+ * `ticket` 同时是 CDP 命令的票上下文（`connection.setWindowTicket`）—— 临界区内
+ * 的 `Input.*` 派发由宿主在最终投递边界验票；`release` 只表示共享窗口可以交给
+ * 下一动作，不表示业务动作成功。
+ */
+export interface WindowInputLease {
+  readonly ticket: CdpWindowTicket
+  release(): Promise<void>
+}
+
+/**
+ * 撤销通报里的事实（宿主快照 → 父进程回执，方案 §4/§6）。
+ *
+ * `dispatched=true` = 撤销时输入可能已落地、结果未知 —— 回执禁止宣称「零副作用」，
+ * 也禁止自动重放；`stage` / `reason` 原样带上，供诊断。
+ *
+ * `dispatched=false` 只覆盖宿主收到的 `Input.*` 命令：click/fill/press 的准备动作
+ * （激活、`scrollIntoView`、`focus()`、页面内写值）在撤销检查之前就已经跑过了，
+ * 所以它**只**能读成「这次没替你发出输入」，不能读成「页面没被改过」（2026-11-28 核对）。
+ */
+export interface WindowInputRevokedFact {
+  readonly stage: string
+  readonly dispatched: boolean
+  readonly reason: string
+}
 
 /** 一个受控标签页的全部状态。 */
 export interface SessionState {

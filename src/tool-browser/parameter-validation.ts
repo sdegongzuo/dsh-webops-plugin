@@ -217,7 +217,8 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       }
       break
     case 'webpage_upload':
-      nonEmpty('session_id', 'ref')
+      nonEmpty('session_id', 'ref', 'trigger_text')
+      if ((args['ref'] === undefined) === (args['trigger_text'] === undefined)) errors.push('ref 和 trigger_text 必须且只能指定一个')
       if (!Array.isArray(args['files']) || args['files'].length === 0 || args['files'].length > 20
         || (args['files'] as unknown[]).some(file => typeof file !== 'string' || file.trim().length === 0)) {
         errors.push('files 必须是 1 到 20 个非空路径')

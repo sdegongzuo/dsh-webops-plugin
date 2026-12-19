@@ -67,6 +67,8 @@ import {
 } from './provider-config.ts'
 import {
   type SessionState,
+  type WindowInputLease,
+  type WindowInputRevokedFact,
   noteDocumentChange,
   type NavigationHistoryResult,
   type BrowserHolder,
@@ -121,36 +123,7 @@ export {
   OVERLAY_PROBE_EXPRESSION,
 } from './page-scripts.ts'
 
-/** 生命周期与状态仍由 provider 统一持有，内部模块不持有会话注册表。 */
-
-/**
- * 窗口输入权租约（方案 §4）：provider 侧的临界区凭证。
- *
- * `ticket` 同时是 CDP 命令的票上下文（`connection.setWindowTicket`）—— 临界区内
- * 的 `Input.*` 派发由宿主在最终投递边界验票；`release` 只表示共享窗口可以交给
- * 下一动作，不表示业务动作成功。
- */
-interface WindowInputLease {
-  readonly ticket: CdpWindowTicket
-  release(): Promise<void>
-}
-
-/**
- * 撤销通报里的事实（宿主快照 → 父进程回执，方案 §4/§6）。
- *
- * `dispatched=true` = 撤销时输入可能已落地、结果未知 —— 回执禁止宣称「零副作用」，
- * 也禁止自动重放；`stage` / `reason` 原样带上，供诊断。
- *
- * `dispatched=false` 只覆盖宿主收到的 `Input.*` 命令：click/fill/press 的准备动作
- * （激活、`scrollIntoView`、`focus()`、页面内写值）在撤销检查之前就已经跑过了，
- * 所以它**只**能读成「这次没替你发出输入」，不能读成「页面没被改过」（2026-11-28 核对）。
- */
-interface WindowInputRevokedFact {
-  readonly stage: string
-  readonly dispatched: boolean
-  readonly reason: string
-}
-
+// 生命周期与状态仍由 provider 统一持有，内部模块不持有会话注册表。
 export class CdpBrowserProvider implements BrowserProvider {
   private readonly nodes: PageNodes
   private readonly observation: PageObservation
@@ -1991,6 +1964,8 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session = this.require(request.sessionId)
     this.assertWritable(session, true)
     return setPageFiles({
+      onChooser: listener => session.connection.on('Page.fileChooserOpened', listener),
+      checkWritable: () => { this.assertWritable(session, true) },
       send: (method, params, options) => session.connection.send(method, params, {
         signal: options?.signal, timeoutMs: this.config.commandTimeoutMs,
       }),
@@ -2002,7 +1977,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       stat: (file) => {
         try { return { isFile: statSync(file).isFile() } } catch { return undefined }
       },
-    }, { ref: request.ref, files: request.files }, signal)
+    }, request, signal)
   }
 
   async download(request: BrowserDownloadRequest, signal?: AbortSignal): Promise<BrowserDownloadResult> {

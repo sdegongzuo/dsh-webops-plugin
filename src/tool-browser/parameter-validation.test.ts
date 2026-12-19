@@ -39,6 +39,9 @@ describe('网页工具统一参数边界', () => {
   })
 
   it.each([
+    ['webpage_upload', { session_id: 's1', files: ['a.txt'] }, 'trigger_text'],
+    ['webpage_upload', { session_id: 's1', files: ['a.txt'], ref: 'e1', trigger_text: '上传视频' }, '只能指定一个'],
+    ['webpage_upload', { session_id: 's1', files: ['a.txt'], trigger_text: ' ' }, '非空'],
     ['webpage_navigate', { session_id: 's1', url: 'https://example.com', history: 'back' }, '互斥'],
     ['webpage_navigate', { history: 'back' }, 'session_id'],
     ['webpage_navigate', { session_id: 's1' }, 'url 或 history'],

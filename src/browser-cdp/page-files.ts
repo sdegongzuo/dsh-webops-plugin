@@ -17,6 +17,7 @@ import {
 } from '../browser/file-transfer.ts'
 import { explainNetworkMatch, type NetworkEvidence } from './network-evidence.ts'
 import type { NetworkEntry } from './network.ts'
+import { clickPicker } from './upload-trigger.ts'
 
 interface EvaluateResult {
   result?: { value?: unknown; objectId?: string }
@@ -31,6 +32,8 @@ interface RequestedNode {
 }
 
 export interface PageFileCommand {
+  onChooser?(listener: (event: unknown) => void): () => void
+  checkWritable?(): void
   send<T>(method: string, params?: Record<string, unknown>, options?: { signal?: AbortSignal | undefined }): Promise<T>
   resolveObjectId(ref: string, signal?: AbortSignal): Promise<string>
   releaseObject(objectId: string, signal?: AbortSignal): void | Promise<void>
@@ -41,7 +44,8 @@ export interface PageFileCommand {
 }
 
 export interface PageUploadRequest {
-  readonly ref: string
+  readonly ref?: string
+  readonly triggerText?: string
   readonly files: readonly string[]
 }
 
@@ -87,7 +91,7 @@ const PICK = `function () {
   return visible.length === 1 ? visible[0] : null;
 }`
 
-const FILE_COUNT = 'function () { return this.files ? this.files.length : -1; }'
+const FILE_COUNT = 'function () { return !this.isConnected ? -2 : this.files ? this.files.length : -1; }'
 
 function human(reason: string, names: readonly string[], sent: 'true' | 'false' | 'unknown' = 'false'): BrowserUploadResult {
   return {
@@ -132,7 +136,7 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
   for (const [index, input] of request.files.entries()) {
     const inspected = inspectUploadPath(input)
     if (!inspected.ok) {
-      facts.push({ index, name: 'file', kind: inspected.kind === 'empty' ? 'missing' : 'remote' })
+      facts.push({ index, name: 'file', kind: inspected.kind === 'empty' ? 'missing' : inspected.kind })
       continue
     }
     const stat = page.stat(input)
@@ -150,8 +154,20 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
     }
   }
   try {
-    const objectId = await page.resolveObjectId(request.ref, signal)
-    opened.push(objectId)
+    const doc = page.mark().document
+    let objectId: string
+    let chooserId: number | undefined
+    if (request.triggerText !== undefined) {
+      if (!request.triggerText.trim() || request.ref !== undefined) return human('ambiguous', names)
+      const picker = await clickPicker(page, request.triggerText, opened, signal)
+      if ('reason' in picker) return human(picker.reason, names)
+      objectId = picker.objectId
+      chooserId = picker.backendNodeId
+    } else {
+      if (!request.ref) return human('not_file', names)
+      objectId = await page.resolveObjectId(request.ref, signal)
+      opened.push(objectId)
+    }
     const described = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
       objectId, functionDeclaration: CLASSIFY, returnByValue: true,
     }, signal === undefined ? undefined : { signal })
@@ -193,7 +209,11 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       }
       fileTarget = { nodeId: requested.nodeId }
     }
+    page.checkWritable?.()
     const mark = page.mark()
+    if (chooserId !== undefined && (nodeInfo.node.backendNodeId !== chooserId || mark.document !== doc)) {
+      return human('chooser_mismatch', names)
+    }
     try {
       await page.send('DOM.setFileInputFiles', { ...fileTarget, files: paths }, signal === undefined ? undefined : { signal })
     } catch (error) {
@@ -201,18 +221,25 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       if (/file chooser|file dialog|already open/i.test(message)) return human('dialog_open', names, 'unknown')
       throw error
     }
+    // 页面可能在 change 事件中取走文件并清空控件，不能据此重发。
     const counted = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
       objectId: inputId, functionDeclaration: FILE_COUNT, returnByValue: true,
-    }, signal === undefined ? undefined : { signal })
-    const length = counted.result?.value
-    if (length !== paths.length) {
-      throw new BrowserError('the file input was replaced after the command; reobserve before trying again', 'BROWSER_STALE_REF', {
-        reason: 'node_gone', actionSent: 'true', retry: 'reobserve',
-      })
-    }
+    }, signal === undefined ? undefined : { signal }).catch((error: unknown) => {
+      if (signal?.aborted || !(error instanceof Error) || !/context.*destroyed|cannot find (?:object|context)/i.test(error.message)) throw error
+      return undefined
+    })
+    const length = counted?.result?.value
     const evidence = explainNetworkMatch(page.entries(), {
       afterSeq: mark.seq, document: mark.document, evictedThrough: page.evictedThrough(),
     })
+    if (length !== paths.length) {
+      const reason = length === -2 ? 'input_detached' : length === 0 ? 'input_empty'
+        : typeof length === 'number' && length > 0 ? 'count_mismatch' : 'input_unreadable'
+      return {
+        stage: 'unconfirmed', reason, names: decision.names, count: 0, action_sent: 'true', retry: 'never',
+        note: `Network observation: ${evidence.status}. Check page progress, filename or errors before closing. Do not upload again.`,
+      }
+    }
     const staged = stageOf(evidence)
     return { ...staged, names: decision.names, count: decision.names.length, action_sent: 'true', retry: 'never' }
   } finally {
