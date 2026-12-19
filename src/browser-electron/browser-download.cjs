@@ -2,6 +2,8 @@ const path = require('node:path')
 const fs = require('node:fs')
 
 const MAX_INLINE_BYTES = 32 * 1024 * 1024
+const MAX_FINISHED_TASKS = 100
+const FINISHED_PHASES = new Set(['complete', 'failed', 'cancelled', 'unknown', 'partial'])
 
 function sanitizeName(suggested) {
   const base = path.basename(String(suggested ?? '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')).trim()
@@ -52,6 +54,26 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
   function dir() {
     const value = typeof directory === 'function' ? directory() : directory
     return typeof value === 'string' && path.isAbsolute(value) ? value : undefined
+  }
+
+  function pruneFinished() {
+    let finishedCount = 0
+    for (const task of tasks.values()) {
+      if (FINISHED_PHASES.has(task.phase)) finishedCount += 1
+    }
+    if (finishedCount <= MAX_FINISHED_TASKS) return
+    let excess = finishedCount - MAX_FINISHED_TASKS
+    for (const [id, task] of [...tasks.entries()]) {
+      if (excess <= 0) break
+      if (!FINISHED_PHASES.has(task.phase)) continue
+      tasks.delete(id)
+      excess -= 1
+    }
+    const stillUsed = new Set()
+    for (const task of tasks.values()) stillUsed.add(task.name)
+    for (const name of [...names]) {
+      if (!stillUsed.has(name)) names.delete(name)
+    }
   }
 
   function arm(sessionId, ownerId) {
@@ -110,11 +132,13 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
         if (state === 'interrupted') { task.phase = 'interrupted'; return }
         if ((event.mime ?? '').toLowerCase().includes('text/html')) { task.phase = 'failed'; task.reason = 'error_page'; return }
         if (received === 0) { task.phase = 'failed'; task.reason = 'empty'; return }
-        if (task.total !== undefined && received !== task.total) { task.phase = 'partial'; return }
+        if (task.total !== undefined && received !== task.total) { task.phase = 'partial'; pruneFinished(); return }
         task.phase = 'complete'
+        pruneFinished()
       },
     )
     tasks.set(id, task)
+    pruneFinished()
     return { claimed: true, id, phase: task.phase, name: task.name }
   }
 
@@ -154,11 +178,13 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
   }
 
   function markUnknown(sessionId) {
+    arms.delete(sessionId)
     for (const task of tasks.values()) {
       if (task.sessionId === sessionId && (task.phase === 'downloading' || task.phase === 'interrupted')) {
         task.phase = 'unknown'
       }
     }
+    pruneFinished()
   }
 
   function publicTask(task, reveal) {
@@ -204,6 +230,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     const expected = typeof response.expectedSize === 'number' ? response.expectedSize : undefined
     const phase = expected !== undefined && expected !== body.length ? 'partial' : 'complete'
     tasks.set(id, { id, ownerId, sessionId, name, phase, file, received: body.length, total: expected ?? body.length })
+    pruneFinished()
     return { id, phase, name, size: body.length }
   }
 

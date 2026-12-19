@@ -5,7 +5,12 @@ import { createRequire } from 'node:module'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const { createBrowserDownloadManager } = createRequire(import.meta.url)('./browser-download.cjs') as {
-  createBrowserDownloadManager: (options: { directory: string }) => {
+  createBrowserDownloadManager: (options: {
+    directory: string
+    mkdir?: (dir: string, options?: { recursive?: boolean }) => void
+    exists?: (file: string) => boolean
+    writeFile?: (file: string, data: Buffer) => void
+  }) => {
     arm: (sessionId: string, ownerId: string) => { listening: boolean }
     receive: (event: Record<string, unknown>) => { claimed: boolean; id?: string; name?: string }
     status: (id: string, ownerId: string) => { phase: string; id?: string; name?: string; path?: string; reason?: string }
@@ -113,5 +118,44 @@ describe('browser download', () => {
     expect(saved).toMatchObject({ phase: 'complete', name: 'report.txt', size: 13 })
     const rows = manager.panelRows()
     expect(rows.every(row => row.executor === 'file' && row.title !== '视频')).toBe(true)
+  })
+
+  it('clears armed listener on markUnknown and caps finished tasks at 100', async () => {
+    const manager = createBrowserDownloadManager({
+      directory: 'D:/downloads/dsh-pages',
+      mkdir: () => {},
+      exists: () => false,
+      writeFile: () => {},
+    })
+    manager.arm('s-close', 'agent-1')
+    expect(manager.latest('s-close', 'agent-1')).toMatchObject({ phase: 'listening' })
+    manager.markUnknown('s-close')
+    expect(manager.latest('s-close', 'agent-1')).toMatchObject({ phase: 'rejected', reason: 'missing' })
+
+    // 保留进行中任务，同时淘汰最旧的已完成任务。
+    manager.arm('s-active', 'agent-1')
+    manager.receive({
+      sessionId: 's-active',
+      filename: 'active.bin',
+      mime: 'application/octet-stream',
+      total: 100,
+      setSavePath: () => {},
+      cancel: () => {},
+    })
+
+    for (let i = 1; i <= 110; i += 1) {
+      await manager.saveInline({
+        sessionId: 's-batch',
+        ownerId: 'agent-1',
+        url: `https://lab/file-${i}.txt`,
+        fetch: async () => ({ body: Buffer.from(`data-${i}`), mime: 'text/plain', name: `file-${i}.txt` }),
+      })
+    }
+
+    const rows = manager.panelRows()
+    expect(rows.filter(r => r.status === 'downloading')).toHaveLength(1)
+    expect(rows.filter(r => r.status === 'completed')).toHaveLength(100)
+    expect(rows.some(r => r.title === 'file-1.txt')).toBe(false)
+    expect(rows.some(r => r.title === 'file-110.txt')).toBe(true)
   })
 })

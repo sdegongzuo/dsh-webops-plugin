@@ -325,6 +325,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       if (this.sessions.get(session.targetId) !== session) return
       this.sessions.delete(session.targetId)
       this.stateRegistry.forget(session.targetId)
+      this.metrics.forget(session.targetId)
     })
     try {
       await connection.send('Page.enable', {}, { signal, timeoutMs: this.config.commandTimeoutMs })
@@ -429,6 +430,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       this.sessions.delete(session.targetId)
       // §6.5：连接断了（用户自己关了标签页）时，控制权簿记同样要清。
       this.stateRegistry.forget(session.targetId)
+      this.metrics.forget(session.targetId)
     })
     // 收编时这个标签页可能还在加载：那一段的换文档事件不是「模型之外有人动过」，记笔赊账，
     // 下面的 `reset()` 清掉已经数进去的、赊账接住迟到的。
@@ -736,6 +738,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     this.stateRegistry.forget(sessionId)
     // P0：会话结束就是这一份计数的收口点（「每会话一份 JSONL」，见 metrics.ts）。
     await this.metrics.flush(sessionId, session.refs.currentEpoch)
+    this.metrics.forget(sessionId)
     // 先摘采集器的订阅，再关连接：连接关闭会清掉全部监听，但显式退订让所有权更清楚。
     session.consoleCollector.dispose()
     session.networkCollector.dispose()
@@ -1170,6 +1173,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     // P0：`close()` 之外还有这条路会结束会话（卸载），计数同样要收口。
     await Promise.all(sessions.map(session =>
       this.metrics.flush(session.targetId, session.refs.currentEpoch)))
+    for (const session of sessions) this.metrics.forget(session.targetId)
     this.sessions.clear()
     const results = await Promise.allSettled(sessions.map(async (session) => {
       session.consoleCollector.dispose()

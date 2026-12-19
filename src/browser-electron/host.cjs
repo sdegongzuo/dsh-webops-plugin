@@ -341,11 +341,47 @@ function hasActiveDownloads() {
   return browserDownloads.panelRows().some(row => row.status === 'downloading')
 }
 
+function collectMemorySummary() {
+  if (typeof app.getAppMetrics !== 'function') return undefined
+  try {
+    const metrics = app.getAppMetrics()
+    const byType = {}
+    let totalKB = 0
+    for (const metric of metrics) {
+      const type = String(metric?.type ?? 'unknown')
+      const wsKB = Number(metric?.memory?.workingSetSize ?? 0)
+      totalKB += wsKB
+      byType[type] = (byType[type] ?? 0) + 1
+    }
+    return {
+      processCount: metrics.length,
+      totalWorkingSetMB: Math.round((totalKB / 1024) * 10) / 10,
+      byType,
+      uptimeMs: Math.round(process.uptime() * 1000),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function logLifecycleMemory(phase, extra = {}) {
+  if (process.type !== 'browser') return
+  const memory = collectMemorySummary()
+  process.stderr.write(`${JSON.stringify({
+    type: 'browser-memory',
+    phase,
+    tabs: tabs.size,
+    ...extra,
+    ...(memory === undefined ? {} : { memory }),
+  })}\n`)
+}
+
 const configuredIdleExitMs = Number(process.env.DSH_BROWSER_IDLE_EXIT_MS)
 const idleController = createHostIdleController({
   ...(Number.isFinite(configuredIdleExitMs) && configuredIdleExitMs > 0 ? { idleExitMs: configuredIdleExitMs } : {}),
   hasActiveDownloads,
   onIdleExit: () => {
+    logLifecycleMemory('idle-exit')
     browserHistory?.flush()
     inputQueue.revokeAll('idle-exit')
     promptBridge?.close()
@@ -367,6 +403,8 @@ function destroyWebContentsNow(wc) {
 }
 
 function releaseWindowResources() {
+  const closedTabs = tabs.size
+  const before = collectMemorySummary()
   cancelPick('window-closed')
   clearAction()
   actionOverlay = undefined
@@ -410,6 +448,10 @@ function releaseWindowResources() {
   }
   browserHistory?.flush()
   idleController.markWindowClosed()
+  logLifecycleMemory('window-closed', {
+    releasedTabs: closedTabs,
+    ...(before === undefined ? {} : { beforeWorkingSetMB: before.totalWorkingSetMB, beforeProcessCount: before.processCount }),
+  })
 }
 
 const setupPathTitles = {
@@ -1142,6 +1184,7 @@ function ensureShell(size) {
     return shell
   }
   idleController.markWindowOpened()
+  logLifecycleMemory('window-opened')
   shell = new BaseWindow({
     width: size?.width ?? 1200,
     height: size?.height ?? 860,
@@ -1696,6 +1739,7 @@ async function handle(command) {
       const queue = inputQueue.status()
       const humanHeld = [...tabs.values()].filter(entry => entry.holder === 'human').length
       const probe = await probeOpenTabs()
+      const memory = collectMemorySummary()
       send({
         type: 'diagnosed',
         id: command.id,
@@ -1710,6 +1754,7 @@ async function handle(command) {
           generation: queue.epoch,
           download: 'manager',
           idle: idleController.status(),
+          ...(memory === undefined ? {} : { memory }),
           tabProbes: probe.tabProbes,
           ...(probe.tabProbeOmitted > 0 ? { tabProbeOmitted: probe.tabProbeOmitted } : {}),
           ...(probe.symptom === undefined ? {} : { symptom: probe.symptom }),

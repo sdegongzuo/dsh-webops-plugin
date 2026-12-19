@@ -84,6 +84,15 @@ describe('StaleRefMetrics', () => {
     await sink.flush('a/b:c')
     expect(existsSync(join(directory, 'a_b_c.jsonl'))).toBe(true)
   })
+
+  it('forgets a closed session counter so subsequent flush is a no-op', async () => {
+    const directory = await tempDirectory()
+    const sink = new StaleRefMetrics(directory)
+    sink.noteRefCall('tab-forget')
+    expect(await sink.flush('tab-forget')).toBeDefined()
+    sink.forget('tab-forget')
+    expect(await sink.flush('tab-forget')).toBeUndefined()
+  })
 })
 
 describe('RefRegistry · P0 分桶钩子', () => {

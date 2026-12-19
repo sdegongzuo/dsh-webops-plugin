@@ -133,6 +133,11 @@ export class StaleRefMetrics {
     return record
   }
 
+  /** 释放已关闭会话的计数缓存，避免长期运行累积。 */
+  forget(sessionId: string): void {
+    this.sessions.delete(sessionId)
+  }
+
   /** 取一个会话的计数器，没有就建。 */
   private counter(sessionId: string): SessionCounter {
     const existing = this.sessions.get(sessionId)
