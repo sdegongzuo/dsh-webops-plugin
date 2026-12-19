@@ -163,6 +163,24 @@ class FakeChrome {
   hangEvaluate = false
   /** 设置后 Runtime.evaluate 延迟回包，检验调用方 deadline 是否先结束等待。 */
   delayEvaluateMs = 0
+  /** execute(ref) 的入口节点检查结果。 */
+  executeTargetFacts: { isElement: boolean; connected: boolean; mainDocument: boolean; nodeType: number } = {
+    isElement: true, connected: true, mainDocument: true, nodeType: 1,
+  }
+  /** execute(ref) 用户包装函数返回的信封。 */
+  executeElementEnvelope: unknown = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'element-ok' }
+  /** execute(ref) 包装函数抛错（CDP exceptionDetails）。 */
+  executeElementThrows: string | undefined
+  /** execute(ref) 包装函数永不回包。 */
+  executeElementHang = false
+  /** execute(ref) 包装函数延迟回包。 */
+  executeElementDelayMs = 0
+  /** execute(ref) 执行期间页面跳到该地址。 */
+  executeElementNavigateTo: string | undefined
+  /** DOM.resolveNode 永不回包（验解析阶段超时）。 */
+  hangResolveNode = false
+  /** execute(ref) 包装函数被调用的次数（含超时后仍会跑到的调用）。 */
+  executeElementCalls = 0
   /**
    * B1-e：transport 报的「前台标签」；`undefined` = 这个 provider 答不出（外部 Chrome）。
    *
@@ -359,6 +377,23 @@ class FakeChrome {
       }
       case 'Runtime.callFunctionOn': {
         const fn = String(params['functionDeclaration'])
+        if (fn.includes('mainDocument') && fn.includes('isElement')) {
+          return { result: { value: { ...this.executeTargetFacts } } }
+        }
+        if (fn.includes('__dshAsyncFunction')) {
+          this.executeElementCalls += 1
+          if (this.executeElementNavigateTo !== undefined) {
+            this.href = this.executeElementNavigateTo
+            this.page = { url: this.executeElementNavigateTo, title: 'Navigated' }
+          }
+          if (this.executeElementThrows !== undefined) {
+            return {
+              result: { type: 'object', subtype: 'error' },
+              exceptionDetails: { text: 'Uncaught (in promise)', exception: { description: this.executeElementThrows } },
+            }
+          }
+          return { result: { value: this.executeElementEnvelope } }
+        }
         // 动作后默认区域观察：页面脚本交回「被操作元素所在的区块」这个**节点**。
         // 判据 `enclosingBlock` 是该脚本独有的局部变量名；放最前面，避免被下面的兜底吃掉。
         if (fn.includes('enclosingBlock')) {
@@ -761,6 +796,22 @@ class FakeSocket implements CdpSocket {
         const result = this.chrome.handle(this, request.method, params)
         this.dispatch('message', { data: JSON.stringify({ id: request.id, result }) })
       }, this.chrome.delayEvaluateMs)
+      return
+    }
+    if (request.method === 'DOM.resolveNode' && this.chrome.hangResolveNode) {
+      this.chrome.handle(this, request.method, params)
+      return
+    }
+    if (request.method === 'Runtime.callFunctionOn'
+      && String(params['functionDeclaration']).includes('__dshAsyncFunction')
+      && (this.chrome.executeElementHang || this.chrome.executeElementDelayMs > 0)) {
+      const result = this.chrome.handle(this, request.method, params)
+      if (this.chrome.executeElementDelayMs > 0) {
+        setTimeout(() => {
+          if (this.closed) return
+          this.dispatch('message', { data: JSON.stringify({ id: request.id, result }) })
+        }, this.chrome.executeElementDelayMs)
+      }
       return
     }
     // 用微任务回消息，保持与真实 WebSocket 一致的「先发后收」时序。
@@ -2796,6 +2847,192 @@ describe('P2: console / network / execute', () => {
     }))
 
     expect(chrome.calls.some(call => call.method === 'Network.emulateNetworkConditions')).toBe(false)
+  })
+
+  describe('webpage_execute(ref) provider path', () => {
+    const ELEMENT_FUNCTION = 'function(){ const __dshAsyncFunction = Object.getPrototypeOf(async function(){}).constructor; return Promise.resolve(this); }'
+
+    async function snapshotRef(): Promise<{ ref: string; epoch: number }> {
+      const snapshot = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+      if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
+      const ref = snapshot.refs.find(target => target.role === 'button')?.ref
+      if (ref === undefined) throw new Error('missing ref')
+      return { ref, epoch: snapshot.epoch }
+    }
+
+    it('resolves the current main-document Element and runs Runtime.callFunctionOn with the wrapper', async () => {
+      await provider.open({})
+      const { ref, epoch } = await snapshotRef()
+      const before = chrome.calls.length
+
+      const result = await provider.execute({
+        sessionId: 'tab-1',
+        ref,
+        method: 'Runtime.evaluate',
+        elementFunction: ELEMENT_FUNCTION,
+      })
+
+      expect(result).toMatchObject({
+        kind: 'execute', method: 'Runtime.evaluate', truncated: false, navigated: false, epoch,
+        value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'element-ok' },
+      })
+      const calls = chrome.calls.slice(before)
+      expect(calls.some(call => call.method === 'DOM.resolveNode' && call.params['backendNodeId'] === 9)).toBe(true)
+      const check = calls.find(call => call.method === 'Runtime.callFunctionOn'
+        && String(call.params['functionDeclaration']).includes('mainDocument'))
+      expect(check?.params['objectId']).toBe('obj-1')
+      const execution = calls.find(call => call.method === 'Runtime.callFunctionOn'
+        && String(call.params['functionDeclaration']) === ELEMENT_FUNCTION)
+      expect(execution?.params).toMatchObject({
+        objectId: 'obj-1', returnByValue: true, awaitPromise: true, userGesture: true,
+      })
+      expect(calls.some(call => call.method === 'Runtime.evaluate'
+        && String(call.params['expression']).includes(ref))).toBe(false)
+      expect(calls.some(call => call.method === 'DOM.releaseObject' && call.params['objectId'] === 'obj-1')).toBe(true)
+    })
+
+    it('rejects unobserved, stale, gone, detached, non-element and non-main-document refs without running user code', async () => {
+      await provider.open({})
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: 'e1', method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED' })
+      expect(chrome.executeElementCalls).toBe(0)
+
+      const first = await snapshotRef()
+      const second = await snapshotRef()
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: first.ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF', reason: 'obsolete_epoch' })
+
+      chrome.missingBackendNodeIds.add(9)
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: second.ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF', reason: 'node_gone' })
+      chrome.missingBackendNodeIds.clear()
+
+      chrome.elementConnected = false
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: second.ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF', reason: 'detached' })
+      chrome.elementConnected = true
+
+      chrome.executeTargetFacts = { isElement: false, connected: true, mainDocument: true, nodeType: 3 }
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: second.ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_TARGET_UNSUPPORTED', message: expect.stringContaining('nodeType=3') as unknown as string })
+      chrome.executeTargetFacts = { isElement: true, connected: true, mainDocument: false, nodeType: 1 }
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: second.ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_TARGET_UNSUPPORTED', message: expect.stringContaining('main document') as unknown as string })
+      expect(chrome.executeElementCalls).toBe(0)
+      expect(chrome.calls.some(call => call.method === 'DOM.releaseObject')).toBe(true)
+    })
+
+    it('times out during resolution without dispatching, and times out during execution without retry', async () => {
+      await provider.open({})
+      const { ref } = await snapshotRef()
+
+      chrome.hangResolveNode = true
+      const startedResolve = Date.now()
+      const resolveFailure = await provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION, timeoutMs: 120,
+      }).then(() => undefined, (error: unknown) => error as BrowserError)
+      expect(resolveFailure).toMatchObject({ code: 'BROWSER_CDP_COMMAND_TIMEOUT', timeoutMs: 120, dispatchState: 'not_dispatched' })
+      expect(Date.now() - startedResolve).toBeLessThan(1_500)
+      expect(chrome.executeElementCalls).toBe(0)
+
+      chrome.hangResolveNode = false
+      chrome.executeElementHang = true
+      const startedExecute = Date.now()
+      const executeFailure = await provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION, timeoutMs: 120,
+      }).then(() => undefined, (error: unknown) => error as BrowserError)
+      expect(executeFailure).toMatchObject({ code: 'BROWSER_CDP_COMMAND_TIMEOUT', timeoutMs: 120 })
+      expect(executeFailure?.dispatchState).toBeUndefined()
+      expect(Date.now() - startedExecute).toBeLessThan(1_500)
+      expect(chrome.executeElementCalls).toBe(1)
+      expect(chrome.calls.some(call => call.method === 'DOM.releaseObject')).toBe(true)
+    })
+
+    it('honors cancellation before dispatch and during execution without auto retry', async () => {
+      await provider.open({})
+      const { ref } = await snapshotRef()
+      const beforeAbort = new AbortController()
+      beforeAbort.abort(new Error('cancel before dispatch'))
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      }, beforeAbort.signal)).rejects.toThrow('cancel before dispatch')
+      expect(chrome.executeElementCalls).toBe(0)
+
+      chrome.executeElementHang = true
+      const duringAbort = new AbortController()
+      const pending = provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION, timeoutMs: 5_000,
+      }, duringAbort.signal)
+      setTimeout(() => duringAbort.abort(new Error('cancel during execution')), 20)
+      await expect(pending).rejects.toThrow('cancel during execution')
+      expect(chrome.executeElementCalls).toBe(1)
+    })
+
+    it('detects navigation after the function body ran and invalidates old refs', async () => {
+      await provider.open({})
+      const { ref, epoch } = await snapshotRef()
+      chrome.executeElementNavigateTo = 'https://example.com/next'
+
+      const result = await provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })
+
+      expect(result).toMatchObject({
+        navigated: true, url: 'https://example.com/next',
+        value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'element-ok' },
+      })
+      expect(result.epoch).toBeGreaterThan(epoch)
+      expect(chrome.executeElementCalls).toBe(1)
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+      expect(chrome.executeElementCalls).toBe(1)
+    })
+
+    it('rejects mixed internal request shapes before touching the page', async () => {
+      await provider.open({})
+      const { ref } = await snapshotRef()
+      const before = chrome.calls.length
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate',
+      })).rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION, params: { expression: '1' },
+      })).rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
+      expect(chrome.calls.length).toBe(before)
+    })
+
+    it('interprets a ref only in its own session epoch, never in another tab', async () => {
+      const first = await provider.open({})
+      const second = await provider.open({})
+      const firstSnapshot = await provider.observe({ kind: 'snapshot', sessionId: first.id })
+      const secondSnapshot = await provider.observe({ kind: 'snapshot', sessionId: second.id })
+      if (firstSnapshot.kind !== 'snapshot' || secondSnapshot.kind !== 'snapshot') throw new Error('expected snapshots')
+      const firstRef = firstSnapshot.refs.find(target => target.anchor !== true)?.ref
+      const secondRef = secondSnapshot.refs.find(target => target.anchor !== true)?.ref
+      if (firstRef === undefined || secondRef === undefined) throw new Error('missing refs')
+      expect(firstRef).not.toBe(secondRef)
+
+      await expect(provider.execute({
+        sessionId: second.id, ref: firstRef, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF', reason: 'obsolete_epoch' })
+      expect(chrome.executeElementCalls).toBe(0)
+
+      const result = await provider.execute({
+        sessionId: second.id, ref: secondRef, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })
+      expect(result).toMatchObject({
+        sessionId: second.id,
+        value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'element-ok' },
+      })
+      expect(chrome.executeElementCalls).toBe(1)
+    })
   })
 
   it('runs a navigation command through the existing epoch path ([Page.navigate])', async () => {

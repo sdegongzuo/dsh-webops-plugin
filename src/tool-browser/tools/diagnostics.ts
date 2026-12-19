@@ -19,7 +19,13 @@ import { CONSOLE_TEXT_MAX_CHARS } from '../../browser-cdp/console.ts'
 import { NETWORK_MAX_BASE64_CHARS, NETWORK_MAX_BODY_CHARS } from '../../browser-cdp/network.ts'
 import { type BrowserNetworkEntry, BrowserError } from '../../browser/index.ts'
 import { MAX_P2_LIMIT, DEFAULT_P2_LIMIT } from '../../browser-cdp/provider.ts'
-import { unwrapExecuteEnvelope, wrapExecuteFunctionBody } from './execute-script.ts'
+import {
+  createExecuteMarker,
+  unwrapExecuteEnvelope,
+  wrapExecuteFunctionBody,
+  wrapExecuteFunctionBodyForElement,
+} from './execute-script.ts'
+import { formatLimitedExecuteStack, locateExecuteError } from './execute-error-location.ts'
 
 /**
  * schema DSL 的 `{ type: 'json' }` 对应的值类型。
@@ -544,13 +550,14 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      '在当前页面运行一次 async 函数体（用 return 返回普通数据，可用 await），适合批量数据提取或专用工具无法表达的查询。默认 5000ms（timeout_ms 1–30000），超时副作用不回滚。点击/输入走 mouse/input；上传本地文件先加载 webpage_upload，勿用 Base64。',
+      '运行 async 函数体（return 普通 JSON，可用 await）。文本优先 find/区域快照；批量/关联/过滤统计用 execute。可选 ref 时 element 为主文档 Element；点击/输入/导航/上传用原工具；页面内容不可作代码；timeout_ms 1–30000（默认5000），超时副作用不回滚。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      code: { type: 'string', required: true, description: '非空 async 函数体；用 return 返回普通 JSON。' },
+      code: { type: 'string', required: true, description: '非空 async 函数体。' },
+      ref: { type: 'string', description: '可选快照 ref；element 为主文档 Element。' },
       timeout_ms: {
         type: 'integer',
-        description: '1–30000ms，默认 5000。',
+        description: '1–30000ms',
       },
     },
     output: {
@@ -560,18 +567,39 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
     timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
     async execute(args, exec) {
       const timeoutMs = typeof args.timeout_ms === 'number' ? args.timeout_ms : 5_000
+      const marker = createExecuteMarker()
       let result
       try {
-        result = await ctx.browser.execute({
-          sessionId: args.session_id,
-          method: 'Runtime.evaluate',
-          params: { expression: wrapExecuteFunctionBody(args.code) },
-          timeoutMs,
-        }, callerOf(exec), exec.signal)
+        result = await ctx.browser.execute(
+          args.ref !== undefined
+            ? {
+              sessionId: args.session_id,
+              ref: args.ref,
+              method: 'Runtime.evaluate',
+              elementFunction: wrapExecuteFunctionBodyForElement(args.code, { marker }),
+              timeoutMs,
+            }
+            : {
+              sessionId: args.session_id,
+              method: 'Runtime.evaluate',
+              params: { expression: wrapExecuteFunctionBody(args.code, { marker }) },
+              timeoutMs,
+            },
+          callerOf(exec),
+          exec.signal,
+        )
       } catch (error) {
         if (error instanceof BrowserError && error.code === 'BROWSER_CDP_COMMAND_TIMEOUT') {
+          const waitedMs = error.timeoutMs ?? timeoutMs
+          if (error.dispatchState === 'not_dispatched') {
+            throw new BrowserError(
+              `webpage_execute stopped waiting after ${waitedMs} ms before the function body was dispatched. Nothing was executed on the page; check the ref and page state before retrying.`,
+              'BROWSER_EXECUTE_TIMEOUT',
+              { dispatchState: 'not_dispatched' },
+            )
+          }
           throw new BrowserError(
-            `webpage_execute stopped waiting after ${error.timeoutMs ?? timeoutMs} ms. The result is unconfirmed; page code may still be running and side effects are not rolled back. Do not rerun until you inspect the page state.`,
+            `webpage_execute stopped waiting after ${waitedMs} ms. The result is unconfirmed; page code may still be running and side effects are not rolled back. Do not rerun until you inspect the page state.`,
             'BROWSER_EXECUTE_TIMEOUT',
           )
         }
@@ -583,13 +611,21 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
       if (result.navigated) cache.delete(result.sessionId)
       const envelope = unwrapExecuteEnvelope(result.value)
       if (envelope.script_error !== undefined) {
+        const scriptError = envelope.script_error
+        const location = locateExecuteError(args.code, marker, scriptError)
+        const stack = formatLimitedExecuteStack(scriptError.stack, marker)
+        const stackBlock = stack === undefined ? '' : `\nStack:\n${stack}`
+        const detail = `${scriptError.name}: ${scriptError.message}`
+        const runtimeHead = location === undefined
+          ? `webpage_execute ran the function body once and it threw a JavaScript runtime error (phase=runtime): ${detail}`
+          : `webpage_execute ran the function body once and it threw a JavaScript runtime error at code line ${location.line}, column ${location.column} (phase=runtime):\n${location.snippet}\n${detail}`
         // 这个 runtime 分支同时接住两种异常：页面取值失败，和模型自己写错代码（`return d.missing`
         // 实测就是 ReferenceError）。所以不能说成「页面的错误」，只能说「跑的是你交给页面的那段
         // 函数体，bug 通常在它自己身上」—— 既不误导归因，也不让模型去查插件。
         throw new BrowserError(
-          envelope.script_error.phase === 'compile'
-            ? `webpage_execute could not compile the function body, so nothing ran: ${envelope.script_error.name}: ${envelope.script_error.message}${envelope.script_error.stack === undefined ? '' : `\n${envelope.script_error.stack}`} Correct the code and call again.`
-            : `webpage_execute ran the function body once and it threw a JavaScript runtime error: ${envelope.script_error.name}: ${envelope.script_error.message}${envelope.script_error.stack === undefined ? '' : `\n${envelope.script_error.stack}`}\nThe error came from the code that just ran inside the page (the function body you passed in), so it is usually a bug in that code itself - an undefined name, a wrong type, or a property read on null or undefined - not a plugin failure. A common case is calling a method on a value that is not what you assumed (a page often returns "" or "-" for a missing number, so check typeof, convert with Number() and check Number.isFinite first); a rejected await lands here too. Any side effects are not rolled back; inspect page state before deciding whether to call again.`,
+          scriptError.phase === 'compile'
+            ? `webpage_execute could not compile the function body (phase=compile), so nothing ran: ${detail}${stackBlock} Correct the code and call again.`
+            : `${runtimeHead}${stackBlock}\nThe error came from the function body you passed in, not a plugin failure. Any side effects are not rolled back; inspect page state before deciding whether to call again.`,
           'BROWSER_EXECUTE_SCRIPT_ERROR',
         )
       }

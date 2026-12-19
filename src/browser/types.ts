@@ -84,6 +84,11 @@ export type BrowserErrorCode =
   | 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE'
   /** 页面 async 函数体的语法错误、运行时异常或拒绝的 Promise。 */
   | 'BROWSER_EXECUTE_SCRIPT_ERROR'
+  /**
+   * webpage_execute(ref) 的目标不能作为执行起点：ref 指向非 Element 节点，
+   * 或指向 iframe 子文档而不是当前主文档。函数体未执行，重新观察并选择主文档元素。
+   */
+  | 'BROWSER_EXECUTE_TARGET_UNSUPPORTED'
   /** 页面 execute 等待预算耗尽；页面代码可能仍在运行。 */
   | 'BROWSER_EXECUTE_TIMEOUT'
   /**
@@ -308,7 +313,8 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   // 所以这里按「message 说的是哪种」分派，不假定有字段名，也不把成因清单当成缺字段场景的追加建议。
   BROWSER_EXECUTE_RESULT_UNSERIALIZABLE: 'the message shows which case this is: when it names a $ field path, fix that field or give it a fallback with ?? null; when it reports a DOM node, a function, an empty object or an unawaited Promise crossing the bridge, return a primitive or a JSON string of the fields you need instead.',
   BROWSER_EXECUTE_SCRIPT_ERROR: 'fix the reported JavaScript syntax or runtime error; the function body is not automatically retried.',
-  BROWSER_EXECUTE_TIMEOUT: 'inspect the page state before retrying; the result is unconfirmed and page code may still finish.',
+  BROWSER_EXECUTE_TARGET_UNSUPPORTED: 'webpage_execute(ref) only accepts an Element from the current main document of the latest snapshot; run webpage_snapshot and choose a main-document element ref, or omit ref and query the page inside code.',
+  BROWSER_EXECUTE_TIMEOUT: 'if the message confirms the function body was not dispatched, nothing ran and you may retry after checking the ref; otherwise inspect the page state before retrying because the result is unconfirmed and page code may still finish.',
   BROWSER_EXECUTE_NOT_ALLOWED: 'this internal CDP command is not exposed by webpage_execute; use its documented session_id, code, and optional timeout_ms interface.',
   BROWSER_HUMAN_HOLDING: 'a human is holding this tab — do not retry; wait for them to release it, then take a fresh webpage_snapshot (old refs stay invalid).',
   BROWSER_PICK_ACTIVE: 'an element pick is in progress — do not retry the write; wait for the pick to finish, then take a fresh webpage_snapshot.',
@@ -1225,6 +1231,17 @@ export interface BrowserExecuteRequest {
   /** 内部 CDP `domain.method`，例如 `Runtime.evaluate`；不是网页工具参数。 */
   readonly method: string
   readonly params?: Record<string, unknown>
+  /**
+   * 模型入口传入的可选快照 ref。独立内部字段，绝不混入 CDP params。
+   * 存在时 provider 在当前纪元解析该主文档 Element，并以 Runtime.callFunctionOn 执行。
+   */
+  readonly ref?: string
+  /**
+   * 带 ref 时由工具层生成的包装函数声明（`function(){...}`）。provider 把它作为
+   * Runtime.callFunctionOn 的 functionDeclaration，`this` 即解析出的元素。
+   * 仅与 ref 成对使用；未传 ref 的其他内部命令保持原样。
+   */
+  readonly elementFunction?: string
   /**
    * 本条 CDP 命令的等待上限（毫秒）——**只能用来缩短**。
    *

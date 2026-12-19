@@ -4,18 +4,32 @@ const ENVELOPE_KEY = '__dsh_webpage_execute_result_v1__'
 const RESULT_TEXT_LIMIT = 18_000
 
 /**
- * 页面内封装只接受无副作用可读取的普通 JSON 数据，不调用 getter 或 toJSON。
- *
- * 序列化失败的文案分两段：`visit` 抛 `{__dshFail, path, hint}`，`catch` 里按
- * 「hint 全长保留 + path 截到剩余预算」拼回 2000 字符上限 —— 长路径（1900 字符的键实测）
- * 只允许吃掉路径，不能把 `?? null` / `Number.isFinite` 这些修法截掉。
+ * 每次调用生成独立的 sourceURL 标记：错误定位只认这个源名下的首帧，
+ * 避免把页面外部脚本、包装器帧或伪造堆栈当成模型函数体的位置。
  */
-export function wrapExecuteFunctionBody(code: string): string {
-  return `(()=>{\n`
+export function createExecuteMarker(): string {
+  const random = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)
+  return `dsh-webpage-execute-${random.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`
+}
+
+interface ExecuteWrapperOptions {
+  /** 注入 `//# sourceURL=<marker>` 的源名标记；缺省不注入，保持旧调用兼容。 */
+  readonly marker?: string
+  /** 生成普通函数声明，以 `this` 作为 async 函数体的 element 形参。 */
+  readonly elementParameter?: boolean
+}
+
+function buildExecuteWrapper(code: string, options: ExecuteWrapperOptions): string {
+  const source = options.marker === undefined ? code : `${code}\n//# sourceURL=${options.marker}`
+  const parameterPrefix = options.elementParameter === true ? "'element', " : ''
+  const invoke = options.elementParameter === true ? '__dshRun(this)' : '__dshRun()'
+  const start = options.elementParameter === true ? 'function(){\n' : '(()=>{\n'
+  const end = options.elementParameter === true ? '}' : '})()'
+  return start
     + `const __dshSet=Set, __dshGetOwn=Object.getOwnPropertyDescriptor, __dshGetProto=Object.getPrototypeOf, __dshOwnKeys=Reflect.ownKeys, __dshIsArray=Array.isArray, __dshFinite=Number.isFinite, __dshStringify=JSON.stringify, __dshDefine=Object.defineProperty, __dshNodeCtor=globalThis.Node, __dshAsyncFunction=Object.getPrototypeOf(async function(){}).constructor;\n`
-    + `const __dshErrorCtors=[Error,EvalError,RangeError,ReferenceError,SyntaxError,TypeError,URIError]; const __dshStackGetters=new __dshSet(__dshErrorCtors.map(Ctor=>__dshGetOwn(Ctor.prototype,'stack')?.get).filter(getter=>typeof getter==='function'));\n`
-    + `const __dshCapture = (error, phase) => { const read = (object, key) => { try { for (let item = object; item != null; item = __dshGetProto(item)) { const descriptor = __dshGetOwn(item, key); if (descriptor) { if ('value' in descriptor) return descriptor.value; if (key === 'stack' && typeof descriptor.get === 'function' && __dshStackGetters.has(descriptor.get)) return descriptor.get.call(object); return undefined; } } } catch {} return undefined; }; const name = typeof error === 'string' ? 'Error' : read(error, 'name'); const message = typeof error === 'string' ? error : (error === null || (typeof error !== 'object' && typeof error !== 'function') ? String(error) : read(error, 'message')); const stack = read(error, 'stack'); let detail = {name:(typeof name === 'string' ? name : 'Error').slice(0, 100), message:(typeof message === 'string' ? message : 'The async function body threw.').slice(0, 2000), phase, ...(typeof stack === 'string' ? {stack:stack.slice(0, 6000)} : {})}; let envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:detail}; while (__dshStringify(envelope).length > ${RESULT_TEXT_LIMIT} && detail.stack && detail.stack.length > 0) { detail = {...detail, stack:detail.stack.slice(0, Math.floor(detail.stack.length / 2))}; envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:detail}; } while (__dshStringify(envelope).length > ${RESULT_TEXT_LIMIT} && detail.message.length > 0) { detail = {...detail, message:detail.message.slice(0, Math.floor(detail.message.length / 2))}; envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:detail}; } return __dshStringify(envelope).length <= ${RESULT_TEXT_LIMIT} ? envelope : {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:{name:'Error', message:'The function body failed; diagnostic text was too large.', phase}}; };\n`
-    + `let __dshRun; try { __dshRun = new __dshAsyncFunction(${JSON.stringify(code)}); } catch(error) { return Promise.resolve(__dshCapture(error, 'compile')); }\n`
+    + `const __dshErrorCtors=[Error,EvalError,RangeError,ReferenceError,SyntaxError,TypeError,URIError]; const __dshStackGetters=new __dshSet(__dshErrorCtors.map(Ctor=>__dshGetOwn(Ctor.prototype,'stack')?.get).filter(getter=>typeof getter==='function')); const __dshNativeStackGetter=__dshGetOwn(new Error(),'stack')?.get;\n`
+    + `const __dshCapture = (error, phase) => { const read = (object, key) => { try { for (let item = object; item != null; item = __dshGetProto(item)) { const descriptor = __dshGetOwn(item, key); if (descriptor) { if ('value' in descriptor) return descriptor.value; if (key === 'stack' && typeof descriptor.get === 'function' && (__dshStackGetters.has(descriptor.get) || descriptor.get === __dshNativeStackGetter)) return descriptor.get.call(object); return undefined; } } } catch {} return undefined; }; const name = typeof error === 'string' ? 'Error' : read(error, 'name'); const message = typeof error === 'string' ? error : (error === null || (typeof error !== 'object' && typeof error !== 'function') ? String(error) : read(error, 'message')); const stack = read(error, 'stack'); let detail = {name:(typeof name === 'string' ? name : 'Error').slice(0, 100), message:(typeof message === 'string' ? message : 'The async function body threw.').slice(0, 2000), phase, ...(typeof stack === 'string' ? {stack:stack.slice(0, 6000)} : {})}; let envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:detail}; while (__dshStringify(envelope).length > ${RESULT_TEXT_LIMIT} && detail.stack && detail.stack.length > 0) { detail = {...detail, stack:detail.stack.slice(0, Math.floor(detail.stack.length / 2))}; envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:detail}; } while (__dshStringify(envelope).length > ${RESULT_TEXT_LIMIT} && detail.message.length > 0) { detail = {...detail, message:detail.message.slice(0, Math.floor(detail.message.length / 2))}; envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:detail}; } return __dshStringify(envelope).length <= ${RESULT_TEXT_LIMIT} ? envelope : {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, script_error:{name:'Error', message:'The function body failed; diagnostic text was too large.', phase}}; };\n`
+    + `let __dshRun; try { __dshRun = new __dshAsyncFunction(${parameterPrefix}${JSON.stringify(source)}); } catch(error) { return Promise.resolve(__dshCapture(error, 'compile')); }\n`
     + `const __dshPack = value => {\n`
     + `  const seen = new Set();\n`
     + `  let nodes = 0;\n`
@@ -40,8 +54,25 @@ export function wrapExecuteFunctionBody(code: string): string {
     + `  try { const packed = visit(value, '$', 0); let envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:true, value:packed}; if (__dshStringify(envelope).length > ${RESULT_TEXT_LIMIT}) { if (typeof packed !== 'string') throw new TypeError('the structured result exceeds ${RESULT_TEXT_LIMIT} serialized characters; return only the fields or slice you need'); let low = 0, high = packed.length; while (low < high) { const mid = Math.ceil((low + high) / 2); const candidate = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:true, value:packed.slice(0, mid), truncated:true}; if (__dshStringify(candidate).length <= ${RESULT_TEXT_LIMIT}) low = mid; else high = mid - 1; } envelope = {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:true, value:packed.slice(0, low), truncated:true}; } return envelope; }\n`
     + `  catch (error) { const descriptor = error && (typeof error === 'object' || typeof error === 'function') ? __dshGetOwn(error, 'message') : undefined; const path = error && typeof error === 'object' && typeof error.path === 'string' ? error.path : ''; const hint = error && typeof error === 'object' && typeof error.hint === 'string' ? error.hint : ''; let detail = path + hint; if (!detail) detail = descriptor && 'value' in descriptor && typeof descriptor.value === 'string' ? descriptor.value : 'the result is not supported JSON data'; if (detail.length > 2000) detail = hint ? path.slice(0, Math.max(0, 2000 - hint.length)) + hint : detail.slice(0, 2000); return {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false, serialization_error:detail}; }\n`
     + `};\n`
-    + `return Promise.resolve().then(() => __dshRun()).then(value => value === undefined ? {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false} : __dshPack(value), error => __dshCapture(error, 'runtime'));\n`
-    + `})()`
+    + `return Promise.resolve().then(() => ${invoke}).then(value => value === undefined ? {${JSON.stringify(ENVELOPE_KEY)}:1, has_value:false} : __dshPack(value), error => __dshCapture(error, 'runtime'));\n`
+    + end
+}
+
+/**
+ * 页面内封装只接受无副作用可读取的普通 JSON 数据，不调用 getter 或 toJSON。
+ *
+ * 序列化失败的文案分两段：`visit` 抛 `{__dshFail, path, hint}`，`catch` 里按
+ * 「hint 全长保留 + path 截到剩余预算」拼回 2000 字符上限 —— 长路径（1900 字符的键实测）
+ * 只允许吃掉路径，不能把 `?? null` / `Number.isFinite` 这些修法截掉。
+ */
+/** 旧路径：Runtime.evaluate 执行的表达式，函数体里可以声明 const element。 */
+export function wrapExecuteFunctionBody(code: string, options: { readonly marker?: string } = {}): string {
+  return buildExecuteWrapper(code, options)
+}
+
+/** 带 ref 路径：Runtime.callFunctionOn 的函数声明，`this` 作为 element 形参传入。 */
+export function wrapExecuteFunctionBodyForElement(code: string, options: { readonly marker?: string } = {}): string {
+  return buildExecuteWrapper(code, { ...options, elementParameter: true })
 }
 
 export interface ExecuteEnvelope {

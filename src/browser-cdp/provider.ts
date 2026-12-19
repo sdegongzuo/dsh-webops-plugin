@@ -77,7 +77,7 @@ import {
 } from './provider-session.ts'
 import { PageNavigation } from './page-navigation.ts'
 import { PageObservation } from './page-observation.ts'
-import { PageNodes } from './page-nodes.ts'
+import { PageNodes, type NodeCommandBudget } from './page-nodes.ts'
 import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
 import { normalizeLimit, capResult, describeKey } from './provider-helpers.ts'
@@ -1062,6 +1062,19 @@ export class CdpBrowserProvider implements BrowserProvider {
     const session = this.require(request.sessionId)
     this.assertWritable(session, false, true, executionBatch)
     assertExecuteAllowed(request.method)
+    if (request.ref !== undefined || request.elementFunction !== undefined) {
+      if (request.method !== 'Runtime.evaluate'
+        || typeof request.ref !== 'string' || request.ref.trim().length === 0
+        || typeof request.elementFunction !== 'string' || request.elementFunction.trim().length === 0
+        || request.params !== undefined) {
+        throw new BrowserError(
+          'internal execute ref request must pair a non-empty ref with elementFunction on Runtime.evaluate and must not put ref into CDP params',
+          'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched' },
+        )
+      }
+      return this.executeOnElement(session, request, request.ref, request.elementFunction, signal)
+    }
     const beforeUrl = session.url
     // 逃生舱跑的是页面真代码，`Page.navigate` / `location.href=` / `form.submit()` 都能换文档。
     // 派发前记一笔赊账，让那一刻的文档变化事件算在**本次动作**头上（回执里 navigated 已报过），
@@ -1169,6 +1182,102 @@ export class CdpBrowserProvider implements BrowserProvider {
       result: capped.payload,
       truncated: capped.truncated,
     }
+  }
+
+  /**
+   * webpage_execute(ref) 的 provider 路径：解析当前纪元主文档 Element → 入口检查 →
+   * 通过 Runtime.callFunctionOn 执行工具层包装的函数声明。
+   *
+   * 解析、检查与执行共享同一份剩余超时预算和取消信号；执行请求一旦发出，超时/断连/
+   * 导航都不能推断没有副作用。句柄在 finally 中尽力释放，清理失败不覆盖主错误。
+   */
+  private async executeOnElement(
+    session: SessionState,
+    request: BrowserExecuteRequest,
+    ref: string,
+    elementFunction: string,
+    signal?: AbortSignal,
+  ): Promise<BrowserExecuteResult> {
+    const effectiveTimeoutMs = request.timeoutMs === undefined
+      ? this.config.commandTimeoutMs
+      : Math.min(request.timeoutMs, this.config.commandTimeoutMs)
+    const deadline = Date.now() + effectiveTimeoutMs
+    const budget: NodeCommandBudget = {
+      timeoutMs: effectiveTimeoutMs,
+      remaining: () => deadline - Date.now(),
+    }
+    const beforeUrl = session.url
+    let dispatched = false
+    let objectId: string | undefined
+    try {
+      try {
+        objectId = await this.nodes.resolveExecuteElement(session, ref, signal, budget)
+      } catch (error) {
+        throw this.normalizeExecuteBudgetError(error, effectiveTimeoutMs, false)
+      }
+      const remaining = budget.remaining()
+      if (remaining <= 0) {
+        throw new BrowserError(
+          `CDP command did not complete within ${String(effectiveTimeoutMs)} ms`,
+          'BROWSER_CDP_COMMAND_TIMEOUT',
+          { timeoutMs: effectiveTimeoutMs, dispatchState: 'not_dispatched' },
+        )
+      }
+      // 赊账必须在真正派发用户代码之前记；解析/检查失败不留下抵账记录。
+      session.dirty.expectSelfNavigation()
+      dispatched = true
+      let raw: unknown
+      try {
+        raw = await session.connection.send('Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: elementFunction,
+          returnByValue: true,
+          awaitPromise: true,
+          userGesture: true,
+        }, {
+          signal,
+          timeoutMs: Math.max(1, Math.min(remaining, this.config.commandTimeoutMs)),
+        })
+      } catch (error: unknown) {
+        throw this.normalizeExecuteBudgetError(translateEvaluateError(error), effectiveTimeoutMs, dispatched)
+      }
+      const exception = extractEvaluateException(raw)
+      if (exception !== undefined) {
+        throw new BrowserError(
+          `the evaluated function threw in the page: ${exception}. The function body has already run, `
+          + 'so any side effect it had is NOT rolled back.',
+          'BROWSER_PROTOCOL_ERROR',
+        )
+      }
+      const value = extractEvaluateValue(raw)
+      const capped = capResult(value)
+      const navigated = await this.navigation.detectNavigation(session, beforeUrl, false, signal)
+      if (navigated) await this.navigation.settleDocument(session, signal)
+      return {
+        kind: 'execute',
+        sessionId: session.targetId,
+        method: request.method,
+        epoch: session.refs.currentEpoch,
+        url: session.url,
+        title: session.title,
+        navigated,
+        ...this.dirtyField(session),
+        value: capped.payload,
+        truncated: capped.truncated,
+      }
+    } finally {
+      if (objectId !== undefined) this.nodes.releaseObject(session, objectId)
+    }
+  }
+
+  /** 把共享预算内任一步的超时统一成总预算口径，并在未派发时标 not_dispatched。 */
+  private normalizeExecuteBudgetError(error: unknown, timeoutMs: number, dispatched: boolean): unknown {
+    if (!(error instanceof BrowserError) || error.code !== 'BROWSER_CDP_COMMAND_TIMEOUT') return error
+    return new BrowserError(error.message, error.code, {
+      ...(error.cause !== undefined ? { cause: error.cause } : {}),
+      timeoutMs,
+      ...(dispatched ? {} : { dispatchState: 'not_dispatched' as const }),
+    })
   }
 
   /** @inheritdoc */

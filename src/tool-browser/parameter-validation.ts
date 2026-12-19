@@ -47,7 +47,7 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
     const unknown = Object.keys(args).filter(key => !Object.hasOwn(properties, key))
     if (unknown.length > 0) {
       const example = toolName === 'webpage_execute'
-        ? ' 示例：{"session_id":"t1","code":"return { title: document.title };","timeout_ms":5000}。'
+        ? ' 示例：{"session_id":"t1","code":"return { title: document.title };","timeout_ms":5000}；传 ref 时函数体可用 element 形参。'
         : toolName === 'webpage_wait'
           ? ' 示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。'
           : ''
@@ -207,7 +207,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     }
     case 'webpage_execute':
-      nonEmpty('session_id')
+      nonEmpty('session_id', 'ref')
       if (typeof args.code !== 'string' || args.code.trim().length === 0) errors.push('code 必须是非空 async 函数体，例如 return { title: document.title };')
       range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       break

@@ -25,7 +25,7 @@ const BASE_TOOL_SIGNATURES: Readonly<Record<string, string>> = Object.freeze({
   webpage_mouse: 'webpage_mouse({session_id, action:"click"|"hover"|"drag"|"scroll", ref?, button?, click_count?, to_ref?, delta_x?, delta_y?, observe?, wait_text?, timeout_ms?, region_ref?})',
   webpage_input: 'webpage_input({session_id, action:"fill"|"press"|"select", ref, value?, key?, observe?, wait_text?, timeout_ms?, region_ref?}) — observe/wait_text only for press',
   webpage_wait: 'webpage_wait({session_id, text?|time_ms?|ref?|url?|until:"stable", ref_state?, timeout_ms?(1-30000), region_ref?, region_tail?}) — always returns observation; use text (not wait_text), time_ms (not duration_ms/timeout_ms)',
-  webpage_execute: 'webpage_execute({session_id, code, timeout_ms?(1-30000)}) — async function body returning plain JSON',
+  webpage_execute: 'webpage_execute({session_id, code, ref?, timeout_ms?(1-30000)}) — async function body returning plain JSON; optional ref binds the main-document Element as element',
 })
 
 /** 渲染首次解锁基础组工具的紧凑签名块；未解锁新工具时返回空串。 */

@@ -590,7 +590,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     expect(afterOpen).not.toContain('Webpage tools appear in stages')
     expect(afterOpen).toContain('webpage_wait({session_id, text:"...", timeout_ms:15000})')
     expect(afterOpen).toContain('webpage_mouse({session_id, action:"click"')
-    expect(afterOpen).toContain('webpage_execute 仅在专用网页工具无法表达任务时使用')
+    expect(afterOpen).toContain('webpage_execute 在当前页面运行一次 async 函数体')
     expect(afterOpen).not.toContain('webpage_debug console/network_list')
 
     await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] })

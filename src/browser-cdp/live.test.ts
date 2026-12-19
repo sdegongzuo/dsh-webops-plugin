@@ -32,6 +32,13 @@ import { CdpBrowserProvider } from './provider.ts'
 import { validateEndpoint } from './url-policy.ts'
 import { DEFAULT_SNAPSHOT_LIMITS } from './snapshot.ts'
 import { rememberSnapshot, searchOutline } from '../tool-browser/snapshot-cache.ts'
+import {
+  createExecuteMarker,
+  unwrapExecuteEnvelope,
+  wrapExecuteFunctionBody,
+  wrapExecuteFunctionBodyForElement,
+} from '../tool-browser/tools/execute-script.ts'
+import { locateExecuteError } from '../tool-browser/tools/execute-error-location.ts'
 
 const { buildRoot } = await import(new URL('../../scripts/local-env.mjs', import.meta.url).href) as {
   buildRoot(): string
@@ -137,6 +144,22 @@ const SHADOW_HTML = `<!doctype html><meta charset="utf-8"><title>区块内 Shado
 const CHECKBOX_LIST_HTML = `<!doctype html><meta charset="utf-8"><title>标签后置列表</title>
 <p>Mark all as complete</p><ul>${['待办甲', '待办乙', '待办丙', '待办丁'].map(name => `<li><input type="checkbox" aria-label="Toggle Todo"><label>${name}</label></li>`).join('')}</ul>`
 
+/** execute(ref) 夹具：两张同名表、一个同源 iframe、页面计数器与延迟写入入口。 */
+const EXECUTE_FRAME_HTML = `<!doctype html><meta charset="utf-8"><title>子框架</title>
+<button aria-label="框内按钮">框内按钮</button>
+<script>window.__frameCounts = { runs: 0 };</script>`
+
+const EXECUTE_HTML = `<!doctype html><meta charset="utf-8"><title>Execute ref fixture</title>
+<h1>Execute fixture</h1>
+<table id="first"><thead><tr><th>名称</th><th>数值</th><th>操作</th></tr></thead>
+<tbody><tr><td>FIRST_ROW</td><td>111</td><td><button aria-label="选择行">选择行</button></td></tr></tbody></table>
+<table id="second"><thead><tr><th>名称</th><th>数值</th><th>操作</th></tr></thead>
+<tbody><tr><td>SECOND_ROW</td><td>222</td><td><button aria-label="选择行" onclick="window.__counts.clicks++">选择行</button></td></tr></tbody></table>
+<iframe src="/execute-frame" title="子框架"></iframe>
+<script>window.__counts = { writes: 0, clicks: 0, runs: 0, navRuns: 0 };</script>`
+
+const EXECUTE_NEXT_HTML = `<!doctype html><meta charset="utf-8"><title>Execute next</title><p>NEXT</p>`
+
 describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
   let server: Server
   let pageUrl: string
@@ -147,6 +170,9 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
     server = createServer((request, response) => {
       // `/serp` 走 SERP 夹具，其余走基础夹具（折叠那组用例要一张有重复控件的页面）。
       const html = request.url?.startsWith('/checkbox-list') === true ? CHECKBOX_LIST_HTML
+        : request.url?.startsWith('/execute-frame') === true ? EXECUTE_FRAME_HTML
+        : request.url?.startsWith('/execute-next') === true ? EXECUTE_NEXT_HTML
+        : request.url?.startsWith('/execute') === true ? EXECUTE_HTML
         : request.url?.startsWith('/shadow') === true ? SHADOW_HTML
         : request.url?.startsWith('/table') === true ? TABLE_HTML
         : request.url?.startsWith('/sections') === true ? SECTIONS_HTML
@@ -278,6 +304,231 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
       expect(removed.refState).toBe('hidden')
     } finally {
       await waiting.dispose()
+    }
+  })
+
+  it('execute(ref) 在真实 Chromium 只读取目标表格行，旧路径仍允许 const element，且不留全局变量', async () => {
+    const session = await provider.open({ url: `${pageUrl}execute` })
+    try {
+      const full = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+      if (full.kind !== 'snapshot') throw new Error('expected snapshot')
+      const buttons = full.refs.filter(ref => ref.name === '选择行')
+      expect(buttons).toHaveLength(2)
+      const targetRef = buttons[1]?.ref
+      if (targetRef === undefined) throw new Error('missing second table button ref')
+      const globalsBefore = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: 'Object.keys(window).filter(k => k.startsWith("__dsh") || k === "element")' },
+      })
+      const elementFunction = wrapExecuteFunctionBodyForElement(
+        'return [...element.closest("tr").querySelectorAll("td")].map(c => c.innerText.trim());',
+        { marker: createExecuteMarker() },
+      )
+      const result = await provider.execute({
+        sessionId: session.id, ref: targetRef, method: 'Runtime.evaluate', elementFunction,
+      })
+      expect(unwrapExecuteEnvelope(result.value)).toMatchObject({
+        has_value: true, value: ['SECOND_ROW', '222', '选择行'],
+      })
+      const again = await provider.execute({
+        sessionId: session.id, ref: targetRef, method: 'Runtime.evaluate', elementFunction,
+      })
+      expect(unwrapExecuteEnvelope(again.value)).toMatchObject({
+        has_value: true, value: ['SECOND_ROW', '222', '选择行'],
+      })
+
+      const leaked = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: 'Object.keys(window).filter(k => k.startsWith("__dsh") || k === "element")' },
+      })
+      expect(leaked.value).toEqual(globalsBefore.value)
+
+      const oldPath = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: wrapExecuteFunctionBody('const element = 40; return element + 2;', { marker: createExecuteMarker() }) },
+      })
+      expect(unwrapExecuteEnvelope(oldPath.value)).toEqual({ has_value: true, value: 42 })
+    } finally {
+      await provider.close(session.id)
+    }
+  })
+
+  it('execute(ref) 在真实 Chromium 拒绝旧纪元、无效 ref、子框架与已替换节点且不运行用户代码', async () => {
+    const session = await provider.open({ url: `${pageUrl}execute` })
+    try {
+      const first = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+      if (first.kind !== 'snapshot') throw new Error('expected snapshot')
+      const firstRef = first.refs.filter(ref => ref.name === '选择行')[1]?.ref
+      if (firstRef === undefined) throw new Error('missing first ref')
+      const second = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+      if (second.kind !== 'snapshot') throw new Error('expected second snapshot')
+      const secondRef = second.refs.filter(ref => ref.name === '选择行')[1]?.ref
+      const iframeRef = second.refs.find(ref => ref.name === '框内按钮')?.ref
+      if (secondRef === undefined || iframeRef === undefined) throw new Error('missing refs')
+      const make = (): string => wrapExecuteFunctionBodyForElement(
+        'window.__counts.runs++; return "ran";', { marker: createExecuteMarker() },
+      )
+
+      await expect(provider.execute({
+        sessionId: session.id, ref: firstRef, method: 'Runtime.evaluate', elementFunction: make(),
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+      await expect(provider.execute({
+        sessionId: session.id, ref: 'e999999', method: 'Runtime.evaluate', elementFunction: make(),
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+      await expect(provider.execute({
+        sessionId: session.id, ref: iframeRef, method: 'Runtime.evaluate', elementFunction: make(),
+      })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_TARGET_UNSUPPORTED' })
+
+      await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: 'const b=document.querySelector("#second button"); b.replaceWith(b.cloneNode(true)); 1' },
+      })
+      await expect(provider.execute({
+        sessionId: session.id, ref: secondRef, method: 'Runtime.evaluate', elementFunction: make(),
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+
+      const counts = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: '({ ...window.__counts, frameRuns: document.querySelector("iframe").contentWindow.__frameCounts.runs })' },
+      })
+      expect(counts.value).toMatchObject({ runs: 0, frameRuns: 0 })
+    } finally {
+      await provider.close(session.id)
+    }
+  })
+
+  it('execute(ref) 在真实 Chromium 验证写入后抛错恰一次、超时后代码继续但不自动重试、导航后旧 ref 失效', async () => {
+    const session = await provider.open({ url: `${pageUrl}execute` })
+    try {
+      const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+      if (snapshot.kind !== 'snapshot') throw new Error('expected snapshot')
+      const ref = snapshot.refs.filter(item => item.name === '选择行')[1]?.ref
+      if (ref === undefined) throw new Error('missing ref')
+
+      const throwMarker = createExecuteMarker()
+      const throwCode = 'window.__counts.writes++;\nthrow new Error("after write");'
+      const thrown = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement(throwCode, { marker: throwMarker }),
+      })
+      const thrownEnvelope = unwrapExecuteEnvelope(thrown.value)
+      expect(thrownEnvelope.script_error).toMatchObject({ name: 'Error', message: 'after write', phase: 'runtime' })
+      expect(locateExecuteError(throwCode, throwMarker, thrownEnvelope.script_error!)).toMatchObject({ line: 2, column: 7 })
+      const afterThrow = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate', params: { expression: 'window.__counts.writes' },
+      })
+      expect(afterThrow.value).toBe(1)
+
+      await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: 'window.__counts.writes = 0; window.__counts.runs = 0; 1' },
+      })
+      const delayedCode = [
+        'window.__counts.runs++;',
+        'window.__counts.writes++;',
+        'await new Promise(resolve => setTimeout(resolve, 250));',
+        'window.__counts.writes++;',
+        'return "late";',
+      ].join('\n')
+      await expect(provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement(delayedCode, { marker: createExecuteMarker() }),
+        timeoutMs: 80,
+      })).rejects.toMatchObject({ code: 'BROWSER_CDP_COMMAND_TIMEOUT' })
+      await new Promise(resolve => setTimeout(resolve, 500))
+      const counts = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate', params: { expression: '({ ...window.__counts })' },
+      })
+      expect(counts.value).toMatchObject({ runs: 1, writes: 2 })
+
+      const navCode = 'window.__counts.navRuns++;\nhistory.pushState({}, "", "/execute-next");\nreturn "navigated";'
+      const navigated = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement(navCode, { marker: createExecuteMarker() }),
+      })
+      expect(navigated).toMatchObject({ navigated: true, url: expect.stringContaining('/execute-next') as unknown as string })
+      expect(unwrapExecuteEnvelope(navigated.value)).toEqual({ has_value: true, value: 'navigated' })
+      await expect(provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement('return 1;', { marker: createExecuteMarker() }),
+      })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+      const navCounts = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate', params: { expression: 'window.__counts.navRuns' },
+      })
+      expect(navCounts.value).toBe(1)
+    } finally {
+      await provider.close(session.id)
+    }
+  })
+
+  it('两条执行路径的真实 Chromium 堆栈偏移一致，语法错误/外部脚本/抛字符串诚实降级', async () => {
+    const session = await provider.open({ url: `${pageUrl}execute` })
+    try {
+      const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+      if (snapshot.kind !== 'snapshot') throw new Error('expected snapshot')
+      const ref = snapshot.refs.filter(item => item.name === '选择行')[1]?.ref
+      if (ref === undefined) throw new Error('missing ref')
+
+      const syncCode = 'const x = 1;\nconst y = 2;\nthrow new Error("boom");'
+      const evalMarker = createExecuteMarker()
+      const evalResult = await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: wrapExecuteFunctionBody(syncCode, { marker: evalMarker }) },
+      })
+      const evalError = unwrapExecuteEnvelope(evalResult.value).script_error
+      expect(evalError?.phase).toBe('runtime')
+      expect(locateExecuteError(syncCode, evalMarker, evalError!)).toMatchObject({ line: 3, column: 7 })
+
+      const refMarker = createExecuteMarker()
+      const refResult = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement(syncCode, { marker: refMarker }),
+      })
+      const refError = unwrapExecuteEnvelope(refResult.value).script_error
+      expect(refError?.phase).toBe('runtime')
+      expect(locateExecuteError(syncCode, refMarker, refError!)).toMatchObject({ line: 3, column: 7 })
+
+      const awaitCode = 'const x = 1;\nawait Promise.resolve();\nconst y = 2;\nthrow new TypeError("after await");'
+      const awaitMarker = createExecuteMarker()
+      const awaitResult = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement(awaitCode, { marker: awaitMarker }),
+      })
+      const awaitError = unwrapExecuteEnvelope(awaitResult.value).script_error
+      expect(locateExecuteError(awaitCode, awaitMarker, awaitError!)).toMatchObject({ line: 4, column: 7 })
+
+      const compileMarker = createExecuteMarker()
+      const compileResult = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement('return 1 =;', { marker: compileMarker }),
+      })
+      const compileError = unwrapExecuteEnvelope(compileResult.value).script_error
+      expect(compileError).toMatchObject({ phase: 'compile', name: 'SyntaxError' })
+      expect(locateExecuteError('return 1 =;', compileMarker, compileError!)).toBeUndefined()
+
+      await provider.execute({
+        sessionId: session.id, method: 'Runtime.evaluate',
+        params: { expression: 'window.__externalThrow = () => { throw new Error("external"); }; 1' },
+      })
+      const externalMarker = createExecuteMarker()
+      const externalResult = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement('window.__externalThrow();', { marker: externalMarker }),
+      })
+      const externalError = unwrapExecuteEnvelope(externalResult.value).script_error
+      expect(externalError).toMatchObject({ phase: 'runtime', message: 'external' })
+      expect(locateExecuteError('window.__externalThrow();', externalMarker, externalError!)).toBeUndefined()
+
+      const stringMarker = createExecuteMarker()
+      const stringResult = await provider.execute({
+        sessionId: session.id, ref, method: 'Runtime.evaluate',
+        elementFunction: wrapExecuteFunctionBodyForElement('throw "plain failure";', { marker: stringMarker }),
+      })
+      const stringError = unwrapExecuteEnvelope(stringResult.value).script_error
+      expect(stringError).toMatchObject({ phase: 'runtime', name: 'Error', message: 'plain failure' })
+      expect(locateExecuteError('throw "plain failure";', stringMarker, stringError!)).toBeUndefined()
+    } finally {
+      await provider.close(session.id)
     }
   })
 

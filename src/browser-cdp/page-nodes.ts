@@ -30,6 +30,20 @@ import { LOCATE_MEASURE_SNIPPET, HIT_TEST_FUNCTION, CONTROL_STATE_FUNCTION } fro
 import type { ResolvedConfig } from './provider-config.ts'
 import { assertFrameIdentity } from './frame-snapshot.ts'
 
+/**
+ * 一次 execute 调用共享的超时预算：解析、检查与执行都从这里取剩余时间。
+ * remaining() <= 0 时在发下一条 CDP 命令之前抛结构化超时。
+ */
+export interface NodeCommandBudget {
+  /** 本次调用的总预算（毫秒），用于超时错误回执。 */
+  readonly timeoutMs: number
+  /** 距离截止时刻还剩多少毫秒。 */
+  remaining(): number
+}
+
+/** 执行入口再次检查：节点必须是当前主文档里的 Element，且仍连接在文档上。 */
+const EXECUTE_TARGET_CHECK_FUNCTION = 'function () { const node = this; let isElement = false; let connected = false; let mainDocument = false; let nodeType = null; try { nodeType = node && typeof node === "object" ? node.nodeType : null; isElement = typeof Element === "function" && node instanceof Element; connected = !!node && node.isConnected === true; mainDocument = typeof window === "object" && window === window.top && !!node && node.ownerDocument === document && document === window.top.document; } catch (error) { mainDocument = false; } return { isElement, connected, mainDocument, nodeType }; }'
+
 export class PageNodes {
   constructor(
     private readonly config: Pick<ResolvedConfig, 'commandTimeoutMs'>,
@@ -222,8 +236,28 @@ export class PageNodes {
    * `objectId` 时返回 `undefined` —— 两种「拿不到句柄」的形态要分开处理。
    */
   private nodeOptions(signal?: AbortSignal, frameSessionId?: string): { signal?: AbortSignal; timeoutMs: number; sessionId?: string } {
+    return this.nodeOptionsWithBudget(signal, frameSessionId)
+  }
+
+  private nodeOptionsWithBudget(
+    signal?: AbortSignal,
+    frameSessionId?: string,
+    budget?: NodeCommandBudget,
+  ): { signal?: AbortSignal; timeoutMs: number; sessionId?: string } {
+    let timeoutMs = this.config.commandTimeoutMs
+    if (budget !== undefined) {
+      const remaining = budget.remaining()
+      if (remaining <= 0) {
+        throw new BrowserError(
+          `CDP command did not complete within ${String(budget.timeoutMs)} ms`,
+          'BROWSER_CDP_COMMAND_TIMEOUT',
+          { timeoutMs: budget.timeoutMs },
+        )
+      }
+      timeoutMs = Math.max(1, Math.min(remaining, this.config.commandTimeoutMs))
+    }
     return {
-      timeoutMs: this.config.commandTimeoutMs,
+      timeoutMs,
       ...signal !== undefined ? { signal } : {},
       ...frameSessionId !== undefined && frameSessionId !== '' ? { sessionId: frameSessionId } : {},
     }
@@ -234,11 +268,12 @@ export class PageNodes {
     backendNodeId: number,
     signal?: AbortSignal,
     frameSessionId?: string,
+    budget?: NodeCommandBudget,
   ): Promise<string | undefined> {
     const resolved = await session.connection.send<ResolveNodeResult>(
       'DOM.resolveNode',
       { backendNodeId },
-      this.nodeOptions(signal, frameSessionId),
+      this.nodeOptionsWithBudget(signal, frameSessionId, budget),
     )
     return resolved.object?.objectId
   }
@@ -267,9 +302,10 @@ export class PageNodes {
     backendNodeId: number,
     signal?: AbortSignal,
     frameSessionId?: string,
+    budget?: NodeCommandBudget,
   ): Promise<string | undefined> {
     try {
-      return await this.resolveNodeObjectId(session, backendNodeId, signal, frameSessionId)
+      return await this.resolveNodeObjectId(session, backendNodeId, signal, frameSessionId, budget)
     } catch (error: unknown) {
       // 只有浏览器明确报告节点不存在才翻译为 ref 失效；超时、取消和未知协议故障保持原码。
       if (!(error instanceof BrowserError) || error.code !== 'BROWSER_PROTOCOL_ERROR'
@@ -297,13 +333,13 @@ export class PageNodes {
     session: SessionState,
     ref: string,
     signal?: AbortSignal,
-    options?: { allowDetached?: boolean },
+    options?: { allowDetached?: boolean; budget?: NodeCommandBudget },
   ): Promise<string> {
     const target = session.refs.resolve(ref)
     await assertFrameIdentity(session, target, signal)
     // 走 `resolveBackendNodeId` 而不是裸调 `resolveNodeObjectId`：后者把「节点没了」的
     // 两种形态分开处理，映射交给调用方 —— 这一处以前漏了，裸协议错误会一路穿透到模型。
-    const objectId = await this.resolveBackendNodeId(session, ref, target.backendNodeId, signal, target.cdpSessionId)
+    const objectId = await this.resolveBackendNodeId(session, ref, target.backendNodeId, signal, target.cdpSessionId, options?.budget)
     if (objectId === undefined) {
       this.metrics.noteStale(session.targetId, 'node_gone')
       throw new BrowserError(
@@ -312,8 +348,94 @@ export class PageNodes {
         { reason: 'node_gone', dispatchState: 'not_dispatched' },
       )
     }
-    await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true, target.cdpSessionId)
-    return objectId
+    try {
+      await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true, target.cdpSessionId, options?.budget)
+      return objectId
+    } catch (error) {
+      // 句柄已经拿到，后续任一检查失败都必须归还，避免远端对象随失败路径泄漏。
+      this.releaseObject(session, objectId, undefined, target.cdpSessionId)
+      throw error
+    }
+  }
+
+  /**
+   * webpage_execute(ref) 的执行起点：只认当前纪元主文档里的 Element。
+   *
+   * 与 resolveObjectId 共用纪元校验、DOM.resolveNode 与写前门，但额外拒绝：
+   * - 归档恢复 / 静默退回 document（refs.resolve 只看当前表）；
+   * - iframe 子文档节点（ref 元数据带 frameId/cdpSessionId，且入口脚本再次核对主文档身份）；
+   * - 非 Element 节点（文本、文档等）与已脱离文档的节点。
+   *
+   * 返回的 objectId 由调用方在 finally 中释放；本方法失败时自行释放。
+   */
+  async resolveExecuteElement(
+    session: SessionState,
+    ref: string,
+    signal: AbortSignal | undefined,
+    budget: NodeCommandBudget,
+  ): Promise<string> {
+    const target = session.refs.resolve(ref)
+    if (target.frameId !== undefined || target.cdpSessionId !== undefined || target.frameUrl !== undefined) {
+      throw new BrowserError(
+        `ref "${ref}" belongs to an iframe document; webpage_execute(ref) only accepts an Element from the current main document. The function body was NOT executed. Run webpage_snapshot again and choose a main-document element ref, or omit ref and query the page inside code.`,
+        'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+        { dispatchState: 'not_dispatched' },
+      )
+    }
+    await assertFrameIdentity(session, target, signal)
+    let objectId: string | undefined
+    try {
+      objectId = await this.resolveBackendNodeId(session, ref, target.backendNodeId, signal, target.cdpSessionId, budget)
+      if (objectId === undefined) {
+        this.metrics.noteStale(session.targetId, 'node_gone')
+        throw new BrowserError(
+          `the element for ref "${ref}" is no longer attached to the document; run webpage_snapshot again. The function body was NOT executed.`,
+          'BROWSER_STALE_REF',
+          { reason: 'node_gone', dispatchState: 'not_dispatched' },
+        )
+      }
+      await this.assertPreActionGate(session, ref, objectId, signal, false, target.cdpSessionId, budget)
+      const checked = await session.connection.send<EvaluateResult>(
+        'Runtime.callFunctionOn',
+        { objectId, functionDeclaration: EXECUTE_TARGET_CHECK_FUNCTION, returnByValue: true },
+        this.nodeOptionsWithBudget(signal, undefined, budget),
+      )
+      const value = checked.result?.value
+      if (typeof value !== 'object' || value === null) {
+        throw new BrowserError(
+          `the node for ref "${ref}" could not be inspected before execution; run webpage_snapshot again. The function body was NOT executed.`,
+          'BROWSER_STALE_REF',
+          { reason: 'node_gone', dispatchState: 'not_dispatched' },
+        )
+      }
+      const facts = value as Record<string, unknown>
+      if (facts['connected'] !== true) {
+        this.metrics.noteStale(session.targetId, 'detached')
+        throw new BrowserError(
+          `the element for ref "${ref}" was removed from the document (the page may have re-rendered); run webpage_snapshot again. The function body was NOT executed.`,
+          'BROWSER_STALE_REF',
+          { reason: 'detached', dispatchState: 'not_dispatched' },
+        )
+      }
+      if (facts['isElement'] !== true) {
+        throw new BrowserError(
+          `ref "${ref}" points to a non-Element node (nodeType=${String(facts['nodeType'])}); webpage_execute(ref) requires an Element from the current main document. The function body was NOT executed. Run webpage_snapshot again and choose an element ref, or omit ref and query the page inside code.`,
+          'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+          { dispatchState: 'not_dispatched' },
+        )
+      }
+      if (facts['mainDocument'] !== true) {
+        throw new BrowserError(
+          `ref "${ref}" is not in the current main document (it may belong to an iframe or an old document); webpage_execute(ref) only accepts a main-document Element. The function body was NOT executed. Run webpage_snapshot again and choose a main-document element ref, or omit ref and query the page inside code.`,
+          'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+          { dispatchState: 'not_dispatched' },
+        )
+      }
+      return objectId
+    } catch (error) {
+      if (objectId !== undefined) this.releaseObject(session, objectId, undefined, target.cdpSessionId)
+      throw error
+    }
   }
 
   /**
@@ -347,6 +469,7 @@ export class PageNodes {
     signal?: AbortSignal,
     allowDetached = false,
     frameSessionId?: string,
+    budget?: NodeCommandBudget,
   ): Promise<void> {
     const publishedUrl = session.refs.publishedUrl
     const evaluated = await session.connection.send<EvaluateResult>(
@@ -361,7 +484,7 @@ export class PageNodes {
         functionDeclaration: 'function () { let top = null; try { top = window.top.location.href; } catch (e) { top = null; } return { url: top, connected: this.isConnected }; }',
         returnByValue: true,
       },
-      this.nodeOptions(signal, frameSessionId),
+      this.nodeOptionsWithBudget(signal, frameSessionId, budget),
     ).catch(() => undefined)
     const value = evaluated?.result?.value
     if (typeof value !== 'object' || value === null) return
@@ -371,9 +494,7 @@ export class PageNodes {
         // 文档身份（scheme + host + path）变了：整个纪元的 ref 都不该再用，作废它并让模型重拍。
         session.refs.invalidate()
         noteDocumentChange(session)
-        // 句柄是自己拿的，抛错前必须还 —— 调用方还没拿到 objectId，它的 finally 释放不到。
         this.metrics.noteStale(session.targetId, 'stale_document')
-        this.releaseObject(session, objectId, signal)
         throw new BrowserError(
           `ref "${ref}" points at a stale document: the page moved from ${publishedUrl} to ${url} `
           + 'since the snapshot; the action was NOT dispatched; run webpage_snapshot again',
@@ -395,7 +516,6 @@ export class PageNodes {
     }
     if (connected === false && !allowDetached) {
       this.metrics.noteStale(session.targetId, 'detached')
-      this.releaseObject(session, objectId, signal)
       throw new BrowserError(
         `the element for ref "${ref}" was removed from the document (the page may have re-rendered); `
         + 'the action was NOT dispatched; run webpage_snapshot again',

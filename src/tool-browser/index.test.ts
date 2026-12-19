@@ -96,6 +96,8 @@ interface Harness {
    * 在工具层就不可达、不可测。
    */
   executeEnvelope: unknown
+  /** 按本次请求生成 execute 返回值信封（需要读取本次包装器里的 marker 时使用）。 */
+  executeEnvelopeFor: ((args: { method: string; params?: { expression?: string }; ref?: string; elementFunction?: string }) => unknown) | undefined
   /**
    * console / network list 的桩要模拟哪种截断：
    * `limit` 是「条数到了」，`budget` 是「总量到了」。用来验证工具层的建议
@@ -167,6 +169,7 @@ function mount(): Harness {
     mutateSessionId: 's1',
     executeNavigated: false,
     executeEnvelope: undefined,
+    executeEnvelopeFor: undefined,
     truncation: 'none',
     reobserveRequired: [],
     hidden,
@@ -392,7 +395,7 @@ function mount(): Harness {
             truncated: false,
           })
       },
-      execute: (args: { method: string; params?: { expression?: string } }) => {
+      execute: (args: { method: string; params?: { expression?: string }; ref?: string; elementFunction?: string }) => {
         browserCalls.push({ method: 'execute', args })
         return Promise.resolve({
           kind: 'execute',
@@ -404,9 +407,11 @@ function mount(): Harness {
           ...harness.pageChanged !== undefined ? { pageChanged: harness.pageChanged } : {},
           // 用 === undefined 判断而不是 ??：显式 null 是「页面回了非法信封」这条路径的输入，
           // 不能被当成「没设置」而落回默认成功信封。
-          value: harness.executeEnvelope === undefined
-            ? { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 2 }
-            : harness.executeEnvelope,
+          value: harness.executeEnvelopeFor !== undefined
+            ? harness.executeEnvelopeFor(args)
+            : harness.executeEnvelope === undefined
+              ? { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 2 }
+              : harness.executeEnvelope,
           truncated: false,
         })
       },
@@ -504,7 +509,7 @@ describe('registration', () => {
     const anchors: Record<string, string[]> = {
       webpage_snapshot: ['does NOT invalidate other refs', 'webpage_find', 'truncated=true'],
       webpage_tabs: ['one-time code', 'ends your access', 'kills every ref'],
-      webpage_execute: ['async 函数体', 'return 返回普通数据', 'timeout_ms', '副作用'],
+      webpage_execute: ['async 函数体', 'return 普通 JSON', 'timeout_ms', '副作用'],
       webpage_wait: ['恰好一种条件', 'satisfied=false', 'timeout_ms'],
     }
     for (const [name, phrases] of Object.entries(anchors)) {
@@ -1390,23 +1395,93 @@ describe('webpage_debug / webpage_execute', () => {
       .then(() => undefined, (error: unknown) => error as { code: string; message: string })
 
     expect(failure?.code).toBe('BROWSER_EXECUTE_SCRIPT_ERROR')
-    // 报错必须说明是**页面给的原始错误**、不等同于工具缺陷，并指向常见成因。
+    // 报错必须说明是**页面给的原始错误**、不等同于工具缺陷。
     expect(failure?.message).toContain('JavaScript runtime error')
-    expect(failure?.message).toContain('"-"')
-    expect(failure?.message).toContain('typeof')
+    expect(failure?.message).toContain('phase=runtime')
     // 回执必须把页面侧的 name 与 message 原样带出：删掉 name/message 的插值后，模型只剩
     // 一句「有个运行时错误」，不知道自己写错了什么（原断言只查通用措辞，删了仍绿）。
     expect(failure?.message).toContain(envelope.script_error.name)
     expect(failure?.message).toContain(envelope.script_error.message)
-    // 成因说明仍要指向 typeof + Number.isFinite（非有限数的具体修法在页面侧包装器的
-    // serialization hint 里，由 execute-script.test.ts 覆盖；这里只管工具层带回执的措辞）。
-    expect(failure?.message).toContain('Number.isFinite')
+    expect(failure?.message).toContain('The error came from the function body you passed in')
+    expect(failure?.message).toContain('side effects are not rolled back')
+    expect(failure?.message).toContain('Stack:')
+    // 每次运行错误都附带的数字转换长例子已移除；非有限数的具体修法只在序列化 hint 里。
+    expect(failure?.message).not.toContain('Number.isFinite')
+    expect(failure?.message).not.toContain('Number("") is 0')
     // 这条码**不是**「组内自拼、没有 Recovery 段」：抛出点在工具内部，由 defineTool 的 catch
     // 交给 presentBrowserError，表里的建议照样追加上去（旧记录曾断言相反，见更正 §7.1）。
     expect(failure?.message).toContain('[BROWSER_EXECUTE_SCRIPT_ERROR]')
     expect(failure?.message).toContain('Recovery: fix the reported JavaScript syntax or runtime error')
     // 页面报错原文里出现的标记文本不算「未派发」：这里没有任何派发前守卫，不设 dispatchState。
     expect(failure?.message).not.toContain('dispatch_state=')
+  })
+
+  it('locates a confirmed runtime error in the current code with line, column and snippet', async () => {
+    harness.executeEnvelopeFor = (args) => {
+      const wrapper = args.params?.expression ?? args.elementFunction ?? ''
+      const marker = /\/\/# sourceURL=([a-z0-9-]+)/u.exec(wrapper)?.[1]
+      if (marker === undefined) throw new Error('missing marker in wrapper')
+      return {
+        __dsh_webpage_execute_result_v1__: 1,
+        has_value: false,
+        script_error: {
+          name: 'Error',
+          message: 'boom',
+          phase: 'runtime',
+          stack: `Error: boom\n    at eval (${marker}:5:7)\n    at <anonymous>:4:37`,
+        },
+      }
+    }
+    const failure = await tool(harness, 'webpage_execute')
+      .execute({ session_id: 's1', code: 'const x = 1;\nconst y = 2;\nthrow new Error("boom");' }, exec())
+      .then(() => undefined, (error: unknown) => error as { code: string; message: string })
+
+    expect(failure?.code).toBe('BROWSER_EXECUTE_SCRIPT_ERROR')
+    expect(failure?.message).toContain('code line 3, column 7')
+    expect(failure?.message).toContain('throw new Error("boom")')
+    expect(failure?.message).toContain('const y = 2;')
+    expect(failure?.message).not.toContain('dsh-webpage-execute-')
+  })
+
+  it('degrades honestly for forged stacks and external frames without inventing a location', async () => {
+    harness.executeEnvelope = {
+      __dsh_webpage_execute_result_v1__: 1,
+      has_value: false,
+      script_error: {
+        name: 'Error',
+        message: 'fake',
+        phase: 'runtime',
+        stack: 'Error: fake\n    at externalThrow (<anonymous>:1:33)\n    at eval (eval at <anonymous>, <anonymous>:3:1)',
+      },
+    }
+    const failure = await tool(harness, 'webpage_execute')
+      .execute({ session_id: 's1', code: 'throw new Error("fake");' }, exec())
+      .then(() => undefined, (error: unknown) => error as { code: string; message: string })
+
+    expect(failure?.code).toBe('BROWSER_EXECUTE_SCRIPT_ERROR')
+    expect(failure?.message).toContain('phase=runtime')
+    expect(failure?.message).toContain('Error: fake')
+    expect(failure?.message).not.toContain('code line')
+    expect(failure?.message).toContain('Stack:')
+  })
+
+  it('forwards optional ref through an internal field and keeps it out of CDP params', async () => {
+    const definition = tool(harness, 'webpage_execute')
+    const value = await definition.execute(
+      { session_id: 's1', ref: 'e1', code: 'return element.innerText;' },
+      exec(),
+    )
+
+    expect(harness.browserCalls).toHaveLength(1)
+    const args = harness.browserCalls[0]?.args as Record<string, unknown>
+    expect(args).toMatchObject({
+      sessionId: 's1', ref: 'e1', method: 'Runtime.evaluate', timeoutMs: 5_000,
+    })
+    expect(args['params']).toBeUndefined()
+    expect(String(args['elementFunction'])).toContain('function(){')
+    expect(String(args['elementFunction'])).toContain("'element'")
+    expect(String(args['elementFunction'])).toContain('return element.innerText;')
+    expect(value).toMatchObject({ session_id: 's1', method: 'Runtime.evaluate', has_value: true, value: 2 })
   })
 
   it('reports a compile-phase failure without claiming the body ran', async () => {
@@ -1463,6 +1538,8 @@ describe('webpage_debug / webpage_execute', () => {
     await expect(definition.execute({ session_id: '', code: 'return 1;' }, exec()))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_INVALID_PARAMS' }))
     await expect(definition.execute({ session_id: 's1', code: 'return 1;', timeout_ms: 0 }, exec()))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_INVALID_PARAMS' }))
+    await expect(definition.execute({ session_id: 's1', code: 'return 1;', ref: '   ' }, exec()))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_INVALID_PARAMS' }))
     expect(harness.browserCalls).toEqual([])
   })
@@ -3293,7 +3370,20 @@ describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {
       mutate: async () => { throw new Error('unused') },
       console: async () => { throw new Error('unused') },
       network: async () => { throw new Error('unused') },
-      execute: async () => { throw new Error('unused') },
+      execute: async (request, _signal, batch) => {
+        assertWritable(batch)
+        return {
+          kind: 'execute',
+          sessionId: request.sessionId,
+          method: request.method,
+          epoch: snap.epoch,
+          url: snap.url,
+          title: snap.title,
+          navigated: false,
+          value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'ok' },
+          truncated: false,
+        }
+      },
       locate: async () => { throw new Error('unused') },
       revalidate: async () => { throw new Error('unused') },
       close: async () => undefined,
@@ -3333,6 +3423,7 @@ describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {
     const snapshotTool = tools.get('webpage_snapshot')!
     const findTool = tools.get('webpage_find')!
     const navigateTool = tools.get('webpage_navigate')!
+    const executeTool = tools.get('webpage_execute')!
 
     // 1. 同批次 claim：自动拍全页快照、写入 SnapshotCache，write_ready=false
     const claimValue = await tabsTool.execute({ action: 'claim', session_id: 's1' }, makeExec(token1))
@@ -3354,10 +3445,14 @@ describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {
     await snapshotTool.execute({ session_id: 's1' }, makeExec(token1))
     await expect(navigateTool.execute({ session_id: 's1', url: 'https://example.com/next' }, makeExec(token1)))
       .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+    await expect(executeTool.execute({ session_id: 's1', ref: 'e1', code: 'return element.innerText;' }, makeExec(token1)))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
 
     // 5. 换 parent.token 后 navigate 放行
     await expect(navigateTool.execute({ session_id: 's1', url: 'https://example.com/next' }, makeExec(token2)))
       .resolves.toMatchObject({ session_id: 's1', url: 'https://example.com/next' })
+    await expect(executeTool.execute({ session_id: 's1', ref: 'e1', code: 'return element.innerText;' }, makeExec(token2)))
+      .resolves.toMatchObject({ session_id: 's1', has_value: true, value: 'ok' })
 
     await runtime.dispose()
   })

@@ -496,6 +496,9 @@ describe('BrowserRuntime tab ownership', () => {
     await expect(browser.navigate({ sessionId: alice.id, url: 'https://example.com/x' }, BOB)).rejects.toThrow(refused)
     await expect(browser.console({ sessionId: alice.id }, BOB)).rejects.toThrow(refused)
     await expect(browser.execute({ sessionId: alice.id, method: 'Runtime.evaluate' }, BOB)).rejects.toThrow(refused)
+    await expect(browser.execute({
+      sessionId: alice.id, ref: 'e1', method: 'Runtime.evaluate', elementFunction: 'function(){}',
+    }, BOB)).rejects.toThrow(refused)
     await expect(browser.locate({ sessionId: alice.id, ref: 'e1' }, BOB)).rejects.toThrow(refused)
     await expect(browser.revalidate({ sessionId: alice.id, refs: ['e1'] }, BOB)).rejects.toThrow(refused)
     await expect(browser.tabs({ kind: 'activate', sessionId: alice.id }, BOB)).rejects.toThrow(refused)

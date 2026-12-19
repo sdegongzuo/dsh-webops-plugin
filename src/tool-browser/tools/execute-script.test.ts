@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { unwrapExecuteEnvelope, wrapExecuteFunctionBody } from './execute-script.ts'
+import {
+  createExecuteMarker,
+  unwrapExecuteEnvelope,
+  wrapExecuteFunctionBody,
+  wrapExecuteFunctionBodyForElement,
+} from './execute-script.ts'
 
 class TestNode {}
 
@@ -171,6 +176,23 @@ describe('webpage_execute async function body wrapper', () => {
     expect(JSON.stringify(largeFailure).length).toBeLessThanOrEqual(18_000)
     const escapedFailure = await run('const error = new Error("\\0".repeat(100000)); error.stack = "\\0".repeat(100000); throw error;')
     expect(JSON.stringify(escapedFailure).length).toBeLessThanOrEqual(18_000)
+  })
+
+  it('captures the native stack with the sourceURL marker for real Chromium/Node errors', async () => {
+    const marker = createExecuteMarker()
+    const expression = wrapExecuteFunctionBody('const x = 1;\nthrow new Error("boom");', { marker })
+    const evaluate = new Function(`return ${expression}`) as () => Promise<unknown>
+    const result = unwrapExecuteEnvelope(await evaluate())
+    expect(result.script_error).toMatchObject({ name: 'Error', message: 'boom', phase: 'runtime' })
+    expect(result.script_error?.stack).toContain(`at eval (${marker}:4:7)`)
+  })
+
+  it('treats an element parameter declaration as a compile error in the ref wrapper', async () => {
+    const marker = createExecuteMarker()
+    const wrapper = wrapExecuteFunctionBodyForElement('const element = 1; return element;', { marker })
+    const evaluate = new Function(`return (${wrapper}).call({})`) as () => Promise<unknown>
+    const result = unwrapExecuteEnvelope(await evaluate())
+    expect(result.script_error).toMatchObject({ name: 'SyntaxError', phase: 'compile' })
   })
 })
 
