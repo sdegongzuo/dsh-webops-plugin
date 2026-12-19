@@ -40,6 +40,11 @@ import type {
 import { documentPathOf, projectIncremental, unitsFromLines } from './incremental-snapshot.ts'
 import { PageNodes } from './page-nodes.ts'
 import { PageNavigation } from './page-navigation.ts'
+import {
+  EDITABLE_COMPUTED_STYLES,
+  classifyHiddenEditableNodes,
+  findEditableCandidateIds,
+} from './editable-visibility.ts'
 import { OVERLAY_PROBE_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
 import { classifyChallenge, failedChallenge, parseChallengeFacts, type ChallengeMemory, type ChallengeReport } from './challenge-probe.ts'
 import { pngDimensions, viewportBoxFromMetrics } from './provider-helpers.ts'
@@ -107,6 +112,8 @@ export class PageObservation {
     let tailOmittedLines: number | undefined
     let tailBudget: number | undefined
     let scrollTop: number | undefined
+    let hiddenEditableIds: ReadonlySet<number> | undefined
+    let outlineOptions: { readonly hiddenEditableIds?: ReadonlySet<number> } | undefined
     if (region?.previous === true) {
       const previous = session.lastObservationRegion
       const valid = previous !== undefined
@@ -186,25 +193,39 @@ export class PageObservation {
         regional = false
         globalNodes = undefined
         nodes = full.nodes ?? []
+        hiddenEditableIds = await this.resolveHiddenEditableIds(session, nodes, signal)
+        outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
       } else {
         nodes = filtered
-        const partOutline = buildOutline(nodes, limits)
-        outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits) - partOutline.rows.length)
+        const cached = session.lastHiddenEditable
+        if (cached !== undefined
+          && cached.epoch === session.refs.currentEpoch
+          && cached.controlGeneration === controlGeneration) {
+          hiddenEditableIds = cached.ids.size > 0 ? cached.ids : undefined
+        } else {
+          hiddenEditableIds = await this.resolveHiddenEditableIds(session, full.nodes ?? [], signal)
+        }
+        outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+        const partOutline = buildOutline(nodes, limits, outlineOptions)
+        outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
         prebuiltOutline = partOutline
       }
     } else if (region?.ref !== undefined) {
       const target = session.refs.resolve(region.ref)
       let fullNodes: readonly AxNode[]
+      let reusedCapture: { captured: CaptureSnapshotResult; scale: number } | undefined
       if (target.anchor === true) {
         // heading 本身的 partial AX 不含后续兄弟正文；按真实 DOM 章节范围筛完整 AX。
         // 全 AX 与 DOM 快照互不依赖，并行取回后再算章节。
         const objectId = await this.nodes.resolveObjectId(session, region.ref, signal)
         try {
-          const [full, captured] = await Promise.all([
+          const [full, captured, metrics] = await Promise.all([
             session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options),
-            this.captureStructure(session, signal),
+            this.captureStructure(session, signal, true),
+            session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, options).catch(() => undefined),
           ])
           fullNodes = full.nodes ?? []
+          reusedCapture = { captured, scale: layoutScaleFromMetrics(metrics) }
           const keep = this.headingIds(target.backendNodeId, fullNodes, captured)
           nodes = filterAxTreeByBackendIds(fullNodes, keep)
         } finally {
@@ -221,8 +242,10 @@ export class PageObservation {
         nodes = partial.nodes ?? []
       }
       globalNodes = fullNodes
-      const partOutline = buildOutline(nodes, limits)
-      outsideRegion = Math.max(0, countReferenceableRows(fullNodes, limits) - partOutline.rows.length)
+      hiddenEditableIds = await this.resolveHiddenEditableIds(session, fullNodes, signal, reusedCapture)
+      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+      const partOutline = buildOutline(nodes, limits, outlineOptions)
+      outsideRegion = Math.max(0, countReferenceableRows(fullNodes, limits, outlineOptions) - partOutline.rows.length)
       // 区域解析成功但里面没有可呈现内容：不能把空大纲当成「继承成功」发给模型。
       if (partOutline.lines.length === 0) {
         scopeReason = 'empty_region'
@@ -234,14 +257,16 @@ export class PageObservation {
         prebuiltOutline = partOutline
       }
     } else if (region?.viewport === true || region?.box !== undefined) {
-      const [full, keep] = await Promise.all([
+      const [full, regionResult] = await Promise.all([
         session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options),
         this.backendIdsInRegion(session, region, signal),
       ])
       globalNodes = full.nodes ?? []
-      nodes = filterAxTreeByBackendIds(full.nodes ?? [], keep)
-      const partOutline = buildOutline(nodes, limits)
-      outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits) - partOutline.rows.length)
+      nodes = filterAxTreeByBackendIds(full.nodes ?? [], regionResult.keep)
+      hiddenEditableIds = await this.resolveHiddenEditableIds(session, globalNodes, signal, regionResult.capture)
+      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+      const partOutline = buildOutline(nodes, limits, outlineOptions)
+      outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
       if (partOutline.lines.length === 0) {
         scopeReason = 'empty_region'
         regional = false
@@ -264,6 +289,8 @@ export class PageObservation {
       const full = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
       const fullNodes = full.nodes ?? []
       globalNodes = fullNodes
+      hiddenEditableIds = await this.resolveHiddenEditableIds(session, fullNodes, signal)
+      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
       tailBudget = Math.max(1, Math.min(Math.floor(region.tailLines ?? DEFAULT_TAIL_LINES), MAX_TAIL_LINES))
       const source = buildOutline(fullNodes, {
         ...limits,
@@ -273,7 +300,7 @@ export class PageObservation {
           MAX_SNAPSHOT_LINES * 60,
           fullNodes.length * 500 + 1000,
         ),
-      } satisfies SnapshotLimits)
+      } satisfies SnapshotLimits, outlineOptions)
       const sliced = sliceOutlineTail(source, tailBudget)
       if (sliced.outline.lines.length === 0) {
         scopeReason = 'tail_empty'
@@ -293,6 +320,8 @@ export class PageObservation {
     } else {
       const tree = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
       nodes = tree.nodes ?? []
+      hiddenEditableIds = await this.resolveHiddenEditableIds(session, nodes, signal)
+      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
     }
     const guardedOverlay = regional && guardGlobal ? await this.detectOverlay(session, signal) : undefined
     if (regional && guardGlobal && (guardedOverlay !== undefined || globalNodes?.some(node => ['dialog', 'alertdialog', 'alert'].includes(String(node.role?.value).toLowerCase())))) {
@@ -307,7 +336,7 @@ export class PageObservation {
       limits = resolveSnapshotLimits(this.config.snapshotLimits, maxLines)
       scopeReason = 'global_overlay'
     }
-    const built = prebuiltOutline ?? buildOutline(nodes, limits)
+    const built = prebuiltOutline ?? buildOutline(nodes, limits, outlineOptions)
     const outline = region?.tail === true
       ? built
       : await embedChildFrames(session, nodes, built, limits, signal)
@@ -329,6 +358,15 @@ export class PageObservation {
     if (!regional || controlGeneration !== session.controlGeneration) {
       delete session.lastObservationRegion
       delete session.lastActionBlockObservation
+      if (!regional && controlGeneration === session.controlGeneration) {
+        session.lastHiddenEditable = {
+          epoch: publication.epoch,
+          controlGeneration: session.controlGeneration,
+          ids: hiddenEditableIds ?? new Set<number>(),
+        }
+      } else {
+        delete session.lastHiddenEditable
+      }
     } else if (region?.ref !== undefined) {
       session.lastObservationRegion = { kind: 'ref', ref: region.ref, epoch: publication.epoch, controlGeneration }
     } else if (region?.tail === true) {
@@ -723,12 +761,48 @@ export class PageObservation {
     return keep
   }
 
-  /** 结构快照不含样式。标题章节和视口裁剪各自在需要时调用。 */
-  private async captureStructure(session: SessionState, signal?: AbortSignal): Promise<CaptureSnapshotResult> {
+  /** 结构快照；需要过滤隐藏可编辑节点时顺带采集样式，复用同一次 CDP 往返。 */
+  private async captureStructure(session: SessionState, signal?: AbortSignal, withEditableStyles = false): Promise<CaptureSnapshotResult> {
     return session.connection.send<CaptureSnapshotResult>(
-      'DOMSnapshot.captureSnapshot', { computedStyles: [] },
+      'DOMSnapshot.captureSnapshot',
+      { computedStyles: withEditableStyles ? [...EDITABLE_COMPUTED_STYLES] : [] },
       { signal, timeoutMs: this.config.commandTimeoutMs },
     )
+  }
+
+  /**
+   * 计算当前 AX 树中应隐藏的可编辑辅助节点集合。
+   * 没有可编辑候选时不发任何额外 CDP 命令；失败（除弹框中断和取消）时保守放行，不让快照整体失败。
+   */
+  private async resolveHiddenEditableIds(
+    session: SessionState,
+    axNodes: readonly AxNode[],
+    signal?: AbortSignal,
+    reuse?: { captured: CaptureSnapshotResult; scale: number },
+  ): Promise<ReadonlySet<number> | undefined> {
+    const candidates = findEditableCandidateIds(axNodes)
+    if (candidates.size === 0) return undefined
+    if (reuse !== undefined && (reuse.captured.documents?.some(doc => doc.layout?.styles !== undefined) ?? false)) {
+      const hidden = classifyHiddenEditableNodes(reuse.captured, candidates, reuse.scale)
+      return hidden.size > 0 ? hidden : undefined
+    }
+    try {
+      const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+      const [metrics, captured] = await Promise.all([
+        session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, options),
+        session.connection.send<CaptureSnapshotResult>(
+          'DOMSnapshot.captureSnapshot',
+          { computedStyles: [...EDITABLE_COMPUTED_STYLES] },
+          options,
+        ),
+      ])
+      const hidden = classifyHiddenEditableNodes(captured, candidates, layoutScaleFromMetrics(metrics))
+      return hidden.size > 0 ? hidden : undefined
+    } catch (error) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+      if (signal?.aborted === true) throw error
+      return undefined
+    }
   }
 
   /** 从标题到下一个同级/更高级标题，限制在最近 section/article/main/body 内；只读已取回的 DOM。 */
@@ -776,27 +850,23 @@ export class PageObservation {
     throw new BrowserError('the heading anchor is absent from the current DOM; take a fresh snapshot', 'BROWSER_STALE_REF')
   }
 
-  /** 视口 / 几何矩形：用一次 captureSnapshot 的布局盒与区域求交，得到 backendNodeId 集合。 */
+  /** 视口 / 几何矩形：用一次 captureSnapshot 的布局盒与区域求交，得到 backendNodeId 集合，并复用样式给可编辑过滤。 */
   private async backendIdsInRegion(
     session: SessionState,
     region: { readonly viewport?: boolean; readonly box?: BoxRect },
     signal?: AbortSignal,
-  ): Promise<Set<number>> {
+  ): Promise<{ keep: Set<number>; capture?: { captured: CaptureSnapshotResult; scale: number } }> {
     const options = { signal, timeoutMs: this.config.commandTimeoutMs }
     const metrics = await session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, options)
     let area: BoxRect | undefined = region.box ?? viewportBoxFromMetrics(metrics)
-    if (area === undefined) return new Set()
+    if (area === undefined) return { keep: new Set() }
     // 高 DPI 的真实 Chrome 布局快照使用设备坐标，而区域参数使用 CSS 坐标。
     // 从同次布局指标取比例，不把系统缩放固定成 2；缺 CSS 指标时沿用旧协议坐标。
-    const css = metrics.cssLayoutViewport ?? metrics.cssVisualViewport
-    const layout = metrics.layoutViewport ?? metrics.visualViewport
-    const scale = css?.clientWidth !== undefined && css.clientWidth > 0
-      && layout?.clientWidth !== undefined && layout.clientWidth > 0
-      ? layout.clientWidth / css.clientWidth : 1
+    const scale = layoutScaleFromMetrics(metrics)
     area = { x: area.x * scale, y: area.y * scale, width: area.width * scale, height: area.height * scale }
     const captured = await session.connection.send<CaptureSnapshotResult>(
       'DOMSnapshot.captureSnapshot',
-      { computedStyles: [] },
+      { computedStyles: [...EDITABLE_COMPUTED_STYLES] },
       options,
     )
     const keep = new Set<number>()
@@ -814,7 +884,16 @@ export class PageObservation {
         if (typeof backend === 'number') keep.add(backend)
       }
     }
-    return keep
+    return { keep, capture: { captured, scale } }
   }
 
+}
+
+/** 从布局指标计算设备像素 / CSS 像素比例；缺字段时退回 1。 */
+function layoutScaleFromMetrics(metrics: LayoutMetricsResult | undefined): number {
+  const css = metrics?.cssLayoutViewport ?? metrics?.cssVisualViewport
+  const layout = metrics?.layoutViewport ?? metrics?.visualViewport
+  return css?.clientWidth !== undefined && css.clientWidth > 0
+    && layout?.clientWidth !== undefined && layout.clientWidth > 0
+    ? layout.clientWidth / css.clientWidth : 1
 }

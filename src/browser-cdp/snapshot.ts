@@ -215,6 +215,15 @@ const REPORTED_PROPERTIES = [
   'url',
 ]
 
+const TEXT_WIDGET_ROLES = new Set(['textbox', 'searchbox'])
+const NON_HOST_TEXT_ROLES = new Set(['statictext', 'inlinetextbox', 'linebreak', 'caret'])
+
+/** {@link buildOutline} 与 {@link countReferenceableRows} 的可选过滤选项。 */
+export interface SnapshotBuildOptions {
+  /** 被判定为隐藏/辅助代理的可编辑节点 `backendDOMNodeId`（整棵子树跳过）。 */
+  readonly hiddenEditableIds?: ReadonlySet<number>
+}
+
 /** 大纲里的一行。`targetRow` 指向同一次构建产出的 `rows` 下标。 */
 export interface OutlineLine {
   readonly depth: number
@@ -383,6 +392,19 @@ function roleOf(node: AxNode): string {
   return (stringValue(node.role) ?? 'generic').toLowerCase()
 }
 
+/** 读取 Chromium AX 的 `editable` 属性（仅认 `richtext` / `plaintext`）。 */
+function editableKindOf(node: AxNode): 'richtext' | 'plaintext' | undefined {
+  const raw = propertyValue(node, 'editable')
+  if (typeof raw !== 'string') return undefined
+  const lower = raw.toLowerCase()
+  return lower === 'richtext' || lower === 'plaintext' ? lower : undefined
+}
+
+/** 折叠空白，用于判断编辑器 value 与子文本是否重复。 */
+function normalizeText(raw: string): string {
+  return raw.replace(/\s+/gu, ' ').trim()
+}
+
 /**
  * 一条节点对应的行文本；返回 `undefined` 表示这行不值得占位。
  *
@@ -395,15 +417,21 @@ function renderLine(
   name: string,
   maxLength: number,
   actionable: boolean,
+  implicitEditableKind?: 'richtext' | 'plaintext',
 ): string | undefined {
-  const value = stringValue(node.value)
-  const hasValue = value !== undefined && value.length > 0
+  const rawValue = stringValue(node.value)
+  const clippedValue = rawValue !== undefined ? clip(rawValue, maxLength) : ''
+  const hasValue = implicitEditableKind !== undefined
+    ? clippedValue.length > 0
+    : rawValue !== undefined && rawValue.length > 0
   const isStaticText = role === 'statictext'
   if (!isStaticText && !actionable && !STRUCTURAL_ROLES.has(role) && name.length === 0 && !hasValue) return undefined
 
-  const parts = [isStaticText ? 'text' : role]
+  const effectiveRole = implicitEditableKind !== undefined ? 'textbox' : role
+  const parts = [isStaticText ? 'text' : effectiveRole]
   if (name.length > 0) parts.push(`"${name}"`)
-  if (!isStaticText && hasValue) parts.push(`value="${clip(value, maxLength)}"`)
+  if (!isStaticText && hasValue) parts.push(`value="${clippedValue}"`)
+  if (implicitEditableKind !== undefined) parts.push(`editable=${implicitEditableKind}`)
   if (!isStaticText) parts.push(...describeProperties(node, maxLength))
   return parts.join(' ')
 }
@@ -417,6 +445,7 @@ function renderLine(
 export function countReferenceableRows(
   nodes: readonly AxNode[],
   limits: SnapshotLimits = DEFAULT_SNAPSHOT_LIMITS,
+  options?: SnapshotBuildOptions,
 ): number {
   const byId = new Map<string, AxNode>()
   for (const node of nodes) byId.set(node.nodeId, node)
@@ -426,27 +455,48 @@ export function countReferenceableRows(
   }
   const detected = nodes.filter(node => !referenced.has(node.nodeId))
   const roots = detected.length > 0 ? detected : nodes.slice(0, 1)
+  const hiddenEditableIds = options?.hiddenEditableIds
   const visited = new Set<string>()
   let count = 0
-  const visit = (node: AxNode, depth: number): void => {
+  const visit = (node: AxNode, depth: number, insideEditable: boolean): void => {
     if (visited.has(node.nodeId)) return
     visited.add(node.nodeId)
     const role = roleOf(node)
     const name = clip(stringValue(node.name) ?? '', limits.maxTextLength)
-    const transparent = node.ignored === true || TRANSPARENT_ROLES.has(role)
-    const actionable = !transparent && ACTIONABLE_ROLES.has(role)
-    const value = stringValue(node.value)
-    const hasValue = value !== undefined && value.length > 0
+    const ignored = node.ignored === true
+    const editableKind = editableKindOf(node)
+    const isTextWidget = !ignored && TEXT_WIDGET_ROLES.has(role)
+    const explicitActionable = !ignored && ACTIONABLE_ROLES.has(role)
+    const implicitEditable = !ignored
+      && !explicitActionable
+      && !NON_HOST_TEXT_ROLES.has(role)
+      && !insideEditable
+      && editableKind !== undefined
+      && propertyValue(node, 'focusable') === true
+    if ((isTextWidget || implicitEditable)
+      && typeof node.backendDOMNodeId === 'number'
+      && hiddenEditableIds?.has(node.backendDOMNodeId) === true) {
+      return
+    }
+    const transparent = ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role))
+    const actionable = !transparent && (explicitActionable || implicitEditable)
+    const rawValue = stringValue(node.value)
+    const hasValue = implicitEditable
+      ? (rawValue !== undefined && clip(rawValue, limits.maxTextLength).length > 0)
+      : (rawValue !== undefined && rawValue.length > 0)
     const occupies = !transparent && (role === 'statictext' || actionable || STRUCTURAL_ROLES.has(role) || name.length > 0 || hasValue)
     if (occupies && (actionable || role === 'heading') && typeof node.backendDOMNodeId === 'number') count += 1
     if (depth >= limits.maxDepth) return
     const childDepth = occupies ? depth + 1 : depth
+    const childInsideEditable = editableKind !== undefined
+      ? (insideEditable || implicitEditable || isTextWidget)
+      : false
     for (const childId of node.childIds ?? []) {
       const child = byId.get(childId)
-      if (child !== undefined) visit(child, childDepth)
+      if (child !== undefined) visit(child, childDepth, childInsideEditable)
     }
   }
-  for (const root of roots) visit(root, 0)
+  for (const root of roots) visit(root, 0, false)
   return count
 }
 
@@ -494,6 +544,7 @@ function foldMarker(text: string, size: number): string {
 export function buildOutline(
   nodes: readonly AxNode[],
   limits: SnapshotLimits = DEFAULT_SNAPSHOT_LIMITS,
+  options?: SnapshotBuildOptions,
 ): SnapshotOutline {
   const byId = new Map<string, AxNode>()
   for (const node of nodes) byId.set(node.nodeId, node)
@@ -508,6 +559,7 @@ export function buildOutline(
   const roots = detected.length > 0 ? detected : nodes.slice(0, 1)
 
   const threshold = limits.foldRepeatThreshold ?? DEFAULT_FOLD_REPEAT_THRESHOLD
+  const hiddenEditableIds = options?.hiddenEditableIds
 
   // ---- 第一遍：全量走树，产出候选行（不结算预算）----
   const candidates: { depth: number; text: string; role: string; name: string; raw: string; backendNodeId?: number; parentAxId?: string | undefined; targetRow?: number; foldKey?: string }[] = []
@@ -516,15 +568,53 @@ export function buildOutline(
   let truncated = false
   let droppedElements = 0
 
-  const visit = (node: AxNode, depth: number, ancestors: readonly string[], parentAxId?: string, codeAxId?: string): void => {
+  const visit = (
+    node: AxNode,
+    depth: number,
+    ancestors: readonly string[],
+    parentAxId?: string,
+    codeAxId?: string,
+    insideEditable = false,
+    suppressedEditableText?: string,
+  ): void => {
     if (visited.has(node.nodeId)) return
     visited.add(node.nodeId)
 
     const role = roleOf(node)
     const raw = stringValue(node.name) ?? ''
     const name = clip(raw, limits.maxTextLength)
-    const transparent = node.ignored === true || TRANSPARENT_ROLES.has(role)
-    const actionable = !transparent && ACTIONABLE_ROLES.has(role)
+    const ignored = node.ignored === true
+    const editableKind = editableKindOf(node)
+    const isTextWidget = !ignored && TEXT_WIDGET_ROLES.has(role)
+    const explicitActionable = !ignored && ACTIONABLE_ROLES.has(role)
+    // Chromium 对无显式 role="textbox" 的 contenteditable（如 Quill 的 div.ql-editor）
+    // 仍输出 ignored=false、focusable=true、editable="richtext"|"plaintext"，但角色是 generic。
+    // 只在「尚未处于可编辑宿主内」时提升一次，避免把原生 input shadow DOM、直接嵌套子编辑器
+    // 与内部 <p>/StaticText 重复暴露成多个 ref；contenteditable="false" 节点无 editable 属性，
+    // 自然重置 insideEditable，使孤岛内的独立编辑器与按钮仍可被识别。
+    const implicitEditable = !ignored
+      && !explicitActionable
+      && !NON_HOST_TEXT_ROLES.has(role)
+      && !insideEditable
+      && editableKind !== undefined
+      && propertyValue(node, 'focusable') === true
+    if ((isTextWidget || implicitEditable)
+      && typeof node.backendDOMNodeId === 'number'
+      && hiddenEditableIds?.has(node.backendDOMNodeId) === true) {
+      // 隐藏/辅助代理输入框及其 shadow 子文本（如 "aaaaaaaa"）整体跳过，不占行也不发 ref。
+      return
+    }
+    const transparent = ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role))
+    const actionable = !transparent && (explicitActionable || implicitEditable)
+    const effectiveRole = implicitEditable ? 'textbox' : role
+    // 隐式富文本宿主如果 value 已经完整表达单段正文，跳过内容完全相同的子节点 StaticText，
+    // 防止快照重复打印两份正文；find 的 fullText 仍从宿主 value 上保留。
+    const rawValue = implicitEditable ? (stringValue(node.value) ?? '') : ''
+    const normalizedHostValue = implicitEditable ? normalizeText(rawValue) : ''
+    const skipDuplicateText = role === 'statictext'
+      && suppressedEditableText !== undefined
+      && suppressedEditableText.length > 0
+      && normalizeText(raw) === suppressedEditableText
     // 项 3 补正（2026-10-08）：heading 也发 ref，但标成**只读锚点**（anchor=true）——
     // 同名标题的正文块定位需要它：find 拿到两条同名标题各自的锚点，
     // webpage_snapshot(region_ref=锚点) 读的就是那一节的正文。锚点只授予读权限
@@ -533,12 +623,18 @@ export function buildOutline(
     const anchorRow = !actionable && role === 'heading' && typeof node.backendDOMNodeId === 'number'
 
     let childDepth = depth
-    const text = transparent ? undefined : renderLine(node, role,
-      role === 'statictext' ? previewText(raw, limits.maxTextLength) : name, limits.maxTextLength, actionable)
+    const text = transparent || skipDuplicateText ? undefined : renderLine(
+      node,
+      role,
+      role === 'statictext' ? previewText(raw, limits.maxTextLength) : name,
+      limits.maxTextLength,
+      actionable,
+      implicitEditable ? editableKind : undefined,
+    )
     if (text !== undefined) {
       const targetRow = (actionable || anchorRow) && typeof node.backendDOMNodeId === 'number'
         ? rows.push({
-          role,
+          role: effectiveRole,
           name,
           backendNodeId: node.backendDOMNodeId,
           ancestorPath: ancestors.join('>'),
@@ -550,14 +646,17 @@ export function buildOutline(
       // - 有名字：无名控件彼此之间连「重复」都谈不上，折了就是纯粹的信息丢失；
       // - statictext 永不折叠：搜索结果标题/摘要正是区分两条结果的正文（任务 1 硬约束）。
       const foldKey = actionable && name.length > 0 && role !== 'statictext'
-        ? `${role}\u0000${name}`
+        ? `${effectiveRole}\u0000${name}`
         : undefined
+      const candidateRaw = implicitEditable && raw.length === 0 && rawValue.length > 0
+        ? rawValue
+        : raw
       candidates.push({
         depth,
         text,
-        role,
+        role: effectiveRole,
         name,
-        raw,
+        raw: candidateRaw,
         ...typeof node.backendDOMNodeId === 'number' ? { backendNodeId: node.backendDOMNodeId } : {},
         // 代码高亮可在某个 token 外再包 generic（真实 MDN 的 &amp; 如此）。
         // 同一 code 容器按 DFS 次序合并所有 statictext；普通正文仍按原 AX 父分组，
@@ -576,13 +675,27 @@ export function buildOutline(
       }
       return
     }
-    const nextAncestors = (transparent || isUnstableAncestor(node, role, name))
+    const nextAncestors = (transparent || isUnstableAncestor(node, effectiveRole, name))
       ? ancestors
-      : [...ancestors, name.length > 0 ? `${role}:${name}` : role]
+      : [...ancestors, name.length > 0 ? `${effectiveRole}:${name}` : effectiveRole]
+    const childInsideEditable = editableKind !== undefined
+      ? (insideEditable || implicitEditable || isTextWidget)
+      : false
+    const nextSuppressedText = implicitEditable && normalizedHostValue.length > 0
+      ? normalizedHostValue
+      : (childInsideEditable ? suppressedEditableText : undefined)
     for (const childId of node.childIds ?? []) {
       const child = byId.get(childId)
       if (child === undefined) continue
-      visit(child, childDepth, nextAncestors, node.nodeId, role === 'code' ? node.nodeId : codeAxId)
+      visit(
+        child,
+        childDepth,
+        nextAncestors,
+        node.nodeId,
+        role === 'code' ? node.nodeId : codeAxId,
+        childInsideEditable,
+        nextSuppressedText,
+      )
     }
   }
 

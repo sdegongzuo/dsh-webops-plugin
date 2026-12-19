@@ -308,3 +308,12 @@ provider 的 `commandTimeoutMs`（30s，`provider.ts:1010` → `BrowserError('BR
 对不存在的 backend 节点，实际协议错误为 `No node found for given backend id`。只有已识别的节点消失错误转为空区域并回退全页；未知协议、连接、取消与预算错误继续上抛。
 
 5000 条目本地夹具中，7 节点子树采集约 1–4ms，全文档 10029 节点 DOMSnapshot 约 48–74ms。但替换该调用后的 25 次端到端观察没有证明提速：large 区块观察中位数约 383ms → 421ms（分轮运行）。此结果只支持减少全文档结构和布局采集，不能宣称总体延迟或模型费用下降。原始探针和两轮采样在 `D:/dsh-build/goal-20261018/subtree-probe-missing.json`、`region-benchmark-v1.json`、`region-benchmark-v2.json`；真实 Chrome 回归入口为 `src/browser-cdp/live.test.ts`。
+
+## 9. `contenteditable` 与辅助输入框（2026-12-19，无头 Chrome）
+
+真实 Chromium `Accessibility.getFullAXTree` 实测（含 DPR=2 对照）：
+
+- 无显式 `role="textbox"` 的 `div.ql-editor[contenteditable="true"]`（空/非空）、`contenteditable="plaintext-only"` 及 `role="region" contenteditable="true"` 均在 AXTree 中：`ignored=false`、`role` 为 `generic`（或原语义角色）、`properties` 带 `focusable=true` 与 `editable="richtext"|"plaintext"`。丢失发生在插件 `buildOutline()` 透明角色跳过逻辑，而非 Chromium/CDP。
+- 原生 `<input>` shadow DOM、嵌套 `contenteditable="true"` 子节点及内部 `<p>`/`StaticText` 也继承 `editable` 属性，但子编辑节点与内部文本无 `focusable=true`；`contenteditable="false"` 节点无 `editable` 属性，其内部的独立 `contenteditable="true"` 与按钮重新恢复 `focusable=true`。
+- `input.mention-hidden-input`（4×4 CSS px、`opacity:0`）暴露为 `role="textbox"`、`value="aaaaaaaa"`；`div.ql-clipboard`（`tabindex="-1"`、`left:-100000px`、`1×1`）暴露为 `generic` + `focusable=true` + `editable="richtext"`；`clip:rect(0,0,0,0)`、`clip-path:inset(50%)`、`transform:scale(0)`（bounds=0×0）、父级 `opacity:0` 也均保留在 DOM/AX 节点中。
+- `DOMSnapshot.captureSnapshot` 10 项样式在 100 行夹具上中位增量约 +4.0ms（10.1ms → 14.2ms）；无编辑候选页不调用 `DOMSnapshot`。DPR=2 下 `layout.bounds` 为设备像素（如 744×158 CSS → 1488×316，4×4 CSS → 8×8），需按 `layoutViewport.clientWidth / cssLayoutViewport.clientWidth` 换算。

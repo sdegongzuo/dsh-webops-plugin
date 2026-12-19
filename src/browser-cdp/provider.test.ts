@@ -392,6 +392,11 @@ class FakeChrome {
             },
           }
         }
+        if (fn.includes('__dshFill')) {
+          if (this.fillOutcome !== undefined) return { result: { value: this.fillOutcome } }
+          if (this.fillSelectMiss) return { result: { value: 'select-miss' } }
+          return { result: { value: this.fillEditable ? 'editable' : 'value' } }
+        }
         if (fn.includes('getBoundingClientRect')) {
           const next = this.elementRectSequence.shift()
           const rect = next ?? this.elementRect
@@ -427,11 +432,6 @@ class FakeChrome {
         if (fn.includes('isConnected')) {
           // locate 的守卫判据：true = 元素还连在文档上。
           return { result: { value: this.elementConnected } }
-        }
-        if (fn.includes('__dshFill')) {
-          if (this.fillOutcome !== undefined) return { result: { value: this.fillOutcome } }
-          if (this.fillSelectMiss) return { result: { value: 'select-miss' } }
-          return { result: { value: this.fillEditable ? 'editable' : 'value' } }
         }
         if (fn.includes('aria-disabled')) {
           return { result: { value: this.elementDisabled ? 'disabled' : 'ok' } }
@@ -1008,6 +1008,7 @@ describe('CdpBrowserProvider', () => {
     const send = full.refs.find(target => target.name === '发送')
     if (send === undefined) throw new Error('missing the send button ref')
     chrome.enclosingBackendNodeId = 20
+    chrome.calls.length = 0
 
     const regional = await provider.observe({
       kind: 'snapshot', sessionId: 'tab-1', region: { enclosing: send.ref }, guardGlobal: true,
@@ -2251,7 +2252,7 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     // 按脚本内容挑，不按「第一条 callFunctionOn」挑 —— mutate 路径现在第一条是写前门。
     const call = chrome.calls.find(candidate => candidate.method === 'Runtime.callFunctionOn'
       && String(candidate.params['functionDeclaration']).includes('dispatchEvent'))
-    expect(call?.params['arguments']).toEqual([{ value: 'me@example.com' }])
+    expect(call?.params['arguments']).toEqual([{ value: 'me@example.com' }, { value: true }])
     expect(String(call?.params['functionDeclaration'])).toContain('dispatchEvent')
   })
 

@@ -872,3 +872,168 @@ describe('countReferenceableRows', () => {
     expect(countReferenceableRows(PAGE)).toBe(buildOutline(PAGE).rows.length)
   })
 })
+
+describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过滤（真实 Chrome AX 形状）', () => {
+  it('提升无显式 textbox role 的空/非空 contenteditable、plaintext-only 及语义容器宿主，避免子文本重复与嵌套重复暴露', () => {
+    const tree: AxNode[] = [
+      node({
+        nodeId: 'root',
+        role: { value: 'RootWebArea' },
+        childIds: ['desc-wrap', 'filled-wrap', 'plain', 'region-ed', 'fans-wrap', 'native', 'nested'],
+        backendDOMNodeId: 1,
+      }),
+      // 简介：空 Quill 编辑器（无 role="textbox"）+ 隐藏辅助框
+      node({ nodeId: 'desc-wrap', role: { value: 'generic' }, childIds: ['desc-h', 'desc-ed', 'desc-clip', 'desc-aux'] }),
+      node({ nodeId: 'desc-h', role: { value: 'heading' }, name: { value: '简介' }, backendDOMNodeId: 10 }),
+      node({
+        nodeId: 'desc-ed',
+        role: { value: 'generic' },
+        name: { value: '' },
+        value: { value: '\n' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        childIds: ['desc-ed-p'],
+        backendDOMNodeId: 29,
+      }),
+      node({ nodeId: 'desc-ed-p', role: { value: 'paragraph' }, properties: [{ name: 'editable', value: { value: 'richtext' } }] }),
+      node({
+        nodeId: 'desc-clip',
+        role: { value: 'generic' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        backendDOMNodeId: 33,
+      }),
+      node({
+        nodeId: 'desc-aux',
+        role: { value: 'textbox' },
+        name: { value: '' },
+        value: { value: 'aaaaaaaa' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'plaintext' } }],
+        childIds: ['desc-aux-txt'],
+        backendDOMNodeId: 3,
+      }),
+      node({ nodeId: 'desc-aux-txt', role: { value: 'StaticText' }, name: { value: 'aaaaaaaa' }, properties: [{ name: 'editable', value: { value: 'plaintext' } }] }),
+      // 非空 Quill 编辑器
+      node({ nodeId: 'filled-wrap', role: { value: 'generic' }, childIds: ['filled-ed'] }),
+      node({
+        nodeId: 'filled-ed',
+        role: { value: 'generic' },
+        name: { value: '' },
+        value: { value: '已有简介内容' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        childIds: ['filled-p'],
+        backendDOMNodeId: 49,
+      }),
+      node({ nodeId: 'filled-p', role: { value: 'paragraph' }, childIds: ['filled-txt'], properties: [{ name: 'editable', value: { value: 'richtext' } }] }),
+      node({ nodeId: 'filled-txt', role: { value: 'StaticText' }, name: { value: '已有简介内容' }, properties: [{ name: 'editable', value: { value: 'richtext' } }] }),
+      // contenteditable="plaintext-only"
+      node({
+        nodeId: 'plain',
+        role: { value: 'generic' },
+        name: { value: '纯文本编辑' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'plaintext' } }],
+        backendDOMNodeId: 80,
+      }),
+      // role="region" + contenteditable="true"
+      node({
+        nodeId: 'region-ed',
+        role: { value: 'region' },
+        name: { value: '区域可编辑' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        backendDOMNodeId: 13,
+      }),
+      // 第二个独立 Quill 编辑器（粉丝动态）
+      node({ nodeId: 'fans-wrap', role: { value: 'generic' }, childIds: ['fans-h', 'fans-ed'] }),
+      node({ nodeId: 'fans-h', role: { value: 'heading' }, name: { value: '粉丝动态' }, backendDOMNodeId: 58 }),
+      node({
+        nodeId: 'fans-ed',
+        role: { value: 'generic' },
+        value: { value: '\n' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        backendDOMNodeId: 59,
+      }),
+      // 原生 input（shadow DOM 里也带 editable=plaintext，不能重复发 ref）
+      node({
+        nodeId: 'native',
+        role: { value: 'textbox' },
+        name: { value: '标题' },
+        value: { value: 'Test' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'plaintext' } }],
+        childIds: ['native-inner'],
+        backendDOMNodeId: 101,
+      }),
+      node({
+        nodeId: 'native-inner',
+        role: { value: 'generic' },
+        properties: [{ name: 'editable', value: { value: 'plaintext' } }],
+        childIds: ['native-txt'],
+        backendDOMNodeId: 102,
+      }),
+      node({ nodeId: 'native-txt', role: { value: 'StaticText' }, name: { value: 'Test' }, properties: [{ name: 'editable', value: { value: 'plaintext' } }] }),
+      // 嵌套 contenteditable + contenteditable="false" 孤岛中的可编辑节点
+      node({
+        nodeId: 'nested',
+        role: { value: 'generic' },
+        name: { value: '外层编辑器' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        childIds: ['nested-child', 'nested-island'],
+        backendDOMNodeId: 87,
+      }),
+      node({
+        nodeId: 'nested-child',
+        role: { value: 'generic' },
+        name: { value: '内嵌可编辑子节点' },
+        properties: [{ name: 'editable', value: { value: 'richtext' } }],
+        backendDOMNodeId: 88,
+      }),
+      node({
+        nodeId: 'nested-island',
+        role: { value: 'generic' },
+        childIds: ['island-ed', 'island-btn'],
+        backendDOMNodeId: 89,
+      }),
+      node({
+        nodeId: 'island-ed',
+        role: { value: 'generic' },
+        name: { value: '孤岛内编辑器' },
+        properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
+        backendDOMNodeId: 90,
+      }),
+      node({ nodeId: 'island-btn', role: { value: 'button' }, name: { value: '岛内按钮' }, backendDOMNodeId: 91 }),
+    ]
+
+    const hiddenEditableIds = new Set([3, 33])
+    const outline = buildOutline(tree, DEFAULT_SNAPSHOT_LIMITS, { hiddenEditableIds })
+    const rendered = outline.lines.map(line => `${'  '.repeat(line.depth)}${line.text}`).join('\n')
+
+    // 真实编辑器全部拿到独立 ref
+    const ids = outline.rows.map(row => row.backendNodeId)
+    expect(ids).toContain(29) // 简介
+    expect(ids).toContain(49) // 非空简介
+    expect(ids).toContain(80) // plaintext-only
+    expect(ids).toContain(13) // role=region contenteditable
+    expect(ids).toContain(59) // 粉丝动态
+    expect(ids).toContain(101) // 原生 input
+    expect(ids).toContain(87) // 外层嵌套编辑器
+    expect(ids).toContain(90) // contenteditable=false 孤岛内编辑器
+    expect(ids).toContain(91) // 岛内按钮
+
+    // 辅助节点、剪贴板、shadow 子节点与同级嵌套子编辑器不拿到 ref
+    expect(ids).not.toContain(3)   // mention-hidden-input
+    expect(ids).not.toContain(33)  // ql-clipboard
+    expect(ids).not.toContain(102) // input 内部 shadow generic
+    expect(ids).not.toContain(88)  // 直接嵌套的可编辑子节点
+
+    // 辅助输入中的既有正文 "aaaaaaaa" 不应作为孤儿文本暴露到大纲
+    expect(rendered).not.toContain('aaaaaaaa')
+    // 空编辑器不输出 value=""
+    expect(rendered).not.toContain('value=""')
+    // 非空隐式编辑器保留 value，不重复打印单段同名 StaticText
+    expect(rendered).toContain('textbox value="已有简介内容" editable=richtext')
+    expect(rendered.match(/已有简介内容/gu)).toHaveLength(1)
+    // region + contenteditable 也按可编辑宿主展示
+    expect(rendered).toContain('textbox "区域可编辑" editable=richtext')
+    expect(rendered).toContain('textbox "纯文本编辑" editable=plaintext')
+
+    // countReferenceableRows 与 buildOutline 严格一致
+    expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, { hiddenEditableIds })).toBe(outline.rows.length)
+  })
+})

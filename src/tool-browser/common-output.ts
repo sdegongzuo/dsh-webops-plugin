@@ -228,6 +228,10 @@ export interface MutationOutput {
   opened_tabs?: TabOutput[]
   /** 被点击目标的身份（click 才有）：未导航回执要靠它说「点的是什么」。 */
   target?: { role: string; name: string; href?: string }
+  /** fill 实际走的写入路径：普通值、select 或 contenteditable。 */
+  input_kind?: 'value' | 'select' | 'contenteditable'
+  /** fill 目标命中隐藏、极小、裁剪或相邻真实编辑器的辅助输入特征时给出明确诊断。 */
+  target_warning?: string
   /** 滚轮已投递但浏览器没回话（scroll 才有）：位置未确认，不是失败。 */
   unconfirmed?: boolean
   scroll_top?: number
@@ -441,6 +445,11 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
             + 'switch to webpage_wait(text=...) for the text you actually expect, or wait for a specific ref.'
           : '')
   const pointer = formatPointerFact(value.pointer)
+  const fillFeedback = value.target_warning !== undefined
+    ? `\nWARNING: target appears hidden/auxiliary (${value.target_warning}). Input was dispatched to this node only; NO other control was modified. Verify the visible editor text and page counters/state, or re-snapshot to pick the real editor ref.`
+    : value.action === 'fill' && value.input_kind === 'contenteditable'
+      ? '\nInput dispatched to contenteditable (does not confirm framework sync or page counters); verify visible text/counters.'
+      : ''
   const stall = value.stall_hint === undefined ? '' : `\n${value.stall_hint}`
   const scroll = value.scroll_top === undefined
     ? ''
@@ -458,6 +467,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
     noNavigation,
     unconfirmed,
     pointer,
+    fillFeedback,
     scroll,
     stall,
     title,

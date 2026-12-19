@@ -62,6 +62,8 @@ const MUTATION_OUTPUT_SCHEMA = {
         href: { type: 'string' },
       },
     },
+    input_kind: { type: 'string' },
+    target_warning: { type: 'string' },
     occluded_by: {
       type: 'object',
       additionalProperties: false,
@@ -235,6 +237,8 @@ function registerMutationTool(
         ...snapshot !== undefined ? { snapshot } : {},
         ...result.openedTabs !== undefined ? { opened_tabs: result.openedTabs.map(toTabOutput) } : {},
         ...result.target !== undefined ? { target: result.target } : {},
+        ...result.inputKind !== undefined ? { input_kind: result.inputKind } : {},
+        ...result.targetWarning !== undefined ? { target_warning: result.targetWarning } : {},
         ...result.unconfirmed === true ? { unconfirmed: true } : {},
         ...result.pointer !== undefined ? {
           pointer: {
@@ -370,8 +374,8 @@ export function registerMutations(
     name: 'webpage_input',
     action: 'fill',
     description:
-      'Typing tool (action required): fill (replaces value; "" clears; supports contenteditable), select (dropdown value/label), press (named key or 1 ASCII char; use fill for CJK). '
-      + 'Observe/wait for press/select. '
+      'Typing tool (action required): fill (replaces value; "" clears; supports contenteditable), select (dropdown value/label), press (named key or 1 ASCII char; fill for CJK). '
+      + 'Observe/wait: press only (observe=true may bump epoch; use new refs next). '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,

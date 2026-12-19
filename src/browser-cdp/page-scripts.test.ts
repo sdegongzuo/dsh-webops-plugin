@@ -88,3 +88,52 @@ describe('FILL_FUNCTION select', () => {
     expect(nested.value).toBe('组')
   })
 })
+
+describe('FILL_FUNCTION 可疑目标诊断（inspect=true）', () => {
+  function fillInspect(element: object, value: string): { status: string; targetWarning?: string } {
+    const script = new Function(`return ${FILL_FUNCTION}`) as () => (this: object, value: string, inspect: boolean) => { status: string; targetWarning?: string }
+    return script().call(element, value, true)
+  }
+
+  it('正常可见输入框与富文本不报警告，可疑隐藏/极小/裁剪目标返回明确诊断且不改写其他元素', () => {
+    const normal = {
+      tagName: 'INPUT',
+      type: 'text',
+      value: '',
+      maxLength: -1,
+      getBoundingClientRect: () => ({ width: 200, height: 32, left: 20, top: 40 }),
+      dispatchEvent: () => undefined,
+    }
+    expect(fillInspect(normal, 'hi')).toEqual({ status: 'value' })
+
+    const tiny = {
+      tagName: 'INPUT',
+      type: 'text',
+      value: '',
+      tabIndex: -1,
+      maxLength: -1,
+      getBoundingClientRect: () => ({ width: 4, height: 4, left: 246, top: 695 }),
+      dispatchEvent: () => undefined,
+    }
+    const warned = fillInspect(tiny, 'text')
+    expect(warned.status).toBe('value')
+    expect(warned.targetWarning).toContain('tiny box (4x4 px)')
+    expect(warned.targetWarning).toContain('tabindex=-1')
+    expect(tiny.value).toBe('text')
+
+    const editable = {
+      tagName: 'DIV',
+      isContentEditable: true,
+      getBoundingClientRect: () => ({ width: 744, height: 158, left: 247, top: 537 }),
+      focus: () => undefined,
+    }
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = { getSelection: () => null }
+    try {
+      expect(fillInspect(editable, '简介')).toEqual({ status: 'editable' })
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
+})

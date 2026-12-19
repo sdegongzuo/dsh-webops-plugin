@@ -12,6 +12,7 @@ import {
   ACTION_SENT_BLOCK,
   ACTION_UNCERTAIN_BLOCK,
   DISPATCH_NOT_REPLAYED_BLOCK,
+  OBSOLETE_EPOCH_PTC_HINT,
   PROJECTION_INTERACTION_RULE,
   SNAPSHOT_HEADING,
   projectionHeaderLine,
@@ -116,9 +117,12 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
           const actionLine = fact.actionSent === 'false' && error.dispatchState === 'not_dispatched'
             ? DISPATCH_NOT_REPLAYED_BLOCK
             : fact.actionSent === 'true' ? ACTION_SENT_BLOCK : ACTION_UNCERTAIN_BLOCK
+          const epochHint = error.code === 'BROWSER_STALE_REF' && error.reason === 'obsolete_epoch'
+            ? `\n${OBSOLETE_EPOCH_PTC_HINT}`
+            : ''
           recoveryContent.set(exec.token, `${projectionHeaderLine(error.code, error.reason, fact)}\n`
             + `${actionLine}\n\n`
-            + `${PROJECTION_INTERACTION_RULE}\n\n`
+            + `${PROJECTION_INTERACTION_RULE}${epochHint}\n\n`
             + `${SNAPSHOT_HEADING}\n${formatSnapshotOutput(snapshot, true)}`)
         }
         throw presentBrowserError(error)

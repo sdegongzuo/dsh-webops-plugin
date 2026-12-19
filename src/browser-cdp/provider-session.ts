@@ -118,6 +118,12 @@ export interface SessionState {
     readonly epoch: number
     readonly controlGeneration: number
   }
+  /** 最近一次全页/布局快照计算的隐藏可编辑节点集合；供动作后默认区块观察（enclosing）复用，避免重扫全文档 DOMSnapshot。 */
+  lastHiddenEditable?: {
+    readonly epoch: number
+    readonly controlGeneration: number
+    readonly ids: ReadonlySet<number>
+  }
   /**
    * P3 locate 高亮状态位：本 session 是否画过一层 `Overlay.highlightNode` 高亮。
    * 用于 `highlight: false` 时决定要不要补发 `Overlay.hideHighlight`（只弹自己那层，`[V31]`）。
@@ -226,10 +232,12 @@ export interface CaptureSnapshotResult {
       readonly backendNodeId?: readonly number[]
       readonly parentIndex?: readonly number[]
       readonly nodeName?: readonly number[]
+      readonly attributes?: readonly (readonly number[])[]
     }
     readonly layout?: {
       readonly nodeIndex?: readonly number[]
       readonly bounds?: readonly (readonly number[])[]
+      readonly styles?: readonly (readonly number[])[]
     }
   }[]
 }

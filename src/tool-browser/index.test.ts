@@ -3179,6 +3179,52 @@ describe('本轮回复完成证据与有界读取的回执契约', () => {
     expect(text).toContain('[e3] heading "第三节" — heading "第三节" [anchor=e3] [read-only anchor]')
     expect(text.match(/BROWSER_READ_ONLY_ANCHOR/g)).toHaveLength(1)
   })
+
+  it('fill 回执区分可疑目标警告与 contenteditable 派发，不静默声称业务生效', () => {
+    const harness = mount()
+    const warned = renderText(harness, 'webpage_input', { session_id: 's1' }, {
+      session_id: 's1',
+      action: 'fill',
+      epoch: 4,
+      url: 'https://example.com/editor',
+      title: 'Editor',
+      navigated: false,
+      input_kind: 'value',
+      target_warning: 'tiny box (4x4 px), opacity=0, adjacent visible contenteditable editor exists in the same container',
+    })
+    expect(warned).toContain('WARNING: target appears hidden/auxiliary')
+    expect(warned).toContain('NO other control was modified')
+    expect(warned).toContain('tiny box (4x4 px)')
+
+    const ce = renderText(harness, 'webpage_input', { session_id: 's1' }, {
+      session_id: 's1',
+      action: 'fill',
+      epoch: 4,
+      url: 'https://example.com/editor',
+      title: 'Editor',
+      navigated: false,
+      input_kind: 'contenteditable',
+    })
+    expect(ce).toContain('Input dispatched to contenteditable (does not confirm framework sync or page counters)')
+  })
+
+  it('obsolete_epoch 恢复正文附带 PTC 连续输入提示，且保留过期保护', async () => {
+    const harness = mount()
+    const error = new BrowserError('stale epoch', 'BROWSER_STALE_REF', {
+      reason: 'obsolete_epoch',
+      dispatchState: 'not_dispatched',
+    })
+    error.recoverySnapshot = SNAPSHOT
+    harness.failLocate = error
+    const token = Symbol('stale-ptc')
+    const context = { ...exec(), token } as unknown as ToolRunContext
+    const locDef = tool(harness, 'webpage_element')
+    await expect(locDef.execute({ session_id: 's1', ref: 'e1' }, context)).rejects.toThrow()
+    const projected = (locDef.projectContent?.(context, { isError: true } as never) as { text: string }[] | undefined)?.[0]?.text ?? ''
+    expect(projected).toContain('obsolete_epoch')
+    expect(projected).toContain('In run_code, omit observe on intermediate steps')
+    expect(projected).toContain('NOT replayed')
+  })
 })
 
 describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {

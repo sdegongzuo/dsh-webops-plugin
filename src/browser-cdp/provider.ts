@@ -1587,6 +1587,8 @@ export class CdpBrowserProvider implements BrowserProvider {
     const beforeUrl = session.url
     this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=fill')
     let objectId: string | undefined
+    let inputKind: 'value' | 'select' | 'contenteditable' | undefined
+    let targetWarning: string | undefined
     try {
       const lease = await this.acquireWindowInput(session.targetId, signal)
       try {
@@ -1597,14 +1599,21 @@ export class CdpBrowserProvider implements BrowserProvider {
         objectId = await this.nodes.resolveObjectId(session, ref, signal)
         const outcome = await session.connection.send<EvaluateResult>(
           'Runtime.callFunctionOn',
-          { objectId, functionDeclaration: FILL_FUNCTION, arguments: [{ value }], returnByValue: true },
+          { objectId, functionDeclaration: FILL_FUNCTION, arguments: [{ value }, { value: true }], returnByValue: true },
           {
             signal,
             timeoutMs: this.config.commandTimeoutMs,
             ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
           },
         )
-        const filled = outcome.result?.value
+        const rawFilled = outcome.result?.value
+        const filled = typeof rawFilled === 'object' && rawFilled !== null
+          ? (rawFilled as { status?: unknown }).status
+          : rawFilled
+        targetWarning = typeof rawFilled === 'object' && rawFilled !== null
+          && typeof (rawFilled as { targetWarning?: unknown }).targetWarning === 'string'
+          ? (rawFilled as { targetWarning: string }).targetWarning
+          : undefined
         if (filled === 'select-miss') {
           throw new BrowserError(
             'webpage_input action=fill did not change the dropdown: no option value or label matched the requested text. '
@@ -1616,6 +1625,7 @@ export class CdpBrowserProvider implements BrowserProvider {
         if (filled !== 'value' && filled !== 'select' && filled !== 'editable') {
           throw rejectFill(filled)
         }
+        inputKind = filled === 'editable' ? 'contenteditable' : filled
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
         this.assertWritable(session, false, true, executionBatch)
         this.assertInputNotRevoked(lease)
@@ -1640,7 +1650,12 @@ export class CdpBrowserProvider implements BrowserProvider {
     } finally {
       if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
     }
-    return this.navigation.settleMutation(session, 'fill', beforeUrl, false, signal)
+    const settled = await this.navigation.settleMutation(session, 'fill', beforeUrl, false, signal)
+    return {
+      ...settled,
+      ...inputKind !== undefined ? { inputKind } : {},
+      ...targetWarning !== undefined ? { targetWarning } : {},
+    }
   }
 
   /** 按键：取窗口输入权 → 激活 → **再聚焦** → 派发 keyDown/keyUp（方案 §5：激活会改变焦点，聚焦若先于激活就白做了）。 */

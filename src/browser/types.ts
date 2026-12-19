@@ -972,6 +972,10 @@ export interface BrowserMutationResult {
   readonly openedTabs?: readonly BrowserTabInfo[]
   /** 被点击目标的身份（指针动作填）：未导航回执要用它报「点的是什么」。 */
   readonly target?: BrowserMutationTarget
+  /** fill 实际走的写入路径：普通表单值、原生 select 或富文本 contenteditable。 */
+  readonly inputKind?: 'value' | 'select' | 'contenteditable'
+  /** fill 目标命中隐藏、极小、裁剪或相邻真实编辑器的辅助输入特征时给出明确诊断（不自动改写其他控件）。 */
+  readonly targetWarning?: string
   /**
    * 指针动作的派发事实。普通左键单击不带此字段。
    * 它只说明鼠标事件发到了哪里，不说明菜单出现或业务拖动已经完成。
