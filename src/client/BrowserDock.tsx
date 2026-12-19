@@ -30,6 +30,7 @@ import { browserCallsFrom, observeBrowser, visitedPages, type BrowserCall } from
 import {
   buildCallDiagnostic,
   buildFailuresDiagnostic,
+  buildRecentTraceDiagnostic,
   clientEnvironment,
   PLUGIN_VERSION,
   type DiagnosticInput,
@@ -293,6 +294,7 @@ export function BrowserDock(props: BrowserDockProps) {
     remediationDispatchNone: t('remediationDispatchNone'),
     remediationLaterLabel: t('remediationLaterLabel'),
     remediationLaterSuccess: t('remediationLaterSuccess'),
+    remediationDialogHandled: t('remediationDialogHandled'),
     remediationLaterHeading: t('remediationLaterHeading'),
     remediationPromptHeading: t('remediationPromptHeading'),
     remediationPromptCodes: t('remediationPromptCodes'),
@@ -494,12 +496,20 @@ export function BrowserDock(props: BrowserDockProps) {
               应该只有一句说明，而不是「只看失败」复选框加一条「暂无符合条件的操作记录」——
               那两句在没有记录可言的时候纯属自说自话。 */}
           {idle ? null : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 0', borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '6px 0', borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input type="checkbox" checked={failuresOnly} onChange={event => setFailuresOnly(event.target.checked)} />
                 {t('failuresOnly')}
               </label>
-              {/* 汇总入口只在真有失败时出现：没有失败可复制时摆一个按钮，等于承诺一份空报告。
+              <CopyButton
+                label={t('copyRecentTrace')}
+                copiedLabel={t('copied')}
+                failedLabel={t('copyError')}
+                title={t('copyRecentTraceHint')}
+                text={() => buildRecentTraceDiagnostic(calls, diagnosticFor(t('recentTraceHeading')))}
+                style={{ marginLeft: 'auto' }}
+              />
+              {/* 失败汇总入口只在真有失败时出现：没有失败可复制时摆一个按钮，等于承诺一份空报告。
                   它复制的是**全部**失败调用，不受「只看失败」过滤影响 —— 用户要的是完整现场。 */}
               {observation.failures > 0 ? (
                 <CopyButton
@@ -508,7 +518,6 @@ export function BrowserDock(props: BrowserDockProps) {
                   failedLabel={t('copyError')}
                   title={t('copyFailureHint')}
                   text={() => buildFailuresDiagnostic(calls, diagnosticFor(t('diagnosticHeading', { count: observation.failures })))}
-                  style={{ marginLeft: 'auto' }}
                 />
               ) : null}
             </div>

@@ -88,7 +88,7 @@ describe('browserCallsFrom', () => {
       subCalls: [settled('webpage_open', argsRaw, [{ type: 'text', text: resultText }])],
     }]))
 
-    expect(calls).toEqual([call({ callId: 'call-webpage_open', toolName: 'webpage_open', argsRaw, resultText })])
+    expect(calls).toEqual([call({ ptcBatchIndex: 1, callId: 'call-webpage_open', toolName: 'webpage_open', argsRaw, resultText })])
     expect(observeBrowser(calls)).toMatchObject({ calls: 1, running: false, url: 'https://nested.test', title: '嵌套页' })
   })
 
@@ -113,10 +113,10 @@ describe('browserCallsFrom', () => {
 
     expect(calls).toEqual([
       call({ callId: 'call-webpage_tabs', toolName: 'webpage_tabs', argsRaw: '{}' }),
-      call({ callId: 'call-webpage_open', toolName: 'webpage_open', argsRaw: '{"url":"https://running.test"}', resultText: openReceipt }),
-      call({ callId: 'call-webpage_screenshot', toolName: 'webpage_screenshot', argsRaw: '{"session_id":"t1"}', image }),
-      call({ callId: 'call-webpage_click', toolName: 'webpage_click', isError: true, argsRaw: '{"ref":"e1"}', resultText: '[NOT_FOUND] 未找到元素' }),
-      call({ callId: 'live-webpage_snapshot', toolName: 'webpage_snapshot', settled: false, argsRaw: '{"session_id":"t1"}' }),
+      call({ ptcBatchIndex: 1, callId: 'call-webpage_open', toolName: 'webpage_open', argsRaw: '{"url":"https://running.test"}', resultText: openReceipt }),
+      call({ ptcBatchIndex: 1, callId: 'call-webpage_screenshot', toolName: 'webpage_screenshot', argsRaw: '{"session_id":"t1"}', image }),
+      call({ ptcBatchIndex: 1, callId: 'call-webpage_click', toolName: 'webpage_click', isError: true, argsRaw: '{"ref":"e1"}', resultText: '[NOT_FOUND] 未找到元素' }),
+      call({ ptcBatchIndex: 1, callId: 'live-webpage_snapshot', toolName: 'webpage_snapshot', settled: false, argsRaw: '{"session_id":"t1"}' }),
     ])
     expect(observeBrowser(calls)).toMatchObject({ calls: 5, running: true, failures: 1, screenshots: 1, snapshots: 1 })
   })
@@ -134,8 +134,8 @@ describe('browserCallsFrom', () => {
     ], [pending]))
 
     expect(calls).toEqual([
-      call({ callId: pending.callId, toolName: 'webpage_snapshot', argsRaw, resultText: '已完成' }),
-      call({ callId: 'call-webpage_tabs', toolName: 'webpage_tabs', argsRaw: '{}' }),
+      call({ ptcBatchIndex: 1, callId: pending.callId, toolName: 'webpage_snapshot', argsRaw, resultText: '已完成' }),
+      call({ ptcBatchIndex: 1, callId: 'call-webpage_tabs', toolName: 'webpage_tabs', argsRaw: '{}' }),
     ])
     expect(observeBrowser(calls)).toMatchObject({ running: false, snapshots: 1 })
   })
@@ -643,3 +643,12 @@ describe('visitedPages', () => {
   })
 })
 
+
+it('直调无批次，脚本内共享批次，后续脚本另计', () => {
+  const calls = browserCallsFrom(snapshot([
+    settled('webpage_open', '{}'),
+    { ...settled('run_code', '{}'), subCalls: [settled('webpage_mouse', '{}'), settled('webpage_tabs', '{}')] },
+    { ...settled('run_code', '{}'), callId: 'second', subCalls: [settled('webpage_debug', '{}')] },
+  ]))
+  expect(calls.map(item => item.ptcBatchIndex)).toEqual([undefined, 1, 1, 2])
+})

@@ -1,5 +1,5 @@
 /**
- * `diagnostics.ts` 的行为回归：报告排版纯函数 + 剪贴板兜底。
+ * `diagnostics.ts` 的行为回归：报告排版纯函数（剪贴板见 clipboard.test.ts）。
  *
  * ## 夹具为什么直接取 locales.ts
  *
@@ -10,7 +10,7 @@
  * `locales.ts` 只有 `import type {} from '@deepseek-ai/dsh-client-ui-slots/client'`（类型导入在运行时
  * 被擦除），所以这个 node 环境的纯函数测试不会因此加载任何客户端 UI 运行时。
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   DISPATCH_NOT_REPLAYED,
   DISPATCH_NOT_REPLAYED_BLOCK,
@@ -27,7 +27,7 @@ import {
   buildCallDiagnostic,
   buildFailuresDiagnostic,
   clientEnvironment,
-  copyText,
+  buildRecentTraceDiagnostic,
   dispatchStateOf,
   errorCodeOf,
   isProjectionReceipt,
@@ -36,8 +36,93 @@ import {
   type DiagnosticInput,
   type DiagnosticLabels,
 } from './diagnostics.ts'
-import { zh } from './locales.ts'
+import { en, zh } from './locales.ts'
 import { observedPage, type BrowserCall } from './observation.ts'
+
+describe('后续进展与最近轨迹', () => {
+  const click = call({ toolName: 'webpage_mouse', argsRaw: '{"session_id":"t1","action":"click"}' })
+  const ok = { ...click, isError: false, resultText: 'ok' }
+
+  it('只排除明确不同的动作，坏参数保留为未知', () => {
+    const calls = [click, { ...ok, argsRaw: '{"action":"scroll"}' }, ok, { ...ok, argsRaw: '{' }]
+    const text = buildFailuresDiagnostic(calls, input(calls))
+    expect(text).not.toContain('##### 2.')
+    expect(text).toContain('##### 3.')
+    expect(text).toContain('##### 4.')
+  })
+
+  it('弹框只认同标签成功处理，排除查询、跨标签、未知标签和正文伪码', () => {
+    const failure = { ...click, resultText: 'Error: [BROWSER_JAVASCRIPT_DIALOG] blocked' }
+    const dialog = (action: string, session_id?: string) => ({
+      ...ok, toolName: 'webpage_dialog', argsRaw: JSON.stringify({ action, session_id }),
+    })
+    const calls = [failure, dialog('status', 't1'), dialog('accept', 't2'), dialog('accept'),
+      dialog('accept', 't1'), dialog('dismiss', 't1')]
+    const text = buildFailuresDiagnostic(calls, input(calls))
+    expect(text).toContain('弹框已由后续调用处理')
+    expect(text.match(/^##### .+$/gm)).toEqual(['##### 5. webpage_dialog', '##### 6. webpage_dialog'])
+    calls[0] = { ...failure, resultText: '正文\n' + failure.resultText }
+    expect(buildFailuresDiagnostic(calls, input(calls))).not.toContain('##### ')
+  })
+
+  it('五份长快照保留头尾并限制体积，失败原文仍完整', () => {
+    const failure = call({ toolName: 'webpage_snapshot', resultText: '[BROWSER_STALE_REF] ' + '错'.repeat(2200)
+      + '\ndispatch_state=not_dispatched\nRecovery: 原文' })
+    const successes = Array.from({ length: 5 }, (_, i) => ({
+      ...failure, isError: false, resultText: 'https://x.test/' + String(i) + ' epoch=' + String(i) + '\n' + 'x'.repeat(50000) + '\n末行',
+    }))
+    const calls = [failure, ...successes]
+    const text = buildFailuresDiagnostic(calls, input(calls))
+    expect(text.length).toBeLessThan(20000)
+    expect(text).toContain(failure.resultText)
+    expect(text.match(/\[truncated: original \d+ chars\]/g)).toHaveLength(5)
+    expect(text.match(/末行/g)).toHaveLength(5)
+    for (const item of successes) {
+      expect(text).toContain(item.resultText.split('\n')[0])
+      expect(buildCallDiagnostic(item, input(calls))).toContain('[truncated: original ')
+    }
+  })
+
+  it('无失败时只取最近网页调用，折叠单行值并保留批次', () => {
+    const calls = [{ ...ok, resultText: '已过期' }, { ...ok, ptcBatchIndex: 1 },
+      { ...ok, ptcBatchIndex: 1, resultText: 'x'.repeat(5000) },
+      { ...ok, ptcBatchIndex: 2, argsRaw: '{"action":"click\\n## 伪造"}', resultText: 'a\n## 伪造' },
+      { ...ok, toolName: 'other' }]
+    const text = buildRecentTraceDiagnostic(calls, input(calls), 3)
+    expect(text).not.toMatch(/已过期|^## 伪造|x{401}|other/m)
+    expect(text).toContain('https://example.com/a')
+    expect(text).toContain('webpage_mouse(click)')
+    expect(text.match(/\(PTC #\d+\)/g)).toEqual(['(PTC #1)', '(PTC #1)', '(PTC #2)'])
+    expect(buildRecentTraceDiagnostic(calls, input(calls), 0)).toBe('')
+    const failed = [1, 1, 2].map(ptcBatchIndex => ({ ...click, ptcBatchIndex }))
+    const report = buildFailuresDiagnostic(failed, input(failed))
+    expect(report).toContain('2 (PTC #1)')
+    expect(report).toContain('3 (PTC #2)')
+  })
+
+  it('默认取十条，长输入不挤掉末尾的 ref，运行中不报成功', () => {
+    const calls = Array.from({ length: 11 }, (_, i) => ({
+      ...ok, settled: i !== 10, argsRaw: JSON.stringify({ text: 'x'.repeat(500), ref: 'e' + String(i) }),
+    }))
+    const text = buildRecentTraceDiagnostic(calls, input(calls))
+    expect(text.match(/^### /gm)).toHaveLength(10)
+    expect(text).not.toContain('ref="e0"')
+    expect(text).toContain('ref="e10"')
+    expect(text).toContain('### 11. webpage_mouse · ' + LABELS.active)
+  })
+
+  it('两种语言都先核对完成情况再按恢复建议执行', () => {
+    for (const { remediationPrompt } of [zh, en]) {
+      const rules = remediationPrompt.split('\n')
+      expect(rules).toHaveLength(5)
+      expect(rules[0]).toMatch(/Recovery.*dispatch_state/)
+      expect(rules[1]).toMatch(/不重做|never redo/i)
+      expect(rules[2]).toContain('Recovery')
+      expect(rules[3]).toContain('dispatch_state=not_dispatched')
+      expect(rules[4]).toMatch(/页面|page/i)
+    }
+  })
+})
 
 /**
  * 一条**没经过** `presentBrowserError` 的裸 Error 回执。
@@ -151,6 +236,7 @@ const LABELS: DiagnosticLabels = {
   remediationDispatchNone: zh.remediationDispatchNone,
   remediationLaterLabel: zh.remediationLaterLabel,
   remediationLaterSuccess: zh.remediationLaterSuccess,
+  remediationDialogHandled: zh.remediationDialogHandled,
   remediationLaterHeading: zh.remediationLaterHeading,
   remediationPromptHeading: zh.remediationPromptHeading,
   remediationPromptCodes: zh.remediationPromptCodes,
@@ -1844,268 +1930,5 @@ describe('修复指引段：只摘有出处的原文', () => {
 
     expect(lines.filter(line => line.startsWith('## '))).toHaveLength(1)
     expect(lines.filter(line => line.startsWith('- 错误码:'))).toHaveLength(0)
-  })
-})
-/**
- * 复制路径（`copyText` / `copyWithSelection`）的行为回归。
- *
- * ## 这些用例只钉契约，不证明真剪贴板
- *
- * 全部断言都跑在**伪造的 `document` 与 `navigator.clipboard`** 上：node 环境没有真的事件派发、
- * 没有焦点，也没有系统剪贴板。所以这里能证明的只有「实现按哪几条判据判成败」「焦点有没有
- * 还回去」「writeText 不 settle 时会不会挂住」——**不能**证明真实 Electron 渲染进程里一次
- * 复制真的落到了系统剪贴板。判据本身的来源是真机实测（Electron 44.11.5：文档失焦时
- * `execCommand('copy')` 返回 true、`copy` 事件照派发，而剪贴板里没有内容），那次实测不是
- * 这些用例复现出来的；改判据前请回真机复测。
- */
-describe('copyText', () => {
-  /** 临时替换 `navigator.clipboard`，返回还原函数。 */
-  function stubClipboard(writeText: (text: string) => Promise<void>): () => void {
-    const holder = globalThis.navigator as unknown as { clipboard?: unknown }
-    const had = 'clipboard' in holder
-    const previous = holder.clipboard
-    Object.defineProperty(holder, 'clipboard', { value: { writeText }, configurable: true, writable: true })
-    return () => {
-      if (had) Object.defineProperty(holder, 'clipboard', { value: previous, configurable: true, writable: true })
-      else Reflect.deleteProperty(holder, 'clipboard')
-    }
-  }
-
-  /** 明确抹掉 `navigator.clipboard`：单独验兜底路径的用例不该受前一条用例的残留影响。 */
-  function stubNoClipboard(): void {
-    const holder = globalThis.navigator as unknown as { clipboard?: unknown }
-    const had = 'clipboard' in holder
-    const previous = holder.clipboard
-    Object.defineProperty(holder, 'clipboard', { value: undefined, configurable: true, writable: true })
-    restores.push(() => {
-      if (had) Object.defineProperty(holder, 'clipboard', { value: previous, configurable: true, writable: true })
-      else Reflect.deleteProperty(holder, 'clipboard')
-    })
-  }
-
-  /**
-   * 假的 `document`：只实现复制路径用得到的那几个接口。
-   *
-   * `dispatchCopy` 模拟「`execCommand('copy')` 真的走了复制流程」——真浏览器里那是它**同步
-   * 派发**的 `copy` 事件；假 document 没有事件循环，只能在这里按开关手动派发。`execCommand`
-   * 恒返回 `true`：要钉的正是「返回 true 也不能直接当成功」。
-   */
-  function fakeDocument(options: {
-    readonly dispatchCopy: boolean
-    readonly hasFocus?: boolean
-    /** 让 `execCommand` 抛错：验收尾（摘监听、摘 textarea、还焦点）在异常路径上照做。 */
-    readonly execThrows?: boolean
-  }): {
-    document: Record<string, unknown>
-    selected: string[]
-    focusCalls: { preventScroll?: boolean }[]
-    /** 关键动作的时间顺序；焦点恢复必须排在 execCommand 之后（说明它走的是 finally）。 */
-    log: string[]
-    execCalls: () => number
-    listenerCount: () => number
-  } {
-    const listeners: ((event: unknown) => void)[] = []
-    const selected: string[] = []
-    const focusCalls: { preventScroll?: boolean }[] = []
-    const log: string[] = []
-    let execCalls = 0
-    // 复制前的 activeElement：兜底路径结束时应该被 focus 回来（`preventScroll: true`）。
-    const activeElement = {
-      focus: (focusOptions?: { preventScroll?: boolean }) => {
-        focusCalls.push(focusOptions ?? {})
-        log.push('focus')
-      },
-    }
-    const area = {
-      value: '',
-      style: {} as Record<string, string>,
-      setAttribute: () => {},
-      select(this: { value: string }) { selected.push(this.value) },
-      remove: () => {},
-    }
-    const document = {
-      activeElement,
-      body: { appendChild: () => {} },
-      createElement: () => area,
-      hasFocus: () => options.hasFocus ?? true,
-      addEventListener: (type: string, listener: (event: unknown) => void) => {
-        if (type === 'copy') listeners.push(listener)
-      },
-      removeEventListener: (type: string, listener: (event: unknown) => void) => {
-        const index = listeners.indexOf(listener)
-        if (index >= 0) listeners.splice(index, 1)
-      },
-      execCommand: () => {
-        execCalls += 1
-        log.push('exec')
-        if (options.execThrows === true) throw new Error('execCommand refused')
-        if (options.dispatchCopy) for (const listener of [...listeners]) listener({ type: 'copy' })
-        return true
-      },
-    }
-    return {
-      document,
-      selected,
-      focusCalls,
-      log,
-      execCalls: () => execCalls,
-      listenerCount: () => listeners.length,
-    }
-  }
-
-  /** 把假 `document` 挂到 `globalThis` 上，退出时还原。 */
-  function stubDocument(fake: Record<string, unknown>): void {
-    const holder = globalThis as unknown as { document?: unknown }
-    const had = 'document' in holder
-    const previous = holder.document
-    Object.defineProperty(holder, 'document', { value: fake, configurable: true, writable: true })
-    restores.push(() => {
-      if (had) Object.defineProperty(holder, 'document', { value: previous, configurable: true, writable: true })
-      else Reflect.deleteProperty(holder, 'document')
-    })
-  }
-
-  const restores: (() => void)[] = []
-  afterEach(() => {
-    for (const restore of restores.splice(0)) restore()
-  })
-
-  it('空串不写剪贴板', async () => {
-    await expect(copyText('')).resolves.toBe(false)
-  })
-
-  it('异步剪贴板可用时走它', async () => {
-    const written: string[] = []
-    restores.push(stubClipboard(async (text) => { written.push(text) }))
-    await expect(copyText('报告正文')).resolves.toBe(true)
-    expect(written).toEqual(['报告正文'])
-  })
-
-  it('execCommand 返回 true 但没派发 copy 事件时判失败', async () => {
-    // 钉住「不能用 execCommand 的返回值当成功」：实测失焦时它就是返回 true 而剪贴板没内容，
-    // 所以判据换成「窗口内有没有真的收到 copy 事件」。这里是伪造 DOM 的行为断言，不代表真机。
-    stubNoClipboard()
-    const fake = fakeDocument({ dispatchCopy: false })
-    stubDocument(fake.document)
-
-    await expect(copyText('兜底正文')).resolves.toBe(false)
-    // 兜底确实执行过：文本被选中、execCommand 调了一次、焦点还回去了。
-    expect(fake.selected).toEqual(['兜底正文'])
-    expect(fake.execCalls()).toBe(1)
-    expect(fake.focusCalls).toEqual([{ preventScroll: true }])
-    // 一次性监听不能在复制之后留在 document 上。
-    expect(fake.listenerCount()).toBe(0)
-  })
-
-  it('收到 copy 事件且文档有焦点时判成功', async () => {
-    stubNoClipboard()
-    const fake = fakeDocument({ dispatchCopy: true, hasFocus: true })
-    stubDocument(fake.document)
-
-    await expect(copyText('兜底正文')).resolves.toBe(true)
-    expect(fake.execCalls()).toBe(1)
-    expect(fake.listenerCount()).toBe(0)
-  })
-
-  it('收到 copy 事件但文档失焦时仍判失败', async () => {
-    // 实测那条：失焦时事件照派发、返回值也照给 true，但系统剪贴板没被写入。焦点因此是
-    // 与 copy 事件并列的第二条判据，缺一不可。
-    stubNoClipboard()
-    const fake = fakeDocument({ dispatchCopy: true, hasFocus: false })
-    stubDocument(fake.document)
-
-    await expect(copyText('兜底正文')).resolves.toBe(false)
-    expect(fake.execCalls()).toBe(1)
-  })
-
-  it('兜底结束后把焦点还给复制前的元素', async () => {
-    // 实测缺口：复制后 document.activeElement 会从按钮变成 BODY，键盘用户就此掉出按钮。
-    // 参考实现（harness ui-primitives 的 writeClipboard）在 finally 里恢复，这里钉住这条：
-    // 焦点恢复必须发生在 execCommand 之后——只在失败分支里补一句是做不到这个顺序的。
-    stubNoClipboard()
-    const fake = fakeDocument({ dispatchCopy: true, hasFocus: true })
-    stubDocument(fake.document)
-
-    await expect(copyText('焦点正文')).resolves.toBe(true)
-    expect(fake.focusCalls).toEqual([{ preventScroll: true }])
-    expect(fake.log).toEqual(['exec', 'focus'])
-  })
-
-  it('execCommand 抛错时也还原现场（焦点与监听都要收尾）', async () => {
-    // 异常路径同样要收尾：否则一次失败的复制会留下抢走焦点的 textarea 和挂着的监听。
-    stubNoClipboard()
-    const fake = fakeDocument({ dispatchCopy: false, execThrows: true })
-    stubDocument(fake.document)
-
-    await expect(copyText('异常正文')).resolves.toBe(false)
-    expect(fake.focusCalls).toEqual([{ preventScroll: true }])
-    expect(fake.listenerCount()).toBe(0)
-  })
-
-  it('writeText 永不 settle 时在上限内继续走兜底，不挂住按钮', async () => {
-    // 伪造 DOM 上的行为断言：真机里这个 promise 长时间不 settle 会让按钮一直卡在「复制中」，
-    // 所以给 writeText 加了超时；超时按「这条路失败」处理，接着试兜底（这里兜底成功）。
-    vi.useFakeTimers()
-    try {
-      restores.push(stubClipboard(() => new Promise<void>(() => {})))
-      const fake = fakeDocument({ dispatchCopy: true, hasFocus: true })
-      stubDocument(fake.document)
-
-      let settled: boolean | undefined
-      const pending = copyText('超时正文').then((value) => {
-        settled = value
-        return value
-      })
-
-      // 上限之内不返回：证明它确实在等异步结果，而不是立刻判失败。
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(settled).toBeUndefined()
-
-      // 越过上限：转兜底并成功，不把「异步那条没回音」直接当最终失败。
-      await vi.advanceTimersByTimeAsync(600)
-      await expect(pending).resolves.toBe(true)
-      expect(settled).toBe(true)
-      expect(fake.execCalls()).toBe(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('writeText 永不 settle 且兜底也没成时判失败，同样不挂住', async () => {
-    vi.useFakeTimers()
-    try {
-      restores.push(stubClipboard(() => new Promise<void>(() => {})))
-      const fake = fakeDocument({ dispatchCopy: false })
-      stubDocument(fake.document)
-
-      const pending = copyText('超时正文')
-      await vi.advanceTimersByTimeAsync(1600)
-      await expect(pending).resolves.toBe(false)
-      expect(fake.execCalls()).toBe(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('异步剪贴板被拒时退回 execCommand', async () => {
-    restores.push(stubClipboard(async () => { throw new Error('not a secure context') }))
-    const fake = fakeDocument({ dispatchCopy: true, hasFocus: true })
-    stubDocument(fake.document)
-
-    await expect(copyText('兜底正文')).resolves.toBe(true)
-    expect(fake.selected).toEqual(['兜底正文'])
-    expect(fake.execCalls()).toBe(1)
-  })
-
-  it('没有任何剪贴板通路时如实返回 false', async () => {
-    const holder = globalThis as unknown as { document?: unknown }
-    const hadDocument = 'document' in holder
-    if (hadDocument) {
-      const previousDocument = holder.document
-      Reflect.deleteProperty(holder, 'document')
-      restores.push(() => Object.defineProperty(holder, 'document', { value: previousDocument, configurable: true, writable: true }))
-    }
-    // node 环境没有 navigator.clipboard，也没有 document。
-    await expect(copyText('无处可写')).resolves.toBe(false)
   })
 })

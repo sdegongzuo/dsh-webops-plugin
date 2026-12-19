@@ -22,6 +22,8 @@ export interface WireImageRef {
 
 /** 会话里的一次 `webpage_*` 调用，运行中与已结算统一成同一个形状。 */
 export interface BrowserCall {
+  /** 按会话中的 run_code 遍历顺序从 1 编号，直调不填。 */
+  readonly ptcBatchIndex?: number
   readonly callId: string
   readonly toolName: string
   /** 已拿到结果（`tool-result` 节点）为 true；仍在跑为 false。 */
@@ -313,25 +315,37 @@ export function browserCallsFrom(chatSnapshot: unknown): readonly BrowserCall[] 
   const visited = new WeakSet<object>()
   const callIndices = new Map<string, number>()
 
-  function visit(node: unknown): void {
+  let batchCount = 0
+  const batches = new Map<string, number>()
+  function visit(node: unknown, ptcBatchIndex?: number): void {
     const record = asRecord(node)
     if (record === undefined || visited.has(record)) return
     visited.add(record)
 
     const name = record.kind === 'tool-result' ? asRecord(record.call)?.name : record.name
+    if (name === 'run_code') {
+      const id = typeof record.callId === 'string' ? record.callId : ''
+      ptcBatchIndex = batches.get(id) ?? ++batchCount
+      if (id !== '') batches.set(id, ptcBatchIndex)
+    }
     if (isBrowserToolName(name)) {
-      const call = callFromBlock(record, name)
+      const raw = callFromBlock(record, name)
+      const call = ptcBatchIndex === undefined ? raw : { ...raw, ptcBatchIndex }
       const index = callIndices.get(call.callId)
       if (index === undefined) {
         if (call.callId !== '') callIndices.set(call.callId, calls.length)
         calls.push(call)
-      } else if (call.settled && !calls[index]?.settled) {
-        // 同一调用出现两种状态时，用回执更新原位置。
-        calls[index] = call
+      } else {
+        const previous = calls[index]
+        if (previous !== undefined) {
+          const best = call.settled && !previous.settled ? call : previous
+          const batch = previous.ptcBatchIndex ?? ptcBatchIndex
+          calls[index] = batch === undefined ? best : { ...best, ptcBatchIndex: batch }
+        }
       }
     }
 
-    for (const child of asArray(record.subCalls)) visit(child)
+    for (const child of asArray(record.subCalls)) visit(child, ptcBatchIndex)
   }
 
   for (const node of asArray(legacy.nodes)) {

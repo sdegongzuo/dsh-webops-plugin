@@ -76,7 +76,7 @@ import {
 } from '../browser/error-markers.ts'
 import { preparationSentence, receiptFromFolded, receiptFromHeader, type ActionReceiptFact } from '../browser/action-receipt.ts'
 import { recoveryAdviceOf } from '../browser/types.ts'
-import { observedPage, parseBrowserUrl, type BrowserCall } from './observation.ts'
+import { isBrowserToolName, observedPage, parseBrowserUrl, type BrowserCall } from './observation.ts'
 
 /** 报告里要交代的页面身份；字段缺失（或空串）就整行不写，不输出「未命名」之类的占位。 */
 export interface DiagnosticPage {
@@ -136,6 +136,7 @@ export interface DiagnosticLabels {
   /** 该条失败之后同种工具又成功过的标签；`{count}` 与 `{sequences}` 由报告填。 */
   readonly remediationLaterLabel: string
   readonly remediationLaterSuccess: string
+  readonly remediationDialogHandled: string
   /**
    * 下面那段「后续成功的参数与回执原文」的小标题。
    *
@@ -611,7 +612,7 @@ function renderFacts(call: BrowserCall, input: DiagnosticInput): string[] {
   const { labels, sessionCalls, current } = input
   const lines: string[] = []
   const index = sessionCalls.indexOf(call)
-  if (index >= 0) lines.push(fact(labels.sequence, String(index + 1)))
+  if (index >= 0) lines.push(fact(labels.sequence, String(index + 1) + batchSuffix(call)))
   lines.push(...pageLines(pageOfCall(call, current), current, labels))
   if (call.isError) {
     const code = errorCodeOf(call.resultText)
@@ -632,18 +633,26 @@ function renderFacts(call: BrowserCall, input: DiagnosticInput): string[] {
   return lines
 }
 
-/**
- * 渲染一条记录。
- *
- * 页面行只在与报告头部不同时出现：批量诊断多个失败时它们大多落在同一页，逐条重复同一个
- * 地址只会把报告撑长而不增加信息；不同的那一条才需要单独点名。
- */
+function batchSuffix(call: BrowserCall): string {
+  return call.ptcBatchIndex === undefined ? '' : ` (PTC #${String(call.ptcBatchIndex)})`
+}
+
+/** 只裁展示用的成功回执，保留开头身份与末尾摘要。 */
+function receiptText(call: BrowserCall, labels: DiagnosticLabels): string {
+  const text = call.resultText
+  if (text === '') return labels.noReceipt
+  if (!call.settled || call.isError || text.length <= 2000) return text
+  const marker = `\n[truncated: original ${String(text.length)} chars]\n`
+  return text.slice(0, 1500) + marker + text.slice(-(500 - marker.length))
+}
+
+/** 渲染一条记录。页面行只在与报告头部不同时出现。 */
 function renderCall(call: BrowserCall, ordinal: number, input: DiagnosticInput): string {
   const { labels } = input
   const facts = [sectionTitle(call, ordinal, labels), ...renderFacts(call, input)].join('\n')
   const args = call.argsRaw === '' ? '—' : call.argsRaw
   const argsBlock = `${labels.arguments}:\n${fenced(args, 'json')}`
-  const receiptBlock = `${labels.receipt}:\n${fenced(call.resultText === '' ? labels.noReceipt : call.resultText, 'text')}`
+  const receiptBlock = `${labels.receipt}:\n${fenced(receiptText(call, labels), 'text')}`
   // 列表行与「调用参数:」之间必须空行：紧贴着的话，Markdown 会把后者当成列表项的续行，
   // 粘进对话就缩进到项目符号下面，读起来像参数属于最后一条事实。
   return [facts, argsBlock, receiptBlock].join('\n\n')
@@ -745,6 +754,7 @@ function renderHeader(count: number, input: DiagnosticInput): string {
  */
 /** 一条「之后的同种工具调用」：会话内序号（1 起，与报告内编号同源）加调用本身。 */
 interface LaterSuccess {
+  readonly handledDialog?: boolean
   readonly sequence: number
   readonly call: BrowserCall
 }
@@ -757,6 +767,10 @@ interface LaterSuccess {
  * @param argsRaw - 模型发出的原始参数 JSON。
  */
 function tabOfArgs(argsRaw: string): string | undefined {
+  return stringArg(argsRaw, 'session_id')
+}
+
+function argsObject(argsRaw: string): Record<string, unknown> | undefined {
   if (argsRaw === '') return undefined
   let parsed: unknown
   try {
@@ -765,8 +779,12 @@ function tabOfArgs(argsRaw: string): string | undefined {
     return undefined
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-  const value = (parsed as Record<string, unknown>)['session_id']
-  return typeof value === 'string' && value !== '' ? value : undefined
+  return parsed as Record<string, unknown>
+}
+
+function stringArg(argsRaw: string, key: 'session_id' | 'action'): string | undefined {
+  const value = argsObject(argsRaw)?.[key]
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
 /**
@@ -864,15 +882,8 @@ function successTabOf(call: BrowserCall): string | undefined {
 }
 
 /**
- * 该条失败之后，同一种工具**已经成功**的调用（按会话顺序）。
- *
- * 「之后又成功了」本身就是最省事的处置证据：模型不必再从回执里推断这次失败还成不成立。
- * 只认同工具名，不猜「同一个目标」：参数里没有稳定可比的对象标识，猜错会给出错误的
- * 「已经好了」结论，比不给更糟。
- *
- * 工具名之外唯一可用的粗判据是**标签号**（见 {@link sameTabOrUnknown}）：另一个标签上的
- * 成功调用与这条失败无关，把它当「后续进展」会让读者以为这边的事情已经做完了 —— 这比体积
- * 问题更糟。只有两侧标签号都有值且不相等时才排除，缺失一律保留。
+ * 同工具排除明确不同的标签和合并工具动作，未知时保留证据，不推断目标相同。
+ * 弹框处理另计，必须明确同标签，处理成功也不代表原动作完成。
  *
  * 返回的是**调用本身**（不只是序号）：调用方还要把它的参数与回执原文贴进指引段 —— 只给
  * 一个「会话内序号 2」，把报告粘到新会话后那边看不到那次的任何证据，仍然判不出事情做成没有。
@@ -883,11 +894,26 @@ function laterSuccessesOf(call: BrowserCall, sessionCalls: readonly BrowserCall[
   const start = sessionCalls.indexOf(call)
   if (start < 0) return []
   const failedTab = tabOfArgs(call.argsRaw)
+  const action = ['webpage_mouse', 'webpage_input', 'webpage_debug', 'webpage_tabs'].includes(call.toolName)
+    ? stringArg(call.argsRaw, 'action') : undefined
+  const blocked = errorCodeOf(call.resultText) === 'BROWSER_JAVASCRIPT_DIALOG'
   const later: LaterSuccess[] = []
   for (let cursor = start + 1; cursor < sessionCalls.length; cursor += 1) {
     const candidate = sessionCalls[cursor]
     if (candidate === undefined || !candidate.settled || candidate.isError) continue
+    if (blocked && candidate.toolName === 'webpage_dialog') {
+      const resolution = stringArg(candidate.argsRaw, 'action')
+      if (failedTab !== undefined && successTabOf(candidate) === failedTab
+        && (resolution === 'accept' || resolution === 'dismiss')) {
+        later.push({ sequence: cursor + 1, call: candidate, handledDialog: true })
+      }
+      continue
+    }
     if (candidate.toolName !== call.toolName) continue
+    if (action !== undefined) {
+      const next = stringArg(candidate.argsRaw, 'action')
+      if (next !== undefined && next !== action) continue
+    }
     // 成功侧按证据强度取标签号（回执自报优先，只有不换标签的白名单工具才回落参数）：
     // 理由与「为什么不像上一轮那样一律不认参数」的区分见 {@link successTabOf}。
     if (!sameTabOrUnknown(failedTab, successTabOf(candidate))) continue
@@ -910,10 +936,10 @@ function laterSuccessesOf(call: BrowserCall, sessionCalls: readonly BrowserCall[
  */
 function renderLaterSuccess(later: LaterSuccess, labels: DiagnosticLabels): string {
   const args = later.call.argsRaw === '' ? '—' : later.call.argsRaw
-  const resultText = later.call.resultText === '' ? labels.noReceipt : later.call.resultText
+  const resultText = receiptText(later.call, labels)
   // 序号进标题行，读者能对回摘要里那句「会话内序号 …」；工具名照旧过 inline。
   return [
-    `##### ${String(later.sequence)}. ${inline(later.call.toolName)}`,
+    `##### ${String(later.sequence)}. ${inline(later.call.toolName + batchSuffix(later.call))}`,
     `${labels.arguments}:\n${fenced(args, 'json')}`,
     `${labels.receipt}:\n${fenced(resultText, 'text')}`,
   ].join('\n\n')
@@ -1031,7 +1057,12 @@ function renderRemediation(calls: readonly BrowserCall[], input: DiagnosticInput
       // 摘要只写次数与序号，原文统一收进那个共用小节（同一次调用只贴一次，见 renderRemediation 的
       // 注释）。序号过多时先缩成「首尾保留」的形状，末尾再拼上完整的小节提示 —— 这两件事都不能
       // 交给 inline 的 300 字符截断兜底，理由见 laterSummaryLine 与 laterSequences 的注释。
-      factsOfCall.push(laterSummaryLine(later, labels))
+      const retries = later.filter(item => !item.handledDialog)
+      const dialogs = later.filter(item => item.handledDialog)
+      if (retries.length > 0) factsOfCall.push(laterSummaryLine(retries, labels))
+      if (dialogs.length > 0) factsOfCall.push(laterSummaryLine(dialogs, {
+        ...labels, remediationLaterSuccess: labels.remediationDialogHandled,
+      }))
     }
     entries.push(factsOfCall.join('\n'))
   }
@@ -1079,6 +1110,36 @@ export function buildCallDiagnostic(call: BrowserCall, input: DiagnosticInput): 
 export function buildFailuresDiagnostic(calls: readonly BrowserCall[], input: DiagnosticInput): string {
   const failed = calls.filter(call => call.settled && call.isError)
   return renderReport(failed, input)
+}
+
+/** 优先保留定位信息，避免大段输入把末尾的标签号和 ref 挤掉。 */
+function traceArgs(raw: string): string {
+  const args = argsObject(raw)
+  if (args === undefined) return raw || '—'
+  const keys = ['session_id', 'ref', 'target', 'key', 'x', 'y', 'url', 'query', 'text', 'value']
+  const summary = keys.filter(key => Object.hasOwn(args, key))
+    .map(key => key + '=' + fitInline(JSON.stringify(args[key]), 90))
+  return summary.length === 0 ? raw : summary.join(' ')
+}
+
+/** 按会话原序号摘录最近调用，不受面板的失败筛选影响。 */
+export function buildRecentTraceDiagnostic(calls: readonly BrowserCall[], input: DiagnosticInput, limit = 10): string {
+  if (!Number.isFinite(limit) || limit < 1) return ''
+  const recent = calls.filter(call => isBrowserToolName(call.toolName)).slice(-Math.floor(limit))
+  if (recent.length === 0) return ''
+  const { labels, sessionCalls } = input
+  const rows = recent.map(call => {
+    const index = sessionCalls.indexOf(call)
+    const action = stringArg(call.argsRaw, 'action')
+    const name = action === undefined ? call.toolName : `${call.toolName}(${action})`
+    const status = !call.settled ? labels.active : call.isError ? labels.failure : labels.succeeded
+    return [
+      `### ${inline((index < 0 ? '—' : String(index + 1)) + batchSuffix(call))}. ${inline(name)} · ${status}`,
+      fact(labels.arguments, traceArgs(call.argsRaw)),
+      fact(labels.receipt, firstLineOf(call.resultText.slice(0, 400)) || labels.noReceipt),
+    ].join('\n')
+  })
+  return [renderHeader(recent.length, input), ...rows].join('\n\n')
 }
 
 /** 渲染进程的 User-Agent：Electron / Chrome 版本都在这条串里，是排障时最省事的版本证据。 */
