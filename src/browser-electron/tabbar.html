@@ -65,16 +65,27 @@
     border-bottom: 1px solid var(--line);
   }
   #navbar button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
     flex: 0 0 auto; width: 26px; height: 26px;
     border: 0; border-radius: 6px; cursor: pointer;
     background: transparent; color: var(--fg-dim); font-size: 14px; line-height: 24px;
-    padding: 0;
+    padding: 0; position: relative;
   }
   #navbar button:hover:not(:disabled) { background: rgba(127,127,127,0.14); color: var(--fg); }
   #navbar button[aria-expanded="true"] { background: rgba(127,127,127,0.2); color: var(--accent); }
   #navbar button:disabled { opacity: 0.35; cursor: default; }
   #navbar #download-video {
-    width: auto; padding: 0 7px; font-size: 12px; white-space: nowrap;
+    width: auto; padding: 0 9px; font-size: 12px; font-weight: 500; white-space: nowrap;
+  }
+  #navbar #download-video:not(:disabled) {
+    background: rgba(51, 112, 255, 0.12); color: var(--accent);
+  }
+  #navbar #download-video:hover:not(:disabled) {
+    background: rgba(51, 112, 255, 0.2); color: var(--accent);
+  }
+  #navbar #download-panel-toggle[data-active="1"]::after {
+    content: ""; position: absolute; top: 4px; right: 4px;
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
   }
   #url {
     flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 8px;
@@ -141,8 +152,17 @@
     <button id="reload" title="刷新">⟳</button>
     <input id="url" type="text" spellcheck="false" placeholder="输入网址，回车跳转" />
     <button id="download-video" type="button" disabled>下载视频</button>
-    <button id="download-panel-toggle" type="button" title="下载" aria-label="下载" aria-expanded="false">↓</button>
-    <button id="history-panel-toggle" type="button" title="历史记录 (Ctrl+H)" aria-label="历史记录" aria-expanded="false">◷</button>
+    <button id="download-panel-toggle" type="button" title="下载" aria-label="下载" aria-expanded="false">
+      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 3.5v8.5m0 0-3.2-3.2M10 12l3.2-3.2M4.5 15.5h11" />
+      </svg>
+    </button>
+    <button id="history-panel-toggle" type="button" title="历史记录 (Ctrl+H)" aria-label="历史记录" aria-expanded="false">
+      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="6.5" />
+        <path d="M10 6.5V10l2.4 1.6" />
+      </svg>
+    </button>
   </div>
 <script>
   const bar = document.getElementById('bar')
@@ -322,6 +342,7 @@
   const downloadPanelToggle = document.getElementById('download-panel-toggle')
   window.dshTabBar?.onVideoDownloadState(state => {
     downloadPanelToggle.setAttribute('aria-expanded', String(Boolean(state.open)))
+    downloadPanelToggle.dataset.active = state.activeCount > 0 ? '1' : '0'
     const parts = []
     if (state.activeCount > 0) parts.push(`${state.activeCount} 进行中`)
     if (state.queuedCount > 0) parts.push(`${state.queuedCount} 排队中`)

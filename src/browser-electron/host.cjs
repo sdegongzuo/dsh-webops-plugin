@@ -492,12 +492,12 @@ function sendVideoDownloadState() {
 
 function layoutDownloadPanel(bounds) {
   if (!downloadPanel) return
-  const width = Math.min(420, bounds.width - 16)
+  const width = Math.min(460, bounds.width - 16)
   const panelState = mergedDownloadPanel()
   const rows = panelState.items.length
   const topItem = panelState.items[0]
-  const detailsHeight = topItem?.status === 'confirming' ? 168 : topItem?.status === 'downloading' ? 76 : topItem?.message ? 42 : 0
-  const height = Math.min(520, downloadPanelHeight ?? Math.max(112, 57 + rows * 82 + detailsHeight), bounds.height - TAB_BAR_HEIGHT - 8)
+  const detailsHeight = topItem?.status === 'confirming' ? 180 : topItem?.status === 'downloading' ? 84 : topItem?.message ? 46 : 0
+  const height = Math.min(560, downloadPanelHeight ?? Math.max(168, 68 + rows * 92 + detailsHeight), bounds.height - TAB_BAR_HEIGHT - 8)
   const visible = downloadPanelOpen && width > 0 && height > 0
   downloadPanel.setVisible(visible)
   if (visible) {
@@ -733,7 +733,7 @@ function handleVideoDownload(event, action, payload) {
   }
   else if (action === 'panel-size') {
     if (!Number.isInteger(payload) || payload < 50 || payload > 10000) return
-    const height = Math.min(payload, 520)
+    const height = Math.min(payload, 560)
     if (downloadPanelHeight === height) return
     downloadPanelHeight = height
     if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())

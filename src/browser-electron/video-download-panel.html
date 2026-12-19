@@ -7,133 +7,673 @@
 <style>
   :root {
     color-scheme: light dark;
-    --surface: #fff; --fg: #202124; --muted: #5f6368; --line: #dfe3ea;
-    --hover: #eef2f7; --accent: #165ed0; --error: #ab2922;
-    font: 13px system-ui, "Microsoft YaHei UI", sans-serif;
+    --surface: #ffffff;
+    --surface-sub: #f6f8fb;
+    --surface-card: #ffffff;
+    --fg: #1b1f26;
+    --muted: #606975;
+    --line: #e4e8ef;
+    --line-strong: #cfd6e2;
+    --hover: #eef2f8;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --success: #15803d;
+    --success-soft: #ecfdf3;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --error: #dc2626;
+    --error-soft: #fef2f2;
+    --shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --surface: #25272d; --fg: #edf0f5; --muted: #aeb5c2; --line: #434854;
-      --hover: #323743; --accent: #8ab4ff; --error: #ffaaa4;
+      --surface: #1e2128;
+      --surface-sub: #171a20;
+      --surface-card: #242832;
+      --fg: #eef2f7;
+      --muted: #9aa3b2;
+      --line: #323744;
+      --line-strong: #454c5d;
+      --hover: #2d3340;
+      --accent: #60a5fa;
+      --accent-hover: #3b82f6;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --success: #4ade80;
+      --success-soft: rgba(74, 222, 128, 0.14);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --error: #f87171;
+      --error-soft: rgba(248, 113, 113, 0.14);
+      --shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 3px 5px 8px; background: transparent; color: var(--fg); }
+  body {
+    margin: 0;
+    padding: 6px 8px 12px;
+    background: transparent;
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
   #panel {
-    display: flex; flex-direction: column; max-height: calc(100dvh - 11px);
-    border: 1px solid var(--line); border-radius: 12px;
-    background: var(--surface); box-shadow: 0 3px 7px #0003; overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 18px);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
   }
   header {
-    display: flex; align-items: center; justify-content: space-between;
-    min-height: 43px; padding: 0 10px 0 15px; border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 48px;
+    padding: 0 10px 0 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    flex: 0 0 auto;
   }
-  h1 { font-size: 14px; font-weight: 650; margin: 0; }
-  .header-actions { display: flex; align-items: center; gap: 3px; }
-  #empty { margin: 0; padding: 17px 15px; color: var(--muted); }
-  #setup-notice { margin: 0; padding: 9px 13px; color: var(--muted); overflow-wrap: anywhere; }
-  #setup { min-height: 0; overflow: auto; padding: 10px 13px 12px; }
+  .header-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .header-icon {
+    width: 18px;
+    height: 18px;
+    color: var(--accent);
+    flex: none;
+  }
+  h1 {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    margin: 0;
+  }
+  #summary-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  button, select, input {
+    font: inherit;
+    color: var(--fg);
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 10px;
+    background: transparent;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    transition: background-color .14s ease, border-color .14s ease, color .14s ease, opacity .14s ease;
+  }
+  button:hover:not(:disabled) { background: var(--hover); }
+  button:disabled, select:disabled { cursor: default; opacity: 0.48; }
+  button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  #open-setup {
+    color: var(--muted);
+    padding: 5px 9px;
+  }
+  #open-setup:hover:not(:disabled) { color: var(--fg); }
+  #close {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 18px;
+    line-height: 1;
+  }
+  #close:hover { color: var(--fg); }
+
+  /* 空状态 */
+  #empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 28px 24px 30px;
+    gap: 6px;
+  }
+  .empty-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: var(--surface-sub);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 4px;
+  }
+  .empty-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .empty-sub {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted);
+    max-width: 300px;
+    line-height: 1.5;
+  }
+
+  /* 提示条 */
+  #setup-notice {
+    margin: 10px 12px 0;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  /* 工具配置表单 */
+  #setup {
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 14px 14px;
+    background: var(--surface-sub);
+  }
   #setup fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-  .setup-intro, #setup-env, #setup-message { margin: 0 0 8px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-  #setup-message { color: var(--error); margin-top: 8px; }
-  .setup-links { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-  .setup-label { display: block; font-size: 12px; margin: 6px 0 2px; }
-  .setup-field { display: flex; gap: 5px; }
-  .setup-field input {
-    min-width: 0; flex: 1; padding: 4px 6px; font: inherit; color: var(--fg);
-    background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  .setup-card {
+    background: var(--surface-card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
   }
-  #list { list-style: none; padding: 0; margin: 0; overflow: auto; }
-  li { padding: 10px 13px; }
-  li + li { border-top: 1px solid var(--line); }
-  .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
-  .details { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; }
-  .speed { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .metadata { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-  .metadata span { border-radius: 6px; padding: 2px 6px; background: var(--hover); color: var(--fg); font-size: 11px; }
-  .quality-row { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--muted); }
-  .quality-row label { flex: none; }
+  .setup-intro {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .setup-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .setup-links button {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .setup-links button:hover:not(:disabled) {
+    background: var(--accent);
+    color: #fff;
+  }
+  #setup-env {
+    margin: 0 0 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+  }
+  .setup-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .setup-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--fg);
+    margin: 0 0 4px;
+  }
+  .setup-field {
+    display: flex;
+    gap: 6px;
+  }
+  .setup-field input {
+    min-width: 0;
+    flex: 1;
+    height: 30px;
+    padding: 0 9px;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    outline: none;
+  }
+  .setup-field input:focus { border-color: var(--accent); }
+  .setup-field input[readonly] { background: var(--surface-sub); color: var(--muted); }
+  .setup-field button {
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    padding: 0 10px;
+    height: 30px;
+    flex: none;
+  }
+  #setup-message {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--error-soft);
+    color: var(--error);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .setup-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  /* 任务列表 */
+  #list {
+    list-style: none;
+    padding: 10px 10px 12px;
+    margin: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--surface-sub);
+  }
+  #list::-webkit-scrollbar, #setup::-webkit-scrollbar { width: 6px; }
+  #list::-webkit-scrollbar-thumb, #setup::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border-radius: 999px;
+  }
+  .task-card {
+    background: var(--surface-card);
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 11px 12px;
+    transition: border-color .14s ease;
+  }
+  .task-card:hover { border-color: var(--line-strong); }
+  .task-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-top: 5px;
+    flex: none;
+    background: var(--muted);
+  }
+  .task-card[data-status="downloading"] .status-dot,
+  .task-card[data-status="identifying"] .status-dot,
+  .task-card[data-status="preparing"] .status-dot,
+  .task-card[data-status="merging"] .status-dot,
+  .task-card[data-status="saving"] .status-dot {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .task-card[data-status="confirming"] .status-dot {
+    background: var(--warn);
+    box-shadow: 0 0 0 3px var(--warn-soft);
+  }
+  .task-card[data-status="completed"] .status-dot,
+  .task-card[data-status="complete"] .status-dot {
+    background: var(--success);
+  }
+  .task-card[data-status="failed"] .status-dot,
+  .task-card[data-status="interrupted"] .status-dot {
+    background: var(--error);
+  }
+  .task-head-main {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--fg);
+  }
+  .details {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .task-card[data-status="completed"] .status,
+  .task-card[data-status="complete"] .status { color: var(--success); }
+  .task-card[data-status="failed"] .status { color: var(--error); }
+  .task-card[data-status="confirming"] .status { color: var(--warn); font-weight: 550; }
+  .task-card[data-status="downloading"] .status { color: var(--accent); font-weight: 550; }
+  .speed {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* 现代进度条 */
+  .progress-wrap {
+    margin-top: 9px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--hover);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), #60a5fa);
+    transition: width .22s ease;
+  }
+  .progress-wrap[data-indeterminate="1"] .progress-fill {
+    width: 38%;
+    animation: indeterminate 1.3s ease-in-out infinite;
+  }
+  @keyframes indeterminate {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(280%); }
+  }
+  .transfer-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .transfer, .tracks { margin: 0; }
+
+  /* 媒体元信息芯片 */
+  .metadata {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 9px;
+  }
+  .metadata span {
+    border-radius: 6px;
+    padding: 2px 7px;
+    background: var(--surface-sub);
+    border: 1px solid var(--line);
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  /* 画质与路径信息条 */
+  .quality-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 9px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .quality-label { flex: none; font-weight: 550; }
   .quality-choice { flex: 1 1 auto; min-width: 0; max-width: 100%; }
-  .quality-single { color: var(--fg); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .destination, .source, .transfer, .tracks { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
-  .destination, .source { display: flex; align-items: center; gap: 5px; }
-  .destination-path, .source-url { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .change-directory, .open-source { flex: none; color: var(--accent); }
-  .transfer, .tracks { font-variant-numeric: tabular-nums; }
-  .message { margin: 5px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-  li[data-status="failed"] .message { color: var(--error); }
-  progress { display: block; margin-top: 7px; width: 100%; height: 6px; accent-color: var(--accent); }
-  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
-  button, select { color: var(--fg); background: var(--surface); font: inherit; }
-  button { border: 0; border-radius: 6px; padding: 4px 7px; cursor: pointer; font-size: 12px; }
-  button:hover { background: var(--hover); }
-  button:disabled, select:disabled { cursor: default; opacity: .55; }
-  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  #close { width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; }
-  .primary { color: var(--accent); font-weight: 650; }
-  .confirm { background: var(--accent); color: var(--surface); padding-inline: 10px; }
-  .confirm:hover { background: var(--accent); opacity: .88; }
-  select { border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .quality-single {
+    color: var(--fg);
+    font-weight: 500;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .info-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 7px 0 0;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: var(--surface-sub);
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .destination-path, .source-url {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .change-directory, .open-source {
+    flex: none;
+    padding: 2px 7px;
+    border-radius: 6px;
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .change-directory:hover:not(:disabled), .open-source:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+
+  /* 状态消息 */
+  .message {
+    margin: 8px 0 0;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--surface-sub);
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .task-card[data-status="failed"] .message {
+    background: var(--error-soft);
+    color: var(--error);
+  }
+
+  /* 控件与操作栏 */
+  select {
+    height: 29px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    padding: 0 8px;
+    font-size: 12px;
+    background: var(--surface);
+    outline: none;
+  }
+  select:focus { border-color: var(--accent); }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    padding-top: 9px;
+    border-top: 1px solid var(--line);
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #ffffff;
+    font-weight: 600;
+    padding: 5px 12px;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-secondary {
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--fg);
+  }
+  .btn-secondary:hover:not(:disabled) { background: var(--hover); }
+  .btn-ghost {
+    color: var(--muted);
+  }
+  .btn-ghost:hover:not(:disabled) { color: var(--fg); }
+  .primary { color: var(--accent); font-weight: 600; }
+  .confirm {
+    background: var(--accent);
+    color: #ffffff;
+    padding: 5px 12px;
+    font-weight: 600;
+  }
+  .confirm:hover:not(:disabled) { background: var(--accent-hover); }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <section id="panel" aria-labelledby="heading">
-  <header><h1 id="heading">下载</h1><div class="header-actions"><button id="open-setup" type="button">下载配置</button><button id="close" type="button" aria-label="关闭下载面板">×</button></div></header>
-  <p id="setup-notice" role="status" hidden></p>
-  <form id="setup" aria-label="配置视频下载" hidden>
-    <p class="setup-intro">选择本机的下载工具。FFmpeg 和 FFprobe 须在同一目录。暂存目录用于下载和合并，最终保存位置仍可在确认卡更改。</p>
-    <div class="setup-links">
-      <button type="button" class="primary" data-download-tool="ytDlpBin">获取 yt-dlp</button>
-      <button type="button" class="primary" data-download-tool="ffmpegBin">获取 FFmpeg</button>
+  <header>
+    <div class="header-title">
+      <svg class="header-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 3v9.5m0 0-3.5-3.5M10 12.5l3.5-3.5M4 15.5h12" />
+      </svg>
+      <h1 id="heading">下载</h1>
+      <span id="summary-pill" hidden></span>
     </div>
-    <p id="setup-env" hidden>锁定项来自环境变量，可在启动环境中修改。</p>
-    <fieldset id="setup-fields">
-      <label class="setup-label" for="setup-ytdlp">yt-dlp</label>
-      <div class="setup-field"><input id="setup-ytdlp" name="ytDlpBin" spellcheck="false"><button type="button" data-choose="ytDlpBin" aria-label="选择 yt-dlp">浏览</button></div>
-      <label class="setup-label" for="setup-ffmpeg">FFmpeg</label>
-      <div class="setup-field"><input id="setup-ffmpeg" name="ffmpegBin" spellcheck="false"><button type="button" data-choose="ffmpegBin" aria-label="选择 FFmpeg">浏览</button></div>
-      <label class="setup-label" for="setup-ffprobe">FFprobe</label>
-      <div class="setup-field"><input id="setup-ffprobe" name="ffprobeBin" spellcheck="false"><button type="button" data-choose="ffprobeBin" aria-label="选择 FFprobe">浏览</button></div>
-      <label class="setup-label" for="setup-temp">D 盘暂存目录</label>
-      <div class="setup-field"><input id="setup-temp" name="tempDir" spellcheck="false" placeholder="D:\video-temp"><button type="button" data-choose="tempDir" aria-label="选择暂存目录">浏览</button></div>
-      <label class="setup-label" for="setup-runtime">YouTube 的 JavaScript 运行时（按需）</label>
-      <div class="setup-field"><input id="setup-runtime" name="jsRuntime" spellcheck="false" placeholder="node:D:\tools\node.exe"><button type="button" data-choose="jsRuntime" aria-label="选择 Node.js">浏览</button></div>
+    <div class="header-actions">
+      <button id="open-setup" type="button">工具配置</button>
+      <button id="close" type="button" aria-label="关闭下载面板">×</button>
+    </div>
+  </header>
+
+  <p id="setup-notice" role="status" hidden></p>
+
+  <form id="setup" aria-label="配置视频下载" hidden>
+    <div class="setup-card">
+      <p class="setup-intro">选择本机视频下载工具。FFmpeg 与 FFprobe 须位于同一目录；暂存目录用于下载与合并，最终保存位置仍可在每次确认时调整。</p>
+      <div class="setup-links">
+        <button type="button" data-download-tool="ytDlpBin">获取 yt-dlp ↗</button>
+        <button type="button" data-download-tool="ffmpegBin">获取 FFmpeg ↗</button>
+      </div>
+    </div>
+    <p id="setup-env" hidden>带有只读锁定的项来自环境变量，请在启动环境中修改。</p>
+    <fieldset id="setup-fields" class="setup-group">
+      <div>
+        <label class="setup-label" for="setup-ytdlp">yt-dlp</label>
+        <div class="setup-field"><input id="setup-ytdlp" name="ytDlpBin" spellcheck="false" placeholder="D:\tools\yt-dlp.exe"><button type="button" data-choose="ytDlpBin" aria-label="选择 yt-dlp">浏览</button></div>
+      </div>
+      <div>
+        <label class="setup-label" for="setup-ffmpeg">FFmpeg</label>
+        <div class="setup-field"><input id="setup-ffmpeg" name="ffmpegBin" spellcheck="false" placeholder="D:\tools\ffmpeg.exe"><button type="button" data-choose="ffmpegBin" aria-label="选择 FFmpeg">浏览</button></div>
+      </div>
+      <div>
+        <label class="setup-label" for="setup-ffprobe">FFprobe</label>
+        <div class="setup-field"><input id="setup-ffprobe" name="ffprobeBin" spellcheck="false" placeholder="D:\tools\ffprobe.exe"><button type="button" data-choose="ffprobeBin" aria-label="选择 FFprobe">浏览</button></div>
+      </div>
+      <div>
+        <label class="setup-label" for="setup-temp">D 盘暂存目录</label>
+        <div class="setup-field"><input id="setup-temp" name="tempDir" spellcheck="false" placeholder="D:\video-temp"><button type="button" data-choose="tempDir" aria-label="选择暂存目录">浏览</button></div>
+      </div>
+      <div>
+        <label class="setup-label" for="setup-runtime">YouTube 的 JavaScript 运行时（按需）</label>
+        <div class="setup-field"><input id="setup-runtime" name="jsRuntime" spellcheck="false" placeholder="node:D:\tools\node.exe"><button type="button" data-choose="jsRuntime" aria-label="选择 Node.js">浏览</button></div>
+      </div>
     </fieldset>
     <p id="setup-message" role="status" hidden></p>
-    <div class="actions"><button id="save-setup" type="submit" class="confirm">保存</button><button id="close-setup" type="button">返回</button></div>
+    <div class="setup-footer">
+      <button id="close-setup" type="button" class="btn-secondary">返回</button>
+      <button id="save-setup" type="submit" class="confirm">保存</button>
+    </div>
   </form>
-  <p id="empty">暂无下载</p>
-  <ul id="list" aria-label="下载任务"></ul>
+
+  <div id="empty">
+    <div class="empty-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 3.5v8.5m0 0-3-3m3 3 3-3M4.5 15.5h11" />
+      </svg>
+    </div>
+    <p class="empty-title">暂无下载任务</p>
+    <p class="empty-sub">在 YouTube / X 视频页点击「下载视频」，或从任意网页触发文件下载。</p>
+  </div>
+
+  <ul id="list" aria-label="下载任务" hidden></ul>
 </section>
+
 <template id="row-template">
-  <li>
-    <div class="title"></div>
-    <div class="details"><span class="status"></span><span class="speed" hidden></span></div>
+  <li class="task-card">
+    <div class="task-head">
+      <span class="status-dot" aria-hidden="true"></span>
+      <div class="task-head-main">
+        <div class="title"></div>
+        <div class="details">
+          <span class="status"></span>
+          <span class="speed" hidden></span>
+        </div>
+      </div>
+    </div>
+    <div class="progress-wrap" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100" hidden>
+      <div class="progress-fill"></div>
+    </div>
+    <div class="transfer-row" hidden>
+      <p class="transfer" hidden></p>
+      <p class="tracks" hidden></p>
+    </div>
     <div class="metadata" hidden></div>
     <div class="quality-row" hidden>
       <label class="quality-label">画质</label>
       <select class="quality-choice" aria-label="选择画质" hidden></select>
       <span class="quality-single" hidden></span>
     </div>
-    <p class="destination" hidden><span class="destination-path"></span><button type="button" class="change-directory" aria-label="更改保存位置" hidden>更改</button></p>
-    <p class="source" hidden><span class="source-url"></span><button type="button" class="open-source">打开来源帖子</button></p>
-    <progress max="100" aria-label="下载进度" hidden></progress>
-    <p class="transfer" hidden></p>
-    <p class="tracks" hidden></p>
+    <p class="info-strip destination" hidden>
+      <span class="destination-path"></span>
+      <button type="button" class="change-directory" aria-label="更改保存位置" hidden>更改</button>
+    </p>
+    <p class="info-strip source" hidden>
+      <span class="source-url"></span>
+      <button type="button" class="open-source">打开来源帖子</button>
+    </p>
     <p class="message" hidden></p>
     <div class="actions" hidden>
       <select class="video-choice" aria-label="选择视频" hidden></select>
-      <button type="button" class="primary confirm" hidden>确认下载</button>
-      <button type="button" class="primary redownload" hidden>重新下载</button>
-      <button type="button" class="cancel" hidden>取消</button>
-      <button type="button" class="primary open-file" hidden>打开视频</button>
-      <button type="button" class="reveal" hidden>打开所在文件夹</button>
-      <button type="button" class="retry" hidden>重试</button>
-      <button type="button" class="recover-directory" hidden>换个目录保存</button>
+      <button type="button" class="confirm" hidden>确认下载</button>
+      <button type="button" class="confirm redownload" hidden>重新下载</button>
+      <button type="button" class="btn-primary open-file" hidden>打开视频</button>
+      <button type="button" class="btn-secondary reveal" hidden>打开所在文件夹</button>
+      <button type="button" class="btn-secondary retry" hidden>重试</button>
+      <button type="button" class="btn-secondary recover-directory" hidden>换个目录保存</button>
+      <button type="button" class="btn-ghost cancel" hidden>取消</button>
     </div>
   </li>
 </template>
+
 <script>
   const labels = {
     identifying: '正在识别视频', confirming: '等待确认', queued: '等待中',
@@ -146,6 +686,7 @@
   const list = document.getElementById('list')
   const empty = document.getElementById('empty')
   const heading = document.querySelector('header')
+  const summaryPill = document.getElementById('summary-pill')
   const template = document.getElementById('row-template')
   const send = (action, payload) => window.dshTabBar?.videoDownload(action, payload)
   const setup = document.getElementById('setup')
@@ -203,8 +744,12 @@
     if (frame !== undefined) return
     frame = requestAnimationFrame(() => {
       frame = undefined
-      const bodyHeight = setup.hidden ? list.scrollHeight + empty.offsetHeight + setupNotice.offsetHeight : setup.scrollHeight
-      const height = Math.min(520, heading.offsetHeight + bodyHeight + 13)
+      const bodyHeight = !setup.hidden
+        ? setup.scrollHeight
+        : !empty.hidden
+          ? empty.offsetHeight + setupNotice.offsetHeight + (setupNotice.hidden ? 0 : 10)
+          : list.scrollHeight + setupNotice.offsetHeight + (setupNotice.hidden ? 0 : 10)
+      const height = Math.min(560, Math.max(150, heading.offsetHeight + bodyHeight + 20))
       if (height === measuredHeight) return
       measuredHeight = height
       send('panel-size', height)
@@ -285,7 +830,9 @@
     const find = selector => node.querySelector(selector)
     const row = {
       node, title: find('.title'), status: find('.status'), speed: find('.speed'),
-      progress: find('progress'), message: find('.message'), actions: find('.actions'),
+      progressWrap: find('.progress-wrap'), progressFill: find('.progress-fill'),
+      transferRow: find('.transfer-row'),
+      message: find('.message'), actions: find('.actions'),
       metadata: find('.metadata'),
       qualityRow: find('.quality-row'), qualityChoice: find('.quality-choice'), qualitySingle: find('.quality-single'),
       destination: find('.destination'), transfer: find('.transfer'), tracks: find('.tracks'),
@@ -319,13 +866,25 @@
     row.title.title = row.title.textContent = item.title || '视频'
     const downloading = item.status === 'downloading'
     const confirming = item.status === 'confirming'
-    const percent = downloading && Number.isFinite(item.progress) ? Math.floor(item.progress) : undefined
+    const indeterminateStage = item.status === 'identifying' || item.status === 'preparing' || item.status === 'merging' || item.status === 'saving'
+    const percent = downloading && Number.isFinite(item.progress) ? Math.max(0, Math.min(100, Math.floor(item.progress))) : undefined
     row.status.textContent = statusText(item, percent)
     row.speed.hidden = !downloading
-    row.speed.textContent = Number.isFinite(item.speed) ? speedLabel(item.speed) : '正在测速…'
-    row.progress.hidden = !downloading
-    if (percent === undefined) row.progress.removeAttribute('value')
-    else row.progress.value = item.progress
+    row.speed.textContent = Number.isFinite(item.speed) ? speedLabel(item.speed) : '测速中…'
+
+    const showProgress = downloading || indeterminateStage
+    row.progressWrap.hidden = !showProgress
+    if (showProgress) {
+      if (percent === undefined) {
+        row.progressWrap.dataset.indeterminate = '1'
+        row.progressWrap.removeAttribute('aria-valuenow')
+        row.progressFill.style.width = ''
+      } else {
+        row.progressWrap.dataset.indeterminate = '0'
+        row.progressWrap.setAttribute('aria-valuenow', String(percent))
+        row.progressFill.style.width = `${percent}%`
+      }
+    }
 
     const tags = confirming && item.details ? mediaLabels(item.details) : []
     const tagsKey = tags.join('|')
@@ -383,6 +942,7 @@
       return label + (track.done ? ' 已完成' : Number.isFinite(track.progress) ? ' ' + Math.floor(track.progress) + '%' : ' 下载中')
     }).join(' · ') : ''
     row.tracks.hidden = !row.tracks.textContent
+    row.transferRow.hidden = row.transfer.hidden && row.tracks.hidden
 
     row.message.textContent = item.message || ''
     row.message.hidden = !item.message
@@ -422,12 +982,27 @@
     return row.node
   }
 
-  window.dshTabBar?.onVideoDownloadState(({ items = [], setup: setupState, setupNotice: notice }) => {
+  window.dshTabBar?.onVideoDownloadState(({ items = [], activeCount = 0, setup: setupState, setupNotice: notice }) => {
     renderSetup(setupState)
     setupNotice.textContent = notice || ''
     setupNotice.hidden = !notice || Boolean(setupState)
-    list.hidden = Boolean(setupState)
-    empty.hidden = items.length > 0 || Boolean(setupState) || Boolean(notice)
+
+    if (setupState) {
+      summaryPill.textContent = '配置'
+      summaryPill.hidden = false
+    } else if (activeCount > 0) {
+      summaryPill.textContent = `${activeCount} 进行中`
+      summaryPill.hidden = false
+    } else if (items.length > 0) {
+      summaryPill.textContent = `${items.length} 项`
+      summaryPill.hidden = false
+    } else {
+      summaryPill.hidden = true
+    }
+
+    const showList = !setupState && items.length > 0
+    list.hidden = !showList
+    empty.hidden = showList || Boolean(setupState) || Boolean(notice)
     const visibleRows = items.map(renderRow)
     for (const [id, row] of rows) {
       if (visibleRows.includes(row.node)) continue
