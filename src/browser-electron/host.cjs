@@ -436,6 +436,7 @@ function getHistoryController() {
     onChange: () => { historyController?.sendHistoryState() },
   })
   historyController = createHistoryController({
+    BrowserWindow,
     WebContentsView,
     tabBarHeight,
     getShell: () => shell,
@@ -445,6 +446,12 @@ function getHistoryController() {
     openHistoryTab,
     openTab: (url, options) => openTab(url, undefined, options),
     navigateActiveTab: (url) => handleNav('navigate', url),
+    closeOtherPanels: () => {
+      if (!downloadPanelOpen) return
+      downloadPanelOpen = false
+      if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
+      sendVideoDownloadState()
+    },
     history: browserHistory,
   })
   return historyController
@@ -513,6 +520,7 @@ function setDownloadPanel(open) {
   void inputQueue.enqueueWindowWrite(() => {
     if (shell === undefined || shell.isDestroyed()) return
     if (open) {
+      historyController?.closeHistoryPopover()
       historyController?.closeSuggest()
     }
     if (downloadPanelOpen !== open) {
@@ -1106,6 +1114,9 @@ function ensureShell(size) {
   // 只要守卫生效，这些回调在正常路径上是幂等的。
   shell.on('restore', layout)
   shell.on('show', layout)
+  shell.on('move', () => { historyController?.layoutPopover() })
+  shell.on('minimize', () => { historyController?.closeHistoryPopover() })
+  shell.on('hide', () => { historyController?.closeHistoryPopover() })
   shell.on('closed', () => {
     clearAction()
     actionOverlay = undefined
@@ -1116,6 +1127,7 @@ function ensureShell(size) {
     downloadSetup = undefined
     downloadSetupNotice = undefined
     historyController?.closeSuggest()
+    historyController?.destroyPopover()
     lastNormalContentSize = undefined
     shell = undefined
     // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
@@ -1367,6 +1379,7 @@ function openTab(url, size, options) {
 function activateTab(id) {
   if (!tabs.has(id)) return
   clearAction()
+  historyController?.closeHistoryPopover()
   historyController?.closeSuggest()
   if (pickArmed && activeTabId !== id) cancelPick('switched')
   activeTabId = id

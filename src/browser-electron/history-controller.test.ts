@@ -28,6 +28,7 @@ class FakeWebContents {
   focused = false
   destroyed = false
   loadedFile = ''
+  loadedUrl = ''
 
   isDestroyed() { return this.destroyed }
   send(channel: string, payload: any) { this.sent.push({ channel, payload }) }
@@ -36,8 +37,10 @@ class FakeWebContents {
     list.push(fn)
     this.listeners.set(event, list)
   }
+  setWindowOpenHandler(_fn: any) {}
   focus() { this.focused = true }
   async loadFile(file: string) { this.loadedFile = file }
+  async loadURL(url: string) { this.loadedUrl = url }
 }
 
 class FakeWebContentsView {
@@ -52,28 +55,65 @@ class FakeWebContentsView {
   setBounds(b: { x: number, y: number, width: number, height: number }) { this.bounds = b }
 }
 
+class FakeBrowserWindow {
+  webContents = new FakeWebContents()
+  listeners = new Map<string, Array<(...args: any[]) => void>>()
+  visible = false
+  focused = false
+  destroyed = false
+  bounds = { x: 0, y: 0, width: 0, height: 0 }
+  options: any
+
+  constructor(options: any) { this.options = options }
+  isDestroyed() { return this.destroyed }
+  isVisible() { return this.visible }
+  show() { this.visible = true }
+  hide() { this.visible = false }
+  focus() { this.focused = true }
+  destroy() { this.destroyed = true; this.visible = false }
+  setBounds(b: { x: number, y: number, width: number, height: number }) { this.bounds = b }
+  on(event: string, fn: (...args: any[]) => void) {
+    const list = this.listeners.get(event) ?? []
+    list.push(fn)
+    this.listeners.set(event, list)
+  }
+  async loadURL(url: string) { await this.webContents.loadURL(url) }
+}
+
 function setupController(activeTabInit: any = { id: 'tab-1', holder: 'agent' }) {
   const dir = makeTempDir()
   const history = createBrowserHistory({ storageDir: dir, saveDebounceMs: 0 })
   const tabBar = new FakeWebContentsView()
   const historyTabView = new FakeWebContentsView()
   const childViews: any[] = []
+  const createdPopovers: FakeBrowserWindow[] = []
   const shell = {
     isDestroyed: () => false,
-    getContentBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    isVisible: () => true,
+    isMinimized: () => false,
+    getContentBounds: () => ({ x: 100, y: 50, width: 1200, height: 800 }),
     contentView: { addChildView: (v: any) => childViews.push(v) },
   }
   let activeTab: any = activeTabInit
   let historyTab: any = undefined
   const openTab = vi.fn()
   const navigateActiveTab = vi.fn()
+  const closeOtherPanels = vi.fn()
   const openHistoryTab = vi.fn(() => {
     if (!historyTab) historyTab = { id: 'tab-hist', holder: 'human', isHistoryTab: true, view: historyTabView }
     activeTab = historyTab
     return historyTab
   })
 
+  class TrackedBrowserWindow extends FakeBrowserWindow {
+    constructor(options: any) {
+      super(options)
+      createdPopovers.push(this)
+    }
+  }
+
   const controller = createHistoryController({
+    BrowserWindow: TrackedBrowserWindow,
     WebContentsView: FakeWebContentsView,
     tabBarHeight: () => 76,
     getShell: () => shell,
@@ -83,6 +123,7 @@ function setupController(activeTabInit: any = { id: 'tab-1', holder: 'agent' }) 
     openHistoryTab,
     openTab,
     navigateActiveTab,
+    closeOtherPanels,
     history,
   })
   controller.attachViews(shell)
@@ -92,32 +133,60 @@ function setupController(activeTabInit: any = { id: 'tab-1', holder: 'agent' }) 
     controller,
     tabBar,
     historyTabView,
+    createdPopovers,
     openHistoryTab,
     openTab,
     navigateActiveTab,
+    closeOtherPanels,
     setActiveTab: (tab: any) => { activeTab = tab },
   }
 }
 
 describe('history-controller', () => {
-  it('点击历史按钮或 Ctrl+H 打开独立历史标签页并收起地址栏联想', () => {
-    const { history, controller, openHistoryTab, historyTabView } = setupController()
+  it('点击工具栏图标打开独立可交互历史小窗，与下载面板和联想互斥', () => {
+    const { history, controller, createdPopovers, closeOtherPanels, openHistoryTab } = setupController()
     history.recordVisit({ url: 'https://example.com', title: 'Example', actor: 'human' })
 
     controller.handleUrlSuggestIpc(null, 'query', { query: 'ex', anchor: { x: 120, width: 480 } })
     expect(controller.isSuggestOpen()).toBe(true)
 
     controller.handleHistoryIpc(null, 'toggle')
-    expect(openHistoryTab).toHaveBeenCalledTimes(1)
+    expect(controller.isPopoverOpen()).toBe(true)
     expect(controller.isSuggestOpen()).toBe(false)
+    expect(closeOtherPanels).toHaveBeenCalledTimes(1)
+    expect(openHistoryTab).not.toHaveBeenCalled()
+    expect(createdPopovers).toHaveLength(1)
+    const popover = createdPopovers[0]!
+    expect(popover.visible).toBe(true)
+    expect(popover.options.focusable).toBe(true)
+    expect(popover.webContents.loadedUrl).toContain('?mode=popover')
+
+    controller.handleHistoryIpc(null, 'toggle')
+    expect(controller.isPopoverOpen()).toBe(false)
+    expect(popover.visible).toBe(false)
+  })
+
+  it('从菜单或小窗内「新标签打开」关闭小窗并打开独立历史标签页', () => {
+    const { history, controller, openHistoryTab, historyTabView } = setupController()
+    history.recordVisit({ url: 'https://example.com', title: 'Example', actor: 'human' })
+
+    controller.handleHistoryIpc(null, 'toggle')
+    expect(controller.isPopoverOpen()).toBe(true)
+
+    controller.handleHistoryIpc(null, 'open-tab')
+    expect(controller.isPopoverOpen()).toBe(false)
+    expect(openHistoryTab).toHaveBeenCalledTimes(1)
     const lastPush = historyTabView.webContents.sent.filter(m => m.channel === 'dsh-history-state').at(-1)
     expect(lastPush?.payload.items).toHaveLength(1)
   })
 
-  it('在历史标签页点击记录时始终新开普通标签页打开', () => {
-    const { controller, openTab, navigateActiveTab } = setupController({ id: 'tab-hist', holder: 'human', isHistoryTab: true })
+  it('在小窗或历史标签页点击记录时关闭小窗并以人工前台新开标签页', () => {
+    const { controller, openTab, navigateActiveTab } = setupController()
+    controller.handleHistoryIpc(null, 'toggle')
+    expect(controller.isPopoverOpen()).toBe(true)
 
     controller.handleHistoryIpc(null, 'open', { url: 'https://example.com' })
+    expect(controller.isPopoverOpen()).toBe(false)
     expect(navigateActiveTab).not.toHaveBeenCalled()
     expect(openTab).toHaveBeenCalledWith('https://example.com', { announce: true, humanForeground: true })
   })
