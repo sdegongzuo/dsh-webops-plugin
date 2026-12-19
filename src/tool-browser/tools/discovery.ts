@@ -30,6 +30,8 @@ interface FindOutput {
   /** 请求了正文读取（项 3）：渲染时把 text/block 带出来。 */
   full_text?: boolean
   full_cache_available?: boolean
+  /** 当通过 scope="full" 检索保留的整页缓存（而非当前局部缓存）时为 true，续读提示须带上 scope="full"。 */
+  used_retained_full?: boolean
 }
 
 /** `webpage_locate` 的输出。 */
@@ -69,7 +71,10 @@ function formatFindOutput(value: FindOutput): string {
       const original = match.block ?? match.text
       if (original !== undefined) body.push(`  original_text_json: ${JSON.stringify(original)}`)
       if (match.text_complete !== undefined) body.push(`  original_complete=${String(match.text_complete)}; line_index=${String(match.line_index)}; text_offset=${String(match.text_offset)}; cached_chars=${String(match.text_length)}`)
-      if (match.next_text_offset !== undefined) body.push(`  Continue with full_text=true and read={observation_id:${value.observation_id},line:${String(match.line_index)},offset:${match.next_text_offset}}; keep the query.`)
+      if (match.next_text_offset !== undefined) {
+        const scopeHint = value.used_retained_full === true ? ', scope="full"' : ''
+        body.push(`  Continue with full_text=true${scopeHint} and read={observation_id:${value.observation_id},line:${String(match.line_index)},offset:${match.next_text_offset}}; keep the query.`)
+      }
       if (match.source_truncated) body.push('  The source exceeds the internal text cache. Its uncached tail is unavailable here; inspect a smaller source region before claiming complete text.')
       return body.join('\n')
     })
@@ -159,6 +164,7 @@ const FIND_OUTPUT_SCHEMA = {
     cache_text_truncated: { type: 'boolean' },
     full_text: { type: 'boolean' },
     full_cache_available: { type: 'boolean' },
+    used_retained_full: { type: 'boolean' },
   },
 } as const
 
@@ -293,6 +299,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
         ...(target.fullTexts?.some(read => read.sourceTruncated === true) === true || target.textBlocks?.some(read => read.sourceTruncated === true) === true) ? { cache_text_truncated: true } : {},
         ...fullText ? { full_text: true } : {},
         ...(target.region !== undefined && cached.fullSnapshot !== undefined) ? { full_cache_available: true } : {},
+        ...(requestedScope === 'full' && cached.region !== undefined && target === cached.fullSnapshot) ? { used_retained_full: true } : {},
       }
     },
     presentCall: args => observeCall(`Find "${args.query}" in ${args.session_id}`, 'read', args.query),

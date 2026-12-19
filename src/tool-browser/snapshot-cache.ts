@@ -23,6 +23,8 @@ export type SnapshotCache = Map<string, SnapshotCacheEntry>
 
 interface SnapshotCacheEntry {
   session_id: string
+  /** 快照对应的 ref 纪元；用于防止局部快照跨纪元保留已作废的旧整页底稿。 */
+  epoch?: number
   /** 每次成功观察的序号；区域观察不推进 epoch，但必须推进此序号。 */
   observationId: number
   /** 全页缓存为 undefined；区域快照写入时标记，find 回执要声明范围。 */
@@ -114,7 +116,7 @@ export interface FindMatch {
 
 export function rememberSnapshot(
   cache: SnapshotCache,
-  snapshot: Pick<SnapshotCacheEntry, 'session_id' | 'refs' | 'truncated'>,
+  snapshot: Pick<SnapshotCacheEntry, 'session_id' | 'refs' | 'truncated' | 'epoch'>,
   searchOutline: string,
   region?: string,
   fullTexts?: readonly BrowserTextRead[],
@@ -139,8 +141,13 @@ export function rememberSnapshot(
   const boundedBlocks = boundedReads(textBlocks)
   const boundedFullTexts = boundedReads(fullTexts)
   const prev = cache.get(snapshot.session_id)
-  const retainedFull = region !== undefined && prev !== undefined
+  const candidateFull = region !== undefined && prev !== undefined
     ? (prev.region === undefined ? prev : prev.fullSnapshot)
+    : undefined
+  // 只有同纪元（或两者均无 epoch 标记）时才保留旧整页缓存；一旦 epoch 推进则丢弃，防旧 ref 复活。
+  const retainedFull = candidateFull !== undefined
+    && (snapshot.epoch === undefined || candidateFull.epoch === undefined || candidateFull.epoch === snapshot.epoch)
+    ? candidateFull
     : undefined
   if (!cache.has(snapshot.session_id) && cache.size >= SNAPSHOT_CACHE_CAPACITY) {
     const oldest = cache.keys().next().value
@@ -148,6 +155,7 @@ export function rememberSnapshot(
   }
   const entry: SnapshotCacheEntry = {
     session_id: snapshot.session_id,
+    ...snapshot.epoch !== undefined ? { epoch: snapshot.epoch } : {},
     observationId,
     outline: searchOutline,
     refs: snapshot.refs,

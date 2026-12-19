@@ -130,4 +130,14 @@ describe('观察缓存与完整正文检索', () => {
     const reg3 = rememberSnapshot(cache, snap, '- heading "新版局部"', 'ref:e3')
     expect(reg3.fullSnapshot).toBe(full2)
   })
+
+  it('跨 epoch 局部快照不保留旧纪元整页缓存，防止陈旧 ref 复活', () => {
+    const cache: SnapshotCache = new Map()
+    const fullE1 = rememberSnapshot(cache, { session_id: 's1', epoch: 1, refs: [], truncated: false }, '- heading "旧页"')
+    const regSameEpoch = rememberSnapshot(cache, { session_id: 's1', epoch: 1, refs: [], truncated: false }, '- heading "旧页局部"', 'ref:e1')
+    expect(regSameEpoch.fullSnapshot).toBe(fullE1)
+
+    const regNewEpoch = rememberSnapshot(cache, { session_id: 's1', epoch: 2, refs: [], truncated: false }, '- heading "新页局部"', 'viewport')
+    expect(regNewEpoch.fullSnapshot).toBeUndefined()
+  })
 })
