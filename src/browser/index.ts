@@ -630,16 +630,26 @@ export class BrowserRuntime extends Service {
     return released
   }
 
-  /** 按 FIFO/LRU 回收超出 `maxIdleTabs` 上限的空闲受控标签；仅关闭 state=available 的标签。 */
+  /** 按 FIFO/LRU 回收超出 `maxIdleTabs` 上限的空闲受控标签；仅关闭 state=available 且非当前前台的标签。 */
   private async pruneIdleTabs(provider: BrowserProvider): Promise<void> {
     if (this.maxIdleTabs <= 0) return
     const available = this.lease.listAvailable(provider.id)
     if (available.length <= this.maxIdleTabs) return
-    const toClose = available.slice(0, available.length - this.maxIdleTabs)
-    for (const targetId of toClose) {
+    let activeIds: Set<string> | undefined
+    try {
+      const listed = await provider.tabs({ kind: 'list' })
+      activeIds = new Set(listed.tabs.filter(tab => tab.active === true).map(tab => tab.sessionId))
+    } catch {
+      // 查询失败时仍按原顺序兜底，不阻塞新建标签
+    }
+    let excess = available.length - this.maxIdleTabs
+    for (const targetId of available) {
+      if (excess <= 0) break
+      if (activeIds?.has(targetId) === true) continue
       if (this.lease.view(provider.id, targetId)?.state !== 'available') continue
       this.lease.forget(provider.id, targetId)
       await provider.close(targetId).catch(() => undefined)
+      excess -= 1
     }
   }
 

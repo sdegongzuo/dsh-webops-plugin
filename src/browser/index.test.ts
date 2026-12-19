@@ -1487,12 +1487,33 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     expect(browser.releaseCaller(ALICE)).toBe(3)
     expect(provider.sessions.size).toBe(3)
 
-    // BOB 新建标签时，空闲池已有 3 个（超出 maxIdleTabs=2），自动关闭最早的 1 个空闲标签 s1
+    // BOB 新建标签时，空闲池已有 3 个（超出 maxIdleTabs=2），自动关闭最早的非前台空闲标签 s1
     const b1 = await openBlank(browser, BOB)
     expect(provider.sessions.has(s1.id)).toBe(false)
     expect(provider.sessions.has(s2.id)).toBe(true)
     expect(provider.sessions.has(s3.id)).toBe(true)
     expect(provider.sessions.has(b1.id)).toBe(true)
+    await browser.dispose()
+  })
+
+  it('pruneIdleTabs 避开当前前台空闲标签，顺延关闭后台空闲标签', async () => {
+    const { browser, provider } = await mountWithProvider({ maxOwnedTabs: 5, maxIdleTabs: 2 })
+    const s1 = await openBlank(browser, ALICE)
+    const s2 = await openBlank(browser, ALICE)
+    const s3 = await openBlank(browser, ALICE)
+    // 将最早的 s1 标记为当前前台（模拟用户正在肉眼查看），再释放 ALICE 租约
+    const origTabs = provider.tabs.bind(provider)
+    provider.tabs = async (req, signal) => {
+      const res = await origTabs(req, signal)
+      return { ...res, tabs: res.tabs.map(tab => ({ ...tab, active: tab.sessionId === s1.id })) }
+    }
+    expect(browser.releaseCaller(ALICE)).toBe(3)
+
+    // BOB 新建标签时，应跳过当前前台的 s1、顺延关闭次老的后台标签 s2
+    await openBlank(browser, BOB)
+    expect(provider.sessions.has(s1.id)).toBe(true)
+    expect(provider.sessions.has(s2.id)).toBe(false)
+    expect(provider.sessions.has(s3.id)).toBe(true)
     await browser.dispose()
   })
 })
