@@ -117,6 +117,8 @@ interface LeaseEntry {
   ownerId: string | undefined
   /** 归属代次：每次换主 / 释放都 +1。旧代次的回调据此失效。 */
   generation: number
+  /** 空闲时是否允许在 `scope=available` 列表里披露标题、地址与前台标记（仅人工主动交还自建页为 true）。 */
+  discloseMetadata: boolean
   /** 执行中的调用数。非零时禁止释放 / 移交 / 关闭，也禁止超时回收。 */
   activeCalls: number
   /** 关闭已通过空闲检查、页面关闭尚未结束。期间禁止新调用、释放、移交和领取。 */
@@ -205,6 +207,7 @@ export class TabLeaseRegistry {
       state: 'held',
       ownerId,
       generation: this.allocateGeneration(),
+      discloseMetadata: false,
       activeCalls: 0,
       closing: false,
       deadline: now + this.config.idleMs,
@@ -212,6 +215,40 @@ export class TabLeaseRegistry {
       parentKey: undefined,
     })
     this.armTimer()
+  }
+
+  /**
+   * 把人工主动交还的自建标签登记为空闲待领（`available`）。
+   *
+   * 仅在台账里**尚无记录**时生效；已在台账中的标签保留原归属（比如某对话开的标签
+   * 被人工接管后再交还，应回到原对话而非转空闲）。
+   */
+  registerAvailable(
+    providerId: string,
+    targetId: string,
+    options?: { readonly discloseMetadata?: boolean },
+  ): boolean {
+    this.expire()
+    const key = leaseKey(providerId, targetId)
+    if (this.entries.has(key)) return false
+    this.entries.set(key, {
+      state: 'available',
+      ownerId: undefined,
+      generation: this.allocateGeneration(),
+      discloseMetadata: options?.discloseMetadata === true,
+      activeCalls: 0,
+      closing: false,
+      deadline: Number.POSITIVE_INFINITY,
+      handoffHash: undefined,
+      parentKey: undefined,
+    })
+    return true
+  }
+
+  /** 该空闲标签是否允许在认领前披露标题、地址与前台标记。 */
+  disclosesMetadata(providerId: string, targetId: string): boolean {
+    const entry = this.entries.get(leaseKey(providerId, targetId))
+    return entry?.state === 'available' && entry.discloseMetadata
   }
 
   /**
@@ -238,6 +275,7 @@ export class TabLeaseRegistry {
       state: parent.state,
       ownerId: parent.ownerId,
       generation: this.allocateGeneration(),
+      discloseMetadata: false,
       activeCalls: 0,
       closing: false,
       deadline: parent.deadline,
@@ -500,6 +538,7 @@ export class TabLeaseRegistry {
       if (member.state === 'held' && member.ownerId !== ownerId) continue
       member.state = 'held'
       member.ownerId = ownerId
+      member.discloseMetadata = false
       member.handoffHash = undefined
       member.deadline = now + this.config.idleMs
       member.generation = this.allocateGeneration()

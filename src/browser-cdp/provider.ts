@@ -185,6 +185,7 @@ export class CdpBrowserProvider implements BrowserProvider {
    */
   private readonly adoptListeners = new Set<(targetId: string, openerTargetId: string | undefined) => void>()
   private readonly createdListeners = new Set<(targetId: string, openerTargetId: string) => boolean>()
+  private readonly controlListeners = new Set<(targetId: string, holder: BrowserHolder) => void>()
 
   private probe: { readonly at: number; readonly ok: boolean } | undefined
 
@@ -269,13 +270,15 @@ export class CdpBrowserProvider implements BrowserProvider {
     const url = request.url === undefined ? 'about:blank' : validateTargetUrl(request.url)
     // open 的展示段（进入前台）走窗口输入权（方案 §3 open 行）：**先取票再建标签**，
     // 票随 open 命令下发，宿主的展示段由它覆盖，与别的对话的输入临界区互斥。
-    // 拿不到票（排队超时）不阻止建标签 —— 宿主按无票自动展示排队，期间人工切走
-    // 则取消自动展示（选择代次栅栏），标签保留在后台。
+    // 拿不到票（排队超时或人工持有前台）不阻止建标签 —— 宿主按无票自动展示排队，
+    // 人工持前台或期间人工切走则取消自动展示，标签保留在后台继续加载。
     let lease: WindowInputLease | undefined
     try {
       lease = await this.acquireWindowInput('', signal)
     } catch (error: unknown) {
-      if (!(error instanceof BrowserError) || error.code !== 'BROWSER_WINDOW_INPUT_TIMEOUT') throw error
+      const degradable = error instanceof BrowserError
+        && (error.code === 'BROWSER_WINDOW_INPUT_TIMEOUT' || error.code === 'BROWSER_WINDOW_HUMAN_FOREGROUND')
+      if (!degradable) throw error
     }
     // 建标签 → 放权：宿主的 open 命令在应答前已等展示段落定（`await foregroundReady`），
     // 所以 createTarget 一返回，票的使命（覆盖展示与布局）就结束。接线 / 导航 / 等
@@ -488,6 +491,11 @@ export class CdpBrowserProvider implements BrowserProvider {
   onSessionCreated(listener: (targetId: string, openerTargetId: string) => boolean): () => void {
     this.createdListeners.add(listener)
     return () => { this.createdListeners.delete(listener) }
+  }
+
+  onControlChanged(listener: (targetId: string, holder: BrowserHolder) => void): () => void {
+    this.controlListeners.add(listener)
+    return () => { this.controlListeners.delete(listener) }
   }
 
   /** debugger 尚未就绪也能先登记家族；不存在有效父时不猜主人。 */
@@ -1257,21 +1265,24 @@ export class CdpBrowserProvider implements BrowserProvider {
    */
   protected setHolder(sessionId: string, holder: BrowserHolder): void {
     const session = this.sessions.get(sessionId)
-    if (session === undefined || session.holder === holder) return
-    session.controlGeneration += 1
-    session.holder = holder
-    if (holder === 'human') {
-      session.refs.invalidate()
-      this.stateRegistry.markTakeover(sessionId, true, 'human')
-      // P2 ③：人按了「接管」—— 「上一次快照之后有人动过」里**最实**的一条信号
-      // （比 DevTools 启发式可靠：这是人按出来的声明）。交还（→ 'agent'）不记。
-      session.dirty.noteTakeoverWindow()
-      return
+    if (session === undefined) return
+    if (session.holder !== holder) {
+      session.controlGeneration += 1
+      session.holder = holder
+      if (holder === 'human') {
+        session.refs.invalidate()
+        this.stateRegistry.markTakeover(sessionId, true, 'human')
+        // P2 ③：人按了「接管」—— 「上一次快照之后有人动过」里**最实**的一条信号
+        // （比 DevTools 启发式可靠：这是人按出来的声明）。交还（→ 'agent'）不记。
+        session.dirty.noteTakeoverWindow()
+      } else {
+        // 人工控制期间的只读快照也可能生成 refs；交还时再次作废，待交还后的全页快照才清提示标记。
+        session.refs.invalidate()
+        session.needsReobserve = true
+        this.stateRegistry.markTakeover(sessionId, false, 'human')
+      }
     }
-    // 人工控制期间的只读快照也可能生成 refs；交还时再次作废，待交还后的全页快照才清提示标记。
-    session.refs.invalidate()
-    session.needsReobserve = true
-    this.stateRegistry.markTakeover(sessionId, false, 'human')
+    for (const listener of [...this.controlListeners]) listener(sessionId, holder)
   }
 
   /**

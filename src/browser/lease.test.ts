@@ -469,4 +469,25 @@ describe('TabLeaseRegistry popup families', () => {
     clock.advance(1)
     expect(registry.listAvailable(PROVIDER).sort()).toEqual(['t1', 't2'])
   })
+
+  it('registerAvailable 登记人工主动交还的自建标签，不覆盖已有归属，且被认领后重置披露标记', () => {
+    const { registry } = makeRegistry()
+    registry.register(PROVIDER, 'owned', ALICE)
+
+    // 已在台账中的标签不会被覆盖
+    expect(registry.registerAvailable(PROVIDER, 'owned', { discloseMetadata: true })).toBe(false)
+    expect(registry.ownerOf(PROVIDER, 'owned')).toBe(ALICE)
+    expect(registry.disclosesMetadata(PROVIDER, 'owned')).toBe(false)
+
+    // 未在台账中的人工自建标签：登记为空闲并允许披露标题/地址
+    expect(registry.registerAvailable(PROVIDER, 'user-tab', { discloseMetadata: true })).toBe(true)
+    expect(registry.listAvailable(PROVIDER)).toContain('user-tab')
+    expect(registry.disclosesMetadata(PROVIDER, 'user-tab')).toBe(true)
+
+    // 被某对话认领后再释放：不再披露该对话操作后的标题/地址
+    expect(registry.claim(PROVIDER, 'user-tab', BOB)).toBe(true)
+    expect(registry.disclosesMetadata(PROVIDER, 'user-tab')).toBe(false)
+    registry.release(PROVIDER, 'user-tab', BOB)
+    expect(registry.disclosesMetadata(PROVIDER, 'user-tab')).toBe(false)
+  })
 })

@@ -353,9 +353,16 @@ export class BrowserRuntime extends Service {
         if (parent === undefined) return false
         return lease.adoptChild(provider.id, targetId, openerTargetId)
       })
+      // 人工把自建标签点「交还」给 Agent 时：将其登记为空闲可认领，并在 available 清单里
+      // 披露标题、地址与前台标记，方便用户直接用自然语言指认；原本已在台账里的标签保持原归属。
+      const stopControl = provider.onControlChanged?.((targetId, holder) => {
+        if (holder !== 'agent') return
+        lease.registerAvailable(provider.id, targetId, { discloseMetadata: true })
+      })
       yield () => {
         stopAdopt?.()
         stopCreated?.()
+        stopControl?.()
         store.delete(provider.id)
       }
     }, 'browser.registerProvider()')
@@ -1194,10 +1201,9 @@ export class BrowserRuntime extends Service {
   }
 
   /**
-   * 空闲清单：**只给标签 id**。
-   *
-   * 领取之前不披露标题与地址 —— 空闲标签可能是别的对话刚放下的页面，标题里往往就写着
-   * 它在干什么（「订单 #4821 确认」）。需要内容就先领取。
+   * 空闲清单：
+   * - 对话释放的空闲标签**只给标签 id**（领取前不披露标题与地址，防止窥探别的对话内容）；
+   * - 人工主动点「交还」入账的自建标签附带地址、标题与前台标记，方便用户用自然语言指认。
    */
   private async availableTabs(
     provider: BrowserProvider,
@@ -1207,11 +1213,19 @@ export class BrowserRuntime extends Service {
     if (available.length === 0) return []
     // 与 provider 的清单取交集：租约表里还挂着、但标签已经不在的，不算可用。
     const listed = await provider.tabs({ kind: 'list' }, signal)
-    const live = new Set(listed.tabs.map(tab => tab.sessionId))
-    return available.filter(id => live.has(id)).map(id => ({
-      sessionId: id,
-      lease: { state: 'available' as const },
-    }))
+    const byId = new Map(listed.tabs.map(tab => [tab.sessionId, tab]))
+    return available.flatMap((id) => {
+      const tab = byId.get(id)
+      if (tab === undefined) return []
+      const disclose = this.lease.disclosesMetadata(provider.id, id)
+      return [{
+        sessionId: id,
+        ...disclose && tab.url !== undefined ? { url: tab.url } : {},
+        ...disclose && tab.title !== undefined ? { title: tab.title } : {},
+        ...disclose && tab.active !== undefined ? { active: tab.active } : {},
+        lease: { state: 'available' as const },
+      }]
+    })
   }
 
   /**

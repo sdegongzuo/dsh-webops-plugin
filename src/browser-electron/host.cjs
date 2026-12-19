@@ -807,11 +807,8 @@ const inputQueue = new WindowInputQueue({
       reason: snapshot.reason,
     })
   },
-  // 活动标签归人工时，agent 的自动展示（open / 弹窗 / 替补）暂缓 —— 窗口前台保留给人工。
-  humanForegroundAllows: () => {
-    const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
-    return entry?.holder === 'human'
-  },
+  // 接管粒度为标签页：不因当前前台为人工标签而阻塞其他 agent 标签的打开或输入；
+  // 目标标签本身的 holder === 'human' 仍由 cdp / activate 与 BrowserRuntime 严格拦截。
 })
 
 /** 父进程断连后是否继续活着（演示用：让窗口留在屏幕上）。 */

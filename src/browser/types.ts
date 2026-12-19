@@ -1435,6 +1435,8 @@ export interface BrowserProvider {
   onSessionAdopted?(listener: (targetId: string, openerTargetId: string | undefined) => void): () => void
   /** 弹窗创建时同步确认家族登记；确认前宿主不得自动展示为 agent 页面。 */
   onSessionCreated?(listener: (targetId: string, openerTargetId: string) => boolean): () => void
+  /** 订阅人工点击标签条「接管 / 交还」带来的控制权变化。 */
+  onControlChanged?(listener: (targetId: string, holder: 'agent' | 'human') => void): () => void
   /**
    * 占用归属变了（释放 / 移交 / 空闲超时回收）：把该会话的 ref 纪元与快照缓存作废。
    *

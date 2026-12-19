@@ -55,8 +55,12 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
     const rows = value.tabs.length === 0
       ? ['(none — every controlled tab is held right now)']
       : value.tabs.map(formatTabRow)
+    const hasDisclosed = value.tabs.some(tab => tab.url !== undefined)
+    const header = hasDisclosed
+      ? `${String(value.tabs.length)} idle controlled tab(s). Tabs handed over by the user show title/URL; other idle tabs withhold them until claimed:`
+      : `${String(value.tabs.length)} idle controlled tab(s). Titles and URLs are withheld until you claim one:`
     return [
-      `${String(value.tabs.length)} idle controlled tab(s). Titles and URLs are withheld until you claim one:`,
+      header,
       ...rows,
       '',
       'Either open your own tab with webpage_navigate, or claim one with webpage_tabs(action=claim, session_id=...) — '

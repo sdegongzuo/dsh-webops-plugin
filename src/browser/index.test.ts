@@ -1516,4 +1516,62 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     expect(provider.sessions.has(s3.id)).toBe(true)
     await browser.dispose()
   })
+
+  it('人工把自建标签点交还后：available 清单披露标题、地址与前台标记，对话可认领并操作', async () => {
+    const browser = await mountBrowser()
+    const provider = makeProvider('cdp', true)
+    let notifyControl: ((targetId: string, holder: 'agent' | 'human') => void) | undefined
+    provider.onControlChanged = (listener) => {
+      notifyControl = listener
+      return () => { notifyControl = undefined }
+    }
+    browser.registerProvider(provider)
+
+    // 1. ALICE 开的标签释放为空闲：仍隐藏标题和地址
+    const aliceTab = await browser.open({ url: 'https://secret.example/order-1' }, ALICE)
+    await browser.tabs({ kind: 'release', sessionId: aliceTab.id }, ALICE)
+
+    // 2. 人工自建标签（不在台账中），模拟 provider 列表里存在且位于前台
+    provider.sessions.set('user-tab', { sessionId: 'user-tab', url: 'https://x.com/post/1', title: 'X Post' })
+    const origTabs = provider.tabs.bind(provider)
+    provider.tabs = async (req, signal) => {
+      const res = await origTabs(req, signal)
+      return {
+        ...res,
+        tabs: res.tabs.map(tab => ({
+          ...tab,
+          active: tab.sessionId === 'user-tab',
+        })),
+      }
+    }
+
+    // 交还前不可见
+    const before = await browser.tabs({ kind: 'list', scope: 'available' }, BOB)
+    expect(before.tabs.map(t => t.sessionId)).toEqual([aliceTab.id])
+    expect(before.tabs[0]?.url).toBeUndefined()
+
+    // 人工点击「交还」
+    notifyControl?.('user-tab', 'agent')
+
+    // 交还后：人工交还的标签露出 url/title/active，ALICE 释放的标签仍隐藏
+    const after = await browser.tabs({ kind: 'list', scope: 'available' }, BOB)
+    const userRow = after.tabs.find(t => t.sessionId === 'user-tab')
+    const aliceRow = after.tabs.find(t => t.sessionId === aliceTab.id)
+    expect(userRow).toMatchObject({
+      sessionId: 'user-tab',
+      url: 'https://x.com/post/1',
+      title: 'X Post',
+      active: true,
+      lease: { state: 'available' },
+    })
+    expect(aliceRow).toEqual({
+      sessionId: aliceTab.id,
+      lease: { state: 'available' },
+    })
+
+    // BOB 可以认领该标签
+    const claimed = await browser.tabs({ kind: 'claim', sessionId: 'user-tab' }, BOB)
+    expect(claimed.tabs.some(t => t.sessionId === 'user-tab')).toBe(true)
+    await browser.dispose()
+  })
 })

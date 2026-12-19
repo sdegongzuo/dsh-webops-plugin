@@ -240,6 +240,8 @@ class FakeChrome {
   hangInputFrames = false
   /** false = 模拟排队超时：acquire 回 `undefined`（宿主没在预算内颁票）。 */
   windowInputGrantsTicket = true
+  /** true = 模拟人工持有前台：acquire 抛 `BROWSER_WINDOW_HUMAN_FOREGROUND`。 */
+  windowInputHumanForeground = false
   /** true = acquire 返回手工控制的 promise（测试精确控制「票何时到」，见 `windowInputPending`）。 */
   windowInputDeferredAcquire = false
   /** 每条 CDP 命令处理前的钩子 —— 测试用它把「宿主撤销通报」搭在临界区中段。 */
@@ -634,7 +636,18 @@ class FakeChrome {
         ? {
             windowInput: {
               acquire: (request: { tabId: string; requestId: string; budgetMs: number }): Promise<CdpWindowTicket | undefined> => {
-                chrome.windowInputAcquires.push({ tabId: request.tabId, requestId: request.requestId, budgetMs: request.budgetMs })
+                chrome.windowInputAcquires.push({
+                  tabId: request.tabId,
+                  requestId: request.requestId,
+                  budgetMs: request.budgetMs,
+                })
+                if (chrome.windowInputHumanForeground) {
+                  return Promise.reject(new BrowserError(
+                    '窗口前台由人工使用。等待输入权已到期，动作未派发，候补已移除；请等待人工交还或主动切到 agent 标签，不要自动切走人工页面。',
+                    'BROWSER_WINDOW_HUMAN_FOREGROUND',
+                    { dispatchState: 'not_dispatched' },
+                  ))
+                }
                 if (chrome.windowInputDeferredAcquire) {
                   return new Promise<CdpWindowTicket | undefined>((resolve) => {
                     // 颁票即离队（宿主放行后不再算候补）—— 与真调度器 startNext 的形状一致。
@@ -4228,6 +4241,16 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
 
   it('open 的展示段排队超时：不阻止建标签（宿主按无票自动展示排队）', async () => {
     chrome.windowInputGrantsTicket = false
+
+    const session = await provider.open({ url: 'https://example.com/' })
+
+    expect(session).toMatchObject({ id: 'tab-1' })
+    expect(chrome.windowInputAcquires.map(entry => entry.tabId)).toEqual([''])
+    expect(chrome.newTabTickets).toEqual([undefined])
+  })
+
+  it('人工持有前台（如用户自开标签页）时，open 降级后台建标签，不抛 BROWSER_WINDOW_HUMAN_FOREGROUND', async () => {
+    chrome.windowInputHumanForeground = true
 
     const session = await provider.open({ url: 'https://example.com/' })
 
