@@ -25,6 +25,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_NOT_IMPLEMENTED: { actionSent: 'false', retry: 'never' },
   BROWSER_TARGET_NOT_FOUND: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_SNAPSHOT_REQUIRED: { actionSent: 'false', retry: 'reobserve' },
+  BROWSER_OBSERVATION_UNREVIEWED: { actionSent: 'false', retry: 'never' },
   BROWSER_STALE_REF: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_OBSERVATION_CHANGED: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_URL_BLOCKED: { actionSent: 'false', retry: 'never' },

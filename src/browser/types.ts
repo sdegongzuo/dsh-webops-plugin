@@ -46,6 +46,8 @@ export type BrowserErrorCode =
   | 'BROWSER_TARGET_NOT_FOUND'
   /** 从未成功 snapshot，谈不上 ref 有效性。可恢复：先 snapshot。 */
   | 'BROWSER_SNAPSHOT_REQUIRED'
+  /** 人工交还后的完整快照已在当前 PTC 批次内采集，但模型尚未审阅；本批次内禁止写入。 */
+  | 'BROWSER_OBSERVATION_UNREVIEWED'
   /** ref 属于已作废的纪元。可恢复：重新 snapshot，不要重试同一个 ref。 */
   | 'BROWSER_STALE_REF'
   /** 缓存观察已更新，旧正文续读位置不可再用；重新find即可，不强制重拍页面。 */
@@ -286,6 +288,7 @@ export function isBrowserError(value: unknown): value is BrowserError {
 const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>> = {
   BROWSER_TARGET_NOT_FOUND: 'the session is gone; open the page again with webpage_navigate.',
   BROWSER_SNAPSHOT_REQUIRED: 'take a webpage_snapshot first, then act on the fresh refs.',
+  BROWSER_OBSERVATION_UNREVIEWED: 'the post-handback full snapshot was already captured in this PTC run, but you have not reviewed it yet. End the current run_code call to inspect that snapshot before issuing any write on this tab; do not retry the write or re-snapshot in the same batch.',
   BROWSER_STALE_REF: 'this ref is obsolete — take a fresh webpage_snapshot and use the new refs; do not retry this ref.',
   BROWSER_OBSERVATION_CHANGED: 'discard the old read cursor and find the target in the current cached scope; do not re-snapshot only to resume old text.',
   BROWSER_URL_BLOCKED: 'use an http(s) URL without embedded credentials.',
@@ -1001,6 +1004,8 @@ export interface BrowserMutationResult {
  */
 export interface BrowserCaller {
   readonly ownerId: string
+  /** 当前外层 PTC 执行批次的唯一不透明令牌（来自 `exec.parent?.token`）；普通直调为 undefined。 */
+  readonly executionBatch?: symbol
 }
 
 /** 一个受控标签当前的占用状态（见实施方案 §2.2）。 */
@@ -1077,6 +1082,14 @@ export interface BrowserTabsResult {
    * 缓存与 ref（方案 §3.2）。超时回收走 `onLeaseRelease` 逐标签通知，不填这个字段。
    */
   readonly affectedSessionIds?: readonly string[]
+  /** 认领仍待重观察的交还标签时，自动采集的完整快照。 */
+  readonly snapshot?: BrowserSnapshot
+  /** 自动完整观察失败时的错误信息；此时租约仍保留且 needsReobserve 仍为 true。 */
+  readonly observationError?: { readonly code: BrowserErrorCode; readonly message: string }
+  /** 自动观察后的写就绪状态：失败或同 PTC 批次未审阅时为 false；普通直调观察成功时为 true。 */
+  readonly writeReady?: boolean
+  /** 弹窗家族中除本次请求目标外仍待重观察的子标签 id。 */
+  readonly reobservePendingSessionIds?: readonly string[]
 }
 
 /** P2：从会话的 console 环形缓冲读取条目。 */
@@ -1397,18 +1410,18 @@ export interface BrowserProvider {
   /** 当前是否可用（例如调试端口是否在监听）。 */
   available(): boolean
   open(request: BrowserOpenRequest, signal?: AbortSignal): Promise<BrowserSession>
-  navigate(request: BrowserNavigateRequest, signal?: AbortSignal): Promise<BrowserSession>
-  observe(request: BrowserObserveRequest, signal?: AbortSignal): Promise<BrowserObservation>
+  navigate(request: BrowserNavigateRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserSession>
+  observe(request: BrowserObserveRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserObservation>
   /** P1：标签页管理（本插件自己开的受控标签页）。 */
   tabs(request: BrowserTabsRequest, signal?: AbortSignal): Promise<BrowserTabsResult>
   /** P1：按 ref 定位的页面操作。实现必须先过 ref 纪元再发任何页面命令。 */
-  mutate(request: BrowserMutationRequest, signal?: AbortSignal): Promise<BrowserMutationResult>
+  mutate(request: BrowserMutationRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserMutationResult>
   /** P2：读取会话的 console 环形缓冲（读取前会补发 `Runtime.enable` / `Log.enable`）。 */
   console(request: BrowserConsoleRequest, signal?: AbortSignal): Promise<BrowserConsoleResult>
   /** P2：读取 / 取回网络请求（`requestId` 直接用，不做映射）。 */
   network(request: BrowserNetworkRequest, signal?: AbortSignal): Promise<BrowserNetworkResult>
   /** P2：白名单制的高危逃生舱，只放行只读 / session 私有 / 只导航的 CDP 命令。 */
-  execute(request: BrowserExecuteRequest, signal?: AbortSignal): Promise<BrowserExecuteResult>
+  execute(request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult>
   /**
    * P3：按 ref 现算元素的视口坐标盒。**每次调用都重新计算，绝不缓存 snapshot 时的几何**
    * （方案 4.4 的硬要求）—— 「现算」配合 `isConnected` 守卫才是 ref 失效的真正兜底。
@@ -1420,9 +1433,9 @@ export interface BrowserProvider {
    */
   revalidate(request: BrowserRevalidateRequest, signal?: AbortSignal): Promise<BrowserRevalidateResult>
   /** 读取或关闭当前标签的 JS 弹框。status 只读；accept / dismiss 会写。 */
-  dialog?(request: BrowserDialogRequest, signal?: AbortSignal): Promise<BrowserDialogResult>
+  dialog?(request: BrowserDialogRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserDialogResult>
   /** 把用户点名的本机文件设进文件控件。不提交表单。 */
-  upload?(request: BrowserUploadRequest, signal?: AbortSignal): Promise<BrowserUploadResult>
+  upload?(request: BrowserUploadRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserUploadResult>
   /** 监听、查询、取消或保存浏览器下载。不把普通文件交给视频下载器。 */
   download?(request: BrowserDownloadRequest, signal?: AbortSignal): Promise<BrowserDownloadResult>
   /**

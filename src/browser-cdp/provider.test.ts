@@ -3710,6 +3710,89 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     // 会话没了，再切它的 holder 应当是静默 no-op（而不是抛「未知会话」之类的噪音）。
     expect(() => { provider.setControlHolder(sessionId, 'agent') }).not.toThrow()
   })
+
+  it('交还后 navigate 拒写携带 dispatchState=not_dispatched，且不派发 CDP 命令', async () => {
+    const { sessionId } = await openWithRef()
+    provider.setControlHolder(sessionId, 'human')
+    provider.setControlHolder(sessionId, 'agent')
+    expect(provider.needsReobserve(sessionId)).toBe(true)
+
+    const mark = chrome.calls.length
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/next' }))
+      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
+    expect(chrome.calls.slice(mark)).toEqual([])
+  })
+
+  it('PTC 批次内完成交还全页观察后，同批次写入被 BROWSER_OBSERVATION_UNREVIEWED 拦截，读操作放行，跨批次自动放行', async () => {
+    const { sessionId } = await openWithRef()
+    const batch1 = Symbol('ptc-batch-1')
+    const batch2 = Symbol('ptc-batch-2')
+
+    // 非交还时的普通全页观察不立屏障
+    await provider.observe({ kind: 'snapshot', sessionId }, undefined, batch1)
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/ok' }, undefined, batch1))
+      .resolves.toMatchObject({ id: sessionId })
+
+    // 交还后，在 batch1 内拍完整快照：清除 needsReobserve 并立下 batch1 屏障
+    provider.setControlHolder(sessionId, 'human')
+    provider.setControlHolder(sessionId, 'agent')
+    expect(provider.needsReobserve(sessionId)).toBe(true)
+
+    const fresh = await provider.observe({ kind: 'snapshot', sessionId }, undefined, batch1)
+    if (fresh.kind !== 'snapshot') throw new Error('expected a snapshot')
+    const freshRef = fresh.refs.find(target => target.anchor !== true)?.ref as string
+    expect(provider.needsReobserve(sessionId)).toBe(false)
+
+    // 同批次 batch1 内：navigate / click / execute 全被拒且带 not_dispatched，零 CDP 命令派发
+    const mark = chrome.calls.length
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/blocked' }, undefined, batch1))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+    await expect(provider.mutate({ kind: 'click', sessionId, ref: freshRef }, undefined, batch1))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+    await expect(provider.execute({ sessionId, method: 'Runtime.evaluate', params: { expression: '1' } }, undefined, batch1))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+    expect(chrome.calls.slice(mark)).toEqual([])
+
+    // 同批次 batch1 内：读操作（再拍全页快照）放行，且不能绕过清除既有屏障
+    const again = await provider.observe({ kind: 'snapshot', sessionId }, undefined, batch1)
+    if (again.kind !== 'snapshot') throw new Error('expected a snapshot')
+    const againRef = again.refs.find(target => target.anchor !== true)?.ref as string
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/still-blocked' }, undefined, batch1))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+
+    // 换批次 batch2 后自动清除屏障并放行
+    await expect(provider.mutate({ kind: 'click', sessionId, ref: againRef }, undefined, batch2))
+      .resolves.toMatchObject({ action: 'click' })
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/after-review' }, undefined, batch1))
+      .resolves.toMatchObject({ id: sessionId })
+  })
+
+  it('人工再次接管重置 reobserveBarrierToken，普通直调清除 needsReobserve 不立屏障', async () => {
+    const { sessionId } = await openWithRef()
+    const batch = Symbol('ptc-batch')
+
+    provider.setControlHolder(sessionId, 'human')
+    provider.setControlHolder(sessionId, 'agent')
+    await provider.observe({ kind: 'snapshot', sessionId }, undefined, batch)
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/blocked' }, undefined, batch))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+
+    // 人工再次接管并交还：屏障重置，错误回到 BROWSER_SNAPSHOT_REQUIRED
+    provider.setControlHolder(sessionId, 'human')
+    provider.setControlHolder(sessionId, 'agent')
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/after-handback' }, undefined, batch))
+      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
+
+    // 普通直调（无 executionBatch）清除 needsReobserve 后不立屏障，后续写入立刻放行
+    const direct = await provider.observe({ kind: 'snapshot', sessionId })
+    if (direct.kind !== 'snapshot') throw new Error('expected a snapshot')
+    expect(provider.needsReobserve(sessionId)).toBe(false)
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/direct-ok' }))
+      .resolves.toMatchObject({ id: sessionId })
+    // 即使随后在某 PTC 批次内写入也放行
+    await expect(provider.navigate({ sessionId, url: 'https://example.com/batch-ok' }, undefined, batch))
+      .resolves.toMatchObject({ id: sessionId })
+  })
 })
 
 /**

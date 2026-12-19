@@ -8,6 +8,7 @@ export async function attachRefRecovery(
   controlGeneration: number | undefined,
   assertHeld: () => void,
   signal?: AbortSignal,
+  executionBatch?: symbol,
 ): Promise<void> {
   if (!(error instanceof BrowserError) || error.dispatchState !== 'not_dispatched'
     || (error.code !== 'BROWSER_STALE_REF' && error.code !== 'BROWSER_SNAPSHOT_REQUIRED')
@@ -19,7 +20,7 @@ export async function attachRefRecovery(
   try {
     assertHeld()
     error.recoveryAttempted = true
-    const snapshot = await provider.observe({ kind: 'snapshot', sessionId }, recoverySignal)
+    const snapshot = await provider.observe({ kind: 'snapshot', sessionId }, recoverySignal, executionBatch)
     recoverySignal.throwIfAborted()
     assertHeld()
     if (snapshot.kind === 'snapshot' && provider.refRecoveryState?.(sessionId) === controlGeneration) {

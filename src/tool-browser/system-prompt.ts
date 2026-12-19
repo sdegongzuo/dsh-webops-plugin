@@ -126,7 +126,7 @@ export function registerSystemPrompt(
           ? ['webpage_mouse action=scroll without ref targets the viewport centre. webpage_element measures without scrolling by default.']
           : [],
         ...visible('webpage_tabs')
-          ? ['Each tab is OWNED by one conversation; another using its session_id gets BROWSER_TAB_NOT_HELD. Arguments cannot grant ownership. webpage_tabs lists your tabs; scope=available lists idle ids to claim. Claim invalidates all refs: take a FULL webpage_snapshot. release/handoff ends your access. After about 30 minutes idle a tab is released but kept open; claim and re-snapshot to resume.']
+          ? ['Each tab is OWNED by one conversation; another gets BROWSER_TAB_NOT_HELD. Arguments cannot grant ownership. webpage_tabs lists your tabs; scope=available lists idle ids to claim. Claim kills old refs (auto-snapshots post-handback tabs); otherwise run a FULL webpage_snapshot. release/handoff ends access. After about 30 minutes idle a tab releases but stays open; claim and re-snapshot to resume.']
           : [],
         ...visible('webpage_debug')
           ? ['webpage_debug console/network_list default to the CURRENT document; all_documents=true includes pre-navigation history. Network events have no replay: requests finished while detached are lost.']
@@ -164,7 +164,7 @@ export function registerSystemPrompt(
           ? ['webpage_screenshot stores its PNG as an attachment.']
           : [],
         ...handbackTabs.length > 0
-          ? [`HAND BACK: session_id=${handbackTabs.join(',')} requires a fresh full observation before acting. A successful webpage_wait includes that full snapshot; otherwise call webpage_snapshot. Use only refs from an observation completed after handback.`]
+          ? [`HAND BACK: session_id=${handbackTabs.join(',')} needs a full observation (claim/wait/snapshot). Same-batch PTC writes hit BROWSER_OBSERVATION_UNREVIEWED — end run_code to review first.`]
           : [],
       ].join(' ')
     },

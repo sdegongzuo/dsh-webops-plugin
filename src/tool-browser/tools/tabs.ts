@@ -5,6 +5,7 @@ import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools }
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
+import { SNAPSHOT_OUTPUT_SCHEMA, type SnapshotOutput, formatSnapshotOutput, rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { BrowserTabsRequest } from '../../browser/index.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 
@@ -21,6 +22,14 @@ interface TabsOutput {
   snapshot_cached?: boolean
   /** 缓存中是否包含整页大纲（true 时才提示 scope="full"）。 */
   full_snapshot_cached?: boolean
+  /** 认领交还标签时自动采集的完整快照。 */
+  snapshot?: SnapshotOutput
+  /** 自动完整观察失败时的错误；租约已保留但写入仍受限。 */
+  observation_error?: { code: string; message: string }
+  /** 自动观察后的写就绪状态：失败或同 PTC 批次未审阅时为 false。 */
+  write_ready?: boolean
+  /** 弹窗家族中除目标外仍待重观察的子标签 id。 */
+  reobserve_pending_session_ids?: string[]
 }
 
 /** 一条清单行的渲染：标签 id、前台标记、地址与标题、剩余租期。 */
@@ -96,7 +105,25 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
     notes.push(`Cached snapshot exists on session_id=${value.session_id ?? ''} (if the page has not changed, use ${findHint} or webpage_snapshot(region_ref=...) instead of re-running a full webpage_snapshot).`)
   }
   if (value.action === 'claim') {
-    notes.push('Claiming bumped the ref epoch: every ref from before is dead, so run a FULL webpage_snapshot before any ref-based call.')
+    if (value.snapshot !== undefined) {
+      notes.push(
+        value.write_ready === false
+          ? 'Post-handback full snapshot was captured and cached, but write_ready=false for this PTC run: review the snapshot after ending this run_code call before writing (same-batch writes are rejected with BROWSER_OBSERVATION_UNREVIEWED).'
+          : 'Post-handback full snapshot was captured and cached (write_ready=true). Use the fresh refs below directly after reviewing the page.',
+        '',
+        formatSnapshotOutput(value.snapshot, true),
+      )
+    } else if (value.observation_error !== undefined) {
+      notes.push(
+        `Tab claimed, but automatic post-handback observation failed (${value.observation_error.code}: ${value.observation_error.message}). `
+        + 'Ownership is kept, write_ready=false, and writes stay blocked until you run a FULL webpage_snapshot.',
+      )
+    } else {
+      notes.push('If you need refs on this tab, run a FULL webpage_snapshot before any ref-based call (previous owner refs are invalid).')
+    }
+    if (value.reobserve_pending_session_ids !== undefined && value.reobserve_pending_session_ids.length > 0) {
+      notes.push(`Related popup tab(s) still require a full webpage_snapshot after handback: ${value.reobserve_pending_session_ids.join(', ')}.`)
+    }
   }
   if (value.action === 'release' || value.action === 'handoff') {
     notes.push('Any ref you held on the released session is now invalid.')
@@ -128,6 +155,17 @@ const TABS_OUTPUT_SCHEMA = {
     unlocked_tools: { type: 'array', items: { type: 'string' } },
     snapshot_cached: { type: 'boolean' },
     full_snapshot_cached: { type: 'boolean' },
+    snapshot: SNAPSHOT_OUTPUT_SCHEMA,
+    observation_error: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        code: { type: 'string', required: true },
+        message: { type: 'string', required: true },
+      },
+    },
+    write_ready: { type: 'boolean' },
+    reobserve_pending_session_ids: { type: 'array', items: { type: 'string' } },
   },
 } as const
 
@@ -193,6 +231,9 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
           ?? (result.sessionId !== undefined ? [result.sessionId] : [])
         for (const id of affected) cache.delete(id)
       }
+      const snapshot = result.action === 'claim' && result.snapshot !== undefined
+        ? rememberBrowserSnapshot(cache, result.snapshot)
+        : undefined
       // 领到标签等价于「进入网页任务」：基础组（含 snapshot）随之展开。
       const unlocked = result.action === 'claim' ? disclosure?.markOpened(exec.agent) : undefined
       const cachedEntry = result.action === 'activate' && result.sessionId !== undefined
@@ -208,6 +249,13 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         ...unlocked !== undefined && unlocked.length > 0 ? { unlocked_tools: [...unlocked] } : {},
         ...snapshotCached ? { snapshot_cached: true } : {},
         ...fullSnapshotCached ? { full_snapshot_cached: true } : {},
+        ...snapshot !== undefined ? { snapshot } : {},
+        ...result.observationError !== undefined ? {
+          observation_error: { code: result.observationError.code, message: result.observationError.message },
+        } : {},
+        ...result.writeReady !== undefined ? { write_ready: result.writeReady } : {},
+        ...result.reobservePendingSessionIds !== undefined && result.reobservePendingSessionIds.length > 0
+          ? { reobserve_pending_session_ids: [...result.reobservePendingSessionIds] } : {},
       }
     },
     presentCall: args => observeCall(

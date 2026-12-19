@@ -41,7 +41,12 @@ export function observeCall(title: string, kind: 'read' | 'fetch' | 'edit' | 'ex
 export function callerOf(exec: unknown): BrowserCaller | undefined {
   const agent = (exec as { readonly agent?: unknown } | null | undefined)?.agent
   const id = (agent as { readonly id?: unknown } | null | undefined)?.id
-  return typeof id === 'string' && id.length > 0 ? { ownerId: id } : undefined
+  if (typeof id !== 'string' || id.length === 0) return undefined
+  const parent = (exec as { readonly parent?: unknown } | null | undefined)?.parent
+  const token = (parent as { readonly token?: unknown } | null | undefined)?.token
+  return typeof token === 'symbol'
+    ? { ownerId: id, executionBatch: token }
+    : { ownerId: id }
 }
 
 /**

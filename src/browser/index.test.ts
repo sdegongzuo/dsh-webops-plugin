@@ -1574,4 +1574,89 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     expect(claimed.tabs.some(t => t.sessionId === 'user-tab')).toBe(true)
     await browser.dispose()
   })
+
+  it('claim 交还待重观察标签时自动拍全页快照；普通 claim 不拍快照', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const tab = await browser.open({ url: SESSION.url }, ALICE)
+    await browser.tabs({ kind: 'release', sessionId: tab.id }, ALICE)
+
+    // 普通 claim（needsReobserve=false）保持轻量，不拍快照
+    provider.calls.length = 0
+    const normal = await browser.tabs({ kind: 'claim', sessionId: tab.id }, BOB)
+    expect(normal.snapshot).toBeUndefined()
+    expect(normal.writeReady).toBeUndefined()
+    expect(provider.calls).not.toContain(`observe:${tab.id}`)
+
+    // 交还后 claim（needsReobserve=true）：普通直调返回 snapshot 与 writeReady=true
+    await browser.tabs({ kind: 'release', sessionId: tab.id }, BOB)
+    provider.pendingReobserve.add(tab.id)
+    const origObserve = provider.observe.bind(provider)
+    const receivedBatches: Array<symbol | undefined> = []
+    provider.observe = async (req, signal, batch) => {
+      receivedBatches.push(batch)
+      const snap = await origObserve(req, signal, batch)
+      provider.pendingReobserve.delete(req.sessionId)
+      return snap
+    }
+    const direct = await browser.tabs({ kind: 'claim', sessionId: tab.id }, ALICE)
+    expect(direct.snapshot?.kind).toBe('snapshot')
+    expect(direct.writeReady).toBe(true)
+    expect(receivedBatches.at(-1)).toBeUndefined()
+
+    // 交还后 claim 在 PTC 批次内：透传 executionBatch 且 writeReady=false
+    await browser.tabs({ kind: 'release', sessionId: tab.id }, ALICE)
+    provider.pendingReobserve.add(tab.id)
+    const batch = Symbol('claim-batch')
+    const batched = await browser.tabs({ kind: 'claim', sessionId: tab.id }, { ownerId: BOB.ownerId, executionBatch: batch })
+    expect(batched.snapshot?.kind).toBe('snapshot')
+    expect(batched.writeReady).toBe(false)
+    expect(receivedBatches.at(-1)).toBe(batch)
+
+    await browser.dispose()
+  })
+
+  it('claim 自动观察失败时保留租约与 needsReobserve，返回 observationError 与 writeReady=false', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const tab = await browser.open({ url: SESSION.url }, ALICE)
+    await browser.tabs({ kind: 'release', sessionId: tab.id }, ALICE)
+    provider.pendingReobserve.add(tab.id)
+    provider.observe = async () => {
+      throw new BrowserError('snapshot boom', 'BROWSER_PROTOCOL_ERROR')
+    }
+
+    const claimed = await browser.tabs({ kind: 'claim', sessionId: tab.id }, BOB)
+    expect(claimed.snapshot).toBeUndefined()
+    expect(claimed.writeReady).toBe(false)
+    expect(claimed.observationError).toEqual({
+      code: 'BROWSER_PROTOCOL_ERROR',
+      message: 'snapshot boom',
+    })
+    // 租约归 BOB 持有（未回滚）且仍待重观察
+    expect(claimed.tabs.some(t => t.sessionId === tab.id)).toBe(true)
+    expect(provider.pendingReobserve.has(tab.id)).toBe(true)
+    expect(browser.reobserveRequired(BOB.ownerId)).toEqual([tab.id])
+
+    await browser.dispose()
+  })
+
+  it('幂等重领遇 needsReobserve=true 自动补观察，且只报出待重观察子标签而不顺带拍它们', async () => {
+    const { browser, provider, adopt } = await mountWithAdoptingProvider()
+    const parent = await browser.open({ url: SESSION.url }, ALICE)
+    provider.sessions.set('popup-1', { sessionId: 'popup-1', url: 'https://example.com/pop', title: 'Popup' })
+    adopt('popup-1', parent.id)
+
+    provider.pendingReobserve.add(parent.id)
+    provider.pendingReobserve.add('popup-1')
+    provider.calls.length = 0
+
+    const reclaimed = await browser.tabs({ kind: 'claim', sessionId: parent.id }, ALICE)
+    expect(reclaimed.affectedSessionIds).toEqual([])
+    expect(reclaimed.snapshot?.sessionId).toBe(parent.id)
+    expect(reclaimed.writeReady).toBe(true)
+    expect(reclaimed.reobservePendingSessionIds).toEqual(['popup-1'])
+    expect(provider.calls).toContain(`observe:${parent.id}`)
+    expect(provider.calls).not.toContain('observe:popup-1')
+
+    await browser.dispose()
+  })
 })

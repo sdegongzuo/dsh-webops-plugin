@@ -87,6 +87,8 @@ export interface SessionState {
   controlGeneration: number
   /** 人工交还后，在 agent 成功全页观察前保持为 true。 */
   needsReobserve: boolean
+  /** 若清除 needsReobserve 的完整观察发生在某个 PTC 批次内，记录该批次令牌；在该批次结束前禁止对该标签写入。 */
+  reobserveBarrierToken?: symbol
   /** 本页是否出现过可见挑战。换地址后不沿用。探测失败时不改。 */
   challengeTrack?: ChallengeMemory
   /**

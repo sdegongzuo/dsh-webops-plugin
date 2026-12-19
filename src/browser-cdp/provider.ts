@@ -500,6 +500,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       if (session === undefined) continue
       session.refs.invalidate()
       session.needsReobserve = true
+      delete session.reobserveBarrierToken
     }
     return ids
   }
@@ -539,9 +540,9 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   /** @inheritdoc */
-  async navigate(request: BrowserNavigateRequest, signal?: AbortSignal): Promise<BrowserSession> {
+  async navigate(request: BrowserNavigateRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserSession> {
     const session = this.require(request.sessionId)
-    this.assertWritable(session)
+    this.assertWritable(session, true, true, executionBatch)
     // `url` 与 `history` 恰好一个：两个都给 = 矛盾（到底跳地址还是走历史），
     // 一个都不给 = 没法猜。**静默挑一个是这里最容易犯的错**，所以一律报错。
     const wantsUrl = typeof request.url === 'string' && request.url.length > 0
@@ -639,7 +640,7 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   /** @inheritdoc */
-  async observe(request: BrowserObserveRequest, signal?: AbortSignal): Promise<BrowserObservation> {
+  async observe(request: BrowserObserveRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserObservation> {
     const session = this.require(request.sessionId)
     if (request.kind === 'snapshot') {
       const controlGeneration = session.controlGeneration
@@ -651,6 +652,8 @@ export class CdpBrowserProvider implements BrowserProvider {
       if ((request.region === undefined || result.scope === 'full') && shouldClearReobserve
         && session.holder === 'agent' && session.controlGeneration === controlGeneration) {
         session.needsReobserve = false
+        if (executionBatch !== undefined) session.reobserveBarrierToken = executionBatch
+        else delete session.reobserveBarrierToken
       }
       return result
     }
@@ -791,10 +794,10 @@ export class CdpBrowserProvider implements BrowserProvider {
    * 本方法只做「动作前后各包一层」：前取会话台账快照、后补新标签页差集（见
    * {@link collectOpenedTabs}）；动作本体在 {@link dispatchMutation}。
    */
-  async mutate(request: BrowserMutationRequest, signal?: AbortSignal): Promise<BrowserMutationResult> {
+  async mutate(request: BrowserMutationRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserMutationResult> {
     const session = this.require(request.sessionId)
     // wait 不派发输入，允许它在交还后完成全页观察；人工持有仍拒绝。
-    this.assertWritable(session, true, request.kind !== 'wait')
+    this.assertWritable(session, true, request.kind !== 'wait', executionBatch)
     this.metrics.noteRefCall(session.targetId)
     // **操作前**先记下已有会话；收尾时取差集就是「本次操作顺带开出来的标签页」。
     // 快照点必须在动作之前：页面可能在动作里就 adopt 出新会话（虽然实测要 150ms 级）。
@@ -807,7 +810,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     if (request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag') {
       session.dirty.expectSelfNavigation()
     }
-    const result = await this.dispatchMutation(session, request, signal)
+    const result = await this.dispatchMutation(session, request, signal, executionBatch)
     // fill / scroll 不监视弹窗：输入与滚动不触发 window.open，等在这里纯属白付
     // TAB_OPEN_WATCH_MS（250ms）—— 每次操作都付。真有怪页面在 input/scroll 里开窗，
     // 通报链路（electron 侧 adoptSession）照常收编，代价只是这次结果不带 opened_tabs。
@@ -822,17 +825,18 @@ export class CdpBrowserProvider implements BrowserProvider {
     session: SessionState,
     request: BrowserMutationRequest,
     signal?: AbortSignal,
+    executionBatch?: symbol,
   ): Promise<BrowserMutationResult> {
     switch (request.kind) {
       case 'click':
         return this.click(session, request.ref, signal, {
           ...request.button !== undefined ? { button: request.button } : {},
           ...request.clickCount !== undefined ? { clickCount: request.clickCount } : {},
-        })
+        }, executionBatch)
       case 'hover':
-        return performHover(this.pointerEnv(), session, request.ref, signal)
+        return performHover(this.pointerEnv(executionBatch), session, request.ref, signal)
       case 'drag':
-        return performDrag(this.pointerEnv(), session, {
+        return performDrag(this.pointerEnv(executionBatch), session, {
           ref: request.ref,
           ...request.toRef !== undefined ? { toRef: request.toRef } : {},
           ...request.deltaX !== undefined ? { deltaX: request.deltaX } : {},
@@ -843,9 +847,9 @@ export class CdpBrowserProvider implements BrowserProvider {
           ...request.toY !== undefined ? { toY: request.toY } : {},
         }, signal)
       case 'fill':
-        return this.fill(session, request.ref, request.value, signal)
+        return this.fill(session, request.ref, request.value, signal, executionBatch)
       case 'press':
-        return this.press(session, request.ref, request.key, signal)
+        return this.press(session, request.ref, request.key, signal, executionBatch)
       case 'scroll':
         return this.scroll(session, request.ref, request.deltaX, request.deltaY, signal)
       case 'wait':
@@ -1054,9 +1058,9 @@ export class CdpBrowserProvider implements BrowserProvider {
    * ⚠ `expression` 会被**页面直接执行** —— 这是全插件最高危的入口，工具描述里已写明只执行
    * 可信代码；页面内容永远是数据不是代码。
    */
-  async execute(request: BrowserExecuteRequest, signal?: AbortSignal): Promise<BrowserExecuteResult> {
+  async execute(request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult> {
     const session = this.require(request.sessionId)
-    this.assertWritable(session)
+    this.assertWritable(session, false, true, executionBatch)
     assertExecuteAllowed(request.method)
     const beforeUrl = session.url
     // 逃生舱跑的是页面真代码，`Page.navigate` / `location.href=` / `form.submit()` 都能换文档。
@@ -1246,6 +1250,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     if (session.holder !== holder) {
       session.controlGeneration += 1
       session.holder = holder
+      delete session.reobserveBarrierToken
       if (holder === 'human') {
         session.refs.invalidate()
         this.stateRegistry.markTakeover(sessionId, true, 'human')
@@ -1277,11 +1282,28 @@ export class CdpBrowserProvider implements BrowserProvider {
    * @param session - 已经 `require()` 出来的会话。
    * @throws `BROWSER_HUMAN_HOLDING`：该会话当前由人工持有。
    */
-  private assertWritable(session: SessionState, beforeInput = false, requireObservation = true): void {
+  private assertWritable(
+    session: SessionState,
+    beforeInput = false,
+    requireObservation = true,
+    executionBatch?: symbol,
+  ): void {
     if (session.holder !== 'human') {
       if (requireObservation && session.needsReobserve) {
         throw new BrowserError('handback requires a fresh full observation before writing',
           'BROWSER_SNAPSHOT_REQUIRED', beforeInput ? { dispatchState: 'not_dispatched' } : undefined)
+      }
+      if (requireObservation && session.reobserveBarrierToken !== undefined) {
+        if (executionBatch !== undefined && executionBatch === session.reobserveBarrierToken) {
+          throw new BrowserError(
+            'post-handback full snapshot was captured in this PTC run but has not been reviewed by the model yet; '
+            + 'writing in the same PTC batch is blocked. End this run_code call to review the snapshot before writing, '
+            + 'and do not retry or re-snapshot in the same batch.',
+            'BROWSER_OBSERVATION_UNREVIEWED',
+            { dispatchState: 'not_dispatched' },
+          )
+        }
+        delete session.reobserveBarrierToken
       }
       return
     }
@@ -1463,11 +1485,11 @@ export class CdpBrowserProvider implements BrowserProvider {
    * 全部 DISPATCHED，页面可能被误触，这不是零副作用。命中测试**查不出来**（跨源 / CSP 拦下
    * evaluate）时不拒绝：无证据不误拒，宁可放过一次遮挡，也不许把 click 打成失败。
    */
-  private pointerEnv(): PointerEnv {
+  private pointerEnv(executionBatch?: symbol): PointerEnv {
     return {
       commandTimeoutMs: this.config.commandTimeoutMs,
       assertInteractive: (target, action) => { this.assertInteractive(target, action) },
-      assertWritable: (session) => { this.assertWritable(session) },
+      assertWritable: (session) => { this.assertWritable(session, false, true, executionBatch) },
       assertInputNotRevoked: (lease) => { this.assertInputNotRevoked(lease) },
       acquireWindowInput: (tabId, signal) => this.acquireWindowInput(tabId, signal),
       ensureInputDispatchable: (session, signal, allowActivation, ticket) => this.ensureInputDispatchable(session, signal, allowActivation, ticket),
@@ -1488,8 +1510,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     ref: string,
     signal?: AbortSignal,
     gesture: { readonly button?: 'left' | 'right'; readonly clickCount?: 1 | 2 } = {},
+    executionBatch?: symbol,
   ): Promise<BrowserMutationResult> {
-    return performClick(this.pointerEnv(), session, ref, gesture, signal)
+    return performClick(this.pointerEnv(executionBatch), session, ref, gesture, signal)
   }
 
   /** 被盖点击的拒绝理由：点名遮罩、说明为什么拒绝、给可执行的恢复路径（方案 §3.1）。 */
@@ -1559,6 +1582,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     ref: string,
     value: string,
     signal?: AbortSignal,
+    executionBatch?: symbol,
   ): Promise<BrowserMutationResult> {
     const beforeUrl = session.url
     this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=fill')
@@ -1566,7 +1590,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     try {
       const lease = await this.acquireWindowInput(session.targetId, signal)
       try {
-        this.assertWritable(session)
+        this.assertWritable(session, false, true, executionBatch)
         if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
         await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
         const frameTarget = session.refs.resolve(ref)
@@ -1593,7 +1617,7 @@ export class CdpBrowserProvider implements BrowserProvider {
           throw rejectFill(filled)
         }
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
-        this.assertWritable(session)
+        this.assertWritable(session, false, true, executionBatch)
         this.assertInputNotRevoked(lease)
         if (filled === 'editable') {
           // 上一步已聚焦 + 全选，这里由浏览器原生输入管线写入（理由见 FILL_FUNCTION 注释）。
@@ -1625,6 +1649,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     ref: string,
     key: string,
     signal?: AbortSignal,
+    executionBatch?: symbol,
   ): Promise<BrowserMutationResult> {
     const beforeUrl = session.url
     const keyInfo = describeKey(key)
@@ -1633,7 +1658,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     try {
       const lease = await this.acquireWindowInput(session.targetId, signal)
       try {
-        this.assertWritable(session)
+        this.assertWritable(session, false, true, executionBatch)
         if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
         // L2（2026-10-08）：press 与 click 同一条真实输入路径 —— 后台 reload 后的键盘事件
         // 同样落不进不可见页面（MDN 第二轮六次 press/click 回执成功都不导航）。同样先准备。
@@ -1652,7 +1677,7 @@ export class CdpBrowserProvider implements BrowserProvider {
           focusOptions,
         )
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
-        this.assertWritable(session)
+        this.assertWritable(session, false, true, executionBatch)
         this.assertInputNotRevoked(lease)
         await session.connection.send('Input.dispatchKeyEvent', {
           type: 'keyDown',
@@ -1958,18 +1983,18 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
   }
 
-  async dialog(request: BrowserDialogRequest, signal?: AbortSignal): Promise<BrowserDialogResult> {
+  async dialog(request: BrowserDialogRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserDialogResult> {
     const session = this.require(request.sessionId)
-    if (request.action !== 'status') this.assertWritable(session, true)
+    if (request.action !== 'status') this.assertWritable(session, true, true, executionBatch)
     return handlePageDialog(session, request, signal)
   }
 
-  async upload(request: BrowserUploadRequest, signal?: AbortSignal): Promise<BrowserUploadResult> {
+  async upload(request: BrowserUploadRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserUploadResult> {
     const session = this.require(request.sessionId)
-    this.assertWritable(session, true)
+    this.assertWritable(session, true, true, executionBatch)
     return setPageFiles({
       onChooser: listener => session.connection.on('Page.fileChooserOpened', listener),
-      checkWritable: () => { this.assertWritable(session, true) },
+      checkWritable: () => { this.assertWritable(session, true, true, executionBatch) },
       send: (method, params, options) => session.connection.send(method, params, {
         signal: options?.signal, timeoutMs: this.config.commandTimeoutMs,
       }),

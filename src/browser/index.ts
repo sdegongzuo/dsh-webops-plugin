@@ -54,6 +54,7 @@ import type {
   BrowserRevalidateRequest,
   BrowserRevalidateResult,
   BrowserSession,
+  BrowserSnapshot,
   BrowserTabInfo,
   BrowserTabsRequest,
   BrowserTabsResult,
@@ -486,7 +487,7 @@ export class BrowserRuntime extends Service {
         }
         return await this.withLease(tab.sessionId, owner, async () => {
           await provider.tabs({ kind: 'activate', sessionId: tab.sessionId }, signal)
-          const snapshot = await provider.observe({ kind: 'snapshot', sessionId: tab.sessionId }, signal)
+          const snapshot = await provider.observe({ kind: 'snapshot', sessionId: tab.sessionId }, signal, owner.executionBatch)
           if (snapshot.kind !== 'snapshot') throw new BrowserError('reused tab did not return a snapshot', 'BROWSER_PROTOCOL_ERROR')
           return { id: tab.sessionId, url: snapshot.url, title: snapshot.title, epoch: snapshot.epoch }
         }, signal)
@@ -564,7 +565,7 @@ export class BrowserRuntime extends Service {
         await provider.tabs({ kind: 'activate', sessionId }, signal)
         // 无论有没有导航都要重拍一次全页：回执里的 url / title / epoch 必须是**这次真的
         // 观察到的**值。少了这一步，模型会拿着旧纪元（甚至旧 ref）去操作一个新地址。
-        const snapshot = await provider.observe({ kind: 'snapshot', sessionId }, signal)
+        const snapshot = await provider.observe({ kind: 'snapshot', sessionId }, signal, owner.executionBatch)
         if (snapshot.kind !== 'snapshot') throw new BrowserError('reused tab did not return a snapshot', 'BROWSER_PROTOCOL_ERROR')
         return { id: sessionId, url: snapshot.url, title: snapshot.title, epoch: snapshot.epoch }
       }, signal)
@@ -671,7 +672,8 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserSession> {
-    return this.withLease(request.sessionId, caller, (provider) => provider.navigate(request, signal), signal)
+    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) =>
+      provider.navigate(request, signal, owner.executionBatch), signal)
   }
 
   /**
@@ -685,7 +687,8 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserObservation> {
-    return this.withLease(request.sessionId, caller, (provider) => provider.observe(request, signal), signal,
+    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) =>
+      provider.observe(request, signal, owner.executionBatch), signal,
       request.kind === 'screenshot' ? request.ref !== undefined : request.region?.ref !== undefined)
   }
 
@@ -715,11 +718,41 @@ export class BrowserRuntime extends Service {
         // 幂等重领（自己还持有）**不**作废：那会凭空废掉模型手上的号（§3.2）。
         // 幂等重领（自己还持有）不作废 ⇒ 也没有「受影响的标签」要清缓存。
         const affected = claimed ? this.invalidateFamily(provider, request.sessionId) : []
+        let snapshot: BrowserSnapshot | undefined
+        let observationError: { code: BrowserErrorCode; message: string } | undefined
+        let writeReady: boolean | undefined
+        // 交还后的标签（即使幂等重领）仍待重观察时，认领内自动补一次完整观察；失败保留租约与 needsReobserve。
+        if (provider.needsReobserve?.(request.sessionId) === true) {
+          try {
+            const observed = await this.withLease(
+              request.sessionId,
+              owner,
+              (activeProvider, _ownerId, activeOwner) =>
+                activeProvider.observe({ kind: 'snapshot', sessionId: request.sessionId }, signal, activeOwner.executionBatch),
+              signal,
+              false,
+            )
+            if (observed.kind !== 'snapshot') {
+              throw new BrowserError(`claim observation returned "${observed.kind}" instead of snapshot`, 'BROWSER_PROTOCOL_ERROR')
+            }
+            snapshot = observed
+            writeReady = owner.executionBatch === undefined
+          } catch (error) {
+            observationError = observationFailure(error)
+            writeReady = false
+          }
+        }
+        const reobservePendingSessionIds = this.lease.familyTargets(provider.id, request.sessionId)
+          .filter(id => id !== request.sessionId && provider.needsReobserve?.(id) === true)
         return {
           action: 'claim',
           sessionId: request.sessionId,
           tabs: await this.heldTabs(provider, owner.ownerId, signal),
           affectedSessionIds: affected,
+          ...snapshot !== undefined ? { snapshot } : {},
+          ...observationError !== undefined ? { observationError } : {},
+          ...writeReady !== undefined ? { writeReady } : {},
+          ...reobservePendingSessionIds.length > 0 ? { reobservePendingSessionIds } : {},
         }
       }
       case 'release': {
@@ -810,8 +843,8 @@ export class BrowserRuntime extends Service {
         throw new BrowserError('timeout_ms must be an integer from 1 to 30000', 'BROWSER_INVALID_PARAMS')
       }
     }
-    return this.withLease(request.sessionId, caller, async (provider, ownerId) => {
-      const result = await provider.mutate(request, signal)
+    return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+      const result = await provider.mutate(request, signal, owner.executionBatch)
       let filtered = this.filterOpenedTabs(provider, ownerId, result)
       // 动作后的等待条件：已知本轮完成原文时等文本；只给 observe=true+timeout_ms 时等页面安静（至多 timeout_ms）。
       const followUpWait: Extract<BrowserMutationRequest, { kind: 'wait' }> | undefined =
@@ -826,7 +859,7 @@ export class BrowserRuntime extends Service {
       if (followUpWait !== undefined) {
         let waited: BrowserMutationResult
         try {
-          waited = await provider.mutate(followUpWait, signal)
+          waited = await provider.mutate(followUpWait, signal, owner.executionBatch)
         } catch (error) {
           // 等待本身失败也是「证据不足」，必须显式报 completion=unverified；
           // 只回一句 observation_error 会让模型把缺失的完成证据当成不需要证明。
@@ -884,7 +917,7 @@ export class BrowserRuntime extends Service {
           : request.kind === 'wait' ? { previous: true } : undefined)
         const snapshot = await provider.observe({ kind: 'snapshot', sessionId: request.sessionId,
           ...region !== undefined && !requiresFull ? { region, guardGlobal: true } : {},
-        }, signal)
+        }, signal, owner.executionBatch)
         if (snapshot.kind !== 'snapshot') {
           throw new BrowserError(`mutation received a "${snapshot.kind}" observation`, 'BROWSER_PROTOCOL_ERROR')
         }
@@ -963,7 +996,7 @@ export class BrowserRuntime extends Service {
     signal?: AbortSignal,
   ): Promise<BrowserDialogResult> {
     // 弹框命令不进同标签队列。点击会被 prompt/alert 卡住，处理弹框必须能在这次点击还没返回时进去。
-    return this.withLease(request.sessionId, caller, (provider) => {
+    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) => {
       if (provider.dialog === undefined) {
         throw new BrowserError(
           'this browser provider cannot handle JavaScript dialogs',
@@ -971,7 +1004,7 @@ export class BrowserRuntime extends Service {
           { actionSent: 'false', retry: 'never', dispatchState: 'not_dispatched' },
         )
       }
-      return provider.dialog(request, signal)
+      return provider.dialog(request, signal, owner.executionBatch)
     }, signal, false, true)
   }
 
@@ -981,13 +1014,13 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserUploadResult> {
-    return this.withLease(request.sessionId, caller, (provider) => {
+    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) => {
       if (provider.upload === undefined) {
         throw new BrowserError('this browser provider cannot set file inputs', 'BROWSER_NOT_IMPLEMENTED', {
           actionSent: 'false', retry: 'never', dispatchState: 'not_dispatched',
         })
       }
-      return provider.upload(request, signal)
+      return provider.upload(request, signal, owner.executionBatch)
     }, signal)
   }
 
@@ -1020,7 +1053,8 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserExecuteResult> {
-    return this.withLease(request.sessionId, caller, (provider) => provider.execute(request, signal), signal)
+    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) =>
+      provider.execute(request, signal, owner.executionBatch), signal)
   }
 
   /**
@@ -1123,7 +1157,7 @@ export class BrowserRuntime extends Service {
   private async withLease<T>(
     sessionId: string,
     caller: BrowserCaller | undefined,
-    run: (provider: BrowserProvider, ownerId: string) => Promise<T>,
+    run: (provider: BrowserProvider, ownerId: string, owner: BrowserCaller) => Promise<T>,
     signal?: AbortSignal,
     recoverRefs = false,
     concurrent = false,
@@ -1143,10 +1177,10 @@ export class BrowserRuntime extends Service {
       try {
         // 排队后重新核对归属；候补期间可能已释放或移交。
         this.lease.assertHeld(provider.id, sessionId, owner.ownerId)
-        return await run(provider, owner.ownerId)
+        return await run(provider, owner.ownerId, owner)
       } catch (error) {
         if (recoverRefs) await attachRefRecovery(error, provider, sessionId, controlGeneration,
-          () => this.lease.assertHeld(provider.id, sessionId, owner.ownerId), signal)
+          () => this.lease.assertHeld(provider.id, sessionId, owner.ownerId), signal, owner.executionBatch)
         throw error
       } finally {
         release()

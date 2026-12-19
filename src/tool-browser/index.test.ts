@@ -5,7 +5,9 @@ import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { apply, BROWSER_TOOL_CAPABILITIES, name as pluginName, TOOL_BROWSER_SECTION_ORDER } from './index.ts'
 import { WEBPAGE_BASE_KEYS, WEBPAGE_INITIAL_KEYS, WEBPAGE_LOADER_TOOL, webpageToolName } from './disclosure.ts'
-import { BrowserError } from '../browser/index.ts'
+import { BrowserError, BrowserRuntime } from '../browser/index.ts'
+import { Context as CordisContext } from '@deepseek-ai/cordis'
+import { callerOf } from './tool-runtime.ts'
 import { projectionHeaderLine } from '../browser/error-markers.ts'
 import { dispatchStateOf, isProjectionReceipt, recoveryOf } from '../client/diagnostics.ts'
 import type {
@@ -3176,5 +3178,164 @@ describe('本轮回复完成证据与有界读取的回执契约', () => {
     expect(text).toContain('[e1] heading "第一节" — heading "第一节" [anchor=e1] [read-only anchor]')
     expect(text).toContain('[e3] heading "第三节" — heading "第三节" [anchor=e3] [read-only anchor]')
     expect(text.match(/BROWSER_READ_ONLY_ANCHOR/g)).toHaveLength(1)
+  })
+})
+
+describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {
+  it('callerOf 从 exec.parent.token 提取 executionBatch，并忽略非 symbol 值', () => {
+    const token = Symbol('ptc-run')
+    expect(callerOf({ agent: { id: 'alice' } })).toEqual({ ownerId: 'alice' })
+    expect(callerOf({ agent: { id: 'alice' }, parent: { token } })).toEqual({ ownerId: 'alice', executionBatch: token })
+    expect(callerOf({ agent: { id: 'alice' }, parent: { token: 'not-a-symbol' } })).toEqual({ ownerId: 'alice' })
+  })
+
+  it('PTC 同 parent.token 下 claim → navigate 与 claim → snapshot → navigate 均被拦，claim → find 放行，换 token 后 navigate 放行', async () => {
+    const cordisCtx = new CordisContext()
+    await cordisCtx.plugin(BrowserRuntime)
+    const runtime = cordisCtx.browser
+
+    let needsReobserve = true
+    let barrierToken: symbol | undefined
+    const snap: BrowserSnapshot = {
+      kind: 'snapshot',
+      sessionId: 's1',
+      epoch: 7,
+      url: 'https://example.com/after-handback',
+      title: 'After Handback',
+      outline: 'heading "Welcome"\nbutton "Submit" [ref=e1]',
+      refs: [{ ref: 'e1', role: 'button', name: 'Submit' }],
+      truncated: false,
+      outlineLines: 2,
+    }
+    const assertWritable = (batch?: symbol): void => {
+      if (needsReobserve) {
+        throw new BrowserError('handback requires a fresh full observation before writing', 'BROWSER_SNAPSHOT_REQUIRED', { dispatchState: 'not_dispatched' })
+      }
+      if (barrierToken !== undefined) {
+        if (batch !== undefined && batch === barrierToken) {
+          throw new BrowserError('post-handback snapshot unreviewed in same PTC batch', 'BROWSER_OBSERVATION_UNREVIEWED', { dispatchState: 'not_dispatched' })
+        }
+        barrierToken = undefined
+      }
+    }
+
+    let notifyControl: ((targetId: string, holder: 'agent' | 'human') => void) | undefined
+    runtime.registerProvider({
+      id: 'stub-ptc',
+      available: () => true,
+      onControlChanged: (listener) => {
+        notifyControl = listener
+        return () => { notifyControl = undefined }
+      },
+      needsReobserve: (id) => id === 's1' && needsReobserve,
+      open: async () => ({ id: 's1', url: snap.url, title: snap.title, epoch: snap.epoch }),
+      navigate: async (req, _signal, batch) => {
+        assertWritable(batch)
+        return { id: req.sessionId, url: req.url ?? snap.url, title: 'Navigated', epoch: snap.epoch + 1 }
+      },
+      observe: async (req, _signal, batch) => {
+        if (req.kind === 'snapshot' && needsReobserve) {
+          needsReobserve = false
+          barrierToken = batch
+        }
+        return snap
+      },
+      tabs: async () => ({
+        action: 'list',
+        tabs: [{ sessionId: 's1', url: snap.url, title: snap.title, active: true }],
+      }),
+      mutate: async () => { throw new Error('unused') },
+      console: async () => { throw new Error('unused') },
+      network: async () => { throw new Error('unused') },
+      execute: async () => { throw new Error('unused') },
+      locate: async () => { throw new Error('unused') },
+      revalidate: async () => { throw new Error('unused') },
+      close: async () => undefined,
+    })
+
+    // 模拟人工交还使 s1 成为可认领的待重观察标签
+    notifyControl?.('s1', 'agent')
+
+    const tools = new Map<string, ToolDefinition>()
+    const fakeCtx = {
+      tools: {
+        register: (definition: ToolDefinition) => {
+          tools.set(definition.name, definition)
+          return () => tools.delete(definition.name)
+        },
+        get: (toolName: string) => tools.get(toolName),
+      },
+      systemPrompt: { section: () => () => undefined },
+      effect: () => () => undefined,
+      on: () => () => undefined,
+      get: () => undefined,
+      logger: { warn: () => undefined },
+      browser: runtime,
+    } as unknown as Context
+    apply(fakeCtx)
+
+    const token1 = Symbol('ptc-1')
+    const token2 = Symbol('ptc-2')
+    const makeExec = (parentToken?: symbol): ToolRunContext => ({
+      token: Symbol('call'),
+      agent: { id: 'alice' },
+      signal: new AbortController().signal,
+      ...parentToken !== undefined ? { parent: { token: parentToken } } : {},
+    } as unknown as ToolRunContext)
+
+    const tabsTool = tools.get('webpage_tabs')!
+    const snapshotTool = tools.get('webpage_snapshot')!
+    const findTool = tools.get('webpage_find')!
+    const navigateTool = tools.get('webpage_navigate')!
+
+    // 1. 同批次 claim：自动拍全页快照、写入 SnapshotCache，write_ready=false
+    const claimValue = await tabsTool.execute({ action: 'claim', session_id: 's1' }, makeExec(token1))
+    expect(claimValue).toMatchObject({ action: 'claim', session_id: 's1', write_ready: false })
+    const claimText = String((tabsTool.output.render({ action: 'claim', session_id: 's1' }, claimValue as never)[0] as { text: string }).text)
+    expect(claimText).toContain('write_ready=false')
+    expect(claimText).toContain('BROWSER_OBSERVATION_UNREVIEWED')
+    expect(claimText).toContain('button "Submit" [ref=e1]')
+
+    // 2. 同批次 find 放行（直接命中 claim 写入的缓存）
+    const findValue = await findTool.execute({ session_id: 's1', query: 'Submit' }, makeExec(token1))
+    expect(findValue).toMatchObject({ session_id: 's1', matches: [expect.objectContaining({ ref: 'e1' })] })
+
+    // 3. 同批次 claim → navigate 被 BROWSER_OBSERVATION_UNREVIEWED 拦截
+    await expect(navigateTool.execute({ session_id: 's1', url: 'https://example.com/next' }, makeExec(token1)))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+
+    // 4. 同批次 claim → snapshot → navigate 仍被 BROWSER_OBSERVATION_UNREVIEWED 拦截
+    await snapshotTool.execute({ session_id: 's1' }, makeExec(token1))
+    await expect(navigateTool.execute({ session_id: 's1', url: 'https://example.com/next' }, makeExec(token1)))
+      .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
+
+    // 5. 换 parent.token 后 navigate 放行
+    await expect(navigateTool.execute({ session_id: 's1', url: 'https://example.com/next' }, makeExec(token2)))
+      .resolves.toMatchObject({ session_id: 's1', url: 'https://example.com/next' })
+
+    await runtime.dispose()
+  })
+
+  it('webpage_tabs 渲染区分普通 claim 与自动观察失败', () => {
+    const harness = mount()
+    const normalClaim = renderText(harness, 'webpage_tabs', { action: 'claim', session_id: 's1' }, {
+      action: 'claim',
+      session_id: 's1',
+      tabs: [{ session_id: 's1', url: 'https://example.com/' }],
+    })
+    expect(normalClaim).toContain('If you need refs on this tab, run a FULL webpage_snapshot')
+    expect(normalClaim).not.toContain('Claiming bumped the ref epoch')
+
+    const failedClaim = renderText(harness, 'webpage_tabs', { action: 'claim', session_id: 's1' }, {
+      action: 'claim',
+      session_id: 's1',
+      tabs: [{ session_id: 's1', url: 'https://example.com/' }],
+      write_ready: false,
+      observation_error: { code: 'BROWSER_PROTOCOL_ERROR', message: 'timeout' },
+      reobserve_pending_session_ids: ['popup-1'],
+    })
+    expect(failedClaim).toContain('automatic post-handback observation failed (BROWSER_PROTOCOL_ERROR: timeout)')
+    expect(failedClaim).toContain('write_ready=false')
+    expect(failedClaim).toContain('popup-1')
   })
 })
