@@ -4,7 +4,7 @@
 
 ## 对象
 
-- 基线：插件 `f018826`（main），DSH 22a53e17f6b 工作区。
+- 基线：插件 `f018826`（main），DSH 22a53e17f6b 工作区。本工作落盘为提交 `29b220f`（本地 main，未推送）。
 - 固定测试实例 `D:/dsh-build/portable-test`（DSH `0.3.0-rc.4`，CDP `9333`），插件以 `portable-dev.mjs refresh --skip-build` 刷新为本次构建后经 `graceful-stop-dsh-instance.py --end-session` 优雅重启验证。
 
 ## 实现
