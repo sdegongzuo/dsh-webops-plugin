@@ -39,6 +39,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_DEBUGGER_DETACHED: { actionSent: 'false', retry: 'retry' },
   BROWSER_STATE_CONTENDED: { actionSent: 'false', retry: 'never' },
   BROWSER_EXECUTE_RESULT_UNSERIALIZABLE: { actionSent: 'true', retry: 'reobserve' },
+  BROWSER_EXECUTE_RESULT_EXPIRED: { actionSent: 'false', retry: 'never' },
   BROWSER_EXECUTE_SCRIPT_ERROR: { actionSent: 'true', retry: 'reobserve' },
   BROWSER_EXECUTE_TARGET_UNSUPPORTED: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_EXECUTE_TIMEOUT: { actionSent: 'unknown', retry: 'reobserve' },

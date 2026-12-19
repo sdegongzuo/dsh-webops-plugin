@@ -82,6 +82,8 @@ export type BrowserErrorCode =
    * 循环引用 / `Symbol` 会抛错，`[V22]`）。提示模型改用原始值或 JSON 字符串。
    */
   | 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE'
+  /** 网页执行的大结果续读句柄已经过期、被淘汰或不属于当前租约。 */
+  | 'BROWSER_EXECUTE_RESULT_EXPIRED'
   /** 页面 async 函数体的语法错误、运行时异常或拒绝的 Promise。 */
   | 'BROWSER_EXECUTE_SCRIPT_ERROR'
   /**
@@ -312,6 +314,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   // 报的是 DOM 节点 / 函数 / 空对象 / 未 await 的 Promise，message 里根本没有字段名。
   // 所以这里按「message 说的是哪种」分派，不假定有字段名，也不把成因清单当成缺字段场景的追加建议。
   BROWSER_EXECUTE_RESULT_UNSERIALIZABLE: 'the message shows which case this is: when it names a $ field path, fix that field or give it a fallback with ?? null; when it reports a DOM node, a function, an empty object or an unawaited Promise crossing the bridge, return a primitive or a JSON string of the fields you need instead.',
+  BROWSER_EXECUTE_RESULT_EXPIRED: 'check result_id and session_id; an expired result cannot be recovered. Do not repeat potentially mutating code without inspecting current page state.',
   BROWSER_EXECUTE_SCRIPT_ERROR: 'fix the reported JavaScript syntax or runtime error; the function body is not automatically retried.',
   BROWSER_EXECUTE_TARGET_UNSUPPORTED: 'webpage_execute(ref) only accepts an Element from the current main document of the latest snapshot; run webpage_snapshot and choose a main-document element ref, or omit ref and query the page inside code.',
   BROWSER_EXECUTE_TIMEOUT: 'if the message confirms the function body was not dispatched, nothing ran and you may retry after checking the ref; otherwise inspect the page state before retrying because the result is unconfirmed and page code may still finish.',
@@ -1254,6 +1257,8 @@ export interface BrowserExecuteRequest {
    * 想拿值仍要自己包 `Promise.race`。
    */
   readonly timeoutMs?: number
+  /** 网页工具使用的有界 JSON 信封。内部原始 CDP 调用保持原裁剪预算。 */
+  readonly webpageEnvelope?: boolean
 }
 
 /** 内部 CDP execute 结果；工具层再解开页面 JSON 信封。 */
@@ -1279,6 +1284,8 @@ export interface BrowserExecuteResult {
   readonly result?: unknown
   /** 结果是否因过大被裁剪成字符串。 */
   readonly truncated: boolean
+  /** 服务层记录派发时的租约代次，供本地结果续读复验。 */
+  readonly leaseGeneration?: string
 }
 
 /** P3：`webpage_locate` —— 按 ref 现算元素的视口坐标盒（方案 4.3）。 */

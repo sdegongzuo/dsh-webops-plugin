@@ -128,19 +128,19 @@ export function normalizeLimit(limit: number | undefined): number {
  * `truncated`。注意退化后 `value` / `result` 的类型从对象变成字符串 —— schema 声明的是
  * 任意 JSON，两者都合法。
  */
-export function capResult(value: unknown): { payload: unknown; truncated: boolean } {
+export function capResult(value: unknown, maxChars = EXECUTE_MAX_RESULT_CHARS): { payload: unknown; truncated: boolean } {
   let serialized: string | undefined
   try {
     serialized = JSON.stringify(value)
   } catch {
     serialized = undefined
   }
-  if (serialized === undefined || serialized.length <= EXECUTE_MAX_RESULT_CHARS) {
+  if (serialized === undefined || serialized.length <= maxChars) {
     return { payload: value, truncated: false }
   }
-  const overflow = serialized.length - EXECUTE_MAX_RESULT_CHARS
+  const overflow = serialized.length - maxChars
   return {
-    payload: `${serialized.slice(0, EXECUTE_MAX_RESULT_CHARS)}\n...[truncated ${overflow} chars]`,
+    payload: `${serialized.slice(0, maxChars)}\n...[truncated ${overflow} chars]`,
     truncated: true,
   }
 }

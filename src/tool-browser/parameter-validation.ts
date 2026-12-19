@@ -5,6 +5,7 @@ import { BrowserError } from '../browser/index.ts'
 import { MAX_P2_LIMIT, MAX_WAIT_TIME_MS } from '../browser-cdp/provider-config.ts'
 import { MAX_SNAPSHOT_LINES, MAX_TAIL_LINES } from '../browser-cdp/snapshot.ts'
 import { MAX_FIND_LIMIT } from './snapshot-cache.ts'
+import { EXECUTE_RESULT_PAGE_MAX_CHARS, EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../browser/execute-limits.ts'
 
 /**
  * 布尔字段被写成字符串（`"observe":"true"`）是稳定复现的模型误区：2026-10-18 的 S15 同壳
@@ -64,7 +65,7 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
 
 function throwInvalidParams(toolName: string, detail: string): never {
   throw new BrowserError(
-    `${toolName} 参数无效：${detail}。请按工具参数 schema 修正输入；未派发任何浏览器操作。`,
+    `${toolName === 'webpage_execute' ? 'execute_state=not_started. ' : ''}${toolName} 参数无效：${detail}。请按工具参数 schema 修正输入；未派发任何浏览器操作。`,
     'BROWSER_INVALID_PARAMS',
     { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
   )
@@ -207,9 +208,16 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     }
     case 'webpage_execute':
-      nonEmpty('session_id', 'ref')
-      if (typeof args.code !== 'string' || args.code.trim().length === 0) errors.push('code 必须是非空 async 函数体，例如 return { title: document.title };')
-      range('timeout_ms', 1, MAX_WAIT_TIME_MS)
+      nonEmpty('session_id', 'ref', 'result_id', 'code')
+      if ((args.code === undefined) === (args.result_id === undefined)) errors.push('code 和 result_id 必须且只能指定一个')
+      if (args.result_id !== undefined) {
+        if (args.ref !== undefined || args.timeout_ms !== undefined) errors.push('result_id 续读不接受 ref 或 timeout_ms')
+        range('offset', 0, EXECUTE_RESULT_MAX_CHARS)
+        range('limit', EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_PAGE_MAX_CHARS)
+      } else {
+        if (args.offset !== undefined || args.limit !== undefined) errors.push('offset、limit 仅配合 result_id 使用')
+        range('timeout_ms', 1, MAX_WAIT_TIME_MS)
+      }
       break
     case 'webpage_tools':
       if (!Array.isArray(args['tools']) || (args['tools'] as unknown[]).length === 0) {

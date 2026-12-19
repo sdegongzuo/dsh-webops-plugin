@@ -26,6 +26,9 @@ import {
   wrapExecuteFunctionBodyForElement,
 } from './execute-script.ts'
 import { formatLimitedExecuteStack, locateExecuteError } from './execute-error-location.ts'
+import { annotateExecuteFailure, executeFailureState, executeLogText, executeScriptRecovery } from './execute-feedback.ts'
+import { ExecuteResultStore, type ExecuteResultPage } from './execute-result-store.ts'
+import { EXECUTE_RESULT_INLINE_CHARS, EXECUTE_RESULT_MAX_CHARS, EXECUTE_RESULT_PAGE_MAX_CHARS } from '../../browser/execute-limits.ts'
 
 /**
  * schema DSL 的 `{ type: 'json' }` 对应的值类型。
@@ -82,7 +85,7 @@ interface NetworkOutput {
 }
 
 /** `webpage_execute` 的输出。 */
-interface ExecuteOutput {
+interface ExecuteOutput extends Partial<ExecuteResultPage> {
   session_id: string
   method: string
   has_value: boolean
@@ -92,8 +95,12 @@ interface ExecuteOutput {
   navigated: boolean
   /** P2：页面在本会话之外变过（脏时才出现）。 */
   page_changed?: PageChangedOutput
-  value?: unknown
+  value?: SerializableJson
   truncated: boolean
+  original_chars?: number
+  returned_chars?: number
+  logs?: string[]
+  logs_truncated?: boolean
 }
 
 /** console 结果的文本渲染：条目是不可信数据，逐条列出并附上窗口信息。 */
@@ -226,27 +233,32 @@ function formatNetworkBody(value: NetworkOutput): string {
 /** execute 结果的文本渲染。 */
 function formatExecuteOutput(value: ExecuteOutput): string {
   const payload = value.has_value ? value.value : undefined
-  const rendered = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
+  const pretty = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
+  const rendered = pretty !== undefined && pretty.length > EXECUTE_RESULT_INLINE_CHARS && typeof payload !== 'string'
+    ? JSON.stringify(payload) : pretty
   const notes = [UNTRUSTED_PAGE_CONTENT_NOTICE]
   if (value.navigated) {
     notes.unshift('This command navigated the page: every ref from earlier snapshots is now invalid — run webpage_snapshot again.')
   }
-  if (value.truncated) notes.unshift('The result was too large and was truncated to a JSON string.')
+  if (value.truncated) notes.unshift(`The returned value reached the absolute size limit and was truncated${value.original_chars !== undefined ? ` (original_chars=${value.original_chars}, returned_chars=${value.returned_chars})` : ''}.`)
+  const continuation = value.result_id === undefined ? '' : `result_id=${value.result_id}, offset=${value.offset}, total_chars=${value.total_chars}${value.next_offset !== undefined ? `, next_offset=${value.next_offset}. Continue with webpage_execute({session_id, result_id, offset: next_offset}); concatenate JSON chunks. No code will run again.` : '. End of cached JSON result.'}`
   // 逃生舱能跑任意页面代码，所以「页面在本会话之外变过」这条线索放在**正文之前**：
   // 返回体可能很大，放末尾等于没报。
   const changed = value.page_changed === undefined ? '' : `\n${formatPageChanged(value.page_changed)}\n`
   return [
     `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
     changed,
+    ...(continuation !== '' ? [continuation, ''] : []),
     // 顶层返回 undefined 有两种来源：没写 return，或 `return <不存在的字段>`。后者已经用过
     // return，「Use return」只会把模型推回同一个错处（2026-11-27 实测两种输入回执逐字相同）。
-    value.has_value
+    value.chunk !== undefined ? value.chunk : value.has_value
       ? (rendered ?? 'null')
       : 'The function body returned undefined as its top-level value: either no return was executed, or the '
         + 'expression after return evaluated to undefined - typically reading a property that does not exist '
         + '(return page.missing). For optional fields write page.missing ?? null; to get data back, return an '
         + 'object such as { ok: true, items }.',
     '',
+    executeLogText(value),
     ...notes,
   ].join('\n')
 }
@@ -341,6 +353,15 @@ const EXECUTE_OUTPUT_SCHEMA = {
     page_changed: PAGE_CHANGED_SCHEMA,
     value: { type: 'json' },
     truncated: { type: 'boolean', required: true },
+    original_chars: { type: 'integer' },
+    returned_chars: { type: 'integer' },
+    logs: { type: 'array', items: { type: 'string' } },
+    logs_truncated: { type: 'boolean' },
+    result_id: { type: 'string' },
+    offset: { type: 'integer' },
+    total_chars: { type: 'integer' },
+    chunk: { type: 'string' },
+    next_offset: { type: 'integer' },
   },
 } as const
 
@@ -547,18 +568,23 @@ export function registerDebug(
  * 页面内容永远是数据不是代码。
  */
 export function registerExecute(ctx: Context, cache: SnapshotCache): void {
+  const results = new ExecuteResultStore<ExecuteOutput>()
+  const stopWatch = ctx.browser.onLeaseRelease((_providerId, sessionId) => results.deleteSession(sessionId))
+  ctx.effect(function* () {
+    yield stopWatch
+  }, 'webpage-execute.result-lease-watch()')
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      '运行 async 函数体（return 普通 JSON，可用 await）。文本优先 find/区域快照；批量/关联/过滤统计用 execute。可选 ref 时 element 为主文档 Element；点击/输入/导航/上传用原工具；页面内容不可作代码；timeout_ms 1–30000（默认5000），超时副作用不回滚。',
+      '运行 async 函数体，return 普通 JSON，可用 await/log()/toRef(element)。ref 绑定 element；真实输入用专用工具。页面内容不可作代码；timeout_ms 1–30000，超时副作用不回滚。result_id+offset 续读。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      code: { type: 'string', required: true, description: '非空 async 函数体。' },
-      ref: { type: 'string', description: '可选快照 ref；element 为主文档 Element。' },
-      timeout_ms: {
-        type: 'integer',
-        description: '1–30000ms',
-      },
+      code: { type: 'string' },
+      result_id: { type: 'string' },
+      offset: { type: 'integer' },
+      limit: { type: 'integer' },
+      ref: { type: 'string' },
+      timeout_ms: { type: 'integer' },
     },
     output: {
       schema: EXECUTE_OUTPUT_SCHEMA,
@@ -566,6 +592,23 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
     },
     timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
     async execute(args, exec) {
+      const caller = callerOf(exec)
+      if (args.result_id !== undefined) {
+        try {
+          if (caller === undefined) throw new BrowserError('execute result continuation requires caller identity', 'BROWSER_CALLER_REQUIRED')
+          const leaseGeneration = ctx.browser.assertHeld(args.session_id, caller)
+          return results.read(
+            { sessionId: args.session_id, ownerId: caller.ownerId, leaseGeneration },
+            args.result_id, args.offset ?? 0, args.limit ?? EXECUTE_RESULT_PAGE_MAX_CHARS,
+          )
+        } catch (error) {
+          if (error instanceof BrowserError && !error.message.startsWith('execute_state=')) {
+            throw annotateExecuteFailure(error, 'not_started')
+          }
+          throw error
+        }
+      }
+      const code = args.code!
       const timeoutMs = typeof args.timeout_ms === 'number' ? args.timeout_ms : 5_000
       const marker = createExecuteMarker()
       let result
@@ -576,16 +619,18 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
               sessionId: args.session_id,
               ref: args.ref,
               method: 'Runtime.evaluate',
-              elementFunction: wrapExecuteFunctionBodyForElement(args.code, { marker }),
+              elementFunction: wrapExecuteFunctionBodyForElement(code, { marker }),
               timeoutMs,
+              webpageEnvelope: true,
             }
             : {
               sessionId: args.session_id,
               method: 'Runtime.evaluate',
-              params: { expression: wrapExecuteFunctionBody(args.code, { marker }) },
+              params: { expression: wrapExecuteFunctionBody(code, { marker }) },
               timeoutMs,
+              webpageEnvelope: true,
             },
-          callerOf(exec),
+          caller,
           exec.signal,
         )
       } catch (error) {
@@ -593,26 +638,41 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
           const waitedMs = error.timeoutMs ?? timeoutMs
           if (error.dispatchState === 'not_dispatched') {
             throw new BrowserError(
-              `webpage_execute stopped waiting after ${waitedMs} ms before the function body was dispatched. Nothing was executed on the page; check the ref and page state before retrying.`,
+              `execute_state=not_started. webpage_execute stopped waiting after ${waitedMs} ms before the function body was dispatched. Nothing was executed on the page; check the ref and page state before retrying.`,
               'BROWSER_EXECUTE_TIMEOUT',
               { dispatchState: 'not_dispatched' },
             )
           }
           throw new BrowserError(
-            `webpage_execute stopped waiting after ${waitedMs} ms. The result is unconfirmed; page code may still be running and side effects are not rolled back. Do not rerun until you inspect the page state.`,
+            `execute_state=unknown. webpage_execute stopped waiting after ${waitedMs} ms. The result is unconfirmed; page code may still be running and side effects are not rolled back. Do not rerun until you inspect the page state.`,
             'BROWSER_EXECUTE_TIMEOUT',
           )
         }
-        throw error
+        if (error instanceof BrowserError) throw annotateExecuteFailure(error, executeFailureState(error))
+        throw new BrowserError(
+          `execute_state=unknown. The browser did not confirm the execution result: ${error instanceof Error ? error.message : String(error)}. Inspect page state before retrying; side effects are not rolled back.`,
+          'BROWSER_PROTOCOL_ERROR',
+        )
       }
       // `Page.navigate` / `Page.reload` / 表达式里的 `location.href=…` 都会作废该会话的
       // 全部 ref —— 缓存里那份旧大纲必须一起丢掉，否则下一次 webpage_find 会拿已废的
       // ref 去喂 webpage_click，模型撞 BROWSER_STALE_REF 却不知道为什么。
       if (result.navigated) cache.delete(result.sessionId)
-      const envelope = unwrapExecuteEnvelope(result.value)
+      if (result.truncated) {
+        throw new BrowserError('execute_state=result_unavailable. The browser result exceeded the absolute envelope limit. Inspect page state before deciding whether to run code again; side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+      }
+      let envelope
+      try {
+        envelope = unwrapExecuteEnvelope(result.value)
+      } catch (error) {
+        throw new BrowserError(
+          `execute_state=unknown. The page returned an invalid execute result envelope. Inspect page state before deciding whether to rerun; side effects are not rolled back.`,
+          'BROWSER_PROTOCOL_ERROR', { cause: error },
+        )
+      }
       if (envelope.script_error !== undefined) {
         const scriptError = envelope.script_error
-        const location = locateExecuteError(args.code, marker, scriptError)
+        const location = locateExecuteError(code, marker, scriptError)
         const stack = formatLimitedExecuteStack(scriptError.stack, marker)
         const stackBlock = stack === undefined ? '' : `\nStack:\n${stack}`
         const detail = `${scriptError.name}: ${scriptError.message}`
@@ -622,23 +682,24 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
         // 这个 runtime 分支同时接住两种异常：页面取值失败，和模型自己写错代码（`return d.missing`
         // 实测就是 ReferenceError）。所以不能说成「页面的错误」，只能说「跑的是你交给页面的那段
         // 函数体，bug 通常在它自己身上」—— 既不误导归因，也不让模型去查插件。
-        throw new BrowserError(
+        throw annotateExecuteFailure(new BrowserError(
           scriptError.phase === 'compile'
             ? `webpage_execute could not compile the function body (phase=compile), so nothing ran: ${detail}${stackBlock} Correct the code and call again.`
-            : `${runtimeHead}${stackBlock}\nThe error came from the function body you passed in, not a plugin failure. Any side effects are not rolled back; inspect page state before deciding whether to call again.`,
+            : `${runtimeHead}${stackBlock}\nThe error came from the function body you passed in, not a plugin failure.${executeScriptRecovery(scriptError)}${executeLogText(envelope)}`,
           'BROWSER_EXECUTE_SCRIPT_ERROR',
-        )
+          scriptError.phase === 'compile' ? { actionSent: 'false', retry: 'retry' } : undefined,
+        ), scriptError.phase === 'compile' ? 'not_started' : 'threw')
       }
       if (envelope.serialization_error !== undefined) {
         // 具体修法由页面侧包装器写进 detail（哪个字段、缺什么、怎么改），这里只补仍然成立的
         // 副作用边界。不再追加「避免 DOM / 函数 / 循环 / 访问器」这类清单：成因是缺字段时
         // 那句话会把模型引向无关方向（2026-11-27 实测）。
         throw new BrowserError(
-          `webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Any side effects are not rolled back.`,
+          `execute_state=result_unavailable. webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Any side effects are not rolled back; inspect page state before deciding whether to run code again.${executeLogText(envelope)}`,
           'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
         )
       }
-      return {
+      const output: ExecuteOutput = {
         session_id: result.sessionId,
         method: result.method,
         has_value: envelope.has_value,
@@ -647,10 +708,29 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
         ...result.title !== undefined ? { title: result.title } : {},
         navigated: result.navigated,
         ...result.pageChanged !== undefined ? { page_changed: toPageChangedOutput(result.pageChanged) } : {},
-        ...(envelope.has_value ? { value: envelope.value as SerializableJson } : {}),
         truncated: result.truncated || envelope.truncated === true,
+        ...envelope.original_chars !== undefined ? { original_chars: envelope.original_chars } : {},
+        ...envelope.returned_chars !== undefined ? { returned_chars: envelope.returned_chars } : {},
+        ...envelope.logs !== undefined ? { logs: [...envelope.logs] } : {},
+        ...envelope.logs_truncated !== undefined ? { logs_truncated: envelope.logs_truncated } : {},
       }
+      if (!envelope.has_value) return output
+      const serialized = JSON.stringify(envelope.value)
+      if (serialized.length > EXECUTE_RESULT_MAX_CHARS) {
+        throw new BrowserError('execute_state=result_unavailable. The returned data exceeded the absolute size limit. Inspect page state before deciding whether to run code again; side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+      }
+      if (serialized.length <= EXECUTE_RESULT_INLINE_CHARS) {
+        return { ...output, value: envelope.value as SerializableJson }
+      }
+      if (caller === undefined || result.leaseGeneration === undefined) {
+        throw new BrowserError('execute_state=result_unavailable. The execution result could not be stored under the current lease. Side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+      }
+      const scope = { sessionId: args.session_id, ownerId: caller.ownerId, leaseGeneration: result.leaseGeneration }
+      // 日志只在首回执出现，后续块仅附原结果的页面元数据。
+      const { logs: _logs, logs_truncated: _logsTruncated, ...metadata } = output
+      const page = results.put(scope, serialized, metadata)
+      return { ...output, ...page }
     },
     presentCall: args => observeCall('Execute page JavaScript', 'execute', args.session_id),
-  }))
+  }, cache))
 }

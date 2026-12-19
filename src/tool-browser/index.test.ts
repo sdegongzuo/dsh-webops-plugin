@@ -45,6 +45,7 @@ interface Harness {
   readonly savedImages: { name?: string; mediaType: string; bytes: number }[]
   /** 设置后 `assertHeld` 一律失败（模拟「这个标签不归你」），用于验证本地检索也过门禁。 */
   heldError: Error | undefined
+  leaseGeneration: string
   /** 设置后 `observe` 一律失败，用来验证工具层不吞异常。 */
   failObserve: Error | undefined
   /** 设置后 `locate` 一律失败，用来验证工具层不吞异常。 */
@@ -155,6 +156,7 @@ function mount(): Harness {
     savedImages,
     locateDelay: undefined,
     heldError: undefined,
+    leaseGeneration: 'test:1',
     failObserve: undefined,
     failLocate: undefined,
     failOpen: undefined,
@@ -254,6 +256,7 @@ function mount(): Harness {
       assertHeld: (_sessionId: string, caller: unknown) => {
         callers.push({ method: 'assertHeld', caller })
         if (harness.heldError !== undefined) throw harness.heldError
+        return harness.leaseGeneration
       },
       onLeaseRelease: () => () => undefined,
       reobserveRequired: (ownerId: string) => ownerId === 'alice' ? harness.reobserveRequired : [],
@@ -404,6 +407,7 @@ function mount(): Harness {
           epoch: 4,
           url: SESSION.url,
           navigated: harness.executeNavigated,
+          leaseGeneration: harness.leaseGeneration,
           ...harness.pageChanged !== undefined ? { pageChanged: harness.pageChanged } : {},
           // 用 === undefined 判断而不是 ??：显式 null 是「页面回了非法信封」这条路径的输入，
           // 不能被当成「没设置」而落回默认成功信封。
@@ -1326,7 +1330,7 @@ describe('webpage_debug / webpage_execute', () => {
 
     expect(harness.browserCalls).toEqual([{
       method: 'execute',
-      args: { sessionId: 's1', method: 'Runtime.evaluate', params: { expression: expect.stringContaining('return 1 + 1;') }, timeoutMs: 5_000 },
+      args: { sessionId: 's1', method: 'Runtime.evaluate', params: { expression: expect.stringContaining('return 1 + 1;') }, timeoutMs: 5_000, webpageEnvelope: true },
     }])
     expect(value).toMatchObject({ session_id: 's1', method: 'Runtime.evaluate', has_value: true, value: 2, truncated: false })
     expect(validateJsonSchemaValue(definition.output.schema, value)).toEqual([])
@@ -1514,12 +1518,10 @@ describe('webpage_debug / webpage_execute', () => {
       .then(() => undefined, (error: unknown) => error)
 
     expect(nullFailure).toBeInstanceOf(Error)
-    expect((nullFailure as Error).message).toBe('The page returned an invalid execute result envelope.')
-    // 这条 throw 是**裸 Error**，没有 `[CODE]` 前缀也没有 code 字段：它属于「插件自己发现
-    // 协议被破坏」，不是页面侧可恢复的浏览器错误。把这个事实写进断言，免得以后有人
-    // 误以为它带 BROWSER_* 码去按码分支。
-    expect(nullFailure).not.toBeInstanceOf(BrowserError)
-    expect((nullFailure as { code?: unknown }).code).toBeUndefined()
+    expect((nullFailure as Error).message).toContain('The page returned an invalid execute result envelope.')
+    expect((nullFailure as Error).message).toContain('execute_state=unknown')
+    expect((nullFailure as Error).message).toContain('side effects are not rolled back')
+    expect(nullFailure).toMatchObject({ code: 'BROWSER_PROTOCOL_ERROR', actionSent: 'unknown' })
 
     // 缺版本 key 的「形状像信封」的结果同样必须被拒 —— 只判 has_value 的实现会放行。
     harness.executeEnvelope = { has_value: true }
@@ -1607,6 +1609,7 @@ describe('webpage_debug / webpage_execute', () => {
       method: 'Runtime.evaluate',
       params: { expression: expect.stringContaining('return await idle();') },
       timeoutMs: 1_500,
+      webpageEnvelope: true,
     })
 
     // 默认期限是工具契约的一部分，必须传到 provider。
@@ -1620,7 +1623,60 @@ describe('webpage_debug / webpage_execute', () => {
       method: 'Runtime.evaluate',
       params: { expression: expect.stringContaining('return await idle();') },
       timeoutMs: 5_000,
+      webpageEnvelope: true,
     })
+  })
+
+  it('returns cached JSON chunks without running code again and binds the result to the lease', async () => {
+    const definition = tool(harness, 'webpage_execute')
+    const original = Array.from({ length: 400 }, (_, id) => ({ id, text: '🌍"\\'.repeat(30) }))
+    harness.executeEnvelope = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: original }
+    const first = await definition.execute({ session_id: 's1', code: 'return rows;' }, exec()) as {
+      result_id: string; chunk: string; next_offset?: number; total_chars: number; value?: unknown
+    }
+    expect(first.result_id).toBeTruthy()
+    expect(first.value).toBeUndefined()
+    expect(first.total_chars).toBe(JSON.stringify(original).length)
+    expect(validateJsonSchemaValue(definition.output.schema, first)).toEqual([])
+    let text = first.chunk
+    let offset = first.next_offset
+    while (offset !== undefined) {
+      const next = await definition.execute({ session_id: 's1', result_id: first.result_id, offset, limit: 251 }, exec()) as typeof first
+      expect(validateJsonSchemaValue(definition.output.schema, next)).toEqual([])
+      text += next.chunk
+      offset = next.next_offset
+    }
+    expect(JSON.parse(text)).toEqual(original)
+    expect(harness.browserCalls).toHaveLength(1)
+    await expect(definition.execute({ session_id: 's2', result_id: first.result_id }, exec()))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_RESULT_EXPIRED' })
+    const bob = { ...exec(), agent: { id: 'bob' } } as ToolRunContext
+    await expect(definition.execute({ session_id: 's1', result_id: first.result_id }, bob))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_RESULT_EXPIRED' })
+    harness.leaseGeneration = 'test:2'
+    await expect(definition.execute({ session_id: 's1', result_id: first.result_id }, exec()))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_RESULT_EXPIRED' })
+    expect(harness.browserCalls).toHaveLength(1)
+  })
+
+  it('keeps ordinary results within the previous inline budget and rejects mixed modes before dispatch', async () => {
+    const definition = tool(harness, 'webpage_execute')
+    const value = { text: 'x'.repeat(16_000) }
+    harness.executeEnvelope = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value }
+    expect(await definition.execute({ session_id: 's1', code: 'return value;' }, exec()))
+      .toMatchObject({ has_value: true, value, truncated: false })
+    for (const args of [
+      { session_id: 's1' },
+      { session_id: 's1', code: 'return 1', result_id: 'x' },
+      { session_id: 's1', code: 'return 1', offset: 1 },
+      { session_id: 's1', result_id: 'x', ref: 'e1' },
+      { session_id: 's1', result_id: 'x', timeout_ms: 100 },
+      { session_id: 's1', result_id: 'x', limit: 0 },
+    ]) {
+      await expect(definition.execute(args, exec()))
+        .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS', message: expect.stringContaining('execute_state=not_started') })
+    }
+    expect(harness.browserCalls).toHaveLength(1)
   })
 })
 

@@ -303,7 +303,7 @@ export class TabLeaseRegistry {
    * @throws `BROWSER_TAB_NOT_HELD`：不是自己的（空闲、别人占着、移交待领、或根本没有记录）。
    * @throws `BROWSER_CALLER_REQUIRED`：调用方没有身份。
    */
-  assertHeld(providerId: string, targetId: string, ownerId: string): void {
+  assertHeld(providerId: string, targetId: string, ownerId: string): number {
     this.expire()
     const entry = this.entries.get(leaseKey(providerId, targetId))
     if (entry === undefined) {
@@ -314,7 +314,7 @@ export class TabLeaseRegistry {
         'BROWSER_TAB_NOT_HELD',
       )
     }
-    if (entry.state === 'held' && entry.ownerId === ownerId) return
+    if (entry.state === 'held' && entry.ownerId === ownerId) return entry.generation
     throw new BrowserError(
       `session "${targetId}" is not held by this conversation (state: ${entry.state}). `
       + (entry.state === 'available'

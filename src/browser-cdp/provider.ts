@@ -48,12 +48,7 @@ import { SessionDirtyTracker } from './dirty.ts'
 import { attachDialogTracker, type DialogTracker } from './dialog-tracker.ts'
 import { handlePageDialog } from './page-dialog.ts'
 import { sendDownload, setPageFiles } from './page-files.ts'
-import {
-  assertExecuteAllowed,
-  translateEvaluateError,
-  extractEvaluateException,
-  extractEvaluateValue,
-} from './execute.ts'
+import { extractEvaluateException } from './execute.ts'
 import {
   CDP_PROVIDER_ID,
   type ResolvedConfig,
@@ -61,7 +56,6 @@ import {
   DEFAULT_CONFIG,
   TAB_OPEN_WATCH_MS,
   TAB_OPEN_WATCH_POLL_MS,
-  NAVIGATION_COMMANDS,
   WHEEL_ACK_TIMEOUT_MS,
   MAX_WAIT_TIME_MS,
 } from './provider-config.ts'
@@ -77,10 +71,11 @@ import {
 } from './provider-session.ts'
 import { PageNavigation } from './page-navigation.ts'
 import { PageObservation } from './page-observation.ts'
-import { PageNodes, type NodeCommandBudget } from './page-nodes.ts'
+import { PageNodes } from './page-nodes.ts'
+import { PageExecution } from './page-execution.ts'
 import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
-import { normalizeLimit, capResult, describeKey } from './provider-helpers.ts'
+import { normalizeLimit, describeKey } from './provider-helpers.ts'
 import { FILL_FUNCTION } from './page-scripts.ts'
 import { performClick, performDrag, performHover, type PointerEnv } from './pointer-actions.ts'
 
@@ -125,6 +120,7 @@ export {
 
 // 生命周期与状态仍由 provider 统一持有，内部模块不持有会话注册表。
 export class CdpBrowserProvider implements BrowserProvider {
+  private readonly execution: PageExecution
   private readonly nodes: PageNodes
   private readonly observation: PageObservation
   private readonly navigation: PageNavigation
@@ -216,6 +212,8 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
     this.navigation = new PageNavigation(this.config)
     this.nodes = new PageNodes(this.config, this.metrics)
+    this.execution = new PageExecution(this.config, this.nodes, this.navigation,
+      (session, beforeInput, requireObservation, executionBatch) => this.assertWritable(session, beforeInput, requireObservation, executionBatch))
     this.observation = new PageObservation(this.config, this.nodes, this.navigation, this.transport.windowInput !== undefined)
     this.waiting = new PageWait(this.config, this.nodes, this.navigation)
   }
@@ -1048,245 +1046,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
   }
 
-  /**
-   * P2：白名单制的逃生舱（方案 3.3）。
-   *
-   * 顺序是**先过白名单再发命令**（默认拒，`assertExecuteAllowed`）；`Runtime.evaluate` 强制
-   * `returnByValue: true` 并按三态处理返回值；导航类命令（`Page.navigate` / `Page.reload`）
-   * 走既有的导航检测 / 纪元推进路径，`Page.reload` 即使地址不变也**无条件**作废旧 ref。
-   *
-   * ⚠ `expression` 会被**页面直接执行** —— 这是全插件最高危的入口，工具描述里已写明只执行
-   * 可信代码；页面内容永远是数据不是代码。
-   */
+  /** 受控页面执行仍由 provider 门禁和当前会话状态约束。 */
   async execute(request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult> {
-    const session = this.require(request.sessionId)
-    this.assertWritable(session, false, true, executionBatch)
-    assertExecuteAllowed(request.method)
-    if (request.ref !== undefined || request.elementFunction !== undefined) {
-      if (request.method !== 'Runtime.evaluate'
-        || typeof request.ref !== 'string' || request.ref.trim().length === 0
-        || typeof request.elementFunction !== 'string' || request.elementFunction.trim().length === 0
-        || request.params !== undefined) {
-        throw new BrowserError(
-          'internal execute ref request must pair a non-empty ref with elementFunction on Runtime.evaluate and must not put ref into CDP params',
-          'BROWSER_INVALID_PARAMS',
-          { dispatchState: 'not_dispatched' },
-        )
-      }
-      return this.executeOnElement(session, request, request.ref, request.elementFunction, signal, executionBatch)
-    }
-    const beforeUrl = session.url
-    // 逃生舱跑的是页面真代码，`Page.navigate` / `location.href=` / `form.submit()` 都能换文档。
-    // 派发前记一笔赊账，让那一刻的文档变化事件算在**本次动作**头上（回执里 navigated 已报过），
-    // 不进脏累加器 —— 否则模型会以为旁边有人在动页面（§6.3 的去重要求）。
-    session.dirty.expectSelfNavigation()
-    const params: Record<string, unknown> = { ...request.params }
-    if (request.method === 'Runtime.evaluate') {
-      // 强制按值返回（`[V22]`）：返回引用的话拿到的 objectId 会随会话泄漏。
-      params['returnByValue'] = true
-      // 强制 await Promise（2026-09-14 修）：不 await 时 `fetch(...).then(r => r.status)` 这种
-      // 表达式只会回一个没有 value 的 Promise 对象，被当成「不可序列化」拒掉 —— 可它其实
-      // **已经跑完并产生了副作用**（报告 S5：network 里那条 GET 明明已经 200）。等它落定，
-      // 返回兑现值才是调用方要的东西。
-      params['awaitPromise'] = true
-      // 强制带 user gesture（2026-09-18 修）：不带的话，需要 transient activation 的 API
-      // 一律被页面拒 —— `navigator.clipboard.writeText`、`requestFullscreen`、`window.open`、
-      // 媒体自动播放都报 `NotAllowedError: Transient user activation is required`，模型看到的
-      // 就是「JS 执行不了」。这个逃生舱的契约本来就是「在页面里跑真代码」，而 click 本身也会
-      // 授予激活，两者保持一致。
-      params['userGesture'] = true
-    }
-    let raw: unknown
-    try {
-      raw = await session.connection.send(request.method, params, {
-        signal,
-        // B5-d：逃生舱允许调用方把**这一条命令**的等待压短。取 `min` 而不是直接用 ——
-        // 传一个比 `commandTimeoutMs` 更大的值不该放大内层超时（那只会让「挂住」更贵），
-        // 而配置里把 `commandTimeoutMs` 调小时也只有 `min` 才尊重配置。
-        timeoutMs: request.timeoutMs === undefined
-          ? this.config.commandTimeoutMs
-          : Math.min(request.timeoutMs, this.config.commandTimeoutMs),
-      })
-    } catch (error: unknown) {
-      // 把「循环引用 / Symbol」这两条序列化错误映射成 BROWSER_EXECUTE_RESULT_UNSERIALIZABLE。
-      throw translateEvaluateError(error)
-    }
-    if (NAVIGATION_COMMANDS.has(request.method)) {
-      // 显式导航：地址变了 detectNavigation 会作废；地址没变（reload）这里再作废一次。
-      const changed = await this.navigation.detectNavigation(session, beforeUrl, true, signal)
-      if (!changed) {
-        session.refs.invalidate()
-        // reload 的地址不变但文档确实换了，采集器的文档序号必须跟着走（否则旧日志会混进来）。
-        noteDocumentChange(session)
-      }
-      const capped = capResult(raw)
-      return {
-        kind: 'execute',
-        sessionId: session.targetId,
-        method: request.method,
-        epoch: session.refs.currentEpoch,
-        url: session.url,
-        title: session.title,
-        navigated: true,
-        ...this.dirtyField(session),
-        result: capped.payload,
-        truncated: capped.truncated,
-      }
-    }
-    if (request.method === 'Runtime.evaluate') {
-      // 表达式抛错 / 被 await 的 Promise reject：`exceptionDetails` 里才有真话，
-      // 直接说「表达式抛了」比「返回值不可序列化」有用得多（后者会把调用方引向改写法）。
-      const exception = extractEvaluateException(raw)
-      if (exception !== undefined) {
-        throw new BrowserError(
-          `the evaluated expression threw in the page: ${exception}. The expression has already run, `
-          + 'so any side effect it had is NOT rolled back.',
-          'BROWSER_PROTOCOL_ERROR',
-        )
-      }
-      const value = extractEvaluateValue(raw)
-      const capped = capResult(value)
-      // 表达式能改地址（`location.href = '/x'` 这类同步改址，evaluate 返回时地址已变）。
-      // 以前这里恒报 `navigated:false`，于是工具回执一边说「refs 仍有效」、一边页面已经换了，
-      // 模型下一次 click / find 撞 BROWSER_STALE_REF 却毫无预兆。
-      // `awaitNavigation=false`：没导航时只读一次地址，不跑轮询窗口（evaluate 是逃生舱，
-      // 不能为「可能导航」给每次调用都加等待）；真导航了再补一次 settle，让新文档落地。
-      // **覆盖不到异步导航**：`form.submit()` 或「点了某个按钮」在 evaluate 返回时往往还没换页，
-      // 这种仍会报 false。要覆盖就得给每次 evaluate 加一个轮询窗口，代价是每次调用都变慢 ——
-      // 逃生舱不值当。模型侧的兜底不变：navigated=false 时用 ref 失败仍会拿到 BROWSER_STALE_REF。
-      const navigated = await this.navigation.detectNavigation(session, beforeUrl, false, signal)
-      if (navigated) await this.navigation.settleDocument(session, signal)
-      return {
-        kind: 'execute',
-        sessionId: session.targetId,
-        method: request.method,
-        epoch: session.refs.currentEpoch,
-        url: session.url,
-        title: session.title,
-        navigated,
-        ...this.dirtyField(session),
-        value: capped.payload,
-        truncated: capped.truncated,
-      }
-    }
-    const capped = capResult(raw)
-    return {
-      kind: 'execute',
-      sessionId: session.targetId,
-      method: request.method,
-      epoch: session.refs.currentEpoch,
-      url: session.url,
-      title: session.title,
-      navigated: false,
-      ...this.dirtyField(session),
-      result: capped.payload,
-      truncated: capped.truncated,
-    }
-  }
-
-  /**
-   * webpage_execute(ref) 的 provider 路径：解析当前纪元主文档 Element → 入口检查 →
-   * 通过 Runtime.callFunctionOn 执行工具层包装的函数声明。
-   *
-   * 解析、检查与执行共享同一份剩余超时预算和取消信号；执行请求一旦发出，超时/断连/
-   * 导航都不能推断没有副作用。句柄在 finally 中尽力释放，清理失败不覆盖主错误。
-   */
-  private async executeOnElement(
-    session: SessionState,
-    request: BrowserExecuteRequest,
-    ref: string,
-    elementFunction: string,
-    signal?: AbortSignal,
-    executionBatch?: symbol,
-  ): Promise<BrowserExecuteResult> {
-    const effectiveTimeoutMs = request.timeoutMs === undefined
-      ? this.config.commandTimeoutMs
-      : Math.min(request.timeoutMs, this.config.commandTimeoutMs)
-    const deadline = Date.now() + effectiveTimeoutMs
-    const budget: NodeCommandBudget = {
-      timeoutMs: effectiveTimeoutMs,
-      remaining: () => deadline - Date.now(),
-    }
-    const beforeUrl = session.url
-    let dispatched = false
-    let objectId: string | undefined
-    try {
-      try {
-        objectId = await this.nodes.resolveExecuteElement(session, ref, signal, budget)
-      } catch (error) {
-        throw this.normalizeExecuteBudgetError(error, effectiveTimeoutMs, false)
-      }
-      const remaining = budget.remaining()
-      if (remaining <= 0) {
-        throw new BrowserError(
-          `CDP command did not complete within ${String(effectiveTimeoutMs)} ms`,
-          'BROWSER_CDP_COMMAND_TIMEOUT',
-          { timeoutMs: effectiveTimeoutMs, dispatchState: 'not_dispatched' },
-        )
-      }
-      // 解析经历了多次异步 CDP 往返，期间人工接管会同步作废纪元并切走持有者。
-      // 派发用户代码之前重查写权限与 ref 有效性：接管报 BROWSER_HUMAN_HOLDING，
-      // 纪元被作废（接管或交还）报 BROWSER_STALE_REF —— 两种都保证函数体未执行。
-      // beforeInput=true 只借用「附带 not_dispatched 证明」这一层：此刻确实什么都没派发，
-      // 且该证明让可信的派发前失效能走恢复观察。重查之后到 CDP 发送之间仍存在极小窗口；
-      // 与 click 的输入票不同，execute 不占用窗口输入资源，按逃生舱口径接受这一残留。
-      this.assertWritable(session, true, true, executionBatch)
-      session.refs.resolve(ref)
-      // 赊账必须在真正派发用户代码之前记；解析/检查失败不留下抵账记录。
-      session.dirty.expectSelfNavigation()
-      dispatched = true
-      let raw: unknown
-      try {
-        raw = await session.connection.send('Runtime.callFunctionOn', {
-          objectId,
-          functionDeclaration: elementFunction,
-          returnByValue: true,
-          awaitPromise: true,
-          userGesture: true,
-        }, {
-          signal,
-          timeoutMs: Math.max(1, Math.min(remaining, this.config.commandTimeoutMs)),
-        })
-      } catch (error: unknown) {
-        throw this.normalizeExecuteBudgetError(translateEvaluateError(error), effectiveTimeoutMs, dispatched)
-      }
-      const exception = extractEvaluateException(raw)
-      if (exception !== undefined) {
-        throw new BrowserError(
-          `the evaluated function threw in the page: ${exception}. The function body has already run, `
-          + 'so any side effect it had is NOT rolled back.',
-          'BROWSER_PROTOCOL_ERROR',
-        )
-      }
-      const value = extractEvaluateValue(raw)
-      const capped = capResult(value)
-      const navigated = await this.navigation.detectNavigation(session, beforeUrl, false, signal)
-      if (navigated) await this.navigation.settleDocument(session, signal)
-      return {
-        kind: 'execute',
-        sessionId: session.targetId,
-        method: request.method,
-        epoch: session.refs.currentEpoch,
-        url: session.url,
-        title: session.title,
-        navigated,
-        ...this.dirtyField(session),
-        value: capped.payload,
-        truncated: capped.truncated,
-      }
-    } finally {
-      if (objectId !== undefined) this.nodes.releaseObject(session, objectId)
-    }
-  }
-
-  /** 把共享预算内任一步的超时统一成总预算口径，并在未派发时标 not_dispatched。 */
-  private normalizeExecuteBudgetError(error: unknown, timeoutMs: number, dispatched: boolean): unknown {
-    if (!(error instanceof BrowserError) || error.code !== 'BROWSER_CDP_COMMAND_TIMEOUT') return error
-    return new BrowserError(error.message, error.code, {
-      ...(error.cause !== undefined ? { cause: error.cause } : {}),
-      timeoutMs,
-      ...(dispatched ? {} : { dispatchState: 'not_dispatched' as const }),
-    })
+    return this.execution.execute(this.require(request.sessionId), request, signal, executionBatch)
   }
 
   /** @inheritdoc */

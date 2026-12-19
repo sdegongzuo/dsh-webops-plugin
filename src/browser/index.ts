@@ -388,10 +388,10 @@ export class BrowserRuntime extends Service {
    * `webpage_find` 要用它 —— 那条工具查的是工具层自己的缓存，一个 CDP 命令都不发，
    * 所以它必须**自己**在检索前过门禁，否则缓存会变成绕过占用的后门。
    */
-  assertHeld(sessionId: string, caller: BrowserCaller | undefined): void {
+  assertHeld(sessionId: string, caller: BrowserCaller | undefined): string {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()
-    this.lease.assertHeld(provider.id, sessionId, owner.ownerId)
+    return `${provider.id}:${this.lease.assertHeld(provider.id, sessionId, owner.ownerId)}`
   }
 
   /** 当前 owner 交还后仍需全页重观察的标签；不泄露其他 owner 的标签。 */
@@ -1056,8 +1056,10 @@ export class BrowserRuntime extends Service {
     // recoverRefs=true：可信的「未派发」ref 失效（STALE_REF / SNAPSHOT_REQUIRED 且
     // dispatchState=not_dispatched）随失败回执附一次完整观察（网页交互 §3.1）。
     // 超时、断连、取消与派发后失败不带 not_dispatched，天然不触发恢复。
-    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) =>
-      provider.execute(request, signal, owner.executionBatch), signal, true)
+    return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+      const leaseGeneration = `${provider.id}:${this.lease.assertHeld(provider.id, request.sessionId, ownerId)}`
+      return { ...await provider.execute(request, signal, owner.executionBatch), leaseGeneration }
+    }, signal, true)
   }
 
   /**

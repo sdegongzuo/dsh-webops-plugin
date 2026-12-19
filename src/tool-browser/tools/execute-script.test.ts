@@ -5,6 +5,7 @@ import {
   wrapExecuteFunctionBody,
   wrapExecuteFunctionBodyForElement,
 } from './execute-script.ts'
+import { EXECUTE_ENVELOPE_MAX_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../../browser/execute-limits.ts'
 
 class TestNode {}
 
@@ -148,12 +149,45 @@ describe('webpage_execute async function body wrapper', () => {
   })
 
   it('limits result size before the provider can truncate the envelope', async () => {
-    const text = '"\\\n\u0001'.repeat(8_000)
+    const text = '"\\\n\u0001'.repeat(80_000)
     const packed = await run(`return ${JSON.stringify(text)};`)
     const result = unwrapExecuteEnvelope(packed)
     expect(result.has_value).toBe(true)
     expect(result.truncated).toBe(true)
-    expect(JSON.stringify(packed).length).toBeLessThanOrEqual(18_000)
+    expect(result.original_chars).toBe(text.length)
+    expect(result.returned_chars).toBe((result.value as string).length)
+    expect(text.startsWith(result.value as string)).toBe(true)
+    expect(JSON.stringify(result.value).length).toBeLessThanOrEqual(EXECUTE_RESULT_MAX_CHARS)
+    expect(JSON.stringify(packed).length).toBeLessThanOrEqual(EXECUTE_ENVELOPE_MAX_CHARS)
+  })
+
+  it('accepts a large plain JSON tree for continuation but refuses a tree past the absolute limit', async () => {
+    const large = unwrapExecuteEnvelope(await run('return Array.from({length:500}, (_,i) => ({i, text:"x".repeat(120)}));'))
+    expect(large.has_value).toBe(true)
+    expect(JSON.stringify(large.value).length).toBeGreaterThan(18_000)
+    expect((large.value as unknown[]).length).toBe(500)
+    const tooLarge = unwrapExecuteEnvelope(await run('return {text:"x".repeat(300000)};'))
+    expect(tooLarge).toMatchObject({ has_value: false, serialization_error: expect.stringContaining('serialized characters') })
+  })
+
+  it('collects bounded local log entries on success, throw and serialization failure', async () => {
+    expect(unwrapExecuteEnvelope(await run('log("start",{n:1}); return 2;')))
+      .toEqual({ has_value: true, value: 2, logs: ['start {"n":1}'] })
+    expect(unwrapExecuteEnvelope(await run('log("before error"); throw Error("boom");')))
+      .toMatchObject({ logs: ['before error'], script_error: { phase: 'runtime' } })
+    expect(unwrapExecuteEnvelope(await run('log("before result"); return {x:undefined};')))
+      .toMatchObject({ logs: ['before result'], serialization_error: expect.stringContaining('$.x') })
+    const limited = unwrapExecuteEnvelope(await run('log("x".repeat(2000)); for(let i=0;i<100;i++) log(i); return 1;'))
+    expect(limited.logs_truncated).toBe(true)
+    expect(limited.logs!.length).toBeLessThanOrEqual(20)
+    expect(JSON.stringify(limited.logs).length).toBeLessThanOrEqual(4_000)
+  })
+
+  it('keeps a previous local log/toRef declaration valid and does not write global helpers', async () => {
+    const initialLog = globalThis['log' as keyof typeof globalThis]
+    const local = unwrapExecuteEnvelope(await run('const log = x=>x+1; const toRef = x=>x; return [log(2), toRef("old")];'))
+    expect(local).toEqual({ has_value: true, value: [3, 'old'] })
+    expect(globalThis['log' as keyof typeof globalThis]).toBe(initialLog)
   })
 
   it('captures syntax errors and runtime failures as typed envelope data', async () => {

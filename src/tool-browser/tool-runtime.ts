@@ -122,6 +122,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
             : ''
           recoveryContent.set(exec.token, `${projectionHeaderLine(error.code, error.reason, fact)}\n`
             + `${actionLine}\n\n`
+            + (options.name === 'webpage_execute' && error.dispatchState === 'not_dispatched' ? 'execute_state=not_started. The function body did not run.\n\n' : '')
             + `${PROJECTION_INTERACTION_RULE}${epochHint}\n\n`
             + `${SNAPSHOT_HEADING}\n${formatSnapshotOutput(snapshot, true)}`)
         }
