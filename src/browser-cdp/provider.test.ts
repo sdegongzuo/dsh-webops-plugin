@@ -2852,6 +2852,12 @@ describe('P2: console / network / execute', () => {
   describe('webpage_execute(ref) provider path', () => {
     const ELEMENT_FUNCTION = 'function(){ const __dshAsyncFunction = Object.getPrototypeOf(async function(){}).constructor; return Promise.resolve(this); }'
 
+    class ExecuteHolderProvider extends CdpBrowserProvider {
+      setControlHolder(sessionId: string, holder: BrowserHolder): void {
+        this.setHolder(sessionId, holder)
+      }
+    }
+
     async function snapshotRef(): Promise<{ ref: string; epoch: number }> {
       const snapshot = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
       if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
@@ -3032,6 +3038,67 @@ describe('P2: console / network / execute', () => {
         value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'element-ok' },
       })
       expect(chrome.executeElementCalls).toBe(1)
+    })
+
+    it('re-checks holder and epoch right before dispatch when a takeover lands mid-resolution', async () => {
+      const localChrome = new FakeChrome()
+      localChrome.axeNodes = PAGE_TREE
+      const holderProvider = new ExecuteHolderProvider({ navigationTimeoutMs: 200 }, localChrome.transport())
+      await holderProvider.open({})
+      const snapshot = await holderProvider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+      if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
+      const ref = snapshot.refs.find(target => target.role === 'button')?.ref
+      if (ref === undefined) throw new Error('missing ref')
+      // 接管通报落在入口节点检查那条 callFunctionOn 上 —— 解析已拿到句柄、
+      // 页面还没收到用户代码，这正是旧实现会漏跑函数体的窗口。
+      localChrome.onCall = (method, params) => {
+        if (method === 'Runtime.callFunctionOn' && String(params['functionDeclaration']).includes('mainDocument')) {
+          holderProvider.setControlHolder('tab-1', 'human')
+        }
+      }
+
+      await expect(holderProvider.execute({
+        sessionId: 'tab-1', ref, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_HUMAN_HOLDING' })
+      expect(localChrome.executeElementCalls).toBe(0)
+
+      // 变体二：人接管又立刻交还。先交还 + 重拍清掉待重观察标记，让入口检查能过；
+      // 解析中途再触发一次接管+交还后，派发前重查落在 needsReobserve 上 ——
+      // 错误是 SNAPSHOT_REQUIRED（与写路径同一口径），同样保证函数体未执行。
+      holderProvider.setControlHolder('tab-1', 'agent')
+      const second = await holderProvider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+      if (second.kind !== 'snapshot') throw new Error('expected a snapshot')
+      const secondRef = second.refs.find(target => target.role === 'button')?.ref
+      if (secondRef === undefined) throw new Error('missing ref')
+      localChrome.onCall = (method, params) => {
+        if (method === 'Runtime.callFunctionOn' && String(params['functionDeclaration']).includes('mainDocument')) {
+          holderProvider.setControlHolder('tab-1', 'human')
+          holderProvider.setControlHolder('tab-1', 'agent')
+        }
+      }
+      await expect(holderProvider.execute({
+        sessionId: 'tab-1', ref: secondRef, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
+      expect(localChrome.executeElementCalls).toBe(0)
+    })
+
+    it('rejects a read-only heading anchor before any page command', async () => {
+      await provider.open({})
+      const snapshot = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+      if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
+      const anchorRef = snapshot.refs.find(target => target.anchor === true)?.ref
+      if (anchorRef === undefined) throw new Error('fixture has no anchor ref')
+      const before = chrome.calls.length
+
+      await expect(provider.execute({
+        sessionId: 'tab-1', ref: anchorRef, method: 'Runtime.evaluate', elementFunction: ELEMENT_FUNCTION,
+      })).rejects.toMatchObject({
+        code: 'BROWSER_READ_ONLY_ANCHOR',
+        dispatchState: 'not_dispatched',
+        message: expect.stringContaining('read-only text anchor') as unknown as string,
+      })
+      expect(chrome.calls.length).toBe(before)
+      expect(chrome.executeElementCalls).toBe(0)
     })
   })
 

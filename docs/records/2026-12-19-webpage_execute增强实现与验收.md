@@ -34,6 +34,17 @@
 - 2500 元素数组：`BROWSER_EXECUTE_RESULT_UNSERIALIZABLE ... exceeds 18000 serialized characters`，明确失败而非 truncated；聚合调用（长度/首尾元素）成功。
 - 副作用：`window.__readCounts()` = `writes:1, effects:[{tag:"X"}]`，抛错前写入恰一次且未回滚。
 
+## 评审修正（2026-12-19 晚，评审意见全部核实成立）
+
+外部评审对照已提交代码提出四条，逐条核实后修复：
+
+1. **接管竞态（P1，成立）**：`executeOnElement` 解析含多次异步 CDP 往返，期间 `setHolder("human")` 会同步作废纪元，旧实现派发前不再重查，用户代码可能在人工持有期间执行。修复：派发前重查 `assertWritable` 与 `session.refs.resolve(ref)`；接管报 HUMAN_HOLDING、接管后交还报 SNAPSHOT_REQUIRED（均附未派发证明），单测以「入口节点检查时触发接管/交还」钉住，计数器证明用户代码零执行。重查到 CDP 发送之间的极小窗口按逃生舱口径接受（不占用窗口输入票）。
+2. **恢复观察（P2，成立）**：`withLease` 的 recoverRefs 只有 locate 开启。execute 开启后，可信未派发失效（STALE_REF/SNAPSHOT_REQUIRED 且 not_dispatched、控制代次不变）随失败回执附一次完整观察；派发后失败（SCRIPT_ERROR）、超时与断连不带 not_dispatched，天然不触发。新增正反两条 browser 层测试。
+3. **只读锚点（P2，成立）**：`resolveExecuteElement` 未拒 heading 锚点，而锚点只授予读权限。修复：就地报 BROWSER_READ_ONLY_ANCHOR（零 CDP 命令），单测 + 真实 Chromium 用例钉住。
+4. **方案示例与措辞（P3，成立）**：row/table 属结构角色不发 ref，示例改为行内控件 + `element.closest("tr")` 并断言非空；「形参与局部声明重名按编译错误」修正为 let/const 冲突才编译错（var/function 允许并遮蔽），已用 Node 原生 AsyncFunction 验证。
+
+修正后：typecheck 通过，provider 229 条、browser 85 条、全量单测与真实 Chromium live 14 例全绿。
+
 ## 限制
 
 - 定位无法区分「伪造了与 name/message 完全一致堆栈头的普通对象」；可判定的伪造全部降级。

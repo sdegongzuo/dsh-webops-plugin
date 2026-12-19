@@ -1073,7 +1073,7 @@ export class CdpBrowserProvider implements BrowserProvider {
           { dispatchState: 'not_dispatched' },
         )
       }
-      return this.executeOnElement(session, request, request.ref, request.elementFunction, signal)
+      return this.executeOnElement(session, request, request.ref, request.elementFunction, signal, executionBatch)
     }
     const beforeUrl = session.url
     // 逃生舱跑的是页面真代码，`Page.navigate` / `location.href=` / `form.submit()` 都能换文档。
@@ -1197,6 +1197,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     ref: string,
     elementFunction: string,
     signal?: AbortSignal,
+    executionBatch?: symbol,
   ): Promise<BrowserExecuteResult> {
     const effectiveTimeoutMs = request.timeoutMs === undefined
       ? this.config.commandTimeoutMs
@@ -1223,6 +1224,14 @@ export class CdpBrowserProvider implements BrowserProvider {
           { timeoutMs: effectiveTimeoutMs, dispatchState: 'not_dispatched' },
         )
       }
+      // 解析经历了多次异步 CDP 往返，期间人工接管会同步作废纪元并切走持有者。
+      // 派发用户代码之前重查写权限与 ref 有效性：接管报 BROWSER_HUMAN_HOLDING，
+      // 纪元被作废（接管或交还）报 BROWSER_STALE_REF —— 两种都保证函数体未执行。
+      // beforeInput=true 只借用「附带 not_dispatched 证明」这一层：此刻确实什么都没派发，
+      // 且该证明让可信的派发前失效能走恢复观察。重查之后到 CDP 发送之间仍存在极小窗口；
+      // 与 click 的输入票不同，execute 不占用窗口输入资源，按逃生舱口径接受这一残留。
+      this.assertWritable(session, true, true, executionBatch)
+      session.refs.resolve(ref)
       // 赊账必须在真正派发用户代码之前记；解析/检查失败不留下抵账记录。
       session.dirty.expectSelfNavigation()
       dispatched = true

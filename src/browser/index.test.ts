@@ -1057,6 +1057,35 @@ describe('失败恢复与同标签互斥', () => {
     await assertion
     await expect(queued).resolves.toMatchObject({ kind: 'snapshot' })
   })
+
+  it('execute 的可信未派发 ref 失效同样附带新快照，且不重新执行', async () => {
+    const browser = await mountBrowser()
+    const provider = makeProvider('cdp', true)
+    const error = new BrowserError('旧 ref', 'BROWSER_STALE_REF', { dispatchState: 'not_dispatched' })
+    provider.refRecoveryState = () => 1
+    provider.execute = vi.fn(async () => { throw error })
+    browser.registerProvider(provider)
+    const session = await browser.open({}, ALICE)
+    await expect(browser.execute({
+      sessionId: session.id, ref: 'old', method: 'Runtime.evaluate', elementFunction: 'function(){}',
+    }, ALICE)).rejects.toBe(error)
+    expect(error.recoverySnapshot).toMatchObject({ kind: 'snapshot', sessionId: session.id })
+    expect(provider.execute).toHaveBeenCalledTimes(1)
+    expect(provider.calls.filter(call => call.startsWith('observe:'))).toHaveLength(1)
+  })
+
+  it('execute 派发后失败不带未派发证明，不触发恢复观察', async () => {
+    const browser = await mountBrowser()
+    const provider = makeProvider('cdp', true)
+    provider.refRecoveryState = () => 1
+    provider.execute = vi.fn(async () => { throw new BrowserError('函数体已跑', 'BROWSER_EXECUTE_SCRIPT_ERROR') })
+    browser.registerProvider(provider)
+    const session = await browser.open({}, ALICE)
+    await expect(browser.execute({
+      sessionId: session.id, ref: 'e1', method: 'Runtime.evaluate', elementFunction: 'function(){}',
+    }, ALICE)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    expect(provider.calls.filter(call => call.startsWith('observe:'))).toHaveLength(0)
+  })
 })
 
 /**

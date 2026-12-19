@@ -1053,8 +1053,11 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserExecuteResult> {
+    // recoverRefs=true：可信的「未派发」ref 失效（STALE_REF / SNAPSHOT_REQUIRED 且
+    // dispatchState=not_dispatched）随失败回执附一次完整观察（网页交互 §3.1）。
+    // 超时、断连、取消与派发后失败不带 not_dispatched，天然不触发恢复。
     return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) =>
-      provider.execute(request, signal, owner.executionBatch), signal)
+      provider.execute(request, signal, owner.executionBatch), signal, true)
   }
 
   /**

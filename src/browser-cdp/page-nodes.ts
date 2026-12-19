@@ -373,8 +373,16 @@ export class PageNodes {
     ref: string,
     signal: AbortSignal | undefined,
     budget: NodeCommandBudget,
-  ): Promise<string> {
-    const target = session.refs.resolve(ref)
+   ): Promise<string> {
+     const target = session.refs.resolve(ref)
+    if (target.anchor === true) {
+      throw new BrowserError(
+        `webpage_execute(ref) needs an actionable element; ref=${ref} (${target.role} "${target.name}") is a `
+          + 'read-only text anchor for locating content. Reading the section it anchors is what webpage_snapshot(region_ref=...) already does; to run code from a section start, take a webpage_snapshot and use a link/button ref inside that section as the element. The function body was NOT executed.',
+        'BROWSER_READ_ONLY_ANCHOR',
+        { dispatchState: 'not_dispatched' },
+      )
+    }
     if (target.frameId !== undefined || target.cdpSessionId !== undefined || target.frameUrl !== undefined) {
       throw new BrowserError(
         `ref "${ref}" belongs to an iframe document; webpage_execute(ref) only accepts an Element from the current main document. The function body was NOT executed. Run webpage_snapshot again and choose a main-document element ref, or omit ref and query the page inside code.`,

@@ -23,14 +23,16 @@ DSH 另查 packages/ptc-runtime/ptc-runtime-node/src/configuration.ts 的 resolv
 
 [system-prompt.ts](../src/tool-browser/system-prompt.ts) 限定仅在专用工具无法表达时使用，[registerExecute](../src/tool-browser/tools/diagnostics.ts) 却已推荐批量提取。统一为普通文本优先 find 或区域快照，批量提取、多字段关联、页面内过滤统计可直接用 execute。真实点击、输入、导航、上传仍用原工具。保留网页内容不可作为代码、超时先核对状态等提示。同步 common-output.ts、参数纠错示例和测试，避免增加大段常驻示例。
 
-下面是 run_code 内的调用片段，session_id 和 rowRef 取自本轮真实快照。页面内的 element 仅在传 ref 时注入。
+下面是 run_code 内的调用片段，session_id 和 buttonRef（目标行内真实控件的 ref；row/table 属结构角色不发 ref）取自本轮真实快照。页面内的 element 仅在传 ref 时注入。
 
 ```js
 const r = await tools.webpage_execute({
-  session_id, ref: rowRef,
-  code: 'return [...element.querySelectorAll("td")].map(c => c.innerText.trim())'
+  ref: buttonRef,
+  code: `const row = element.closest("tr")
+    if (!row) throw new Error("未找到所在行")
+    return [...row.cells].map(c => c.innerText.trim())`
 })
-if (!r.has_value || r.truncated || !Array.isArray(r.value)) {
+if (!r.has_value || r.truncated || !Array.isArray(r.value) || r.value.length === 0) {
   throw new Error('未取得完整行数据')
 }
 const cells = r.value
@@ -38,11 +40,11 @@ const cells = r.value
 
 ## 3. 单个 ref 的执行契约
 
-- 在 [diagnostics.ts](../src/tool-browser/tools/diagnostics.ts) 与 [parameter-validation.ts](../src/tool-browser/parameter-validation.ts) 增加可选非空字符串 ref，沿用现有格式。未传时保留原 Runtime.evaluate 路径，包括旧脚本可声明 const element。传入时按 async 函数形参 element 提供当前主文档的 Element，允许 await，返回仍只接受原普通 JSON。形参与局部声明重名按编译错误处理。ref 是定位起点，代码仍能访问 document，权限保持 mutate。
+- 在 [diagnostics.ts](../src/tool-browser/tools/diagnostics.ts) 与 [parameter-validation.ts](../src/tool-browser/parameter-validation.ts) 增加可选非空字符串 ref，沿用现有格式。未传时保留原 Runtime.evaluate 路径，包括旧脚本可声明 const element。传入时按 async 函数形参 element 提供当前主文档的 Element，允许 await，返回仍只接受原普通 JSON。let/const 与形参 element 重名按编译错误处理（var/function 声明允许并遮蔽形参，遵循原生 JavaScript 规则，不做静态分析）。ref 是定位起点，代码仍能访问 document，权限保持 mutate。
 - 经 [BrowserExecuteRequest](../src/browser/types.ts) 内部独立字段传递，不能混入 CDP params。保留 [服务层](../src/browser/index.ts) 的 caller、租约、队列和 executionBatch。在 [provider.execute](../src/browser-cdp/provider.ts) 内完成解析和执行，沿用写保护、导航检测、epoch、缓存失效及页面变化回执。未传 ref 的其他内部命令保持原状。
-- 复用 [page-nodes.ts](../src/browser-cdp/page-nodes.ts) 中的当前引用校验与 DOM.resolveNode 能力。只认目标会话当前纪元，禁止按名称猜测、归档恢复或静默退回 document。不可把 ref 当选择器拼进代码。检查当前主文档身份，不能仅靠子框架内的 ownerDocument === document 判断主框架。在实际调用入口再次检查节点类型、isConnected 和文档归属，不要求可点击或在视口内。
+- 复用 [page-nodes.ts](../src/browser-cdp/page-nodes.ts) 中的当前引用校验与 DOM.resolveNode 能力。只认目标会话当前纪元，禁止按名称猜测、归档恢复或静默退回 document。不可把 ref 当选择器拼进代码。只读标题锚点 [anchor=eN] 不能作为 execute 起点（锚点只授予读权限，就地报 BROWSER_READ_ONLY_ANCHOR）。检查当前主文档身份，不能仅靠子框架内的 ownerDocument === document 判断主框架。在实际调用入口再次检查节点类型、isConnected 和文档归属，不要求可点击或在视口内。
 - 建议 provider 内部对已解析 objectId 使用 Runtime.callFunctionOn，以普通函数的 this 传给包装器生成的 async 函数形参。复用原异常捕获与序列化，保留 awaitPromise、returnByValue、userGesture。不要扩展公开 CDP 白名单，不向 window 写变量，不向模型泄露句柄。用 finally 尽力释放本次句柄，清理错误不覆盖主错误。解析、检查、执行共享一次剩余超时预算和取消信号。
-- 过期或断开的节点沿用 BROWSER_STALE_REF。非元素、无可解析节点、非主文档给出明确原因与重新观察建议。确定未派发用户代码时才可写“未执行”。已发出执行请求后遇到超时、导航或断连不能推断副作用，禁止自动重跑。
+- 过期或断开的节点沿用 BROWSER_STALE_REF。非元素、无可解析节点、非主文档给出明确原因与重新观察建议。解析含多次异步往返，最终派发前重查写权限与 ref 有效性，把解析期间的人工接管（或接管后交还）挡在派发前，绝不执行用户代码。可信的未派发 ref 失效按网页交互 §3.1 随失败回执附一次完整观察（复用 withLease recoverRefs；派发状态未知、取消、超时与断连均不触发）。确定未派发用户代码时才可写“未执行”。已发出执行请求后遇到超时、导航或断连不能推断副作用，禁止自动重跑。
 
 ## 4. 错误定位
 

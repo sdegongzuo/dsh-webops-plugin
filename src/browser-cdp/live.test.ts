@@ -375,11 +375,16 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
       await expect(provider.execute({
         sessionId: session.id, ref: 'e999999', method: 'Runtime.evaluate', elementFunction: make(),
       })).rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+       await expect(provider.execute({
+         sessionId: session.id, ref: iframeRef, method: 'Runtime.evaluate', elementFunction: make(),
+       })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_TARGET_UNSUPPORTED' })
+      const anchorRef = second.refs.find(ref => ref.anchor === true)?.ref
+      if (anchorRef === undefined) throw new Error('missing anchor ref')
       await expect(provider.execute({
-        sessionId: session.id, ref: iframeRef, method: 'Runtime.evaluate', elementFunction: make(),
-      })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_TARGET_UNSUPPORTED' })
-
-      await provider.execute({
+        sessionId: session.id, ref: anchorRef, method: 'Runtime.evaluate', elementFunction: make(),
+      })).rejects.toMatchObject({ code: 'BROWSER_READ_ONLY_ANCHOR', dispatchState: 'not_dispatched' })
+ 
+       await provider.execute({
         sessionId: session.id, method: 'Runtime.evaluate',
         params: { expression: 'const b=document.querySelector("#second button"); b.replaceWith(b.cloneNode(true)); 1' },
       })
