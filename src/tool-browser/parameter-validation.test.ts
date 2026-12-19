@@ -42,6 +42,8 @@ describe('网页工具统一参数边界', () => {
     ['webpage_upload', { session_id: 's1', files: ['a.txt'] }, 'trigger_text'],
     ['webpage_upload', { session_id: 's1', files: ['a.txt'], ref: 'e1', trigger_text: '上传视频' }, '只能指定一个'],
     ['webpage_upload', { session_id: 's1', files: ['a.txt'], trigger_text: ' ' }, '非空'],
+    ['webpage_upload', { session_id: 's1', files: ['a.txt'], ref: 'e1', region_ref: 'e285' }, 'region_ref'],
+    ['webpage_upload', { session_id: 's1', files: ['a.txt'], trigger_text: '上传封面', region_ref: ' ' }, 'region_ref'],
     ['webpage_navigate', { session_id: 's1', url: 'https://example.com', history: 'back' }, '互斥'],
     ['webpage_navigate', { history: 'back' }, 'session_id'],
     ['webpage_navigate', { session_id: 's1' }, 'url 或 history'],
@@ -99,6 +101,7 @@ describe('网页工具统一参数边界', () => {
     ['webpage_screenshot', { session_id: 's1', ref: 'e1', full_page: false }],
     ['webpage_debug', { session_id: 's1', action: 'console', text: '' }],
     ['webpage_debug', { session_id: 's1', action: 'network_list', url: '' }],
+    ['webpage_upload', { session_id: 's1', trigger_text: '拖拽图片或点击上传', region_ref: 'e285', files: ['D:\\Temp\\cover_small.jpg'] }],
     ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: 0.5 }],
     // 字符串布尔归一化（返回副本）：`timeout_ms` 与 `region_ref` 两个语义门都要求
     // observe===true，能被放行就证明下游读到的是布尔值，而不是「校验通过、执行还拿到字符串」。

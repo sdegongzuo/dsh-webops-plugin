@@ -93,6 +93,81 @@ describe('setPageFiles', () => {
     expect(result.stage).toBe(backendNodeId === 42 ? 'set' : 'human')
   })
 
+  it('regionRef 与 triggerText 联用时限定在容器内搜索并释放容器引用', async () => {
+    const fake = page({ kind: 'input', hidden: true })
+    const resolved: string[] = []
+    const released: string[] = []
+    const intercept: unknown[] = []
+    let listener: ((event: unknown) => void) | undefined
+    const command: PageFileCommand = {
+      ...fake.command,
+      onChooser(cb) { listener = cb; return () => { listener = undefined } },
+      async resolveObjectId(ref) { resolved.push(ref); return `region-${ref}` },
+      async releaseObject(objectId) { released.push(objectId) },
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Page.setInterceptFileChooserDialog') {
+          intercept.push(params?.['enabled'])
+          return {} as T
+        }
+        if (method === 'Runtime.evaluate') throw new Error('不应走全页 Runtime.evaluate')
+        if (method === 'Runtime.callFunctionOn' && params?.['objectId'] === 'region-e285') {
+          expect(params?.['arguments']).toEqual([{ value: '拖拽图片或点击上传' }])
+          expect(String(params?.['functionDeclaration'])).toContain('region_not_found')
+          listener?.({ backendNodeId: 42 })
+          return { result: { objectId: 'input-1' } } as T
+        }
+        return fake.command.send<T>(method, params)
+      },
+    }
+    const result = await setPageFiles(command, {
+      regionRef: 'e285',
+      triggerText: '  拖拽图片或点击上传  ',
+      files: ['C:\\docs\\cover_small.jpg'],
+    })
+    expect(result).toMatchObject({ stage: 'set', names: ['cover_small.jpg'], count: 1, action_sent: 'true' })
+    expect(resolved).toEqual(['e285'])
+    expect(released).toContain('region-e285')
+    expect(intercept).toEqual([true, false])
+    expect(fake.addressed).toBe(42)
+  })
+
+  it.each(['region_not_found', 'ambiguous_trigger', 'trigger_not_visible'])(
+    'regionRef 范围内 %s 时拒绝上传且恢复拦截', async reason => {
+      const fake = page({ kind: 'input', hidden: true })
+      const calls: unknown[] = []
+      const command: PageFileCommand = {
+        ...fake.command,
+        onChooser() { return () => { calls.push('off') } },
+        async resolveObjectId() { return 'region-e285' },
+        async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+          if (method === 'Page.setInterceptFileChooserDialog') {
+            calls.push(params?.['enabled'])
+            return {} as T
+          }
+          if (method === 'Runtime.callFunctionOn') return { result: { value: reason } } as T
+          throw new Error(method)
+        },
+      }
+      const result = await setPageFiles(command, {
+        regionRef: 'e285',
+        triggerText: '拖拽图片或点击上传',
+        files: ['C:\\docs\\cover_small.jpg'],
+      })
+      expect(result).toMatchObject({ stage: 'human', reason, action_sent: 'false' })
+      expect(calls).toEqual([true, 'off', false])
+      expect(fake.addressed).toBeUndefined()
+    },
+  )
+
+  it('regionRef 不能与 ref 混用，空白 regionRef 直接拒绝', async () => {
+    const fake = page({ kind: 'input' })
+    const mixed = await setPageFiles(fake.command, { ref: 'e1', regionRef: 'e285', files: ['C:\\docs\\a.txt'] })
+    expect(mixed).toMatchObject({ stage: 'human', reason: 'ambiguous', action_sent: 'false' })
+    const empty = await setPageFiles(fake.command, { triggerText: '上传', regionRef: ' ', files: ['C:\\docs\\a.txt'] })
+    expect(empty).toMatchObject({ stage: 'human', reason: 'region_not_found', action_sent: 'false' })
+    expect(fake.methods).toEqual([])
+  })
+
   it('相对路径提示本机绝对路径，不发送命令', async () => {
     const fake = page({ kind: 'input' })
     const result = await setPageFiles(fake.command, { ref: 'e1', files: ['Bright.mp4'] })

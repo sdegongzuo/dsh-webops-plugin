@@ -38,7 +38,7 @@ const LOADABLE_PURPOSE: Readonly<Record<string, string>> = Object.freeze({
   webpage_screenshot: '({session_id, ref?, full_page?, marks?}) — capture the viewport, full page, or one element as a PNG attachment',
   webpage_debug: '({session_id, action:"console"|"network_list"|"network_body"|"network_mark"|"network_wait", level?, text?, request_id?, url?, method?, limit?, all_documents?, timeout_ms?, action_ref?}) — read console entries and network requests/bodies of the current document',
   webpage_dialog: '({session_id, action:"status"|"accept"|"dismiss", generation?, prompt_text?}) — read (status) or close (accept/dismiss with generation from status) current JS dialog',
-  webpage_upload: '({session_id, files, trigger_text? OR ref?}) — absolute local paths; prefer exact visible file picker text for custom uploaders, ref only for known file inputs. Never submit',
+  webpage_upload: '({session_id, files, trigger_text? (optional region_ref?) OR ref?}) — absolute local paths; prefer exact visible file picker text (add region_ref to disambiguate duplicate labels), ref only for known file inputs. Never submit',
   webpage_download: '({session_id, action:"arm"|"status"|"cancel"|"reveal"|"save_link", task_id?, url?}) — arm or save a browser download; not the video downloader',
 })
 
@@ -76,7 +76,7 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
     description:
       'Load extra webpage tools by name (stay available in this conversation): '
       + 'webpage_find (search cache/full text); webpage_element (ref box/centre/highlight); '
-      + 'webpage_screenshot; webpage_debug (console/network); webpage_dialog; webpage_upload; webpage_download. Load only needed.',
+      + 'webpage_screenshot; webpage_debug (console/network); webpage_dialog; webpage_upload (local files by path, incl. custom pickers); webpage_download. Load only needed.',
     parameters: {
       tools: {
         type: 'array',

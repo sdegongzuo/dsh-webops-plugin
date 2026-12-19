@@ -1267,11 +1267,12 @@ export interface BrowserDialogRequest {
   readonly promptText?: string
 }
 
-/** 指定文件控件或可见上传入口，二选一。回执只有文件名。 */
+/** 指定文件控件或可见上传入口，二选一；同名入口可加 regionRef 限定搜索范围。回执只有文件名。 */
 export interface BrowserUploadRequest {
   readonly sessionId: string
   readonly ref?: string
   readonly triggerText?: string
+  readonly regionRef?: string
   readonly files: readonly string[]
 }
 

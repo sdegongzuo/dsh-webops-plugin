@@ -46,6 +46,7 @@ export interface PageFileCommand {
 export interface PageUploadRequest {
   readonly ref?: string
   readonly triggerText?: string
+  readonly regionRef?: string
   readonly files: readonly string[]
 }
 
@@ -159,12 +160,18 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
     let chooserId: number | undefined
     if (request.triggerText !== undefined) {
       if (!request.triggerText.trim() || request.ref !== undefined) return human('ambiguous', names)
-      const picker = await clickPicker(page, request.triggerText, opened, signal)
+      let regionObjectId: string | undefined
+      if (request.regionRef !== undefined) {
+        if (!request.regionRef.trim()) return human('region_not_found', names)
+        regionObjectId = await page.resolveObjectId(request.regionRef, signal)
+        opened.push(regionObjectId)
+      }
+      const picker = await clickPicker(page, request.triggerText, opened, signal, regionObjectId)
       if ('reason' in picker) return human(picker.reason, names)
       objectId = picker.objectId
       chooserId = picker.backendNodeId
     } else {
-      if (!request.ref) return human('not_file', names)
+      if (!request.ref || request.regionRef !== undefined) return human(request.regionRef !== undefined ? 'ambiguous' : 'not_file', names)
       objectId = await page.resolveObjectId(request.ref, signal)
       opened.push(objectId)
     }

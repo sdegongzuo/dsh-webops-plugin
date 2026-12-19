@@ -70,11 +70,12 @@ function formatDownload(value: { session_id: string; action: string; phase: stri
 export function registerFiles(ctx: Context, enabled: { upload: boolean; download: boolean }): void {
   if (enabled.upload) ctx.tools.register(defineTool({
     name: 'webpage_upload',
-    description: 'Absolute local paths. Prefer trigger_text (exact visible file picker label, e.g. 上传视频) for custom uploaders. Otherwise ref of a known file input. Use exactly one. Never target submit or publish.',
+    description: 'Absolute local paths. Prefer trigger_text (exact visible file picker label, e.g. 上传视频; add region_ref to scope duplicate labels) for custom uploaders. Otherwise ref of a known file input. Never target submit or publish.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: { type: 'string' },
       trigger_text: { type: 'string' },
+      region_ref: { type: 'string' },
       files: { type: 'array', required: true, items: { type: 'string' } },
     },
     output: {
@@ -87,6 +88,7 @@ export function registerFiles(ctx: Context, enabled: { upload: boolean; download
         sessionId: args.session_id,
         ...args.ref === undefined ? {} : { ref: args.ref },
         ...args.trigger_text === undefined ? {} : { triggerText: args.trigger_text },
+        ...args.region_ref === undefined ? {} : { regionRef: args.region_ref },
         files: args.files,
       }, callerOf(exec), exec.signal)
       return {

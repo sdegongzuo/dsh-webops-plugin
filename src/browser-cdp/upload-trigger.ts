@@ -1,13 +1,16 @@
 import type { PageFileCommand } from './page-files.ts'
 
-// 只传入口文字。页面取不到文件路径，监听器只存活于这次同步点击。
-const CLICK_PICKER = `(label => {
+// 只传入口文字与可选容器。页面取不到文件路径，监听器只存活于这次同步点击。
+const CLICK_PICKER = `((label, root) => {
+  if (root !== undefined && (!(root instanceof Element) || !root.isConnected)) return 'region_not_found';
+  const scope = root || document.body;
+  const stopAt = root ? root.parentElement : document.body;
   const normal = value => value.replace(/\\s+/g, ' ').trim();
   const matches = new Set();
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
   for (let text; (text = walker.nextNode());) {
     if (!text.data.trim()) continue;
-    for (let el = text.parentElement; el && el !== document.body; el = el.parentElement) {
+    for (let el = text.parentElement; el && el !== stopAt; el = el.parentElement) {
       if (normal(el.textContent || '') !== label) {
         if ((el.textContent || '').length > label.length + 128) break;
         continue;
@@ -41,25 +44,39 @@ const CLICK_PICKER = `(label => {
 
 type Pickup = { objectId: string; backendNodeId: number } | { reason: string }
 
-export async function clickPicker(page: PageFileCommand, label: string, opened: string[], signal?: AbortSignal): Promise<Pickup> {
+export async function clickPicker(
+  page: PageFileCommand,
+  label: string,
+  opened: string[],
+  signal?: AbortSignal,
+  regionObjectId?: string,
+): Promise<Pickup> {
   if (!page.onChooser) return { reason: 'chooser_unsupported' }
   const events: unknown[] = []
   const options = signal === undefined ? undefined : { signal }
   const doc = page.mark().document
+  const normalized = label.trim().replace(/\s+/g, ' ')
   const off = page.onChooser(event => events.push(event))
   try {
     await page.send('Page.setInterceptFileChooserDialog', { enabled: true }, options)
     page.checkWritable?.()
     signal?.throwIfAborted()
     if (page.mark().document !== doc || events.length) return { reason: 'chooser_context_changed' }
-    const { result } = await page.send<{ result?: { objectId?: string; value?: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate', {
-      expression: `${CLICK_PICKER}(${JSON.stringify(label.trim().replace(/\s+/g, ' '))})`,
-      userGesture: true, returnByValue: false,
-    }, options)
+    const { result } = regionObjectId === undefined
+      ? await page.send<{ result?: { objectId?: string; value?: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate', {
+        expression: `${CLICK_PICKER}(${JSON.stringify(normalized)})`,
+        userGesture: true, returnByValue: false,
+      }, options)
+      : await page.send<{ result?: { objectId?: string; value?: unknown }; exceptionDetails?: unknown }>('Runtime.callFunctionOn', {
+        objectId: regionObjectId,
+        functionDeclaration: `function(label) { return (${CLICK_PICKER})(label, this); }`,
+        arguments: [{ value: normalized }],
+        userGesture: true, returnByValue: false,
+      }, options)
     if (result?.objectId) opened.push(result.objectId)
     const id = (events[0] as { backendNodeId?: unknown } | undefined)?.backendNodeId
     if (!result?.objectId || events.length !== 1 || typeof id !== 'number' || page.mark().document !== doc) {
-      const reasons = ['ambiguous_trigger', 'trigger_not_visible', 'trigger_occluded', 'unsafe_trigger', 'no_unique_file_input']
+      const reasons = ['region_not_found', 'ambiguous_trigger', 'trigger_not_visible', 'trigger_occluded', 'unsafe_trigger', 'no_unique_file_input']
       return { reason: typeof result?.value === 'string' && reasons.includes(result.value) ? result.value : 'chooser_unverified' }
     }
     return { objectId: result.objectId, backendNodeId: id }

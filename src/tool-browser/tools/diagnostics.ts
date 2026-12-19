@@ -544,7 +544,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      '在当前页面运行一次 async 函数体（用 return 返回普通数据，可用 await），适合批量数据提取或专用工具无法表达的查询。默认 5000ms（timeout_ms 1–30000），超时副作用不回滚。点击/输入仍走 mouse/input。',
+      '在当前页面运行一次 async 函数体（用 return 返回普通数据，可用 await），适合批量数据提取或专用工具无法表达的查询。默认 5000ms（timeout_ms 1–30000），超时副作用不回滚。点击/输入走 mouse/input；上传本地文件先加载 webpage_upload，勿用 Base64。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       code: { type: 'string', required: true, description: '非空 async 函数体；用 return 返回普通 JSON。' },
