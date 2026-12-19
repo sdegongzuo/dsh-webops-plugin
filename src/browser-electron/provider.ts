@@ -57,6 +57,13 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     this.enabled = enabled
     // 基类把 transport 收成私有了，这里留一份具体类型，好用上标签页相关的那几个动作。
     this.windowTransport = transport instanceof ElectronWindowTransport ? transport : undefined
+    // 宿主空闲退出或崩溃重启后会换新连接，清掉旧连接上缓存的订阅 promise 以便重新挂接。
+    this.windowTransport?.onBridgeClose(() => {
+      this.takeoverChannel = undefined
+      this.tabOpenedChannel = undefined
+      this.tabCreatedChannel = undefined
+      this.controlChannel = undefined
+    })
   }
 
   /** 本 provider 当前是否愿意被选中。 */

@@ -119,6 +119,7 @@ const { createBrowserDownloadManager } = require('./browser-download.cjs')
 const { createBrowserHistory } = require('./browser-history.cjs')
 const { HISTORY_PANEL_FILE, HISTORY_TAB_URL, createHistoryController } = require('./history-controller.cjs')
 const { createPromptBridge } = require('./prompt-bridge.cjs')
+const { createHostIdleController } = require('./host-idle.cjs')
 const net = require('node:net')
 const path = require('node:path')
 const { constants: fsConstants } = require('node:fs')
@@ -130,7 +131,9 @@ const { pathToFileURL } = require('node:url')
 let persistenceFlushStarted = false
 let persistenceFlushComplete = false
 app.on('before-quit', event => {
+  idleController.cancel()
   browserHistory?.flush()
+  promptBridge?.close()
   if (persistenceFlushComplete) return
   event.preventDefault()
   if (persistenceFlushStarted) return
@@ -329,6 +332,85 @@ let pickingDirectory = false
 let downloadSetup
 let downloadSetupNotice
 let checkingDownloadTools = false
+let selectTarget
+let selectWriteActive = false
+
+function hasActiveDownloads() {
+  const toolbar = downloadManager.getToolbarState()
+  if (toolbar.activeCount > 0 || toolbar.queuedCount > 0) return true
+  return browserDownloads.panelRows().some(row => row.status === 'downloading')
+}
+
+const configuredIdleExitMs = Number(process.env.DSH_BROWSER_IDLE_EXIT_MS)
+const idleController = createHostIdleController({
+  ...(Number.isFinite(configuredIdleExitMs) && configuredIdleExitMs > 0 ? { idleExitMs: configuredIdleExitMs } : {}),
+  hasActiveDownloads,
+  onIdleExit: () => {
+    browserHistory?.flush()
+    inputQueue.revokeAll('idle-exit')
+    promptBridge?.close()
+    if (connection !== undefined && !connection.destroyed) connection.end()
+    setTimeout(() => { app.quit() }, 100)
+  },
+})
+
+function destroyWebContentsNow(wc) {
+  if (!wc) return
+  try {
+    if (!wc.isDestroyed()) {
+      wc.removeAllListeners()
+      wc.destroy()
+    }
+  } catch {
+    // 窗口/渲染进程可能已在销毁途中。
+  }
+}
+
+function releaseWindowResources() {
+  cancelPick('window-closed')
+  clearAction()
+  actionOverlay = undefined
+  if (tabBar !== undefined) {
+    destroyWebContentsNow(tabBar.webContents)
+    tabBar = undefined
+  }
+  if (downloadPanel !== undefined) {
+    destroyWebContentsNow(downloadPanel.webContents)
+    downloadPanel = undefined
+  }
+  downloadPanelOpen = false
+  downloadPanelHeight = undefined
+  downloadSetup = undefined
+  downloadSetupNotice = undefined
+  historyController?.detachViews()
+  lastNormalContentSize = undefined
+  shell = undefined
+  activeTabId = undefined
+  selectTarget = undefined
+  selectWriteActive = false
+  // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
+  inputQueue.bumpWindowEpoch()
+  // 壳没了，立即销毁全部页面及关联监听、定时器和调试器会话（内置历史页不通报）。
+  for (const [id, entry] of [...tabs.entries()]) {
+    tabs.delete(id)
+    clearTimeout(entry.registrationTimer)
+    prompts().cancel(id)
+    browserDownloads.markUnknown(id)
+    try {
+      entry.debugger?.removeAllListeners?.()
+      if (entry.debuggerAttached) {
+        entry.debuggerAttached = false
+        entry.debugger.detach()
+      }
+    } catch {
+      // 调试器可能已随视图关闭而分离。
+    }
+    destroyWebContentsNow(entry.view?.webContents)
+    if (!entry.isHistoryTab) send({ type: 'closed', tabId: id })
+  }
+  browserHistory?.flush()
+  idleController.markWindowClosed()
+}
 
 const setupPathTitles = {
   ytDlpBin: '选择 yt-dlp 可执行文件',
@@ -473,6 +555,7 @@ function tabBarHeight() {
 }
 
 function sendVideoDownloadState() {
+  idleController.syncDownloadState()
   const toolbar = downloadManager.getToolbarState()
   if (tabBar && !tabBar.webContents.isDestroyed()) {
     tabBar.webContents.send('dsh-video-download-state', {
@@ -1055,8 +1138,10 @@ function layout() {
  */
 function ensureShell(size) {
   if (shell !== undefined && !shell.isDestroyed()) {
+    idleController.markWindowOpened()
     return shell
   }
+  idleController.markWindowOpened()
   shell = new BaseWindow({
     width: size?.width ?? 1200,
     height: size?.height ?? 860,
@@ -1114,27 +1199,7 @@ function ensureShell(size) {
   shell.on('move', () => { historyController?.layoutPopover() })
   shell.on('minimize', () => { historyController?.closeHistoryPopover() })
   shell.on('hide', () => { historyController?.closeHistoryPopover() })
-  shell.on('closed', () => {
-    clearAction()
-    actionOverlay = undefined
-    downloadPanel?.webContents.close()
-    downloadPanel = undefined
-    downloadPanelOpen = false
-    downloadPanelHeight = undefined
-    downloadSetup = undefined
-    downloadSetupNotice = undefined
-    historyController?.closeSuggest()
-    historyController?.destroyPopover()
-    lastNormalContentSize = undefined
-    shell = undefined
-    // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
-    inputQueue.bumpWindowEpoch()
-    // 壳没了，标签页跟着全没；把剩下的一并通报给父进程（内置历史页不通报）。
-    for (const [id, entry] of [...tabs.entries()]) {
-      tabs.delete(id)
-      if (!entry.isHistoryTab) send({ type: 'closed', tabId: id })
-    }
-  })
+  shell.on('closed', releaseWindowResources)
   return shell
 }
 
@@ -1644,6 +1709,7 @@ async function handle(command) {
           bridge: 'up',
           generation: queue.epoch,
           download: 'manager',
+          idle: idleController.status(),
           tabProbes: probe.tabProbes,
           ...(probe.tabProbeOmitted > 0 ? { tabProbeOmitted: probe.tabProbeOmitted } : {}),
           ...(probe.symptom === undefined ? {} : { symptom: probe.symptom }),
@@ -1652,6 +1718,7 @@ async function handle(command) {
       return
     }
     case 'reattach': {
+      idleController.noteActivity()
       let kept = 0
       for (const entry of tabs.values()) {
         if (entry?.view?.webContents === undefined || entry.view.webContents.isDestroyed()) continue
@@ -1662,6 +1729,7 @@ async function handle(command) {
       return
     }
     case 'pick': {
+      idleController.noteActivity()
       const entry = activeTabId === undefined ? undefined : tabs.get(activeTabId)
       if (entry === undefined || shell == null || shell.isDestroyed()) {
         send({ type: 'picked', id: command.id, ok: false, reason: 'no-target' })
@@ -1706,6 +1774,7 @@ async function handle(command) {
       return
     }
     case 'show-window': {
+      idleController.noteActivity()
       try {
         const window = ensureShell(command.size)
         if (window.isMinimized()) window.restore()
@@ -1724,6 +1793,7 @@ async function handle(command) {
       return
     }
     case 'open': {
+      idleController.noteActivity()
       if (command.keepAlive === true) keepAlive = true
       const entry = openTab(command.url, command.size, {
         foreground: command.foreground !== false,
@@ -1743,6 +1813,7 @@ async function handle(command) {
       return
     }
     case 'cdp': {
+      idleController.noteActivity()
       const entry = tabs.get(command.tabId)
       if (entry === undefined) {
         send({ type: 'cdp', id: command.id, error: { message: `unknown tab ${String(command.tabId)}` } })
@@ -1865,6 +1936,7 @@ async function handle(command) {
       return
     }
     case 'activate': {
+      idleController.noteActivity()
       if (tabs.get(command.tabId)?.holder === 'human') {
         send({ type: 'activated', id: command.id, error: { message: 'BROWSER_HUMAN_HOLDING: tab is under human control' } })
         return
@@ -1894,6 +1966,7 @@ async function handle(command) {
       return
     }
     case 'acquire-input': {
+      idleController.noteActivity()
       // 窗口输入权申请（方案 §4）。候补至 budgetMs 到期，取消 / 超时明确返回。
       const tabId = typeof command.tabId === 'string' ? command.tabId : undefined
       // 空串 = 窗口级申请（open 的展示段：标签还没建，票覆盖「创建后进入前台」，
@@ -1953,6 +2026,7 @@ async function handle(command) {
       return
     }
     case 'devtools': {
+      idleController.noteActivity()
       // 切换活动标签的开发者工具。
       //
       // 存在意义有二：让端到端脚本能验证「DevTools 打开后 agent 仍可用」，以及 P3 的
@@ -1976,6 +2050,7 @@ async function handle(command) {
       return
     }
     case 'control': {
+      idleController.noteActivity()
       // §6.5 控制权切换。给端到端脚本与单测用：按钮画在另一个 `WebContentsView` 里，
       // 脚本点不到它 —— 与 `devtools` 那条命令存在的理由同源（菜单里那条只能靠模拟按键）。
       //
@@ -1993,6 +2068,7 @@ async function handle(command) {
       return
     }
     case 'close': {
+      idleController.noteActivity()
       if (tabs.get(command.tabId)?.holder === 'human') {
         send({ type: 'closed', id: command.id, error: { message: 'BROWSER_HUMAN_HOLDING: tab is under human control' } })
         return
@@ -2031,7 +2107,9 @@ async function handle(command) {
     }
     case 'dispose': {
       // 窗口销毁：旧票全部失效（宿主退出后它们不可能再落地）。
+      idleController.cancel()
       browserHistory?.flush()
+      promptBridge?.close()
       inputQueue.revokeAll('disposed')
       send({ type: 'disposed', id: command.id })
       for (const id of [...tabs.keys()]) closeTab(id)
@@ -2047,22 +2125,20 @@ async function handle(command) {
 }
 
 app.on('window-all-closed', () => {
-  // keepAlive 时窗口就是全部意义所在：用户关了窗口才算完。
-  // 否则父进程还在的话也不自行退出，它可能马上又要开一个窗口。
-  if (connection === undefined || keepAlive) app.quit()
+  // 父进程仍连接时保留轻量宿主并进入空闲退出倒计时；仅父进程已断开时随窗口关闭退出。
+  if (connection === undefined) app.quit()
 })
 
 app.whenReady().then(() => {
   announce('host-ready')
   getHistoryController()
-  ipcMain.on('dsh-video-download', handleVideoDownload)
-  ipcMain.on('dsh-history', (event, action, payload) => { getHistoryController().handleHistoryIpc(event, action, payload) })
-  ipcMain.on('dsh-url-suggest', (event, action, payload) => { getHistoryController().handleUrlSuggestIpc(event, action, payload) })
+  ipcMain.on('dsh-video-download', (...args) => { idleController.noteActivity(); handleVideoDownload(...args) })
+  ipcMain.on('dsh-history', (event, action, payload) => { idleController.noteActivity(); getHistoryController().handleHistoryIpc(event, action, payload) })
+  ipcMain.on('dsh-url-suggest', (event, action, payload) => { idleController.noteActivity(); getHistoryController().handleUrlSuggestIpc(event, action, payload) })
   // 人工切标签：更新选择代次（迟到自动展示据此取消），切换本身进写队列 ——
   // 在输入临界区结束后应用，且连续多次只保留最后一次明确选择（方案 §6）。
-  let selectTarget
-  let selectWriteActive = false
   ipcMain.on('dsh-tab-select', (_event, id) => {
+    idleController.noteActivity()
     if (!tabs.has(id)) return
     inputQueue.noteHumanSelect()
     selectTarget = id
@@ -2076,9 +2152,10 @@ app.whenReady().then(() => {
       if (target !== undefined && tabs.has(target)) activateTab(target)
     }, { kind: WRITE_HUMAN })
   })
-  ipcMain.on('dsh-tab-close', (_event, id) => { closeTab(id) })
-  ipcMain.on('dsh-tab-create', () => { void openTab('about:blank', undefined, { announce: true }) })
+  ipcMain.on('dsh-tab-close', (_event, id) => { idleController.noteActivity(); closeTab(id) })
+  ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true }) })
   ipcMain.on('dsh-nav', (_event, payload) => {
+    idleController.noteActivity()
     const { action, url } = payload ?? {}
     handleNav(action, url)
   })
@@ -2087,6 +2164,7 @@ app.whenReady().then(() => {
   // 注意这里**不校验**发起方是谁：标签条是插件自己的 view（`sandbox: true` + 只开
   // `dshTabBar` 一个口子），页面内容拿不到这个通道。
   ipcMain.on('dsh-control', (_event, payload) => {
+    idleController.noteActivity()
     const { action, tabId } = payload ?? {}
     if (typeof tabId !== 'string' || !tabs.has(tabId) || (action !== 'take' && action !== 'hand')) return
     setHolder(tabId, action === 'take' ? 'human' : 'agent')

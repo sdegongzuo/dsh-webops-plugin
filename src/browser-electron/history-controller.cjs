@@ -249,6 +249,25 @@ function createHistoryController(deps) {
     popoverWin = undefined
   }
 
+  function detachViews() {
+    suggestOpen = false
+    suggestItems = []
+    suggestSelectedIndex = -1
+    suggestHeight = undefined
+    if (suggestPanel) {
+      try {
+        if (suggestPanel.webContents && !suggestPanel.webContents.isDestroyed()) {
+          suggestPanel.webContents.removeAllListeners()
+          suggestPanel.webContents.destroy()
+        }
+      } catch {
+        // 壳可能已经在关的过程中。
+      }
+      suggestPanel = undefined
+    }
+    destroyPopover()
+  }
+
   function toggleHistoryPopover() {
     if (popoverOpen) {
       closeHistoryPopover()
@@ -380,6 +399,7 @@ function createHistoryController(deps) {
     toggleHistoryPopover,
     closeHistoryPopover,
     destroyPopover,
+    detachViews,
     openOrFocusHistoryTab,
     closeSuggest,
     reopenClosedTab,

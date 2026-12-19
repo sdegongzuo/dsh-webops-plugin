@@ -56,6 +56,7 @@ export class ElectronWindowTransport implements CdpTransport {
     await bridge.command(targetId, 'Dsh.projectTyping', { objectId })
   }
   private bridge: Promise<TabHostChannel> | undefined
+  private readonly bridgeCloseListeners = new Set<() => void>()
   private readonly commandTimeoutMs: number
   private readonly keepAlive: boolean
   private readonly startBridge: () => Promise<TabHostChannel>
@@ -305,6 +306,12 @@ export class ElectronWindowTransport implements CdpTransport {
     return new CdpConnection(new WindowCdpSocket(bridge, tabId), this.commandTimeoutMs)
   }
 
+  /** 订阅底层宿主连接断开（例如空闲 10 分钟退出后），用于清理按连接缓存的事件订阅。 */
+  onBridgeClose(listener: () => void): () => void {
+    this.bridgeCloseListeners.add(listener)
+    return () => { this.bridgeCloseListeners.delete(listener) }
+  }
+
   /** 关掉宿主进程与它开的窗口。 */
   async dispose(): Promise<void> {
     const pending = this.bridge
@@ -332,7 +339,10 @@ export class ElectronWindowTransport implements CdpTransport {
     }
     const started = this.startBridge().then((bridge) => {
       bridge.onClose(() => {
-        if (this.bridge === started) this.bridge = undefined
+        if (this.bridge === started) {
+          this.bridge = undefined
+          for (const listener of [...this.bridgeCloseListeners]) listener()
+        }
       })
       return bridge
     }, (error: unknown) => {

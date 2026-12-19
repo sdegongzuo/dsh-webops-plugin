@@ -25,6 +25,7 @@ const ASSETS = [
   // 漏搬 = 打包态宿主启动即 require 失败。
   ['src/browser-electron/child-environment.cjs', 'lib/browser-electron/child-environment.cjs'],
   ['src/browser-electron/host.cjs', 'lib/browser-electron/host.cjs'],
+  ['src/browser-electron/host-idle.cjs', 'lib/browser-electron/host-idle.cjs'],
   ['src/browser-electron/tabbar.html', 'lib/browser-electron/tabbar.html'],
   ['src/browser-electron/tabbar-preload.cjs', 'lib/browser-electron/tabbar-preload.cjs'],
   ['src/browser-electron/video-download-config.cjs', 'lib/browser-electron/video-download-config.cjs'],
