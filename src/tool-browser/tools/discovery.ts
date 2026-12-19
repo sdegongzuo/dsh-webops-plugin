@@ -29,6 +29,7 @@ interface FindOutput {
   cache_text_truncated?: boolean
   /** 请求了正文读取（项 3）：渲染时把 text/block 带出来。 */
   full_text?: boolean
+  full_cache_available?: boolean
 }
 
 /** `webpage_locate` 的输出。 */
@@ -83,7 +84,9 @@ function formatFindOutput(value: FindOutput): string {
     lines.push('Read-only anchors support webpage_snapshot(region_ref=...) / webpage_element / webpage_screenshot; click/fill/press fail with BROWSER_READ_ONLY_ANCHOR.')
   }
   if (value.matches.length === 0 && value.scope !== undefined && value.scope !== 'full') {
-    lines.push('No match in this cached REGION does not mean absent elsewhere. Read another known region_ref, or take a full snapshot if its location is unknown.')
+    lines.push(value.full_cache_available === true
+      ? 'No match in this cached REGION does not mean absent elsewhere. A cached FULL-page outline is still available (no new full snapshot needed) — retry webpage_find with scope="full", or read another known region_ref.'
+      : 'No match in this cached REGION does not mean absent elsewhere. Read another known region_ref, or take a full snapshot if its location is unknown.')
   }
   if (value.truncated) lines.push('More matches exist; raise limit or narrow the query.')
   if (value.cache_text_truncated) lines.push('cache_text_truncated=true; some source text exceeds the cache budget. A zero match does not prove absence in uncached text. Read a smaller source region, or use a bounded live read when the source cannot be split.')
@@ -155,6 +158,7 @@ const FIND_OUTPUT_SCHEMA = {
     outline_truncated: { type: 'boolean' },
     cache_text_truncated: { type: 'boolean' },
     full_text: { type: 'boolean' },
+    full_cache_available: { type: 'boolean' },
   },
 } as const
 
@@ -191,6 +195,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
       query: { type: 'string', required: true, description: '子串或正则。' },
       regex: { type: 'boolean', description: '正则（默认false）。' },
       limit: { type: 'integer', description: '1–100（默认20）。' },
+      scope: { type: 'string', enum: ['current', 'full'], description: '检索范围：current(默认最新快照)或full(保留的整页缓存)。' },
       full_text: { type: 'boolean', description: '返原文/完整代码块（每项≤4000字）。' },
       read: {
         type: 'object',
@@ -221,7 +226,17 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
           'BROWSER_SNAPSHOT_REQUIRED',
         )
       }
-      if (args.read !== undefined && args.read.observation_id !== cached.observationId) {
+      const requestedScope = args.scope === 'full' ? 'full' : 'current'
+      const target = requestedScope === 'full'
+        ? (cached.region === undefined ? cached : cached.fullSnapshot)
+        : cached
+      if (target === undefined) {
+        throw new BrowserError(
+          `no full-page snapshot is cached for session "${args.session_id}"; run a full webpage_snapshot first, or omit scope to search the current cached region`,
+          'BROWSER_SNAPSHOT_REQUIRED',
+        )
+      }
+      if (args.read !== undefined && args.read.observation_id !== target.observationId) {
         throw new BrowserError('Cached observation changed; discard the old continuation and find the text again in the current scope. A new snapshot is not required.', 'BROWSER_OBSERVATION_CHANGED')
       }
       // regex 解析失败属于参数错误（模型换个写法重试），不是浏览器错误。
@@ -252,10 +267,10 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
       }
       const limit = normalizeFindLimit(args.limit)
       const fullText = args.full_text === true
-      const candidates = searchOutline(cached, matcher, limit + 1, fullText, excerptOf, args.read?.line)
+      const candidates = searchOutline(target, matcher, limit + 1, fullText, excerptOf, args.read?.line)
       if (args.read !== undefined && candidates.length === 0) throw new BrowserError('read.line does not match this query in the cached observation; find the target again.', 'BROWSER_INVALID_PARAMS')
       const matches = fullText ? pageFindText(candidates.slice(0, limit), args.read?.offset) : candidates.slice(0, limit)
-      if (fullText && cached.fullTexts === undefined) {
+      if (fullText && target.fullTexts === undefined) {
         // 缺数据必须明说（项 7 的口径）：这份缓存来自不带正文的旧快照，模型不能猜。
         // 与「0 命中」分开：命中照常返回，只是没有附加正文。
         const hasText = matches.some(match => match.text !== undefined || match.block !== undefined)
@@ -269,14 +284,15 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
       }
       return {
         session_id: args.session_id,
-        observation_id: cached.observationId,
-        scope: cached.region ?? 'full',
+        observation_id: target.observationId,
+        scope: target.region ?? 'full',
         matches,
         truncated: candidates.length > limit,
         // 0 命中时「没找到」与「在被截断的那半截里」必须分得开（B2-e）。
-        ...cached.truncated ? { outline_truncated: true } : {},
-        ...(cached.fullTexts?.some(read => read.sourceTruncated === true) === true || cached.textBlocks?.some(read => read.sourceTruncated === true) === true) ? { cache_text_truncated: true } : {},
+        ...target.truncated ? { outline_truncated: true } : {},
+        ...(target.fullTexts?.some(read => read.sourceTruncated === true) === true || target.textBlocks?.some(read => read.sourceTruncated === true) === true) ? { cache_text_truncated: true } : {},
         ...fullText ? { full_text: true } : {},
+        ...(target.region !== undefined && cached.fullSnapshot !== undefined) ? { full_cache_available: true } : {},
       }
     },
     presentCall: args => observeCall(`Find "${args.query}" in ${args.session_id}`, 'read', args.query),

@@ -111,4 +111,23 @@ describe('观察缓存与完整正文检索', () => {
     expect(matches).toHaveLength(2)
     expect(matches.map(match => match.block)).toEqual(['const a = 1;\nreturn a;', 'const a = 1;\nreturn a;'])
   })
+
+  it('局部快照保留最近整页缓存 fullSnapshot，多次局部读取不丢失整页底稿，新整页快照则替换它', () => {
+    const cache: SnapshotCache = new Map()
+    const snap = { session_id: 's1', refs: [], truncated: false }
+    const full1 = rememberSnapshot(cache, snap, '- heading "第1章"\n- heading "第2章"')
+    expect(full1.fullSnapshot).toBeUndefined()
+
+    const reg1 = rememberSnapshot(cache, snap, '- heading "第1章"', 'ref:e1')
+    expect(reg1.region).toBe('ref:e1')
+    expect(reg1.fullSnapshot).toBe(full1)
+
+    const reg2 = rememberSnapshot(cache, snap, '- heading "第2章"', 'ref:e2')
+    expect(reg2.fullSnapshot).toBe(full1)
+
+    const full2 = rememberSnapshot(cache, snap, '- heading "新版第1章"')
+    expect(full2.fullSnapshot).toBeUndefined()
+    const reg3 = rememberSnapshot(cache, snap, '- heading "新版局部"', 'ref:e3')
+    expect(reg3.fullSnapshot).toBe(full2)
+  })
 })

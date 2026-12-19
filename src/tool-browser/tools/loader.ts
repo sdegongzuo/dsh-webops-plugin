@@ -33,7 +33,7 @@ const LOADER_OUTPUT_SCHEMA = {
 
 /** 每个可加载工具的一句话用途与紧凑参数签名；冻结 SDK 的 PTC 环境可直接照签名调用。 */
 const LOADABLE_PURPOSE: Readonly<Record<string, string>> = Object.freeze({
-  webpage_find: '({session_id, query, regex?, full_text?, limit?, read?}) — search the last observation (query or regex, optional full text) — no page command',
+  webpage_find: '({session_id, query, regex?, full_text?, limit?, read?, scope?}) — search cached outline (scope:"current"|"full", optional full text) — no page command',
   webpage_element: '({session_id, ref, scroll?, highlight?}) — inspect one ref live: measure viewport box, visibility, scroll-to-centre, or highlight',
   webpage_screenshot: '({session_id, ref?, full_page?, marks?}) — capture the viewport, full page, or one element as a PNG attachment',
   webpage_debug: '({session_id, action:"console"|"network_list"|"network_body"|"network_mark"|"network_wait", level?, text?, request_id?, url?, method?, limit?, all_documents?, timeout_ms?, action_ref?}) — read console entries and network requests/bodies of the current document',

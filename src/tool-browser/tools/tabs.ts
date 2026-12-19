@@ -17,6 +17,8 @@ interface TabsOutput {
   handoff_code?: string
   /** 首次 claim 展开基础组时列出新可用工具名。 */
   unlocked_tools?: string[]
+  /** activate 切回标签时，提示该标签已有可用快照缓存，可直接 webpage_find 或 region_ref。 */
+  snapshot_cached?: boolean
 }
 
 /** 一条清单行的渲染：标签 id、前台标记、地址与标题、剩余租期。 */
@@ -81,6 +83,9 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
     ? ['(none — open one with webpage_navigate)']
     : value.tabs.map(formatTabRow)
   const notes: string[] = []
+  if (value.action === 'activate' && value.snapshot_cached === true) {
+    notes.push(`Cached snapshot is still valid on session_id=${value.session_id ?? ''} — use webpage_find (scope="full" for the whole page) or webpage_snapshot(region_ref=...) directly instead of re-running a full webpage_snapshot.`)
+  }
   if (value.action === 'claim') {
     notes.push('Claiming bumped the ref epoch: every ref from before is dead, so run a FULL webpage_snapshot before any ref-based call.')
   }
@@ -112,6 +117,7 @@ const TABS_OUTPUT_SCHEMA = {
     /** `handoff` 才有的一次性移交码。 */
     handoff_code: { type: 'string' },
     unlocked_tools: { type: 'array', items: { type: 'string' } },
+    snapshot_cached: { type: 'boolean' },
   },
 } as const
 
@@ -179,12 +185,14 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       }
       // 领到标签等价于「进入网页任务」：基础组（含 snapshot）随之展开。
       const unlocked = result.action === 'claim' ? disclosure?.markOpened(exec.agent) : undefined
+      const snapshotCached = result.action === 'activate' && result.sessionId !== undefined && cache.has(result.sessionId)
       return {
         action: result.action,
         ...result.sessionId !== undefined ? { session_id: result.sessionId } : {},
         tabs: result.tabs.map(toTabOutput),
         ...result.handoffCode !== undefined ? { handoff_code: result.handoffCode } : {},
         ...unlocked !== undefined && unlocked.length > 0 ? { unlocked_tools: [...unlocked] } : {},
+        ...snapshotCached ? { snapshot_cached: true } : {},
       }
     },
     presentCall: args => observeCall(

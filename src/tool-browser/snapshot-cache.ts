@@ -52,6 +52,8 @@ interface SnapshotCacheEntry {
    * 「真的没有」与「在被截掉的那半截里」是两回事。不把标志留下来，回执就没法区分。
    */
   truncated: boolean
+  /** 局部快照保留的最近整页大纲缓存，供 webpage_find 在局部 0 命中时零成本回退检索整页。 */
+  fullSnapshot?: SnapshotCacheEntry
 }
 
 /** 缓存的会话数上限。 */
@@ -136,6 +138,10 @@ export function rememberSnapshot(
   // 先保留完整代码组，剩余预算再分配给段落，避免代码被大量逐token全文挤掉。
   const boundedBlocks = boundedReads(textBlocks)
   const boundedFullTexts = boundedReads(fullTexts)
+  const prev = cache.get(snapshot.session_id)
+  const retainedFull = region !== undefined && prev !== undefined
+    ? (prev.region === undefined ? prev : prev.fullSnapshot)
+    : undefined
   if (!cache.has(snapshot.session_id) && cache.size >= SNAPSHOT_CACHE_CAPACITY) {
     const oldest = cache.keys().next().value
     if (oldest !== undefined) cache.delete(oldest)
@@ -149,6 +155,7 @@ export function rememberSnapshot(
     ...region !== undefined ? { region } : {},
     ...boundedFullTexts !== undefined ? { fullTexts: boundedFullTexts } : {},
     ...boundedBlocks !== undefined && boundedBlocks.length > 0 ? { textBlocks: boundedBlocks } : {},
+    ...retainedFull !== undefined ? { fullSnapshot: retainedFull } : {},
   }
   cache.set(snapshot.session_id, entry)
   return entry

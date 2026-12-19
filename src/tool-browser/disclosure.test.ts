@@ -616,7 +616,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     const loaderDef = bed.tools.get('webpage_tools')!
     const loaded = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find', 'webpage_element'] }) as never
     const loadedText = (loaderDef.output.render({ tools: ['webpage_find', 'webpage_element'] }, loaded) as { text: string }[])[0]!.text
-    expect(loadedText).toContain('webpage_find: ({session_id, query, regex?, full_text?, limit?, read?})')
+    expect(loadedText).toContain('webpage_find: ({session_id, query, regex?, full_text?, limit?, read?, scope?})')
     expect(loadedText).toContain('webpage_element: ({session_id, ref, scroll?, highlight?})')
   })
 })
