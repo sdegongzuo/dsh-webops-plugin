@@ -436,7 +436,8 @@ function resolveIdleExitPolicy() {
   }
 
   const memory = collectMemorySummary()
-  if (memory !== undefined && (shell === undefined || shell.isDestroyed())) {
+  const hasTabProcesses = (memory?.byType?.Tab ?? 0) > 0
+  if (memory !== undefined && (shell === undefined || shell.isDestroyed()) && !hasTabProcesses) {
     const highAbs = memory.totalWorkingSetMB >= STANDBY_ABSOLUTE_HIGH_MB
     const highDelta = startupBaselineMB !== undefined && (memory.totalWorkingSetMB - startupBaselineMB) >= STANDBY_DELTA_HIGH_MB
     if ((highAbs || highDelta) && ELEVATED_STANDBY_EXIT_MS < bestMs) {
@@ -569,6 +570,16 @@ function releaseWindowResources() {
   if (standbySettleTimer !== undefined) clearTimeout(standbySettleTimer)
   standbySettleTimer = setTimeout(() => {
     standbySettleTimer = undefined
+    const settled = collectMemorySummary()
+    if (
+      startupBaselineMB === undefined &&
+      settled !== undefined &&
+      (shell === undefined || shell.isDestroyed()) &&
+      (settled.byType.Tab ?? 0) === 0 &&
+      (settled.byType.GPU ?? 0) > 0
+    ) {
+      startupBaselineMB = settled.totalWorkingSetMB
+    }
     idleController.reevaluateDeadline()
   }, STANDBY_SETTLE_CHECK_MS)
   if (typeof standbySettleTimer.unref === 'function') standbySettleTimer.unref()
@@ -2400,7 +2411,6 @@ app.on('window-all-closed', () => {
 
 app.whenReady().then(() => {
   announce('host-ready')
-  startupBaselineMB = collectMemorySummary()?.totalWorkingSetMB
   getHistoryController()
   ipcMain.on('dsh-video-download', (...args) => { idleController.noteActivity(); handleVideoDownload(...args) })
   ipcMain.on('dsh-history', (event, action, payload) => { idleController.noteActivity(); getHistoryController().handleHistoryIpc(event, action, payload) })
