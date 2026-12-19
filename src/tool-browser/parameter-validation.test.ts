@@ -77,6 +77,9 @@ describe('网页工具统一参数边界', () => {
     ['webpage_find', { session_id: 's1', query: 'x', full_text: true, read: { observation_id: 1, line: 0, offset: 0, unexpected: true } }, 'read.unexpected'],
     // 布尔字段写成字符串只归一化 true/false；其他写法仍然按类型错误拒绝（不猜语义）。
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: 'yes', timeout_ms: 200 }, 'boolean'],
+    ['webpage_mouse', { session_id: 's1', action: 'drag', from_x: 0.138, from_y: 0.703, delta_x: 2, delta_y: 0 }, 'action=drag 必须提供 ref'],
+    ['webpage_mouse', { session_id: 's1', action: 'click' }, 'action=click 必须提供 ref'],
+    ['webpage_mouse', { session_id: 's1', action: 'hover' }, 'action=hover 必须提供 ref'],
   ] as const)('%s 拒绝非法契约并指出字段 %s', async (name, args, hint) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')

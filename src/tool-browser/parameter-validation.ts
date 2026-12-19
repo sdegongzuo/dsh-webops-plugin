@@ -285,7 +285,10 @@ function mouseParameterErrors(
     errors.push('action 必须是 click、hover、drag 或 scroll')
     return errors
   }
-  if (action !== 'scroll') nonEmpty('ref')
+  if (action !== 'scroll') {
+    if (args.ref === undefined) errors.push(`action=${action} 必须提供 ref`)
+    else nonEmpty('ref')
+  }
   if (action === 'scroll' && args.ref !== undefined) nonEmpty('ref')
   if (action === 'scroll') {
     if (OBSERVE_FIELDS.some(field => args[field] !== undefined)) {
