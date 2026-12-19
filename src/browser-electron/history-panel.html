@@ -7,148 +7,140 @@
 <style>
   :root {
     color-scheme: light dark;
-    --surface: #fff; --fg: #202124; --muted: #5f6368; --line: #dfe3ea;
-    --hover: #eef2f7; --accent: #165ed0; --danger: #ab2922; --badge-bg: #eef2f7;
+    --bg: #f5f6f8; --surface: #ffffff; --fg: #1f2329; --muted: #646a73; --line: #dfe3ea;
+    --hover: #eef2f7; --accent: #165ed0; --danger: #ab2922;
     --human-bg: #e8f0fe; --human-fg: #165ed0;
     --agent-bg: #f3e8fd; --agent-fg: #7627bb;
-    font: 13px system-ui, "Microsoft YaHei UI", sans-serif;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --surface: #25272d; --fg: #edf0f5; --muted: #aeb5c2; --line: #434854;
-      --hover: #323743; --accent: #8ab4ff; --danger: #ffaaa4; --badge-bg: #323743;
+      --bg: #1c1d21; --surface: #25272d; --fg: #edf0f5; --muted: #aeb5c2; --line: #3a3e49;
+      --hover: #323743; --accent: #8ab4ff; --danger: #ffaaa4;
       --human-bg: #1e3252; --human-fg: #8ab4ff;
       --agent-bg: #3b2454; --agent-fg: #d7aefb;
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 3px 5px 8px; background: transparent; color: var(--fg); }
-  #panel {
-    display: flex; flex-direction: column; max-height: calc(100dvh - 11px);
-    border: 1px solid var(--line); border-radius: 12px;
-    background: var(--surface); box-shadow: 0 3px 7px #0003; overflow: hidden;
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); }
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    background: var(--surface); border-bottom: 1px solid var(--line);
   }
-  header {
-    display: flex; align-items: center; justify-content: space-between;
-    min-height: 43px; padding: 0 10px 0 15px; border-bottom: 1px solid var(--line);
-    flex: 0 0 auto;
+  .topbar-inner {
+    max-width: 860px; margin: 0 auto; padding: 14px 20px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
   }
-  h1 { font-size: 14px; font-weight: 650; margin: 0; }
-  .header-actions { display: flex; align-items: center; gap: 4px; }
-  .toolbar {
-    display: flex; flex-direction: column; gap: 8px;
-    padding: 10px 13px; border-bottom: 1px solid var(--line); flex: 0 0 auto;
-  }
+  h1 { font-size: 18px; font-weight: 650; margin: 0; flex: 0 0 auto; }
   #search {
-    width: 100%; height: 28px; padding: 0 9px;
-    border: 1px solid var(--line); border-radius: 6px;
-    background: var(--surface); color: var(--fg); font: inherit; outline: none;
+    flex: 1 1 260px; min-width: 180px; height: 34px; padding: 0 12px;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--fg); font: inherit; outline: none;
   }
-  #search:focus { border-color: var(--accent); }
-  .filters { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .pills { display: flex; gap: 4px; }
+  #search:focus { border-color: var(--accent); background: var(--surface); }
+  .pills { display: flex; gap: 6px; flex: 0 0 auto; }
   .pill {
-    padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
-    background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+    padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line);
+    background: transparent; color: var(--muted); font-size: 13px; cursor: pointer;
   }
   .pill:hover { background: var(--hover); color: var(--fg); }
   .pill[aria-pressed="true"] {
     background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600;
   }
-  #count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  #content { flex: 1 1 auto; min-height: 0; overflow: auto; }
-  .section-header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 7px 13px 4px; font-size: 11px; font-weight: 650; color: var(--muted);
-    background: var(--surface); position: sticky; top: 0; z-index: 1;
+  .meta-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+  #count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #clear-confirm {
+    max-width: 860px; margin: 0 auto; padding: 10px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    border-top: 1px solid var(--line); font-size: 13px;
   }
-  .closed-section { border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  #clear-confirm-actions { display: flex; gap: 8px; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px 20px 48px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    overflow: hidden; margin-bottom: 18px;
+  }
+  .card-header {
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+    font-size: 13px; font-weight: 650; color: var(--muted);
+  }
   ul { list-style: none; margin: 0; padding: 0; }
   .row {
-    display: flex; align-items: center; gap: 8px;
-    padding: 7px 13px; cursor: pointer;
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; cursor: pointer;
   }
+  .row + .row { border-top: 1px solid var(--line); }
   .row:hover { background: var(--hover); }
+  .row-time {
+    flex: 0 0 46px; font-size: 12px; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
   .row-main { flex: 1 1 auto; min-width: 0; }
-  .row-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .row-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .row-title {
-    flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-    font-weight: 500;
+    flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    font-weight: 550;
   }
   .badge {
-    flex: 0 0 auto; padding: 1px 5px; border-radius: 4px; font-size: 11px; line-height: 1.4;
+    flex: 0 0 auto; padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 1.4;
   }
   .badge[data-actor="human"] { background: var(--human-bg); color: var(--human-fg); }
   .badge[data-actor="agent"] { background: var(--agent-bg); color: var(--agent-fg); }
-  .row-sub {
-    display: flex; align-items: center; gap: 8px; margin-top: 2px;
-    font-size: 12px; color: var(--muted);
+  .row-url {
+    margin-top: 2px; font-size: 12px; color: var(--muted);
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
-  .row-url { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .row-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
-  .row-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; opacity: 0.7; }
+  .row-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; opacity: 0.65; }
   .row:hover .row-actions { opacity: 1; }
   button {
-    border: 0; border-radius: 6px; padding: 4px 7px; cursor: pointer;
-    background: transparent; color: var(--fg); font: inherit; font-size: 12px;
+    border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer;
+    background: transparent; color: var(--fg); font: inherit; font-size: 13px;
   }
   button:hover:not(:disabled) { background: var(--hover); }
   button:disabled { opacity: 0.4; cursor: default; }
   button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  #close { width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; }
-  .icon-btn { width: 24px; height: 24px; padding: 0; font-size: 13px; line-height: 24px; text-align: center; color: var(--muted); }
+  .icon-btn { width: 28px; height: 28px; padding: 0; font-size: 15px; line-height: 28px; text-align: center; color: var(--muted); }
   .icon-btn:hover:not(:disabled) { color: var(--fg); }
   .danger { color: var(--danger); }
-  #clear-confirm {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 8px 13px; border-bottom: 1px solid var(--line);
-    background: var(--hover); font-size: 12px;
-  }
-  #clear-confirm-actions { display: flex; gap: 4px; }
   .confirm-danger { background: var(--danger); color: var(--surface); font-weight: 600; }
   .confirm-danger:hover { background: var(--danger); opacity: 0.88; }
-  #empty { margin: 0; padding: 24px 15px; text-align: center; color: var(--muted); }
+  #empty {
+    margin: 48px 0; text-align: center; color: var(--muted); font-size: 14px;
+  }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<section id="panel" aria-labelledby="heading">
-  <header>
-    <h1 id="heading">历史记录</h1>
-    <div class="header-actions">
-      <button id="clear-btn" type="button" class="danger">清空</button>
-      <button id="close" type="button" aria-label="关闭历史面板">×</button>
+<header class="topbar">
+  <div class="topbar-inner">
+    <h1>历史记录</h1>
+    <input id="search" type="search" spellcheck="false" placeholder="搜索标题或网址…" aria-label="搜索历史记录" />
+    <div class="pills" role="group" aria-label="来源筛选">
+      <button type="button" class="pill" data-actor="all" aria-pressed="true">全部</button>
+      <button type="button" class="pill" data-actor="human" aria-pressed="false">人工</button>
+      <button type="button" class="pill" data-actor="agent" aria-pressed="false">Agent</button>
     </div>
-  </header>
+    <div class="meta-actions">
+      <span id="count"></span>
+      <button id="clear-btn" type="button" class="danger">清空历史</button>
+    </div>
+  </div>
   <div id="clear-confirm" hidden>
-    <span>确定清空所有浏览历史吗？</span>
+    <span>确定清空所有浏览历史吗？此操作不可撤销。</span>
     <div id="clear-confirm-actions">
       <button id="clear-cancel" type="button">取消</button>
       <button id="clear-yes" type="button" class="confirm-danger">确认清空</button>
     </div>
   </div>
-  <div class="toolbar">
-    <input id="search" type="search" spellcheck="false" placeholder="搜索标题或网址…" aria-label="搜索历史记录" />
-    <div class="filters">
-      <div class="pills" role="group" aria-label="来源筛选">
-        <button type="button" class="pill" data-actor="all" aria-pressed="true">全部</button>
-        <button type="button" class="pill" data-actor="human" aria-pressed="false">人工</button>
-        <button type="button" class="pill" data-actor="agent" aria-pressed="false">Agent</button>
-      </div>
-      <span id="count"></span>
-    </div>
-  </div>
-  <div id="content">
-    <div id="closed-section" class="closed-section" hidden>
-      <div class="section-header">
-        <span>最近关闭的标签页（Ctrl+Shift+T）</span>
-      </div>
-      <ul id="closed-list" aria-label="最近关闭的标签页"></ul>
-    </div>
-    <p id="empty" hidden>暂无历史记录</p>
-    <div id="groups" aria-label="历史记录列表"></div>
-  </div>
-</section>
+</header>
+<main>
+  <section id="closed-section" class="card" hidden>
+    <div class="card-header">最近关闭的标签页（Ctrl+Shift+T）</div>
+    <ul id="closed-list" aria-label="最近关闭的标签页"></ul>
+  </section>
+  <p id="empty" hidden>暂无历史记录</p>
+  <div id="groups" aria-label="历史记录列表"></div>
+</main>
 <script>
   const send = (action, payload) => window.dshTabBar?.history(action, payload)
   const searchInput = document.getElementById('search')
@@ -162,13 +154,8 @@
   const clearConfirm = document.getElementById('clear-confirm')
   const clearCancel = document.getElementById('clear-cancel')
   const clearYes = document.getElementById('clear-yes')
-  const closeBtn = document.getElementById('close')
-  const headerEl = document.querySelector('header')
-  const toolbarEl = document.querySelector('.toolbar')
 
-  let state = { open: false, items: [], closedTabs: [], total: 0, search: '', actor: 'all', activeIsHuman: false }
-  let measuredHeight
-  let frame
+  let state = { items: [], closedTabs: [], total: 0, search: '', actor: 'all' }
   let searchTimer
 
   function formatDayGroup(ts) {
@@ -190,23 +177,15 @@
     return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
   }
 
-  function reportHeight() {
-    if (frame !== undefined) return
-    frame = requestAnimationFrame(() => {
-      frame = undefined
-      const contentHeight = document.getElementById('content').scrollHeight
-      const confirmHeight = clearConfirm.hidden ? 0 : clearConfirm.offsetHeight
-      const height = Math.min(560, Math.max(180, headerEl.offsetHeight + confirmHeight + toolbarEl.offsetHeight + contentHeight + 14))
-      if (height === measuredHeight) return
-      measuredHeight = height
-      send('panel-size', height)
-    })
-  }
-
   function createRow(item, options = {}) {
     const li = document.createElement('li')
     li.className = 'row'
     li.title = item.url
+
+    const time = document.createElement('span')
+    time.className = 'row-time'
+    time.textContent = formatTime(options.isClosed ? item.closedAt : item.visitedAt)
+    li.appendChild(time)
 
     const main = document.createElement('div')
     main.className = 'row-main'
@@ -225,41 +204,20 @@
     badge.textContent = item.actor === 'human' ? '人工' : 'Agent'
     top.appendChild(badge)
 
-    const sub = document.createElement('div')
-    sub.className = 'row-sub'
-
-    const url = document.createElement('span')
+    const url = document.createElement('div')
     url.className = 'row-url'
     url.textContent = item.url
-    sub.appendChild(url)
-
-    const time = document.createElement('span')
-    time.className = 'row-time'
-    time.textContent = formatTime(options.isClosed ? item.closedAt : item.visitedAt)
-    sub.appendChild(time)
 
     main.appendChild(top)
-    main.appendChild(sub)
+    main.appendChild(url)
     li.appendChild(main)
-
-    const actions = document.createElement('div')
-    actions.className = 'row-actions'
 
     if (options.isClosed) {
       li.addEventListener('click', () => { send('reopen-closed', { id: item.id }) })
     } else {
-      if (state.activeIsHuman) {
-        const curBtn = document.createElement('button')
-        curBtn.type = 'button'
-        curBtn.className = 'icon-btn'
-        curBtn.textContent = '↗'
-        curBtn.title = '在当前标签页打开'
-        curBtn.addEventListener('click', (event) => {
-          event.stopPropagation()
-          send('open', { url: item.url, mode: 'current' })
-        })
-        actions.appendChild(curBtn)
-      }
+      const actions = document.createElement('div')
+      actions.className = 'row-actions'
+
       const delBtn = document.createElement('button')
       delBtn.type = 'button'
       delBtn.className = 'icon-btn'
@@ -271,15 +229,14 @@
         send('delete', { id: item.id })
       })
       actions.appendChild(delBtn)
-      li.addEventListener('click', () => { send('open', { url: item.url, mode: 'new-tab' }) })
+      li.appendChild(actions)
+      li.addEventListener('click', () => { send('open', { url: item.url }) })
     }
-
-    if (actions.childNodes.length > 0) li.appendChild(actions)
     return li
   }
 
   function render(next) {
-    const wasOpen = state.open
+    if (!next) return
     state = next
     if (document.activeElement !== searchInput) searchInput.value = state.search ?? ''
     for (const pill of pills) {
@@ -311,21 +268,19 @@
         const label = formatDayGroup(item.visitedAt)
         if (label !== currentLabel) {
           currentLabel = label
+          const card = document.createElement('section')
+          card.className = 'card'
           const header = document.createElement('div')
-          header.className = 'section-header'
+          header.className = 'card-header'
           header.textContent = label
-          groupsBox.appendChild(header)
           currentList = document.createElement('ul')
-          groupsBox.appendChild(currentList)
+          card.appendChild(header)
+          card.appendChild(currentList)
+          groupsBox.appendChild(card)
         }
         currentList.appendChild(createRow(item))
       }
     }
-
-    if (!wasOpen && state.open) {
-      requestAnimationFrame(() => { searchInput.focus(); searchInput.select() })
-    }
-    reportHeight()
   }
 
   searchInput.addEventListener('input', () => {
@@ -344,30 +299,26 @@
   clearBtn.addEventListener('click', () => {
     if (!state.total) return
     clearConfirm.hidden = !clearConfirm.hidden
-    reportHeight()
   })
-  clearCancel.addEventListener('click', () => {
-    clearConfirm.hidden = true
-    reportHeight()
-  })
+  clearCancel.addEventListener('click', () => { clearConfirm.hidden = true })
   clearYes.addEventListener('click', () => {
     clearConfirm.hidden = true
     send('clear')
   })
-  closeBtn.addEventListener('click', () => { send('close') })
 
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      if (!clearConfirm.hidden) {
-        clearConfirm.hidden = true
-        reportHeight()
-      } else {
-        send('close')
-      }
+    if (event.key === 'Escape' && !clearConfirm.hidden) {
+      clearConfirm.hidden = true
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+      event.preventDefault()
+      searchInput.focus()
+      searchInput.select()
     }
   })
 
   window.dshTabBar?.onHistoryState(render)
+  send('ready')
+  requestAnimationFrame(() => { searchInput.focus() })
 </script>
 </body>
 </html>

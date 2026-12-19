@@ -117,7 +117,7 @@ const { humanBlocksCommand, pickBlocksCommand } = require('./command-guard.cjs')
 const { probeTab, describePick } = require('./diagnose-probe.cjs')
 const { createBrowserDownloadManager } = require('./browser-download.cjs')
 const { createBrowserHistory } = require('./browser-history.cjs')
-const { createHistoryController } = require('./history-controller.cjs')
+const { HISTORY_PANEL_FILE, HISTORY_TAB_URL, createHistoryController } = require('./history-controller.cjs')
 const { createPromptBridge } = require('./prompt-bridge.cjs')
 const net = require('node:net')
 const path = require('node:path')
@@ -362,6 +362,73 @@ const hookedDownloadSessions = new WeakSet()
 let browserHistory
 let historyController
 
+function findHistoryTab() {
+  for (const entry of tabs.values()) {
+    if (entry.isHistoryTab) return entry
+  }
+  return undefined
+}
+
+function openHistoryTab() {
+  if (downloadPanelOpen) {
+    downloadPanelOpen = false
+    if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
+    sendVideoDownloadState()
+  }
+  const existing = findHistoryTab()
+  if (existing !== undefined) {
+    inputQueue.noteHumanSelect()
+    void inputQueue.enqueueWindowWrite(() => {
+      if (tabs.has(existing.id)) activateTab(existing.id)
+      historyController?.sendHistoryState()
+    }, { kind: WRITE_HUMAN })
+    return existing
+  }
+  const window = ensureShell()
+  const id = `tab-${++sequence}`
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'tabbar-preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  })
+  // 内置历史页挂了 tabbar-preload：严禁导航到外部地址或弹窗，避免特权 preload 泄漏。
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  view.webContents.on('will-navigate', (event) => { event.preventDefault() })
+  window.contentView.addChildView(view)
+  const entry = {
+    id,
+    view,
+    debugger: view.webContents.debugger,
+    debuggerAttached: false,
+    lettingGo: false,
+    holder: 'human',
+    isHistoryTab: true,
+    creationId: `${inputQueue.epoch}:${id}`,
+    openerTabId: undefined,
+    openerControlEpoch: inputQueue.controlEpoch,
+    displayRegistered: true,
+  }
+  view.webContents.on('did-finish-load', () => {
+    sendTabBar()
+    historyController?.sendHistoryState()
+  })
+  tabs.set(id, entry)
+  const bounds = window.getContentBounds()
+  const topInset = tabBarHeight()
+  if (bounds.width > 0 && bounds.height > topInset) {
+    view.setBounds({ x: 0, y: topInset, width: bounds.width, height: bounds.height - topInset })
+  }
+  sendTabList()
+  inputQueue.noteHumanSelect()
+  void inputQueue.enqueueWindowWrite(() => {
+    if (tabs.has(id)) activateTab(id)
+  }, { kind: WRITE_HUMAN })
+  void view.webContents.loadFile(HISTORY_PANEL_FILE).catch(() => undefined)
+  return entry
+}
+
 function getHistoryController() {
   if (historyController) return historyController
   browserHistory = createBrowserHistory({
@@ -374,15 +441,10 @@ function getHistoryController() {
     getShell: () => shell,
     getTabBar: () => tabBar,
     getActiveTab: () => (activeTabId !== undefined ? tabs.get(activeTabId) : undefined),
+    getHistoryTab: findHistoryTab,
+    openHistoryTab,
     openTab: (url, options) => openTab(url, undefined, options),
     navigateActiveTab: (url) => handleNav('navigate', url),
-    enqueueHumanWrite: (fn) => { void inputQueue.enqueueWindowWrite(fn, { kind: WRITE_HUMAN }) },
-    closeOtherPanels: () => {
-      if (!downloadPanelOpen) return
-      downloadPanelOpen = false
-      if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-      sendVideoDownloadState()
-    },
     history: browserHistory,
   })
   return historyController
@@ -451,7 +513,6 @@ function setDownloadPanel(open) {
   void inputQueue.enqueueWindowWrite(() => {
     if (shell === undefined || shell.isDestroyed()) return
     if (open) {
-      historyController?.closeHistoryPanel()
       historyController?.closeSuggest()
     }
     if (downloadPanelOpen !== open) {
@@ -779,8 +840,8 @@ function sendTabList() {
   if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
   tabBar.webContents.send('dsh-tabs', [...tabs.values()].map(tab => ({
     id: tab.id,
-    title: tab.view.webContents.getTitle(),
-    url: tab.view.webContents.getURL(),
+    title: tab.isHistoryTab ? '历史记录' : tab.view.webContents.getTitle(),
+    url: tab.isHistoryTab ? HISTORY_TAB_URL : tab.view.webContents.getURL(),
     active: tab.id === activeTabId,
   })))
 }
@@ -795,6 +856,15 @@ function sendNavState() {
   const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
   if (entry === undefined) {
     tabBar.webContents.send('dsh-nav-state', { url: '', canGoBack: false, canForward: false })
+    return
+  }
+  if (entry.isHistoryTab) {
+    tabBar.webContents.send('dsh-nav-state', {
+      url: HISTORY_TAB_URL,
+      canGoBack: false,
+      canForward: false,
+      canDownloadVideo: false,
+    })
     return
   }
   const wc = entry.view.webContents
@@ -821,6 +891,15 @@ function sendNavState() {
 function sendControlState() {
   if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
   const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
+  if (entry?.isHistoryTab) {
+    actionOverlay?.setControl(entry.id, 'human')
+    tabBar.webContents.send('dsh-control-state', {
+      tabId: '',
+      holder: 'human',
+      inputBlocked: false,
+    })
+    return
+  }
   const inputBlocked = inputQueue.status().blocked
   // 旧输入未结束时仍消费人工输入，避免与旧按下状态混合；归属本身立即切换。
   actionOverlay?.setControl(entry?.id, inputBlocked ? 'agent' : entry?.holder)
@@ -891,8 +970,19 @@ function normalizeAddress(input) {
  * `setTimeout(0)` 补一次 —— 让输入框 / 按钮先动起来，两道保险。
  */
 function handleNav(action, url) {
+  if (action === 'navigate' && String(url ?? '').trim().toLowerCase() === HISTORY_TAB_URL) {
+    getHistoryController().openOrFocusHistoryTab()
+    return
+  }
   const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
   if (entry === undefined) return
+  if (entry.isHistoryTab) {
+    if (action === 'navigate') {
+      const target = normalizeAddress(url)
+      if (target !== '') openTab(target, undefined, { announce: true, humanForeground: true })
+    }
+    return
+  }
   const wc = entry.view.webContents
   if (action === 'back') wc.goBack()
   else if (action === 'forward') wc.goForward()
@@ -1025,14 +1115,15 @@ function ensureShell(size) {
     downloadPanelHeight = undefined
     downloadSetup = undefined
     downloadSetupNotice = undefined
+    historyController?.closeSuggest()
     lastNormalContentSize = undefined
     shell = undefined
     // 壳没了 = 窗口重建代次：任何在途输入票都不可能再落地，全部撤销。
     inputQueue.bumpWindowEpoch()
-    // 壳没了，标签页跟着全没；把剩下的一并通报给父进程。
-    for (const id of [...tabs.keys()]) {
+    // 壳没了，标签页跟着全没；把剩下的一并通报给父进程（内置历史页不通报）。
+    for (const [id, entry] of [...tabs.entries()]) {
       tabs.delete(id)
-      send({ type: 'closed', tabId: id })
+      if (!entry.isHistoryTab) send({ type: 'closed', tabId: id })
     }
   })
   return shell
@@ -1116,7 +1207,7 @@ function openTab(url, size, options) {
     // §6.5 控制权：谁在操作这个页面。agent 时原生 overlay 拦鼠标且输入钩子拦键盘；
     // human 时放开，并且父进程侧会作废 ref 纪元、拒掉 agent 的写操作。
     // 与 `lettingGo` 一样是**幂等状态位**，不是计数器。
-    holder: 'agent',
+    holder: options?.humanForeground === true ? 'human' : 'agent',
     creationId: `${inputQueue.epoch}:${id}`,
     openerTabId: options?.openerTabId,
     openerControlEpoch: inputQueue.controlEpoch,
@@ -1226,17 +1317,19 @@ function openTab(url, size, options) {
   //   释放；期间人工切了标签（选择代次变化）就取消自动展示，保留后台标签。
   const capturedSelectEpoch = inputQueue.selectEpoch
   const ticket = options?.ticket
+  const humanOpen = options?.humanForeground === true
+  if (humanOpen) inputQueue.noteHumanSelect()
   entry.foregrounded = false
   entry.foregroundReady = options?.foreground === false
     ? Promise.resolve()
     : registrationReady.then(accepted => accepted ? inputQueue.enqueueWindowWrite(() => {
       // 迟到的人工选择优先：创建后人工切走了，就不抢前台（方案 §6）。
-      if (!inputQueue.autoDisplayEpochAllowed(capturedSelectEpoch)) return
+      if (!humanOpen && !inputQueue.autoDisplayEpochAllowed(capturedSelectEpoch)) return
       if (entry.openerTabId !== undefined && (!tabs.has(entry.openerTabId) || entry.openerControlEpoch !== inputQueue.controlEpoch)) return
       activateTab(id)
       entry.foregrounded = true
     }, {
-      kind: WRITE_AGENT,
+      kind: humanOpen ? WRITE_HUMAN : WRITE_AGENT,
       ...(ticket === undefined ? {} : { ticket }),
     }) : undefined)
 
@@ -1293,7 +1386,7 @@ function activateTab(id) {
 function closeTab(id) {
   const entry = tabs.get(id)
   if (entry === undefined) return
-  if (!entry.view.webContents.isDestroyed()) {
+  if (!entry.isHistoryTab && !entry.view.webContents.isDestroyed()) {
     browserHistory?.pushClosedTab({
       url: entry.view.webContents.getURL(),
       title: entry.view.webContents.getTitle(),
@@ -1330,7 +1423,7 @@ function closeTab(id) {
     layout()
     sendTabBar()
   }
-  send({ type: 'closed', tabId: id })
+  if (!entry.isHistoryTab) send({ type: 'closed', tabId: id })
 }
 
 /**
@@ -1902,7 +1995,7 @@ async function handle(command) {
       send({
         type: 'list',
         id: command.id,
-        tabs: [...tabs.values()].map(entry => ({
+        tabs: [...tabs.values()].filter(entry => !entry.isHistoryTab).map(entry => ({
           id: entry.id,
           url: entry.view.webContents.getURL(),
           title: entry.view.webContents.getTitle(),
@@ -2020,7 +2113,7 @@ app.whenReady().then(() => {
     {
       label: '历史',
       submenu: [
-        { label: '历史记录', accelerator: 'CmdOrCtrl+H', click: () => { getHistoryController().toggleHistoryPanel() } },
+        { label: '历史记录', accelerator: 'CmdOrCtrl+H', click: () => { getHistoryController().openOrFocusHistoryTab() } },
         { label: '重新打开关闭的标签页', accelerator: 'CmdOrCtrl+Shift+T', click: () => { getHistoryController().reopenClosedTab() } },
       ],
     },

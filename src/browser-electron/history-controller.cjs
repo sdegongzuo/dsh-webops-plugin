@@ -1,8 +1,9 @@
 /**
- * 网页窗口的历史面板与地址栏联想控制器。
+ * 网页窗口的历史记录标签页与地址栏联想控制器。
  *
- * 将两个浮层 `WebContentsView`（历史面板、地址栏联想下拉）的创建、布局、
- * 面板互斥、IPC 处理与已关闭标签恢复集中在此，避免继续膨胀 `host.cjs`。
+ * 历史记录以独立的人工标签页（`dsh://history`）打开，不被 Agent 的
+ * `action-overlay` 遮挡，也不会进入 Agent 的会话台账；地址栏联想仍以
+ * 轻量下拉 `WebContentsView` 呈现。
  *
  * @module dsh-webops-plugin/browser-electron/history-controller
  */
@@ -12,9 +13,10 @@ const path = require('node:path')
 const HISTORY_PANEL_FILE = path.join(__dirname, 'history-panel.html')
 const URL_SUGGEST_FILE = path.join(__dirname, 'url-suggest.html')
 const PRELOAD_FILE = path.join(__dirname, 'tabbar-preload.cjs')
+const HISTORY_TAB_URL = 'dsh://history'
 
 /**
- * 创建历史面板与地址栏联想控制器。
+ * 创建历史标签页与地址栏联想控制器。
  *
  * @param {object} deps
  * @param {Function} deps.WebContentsView - Electron WebContentsView 构造函数。
@@ -22,10 +24,10 @@ const PRELOAD_FILE = path.join(__dirname, 'tabbar-preload.cjs')
  * @param {() => any} deps.getShell - 获取壳窗口。
  * @param {() => any} deps.getTabBar - 获取标签栏 view。
  * @param {() => any} deps.getActiveTab - 获取当前活动标签 entry。
- * @param {(url: string, options?: object) => any} deps.openTab - 新开标签页。
+ * @param {() => any} deps.getHistoryTab - 获取已打开的历史记录标签 entry（若存在）。
+ * @param {() => any} deps.openHistoryTab - 打开或切到独立的历史记录标签页。
+ * @param {(url: string, options?: object) => any} deps.openTab - 新开普通标签页。
  * @param {(url: string) => void} deps.navigateActiveTab - 在当前活动标签导航。
- * @param {(fn: () => void) => void} deps.enqueueHumanWrite - 将窗口写操作排入人工写队列。
- * @param {() => void} deps.closeOtherPanels - 打开历史面板前关闭下载面板等其他浮层。
  * @param {object} deps.history - `createBrowserHistory()` 实例。
  */
 function createHistoryController(deps) {
@@ -35,16 +37,13 @@ function createHistoryController(deps) {
     getShell,
     getTabBar,
     getActiveTab,
+    getHistoryTab,
+    openHistoryTab,
     openTab,
     navigateActiveTab,
-    enqueueHumanWrite,
-    closeOtherPanels,
     history,
   } = deps
 
-  let historyPanel
-  let historyPanelOpen = false
-  let historyPanelHeight
   let historySearch = ''
   let historyActor = 'all'
 
@@ -61,19 +60,6 @@ function createHistoryController(deps) {
   }
 
   function attachViews(shell) {
-    historyPanel = new WebContentsView({
-      webPreferences: {
-        preload: PRELOAD_FILE,
-        contextIsolation: true,
-        sandbox: true,
-      },
-    })
-    historyPanel.setVisible(false)
-    historyPanel.setBackgroundColor('#00000000')
-    shell.contentView.addChildView(historyPanel)
-    historyPanel.webContents.on('did-finish-load', sendHistoryState)
-    void historyPanel.webContents.loadFile(HISTORY_PANEL_FILE)
-
     suggestPanel = new WebContentsView({
       webPreferences: {
         preload: PRELOAD_FILE,
@@ -86,23 +72,6 @@ function createHistoryController(deps) {
     shell.contentView.addChildView(suggestPanel)
     suggestPanel.webContents.on('did-finish-load', sendSuggestState)
     void suggestPanel.webContents.loadFile(URL_SUGGEST_FILE)
-  }
-
-  function layoutHistoryPanel(bounds) {
-    if (!historyPanel) return
-    const topInset = tabBarHeight()
-    const width = Math.min(440, bounds.width - 16)
-    const maxHeight = Math.max(0, bounds.height - topInset - 8)
-    const height = Math.min(560, historyPanelHeight ?? 420, maxHeight)
-    const visible = historyPanelOpen && width > 0 && height > 0
-    historyPanel.setVisible(visible)
-    if (visible) {
-      const x = Math.max(8, bounds.width - width - 8)
-      const current = historyPanel.getBounds()
-      if (current.x !== x || current.y !== topInset || current.width !== width || current.height !== height) {
-        historyPanel.setBounds({ x, y: topInset, width, height })
-      }
-    }
   }
 
   function layoutSuggestPanel(bounds) {
@@ -128,38 +97,33 @@ function createHistoryController(deps) {
   function layout(bounds) {
     const shell = getShell()
     if (!shell || shell.isDestroyed()) return
-    const container = shell.contentView
-    if (historyPanel) container.addChildView(historyPanel)
-    if (suggestPanel) container.addChildView(suggestPanel)
-    layoutHistoryPanel(bounds)
+    if (suggestPanel) shell.contentView.addChildView(suggestPanel)
     layoutSuggestPanel(bounds)
   }
 
   function sendHistoryState() {
     const tabBar = getTabBar()
     const active = getActiveTab()
+    const historyTab = getHistoryTab()
+    const isHistoryActive = Boolean(active?.isHistoryTab)
     const { total, closedCount } = history.stats()
+
     if (isViewAlive(tabBar)) {
       tabBar.webContents.send('dsh-history-state', {
-        open: historyPanelOpen,
+        open: isHistoryActive,
         total,
         closedCount,
       })
     }
-    if (isViewAlive(historyPanel)) {
-      const shell = getShell()
-      if (historyPanelOpen && shell && !shell.isDestroyed()) {
-        layoutHistoryPanel(shell.getContentBounds())
-      }
-      historyPanel.webContents.send('dsh-history-state', {
-        open: historyPanelOpen,
+    if (historyTab && isViewAlive(historyTab.view)) {
+      historyTab.view.webContents.send('dsh-history-state', {
+        open: isHistoryActive,
         items: history.query({ search: historySearch, actor: historyActor, limit: 300 }),
         closedTabs: history.listClosedTabs(5),
         total,
         closedCount,
         search: historySearch,
         actor: historyActor,
-        activeIsHuman: active?.holder === 'human',
       })
     }
   }
@@ -190,65 +154,38 @@ function createHistoryController(deps) {
     sendSuggestState()
   }
 
-  function setHistoryPanel(open) {
-    enqueueHumanWrite(() => {
-      const shell = getShell()
-      if (!shell || shell.isDestroyed()) return
-      if (open) {
-        closeSuggest()
-        closeOtherPanels()
-      }
-      if (historyPanelOpen !== open) {
-        historyPanelOpen = open
-        layoutHistoryPanel(shell.getContentBounds())
-        if (open && isViewAlive(historyPanel)) historyPanel.webContents.focus()
-      }
-      sendHistoryState()
-    })
-  }
-
-  function closeHistoryPanel() {
-    if (!historyPanelOpen) return
-    historyPanelOpen = false
-    const shell = getShell()
-    if (shell && !shell.isDestroyed()) layoutHistoryPanel(shell.getContentBounds())
+  function openOrFocusHistoryTab() {
+    closeSuggest()
+    openHistoryTab()
     sendHistoryState()
   }
 
-  function openUrlFromHistory(url, mode = 'new-tab') {
+  function openUrlFromHistory(url) {
     if (typeof url !== 'string' || url.trim() === '') return
-    closeHistoryPanel()
     closeSuggest()
-    const active = getActiveTab()
-    // 只有当前标签明确由人工持有且请求当前页打开时，才在当前页导航；其余一律新开标签页，避免打扰 Agent。
-    if (mode === 'current' && active?.holder === 'human') {
-      navigateActiveTab(url)
-    } else {
-      openTab(url, { announce: true })
-    }
+    openTab(url, { announce: true, humanForeground: true })
   }
 
   function reopenClosedTab(id) {
     const record = history.popClosedTab(id)
     if (!record) return undefined
-    closeHistoryPanel()
     closeSuggest()
-    openTab(record.url, { announce: true })
+    openTab(record.url, { announce: true, humanForeground: true })
     sendHistoryState()
     return record
   }
 
   function handleHistoryIpc(_event, action, payload) {
-    if (action === 'toggle') {
-      setHistoryPanel(!historyPanelOpen)
-    } else if (action === 'close') {
-      setHistoryPanel(false)
+    if (action === 'toggle' || action === 'open-tab') {
+      openOrFocusHistoryTab()
+    } else if (action === 'ready') {
+      sendHistoryState()
     } else if (action === 'query') {
       historySearch = typeof payload?.search === 'string' ? payload.search : ''
       historyActor = payload?.actor === 'human' || payload?.actor === 'agent' ? payload.actor : 'all'
       sendHistoryState()
     } else if (action === 'open') {
-      openUrlFromHistory(payload?.url, payload?.mode)
+      openUrlFromHistory(payload?.url)
     } else if (action === 'delete') {
       history.remove(payload?.id)
       sendHistoryState()
@@ -257,14 +194,6 @@ function createHistoryController(deps) {
       sendHistoryState()
     } else if (action === 'reopen-closed') {
       reopenClosedTab(payload?.id)
-    } else if (action === 'panel-size') {
-      const height = Number(payload)
-      if (!Number.isFinite(height) || height <= 0) return
-      const rounded = Math.ceil(height)
-      if (historyPanelHeight === rounded) return
-      historyPanelHeight = rounded
-      const shell = getShell()
-      if (historyPanelOpen && shell && !shell.isDestroyed()) layoutHistoryPanel(shell.getContentBounds())
     }
   }
 
@@ -278,7 +207,6 @@ function createHistoryController(deps) {
       suggestItems = history.suggest(suggestQuery, limit)
       suggestSelectedIndex = -1
       suggestOpen = suggestItems.length > 0
-      if (suggestOpen) closeHistoryPanel()
       sendSuggestState()
     } else if (action === 'move') {
       if (!suggestOpen || suggestItems.length === 0) return
@@ -302,8 +230,8 @@ function createHistoryController(deps) {
       closeSuggest()
       if (!chosenUrl) return
       const active = getActiveTab()
-      if (active) navigateActiveTab(chosenUrl)
-      else openTab(chosenUrl, { announce: true })
+      if (active && !active.isHistoryTab) navigateActiveTab(chosenUrl)
+      else openTab(chosenUrl, { announce: true, humanForeground: true })
     } else if (action === 'close') {
       closeSuggest()
     } else if (action === 'panel-size') {
@@ -322,20 +250,18 @@ function createHistoryController(deps) {
     layout,
     sendHistoryState,
     sendSuggestState,
-    setHistoryPanel,
-    closeHistoryPanel,
+    openOrFocusHistoryTab,
     closeSuggest,
-    toggleHistoryPanel: () => setHistoryPanel(!historyPanelOpen),
     reopenClosedTab,
     handleHistoryIpc,
     handleUrlSuggestIpc,
-    isHistoryPanelOpen: () => historyPanelOpen,
     isSuggestOpen: () => suggestOpen && suggestItems.length > 0,
   }
 }
 
 module.exports = {
   HISTORY_PANEL_FILE,
+  HISTORY_TAB_URL,
   URL_SUGGEST_FILE,
   createHistoryController,
 }

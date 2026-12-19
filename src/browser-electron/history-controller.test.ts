@@ -52,20 +52,26 @@ class FakeWebContentsView {
   setBounds(b: { x: number, y: number, width: number, height: number }) { this.bounds = b }
 }
 
-function setupController(activeHolder: 'agent' | 'human' = 'agent') {
+function setupController(activeTabInit: any = { id: 'tab-1', holder: 'agent' }) {
   const dir = makeTempDir()
   const history = createBrowserHistory({ storageDir: dir, saveDebounceMs: 0 })
   const tabBar = new FakeWebContentsView()
+  const historyTabView = new FakeWebContentsView()
   const childViews: any[] = []
   const shell = {
     isDestroyed: () => false,
     getContentBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
     contentView: { addChildView: (v: any) => childViews.push(v) },
   }
-  let activeTab: any = { id: 'tab-1', holder: activeHolder }
+  let activeTab: any = activeTabInit
+  let historyTab: any = undefined
   const openTab = vi.fn()
   const navigateActiveTab = vi.fn()
-  const closeOtherPanels = vi.fn()
+  const openHistoryTab = vi.fn(() => {
+    if (!historyTab) historyTab = { id: 'tab-hist', holder: 'human', isHistoryTab: true, view: historyTabView }
+    activeTab = historyTab
+    return historyTab
+  })
 
   const controller = createHistoryController({
     WebContentsView: FakeWebContentsView,
@@ -73,10 +79,10 @@ function setupController(activeHolder: 'agent' | 'human' = 'agent') {
     getShell: () => shell,
     getTabBar: () => tabBar,
     getActiveTab: () => activeTab,
+    getHistoryTab: () => historyTab,
+    openHistoryTab,
     openTab,
     navigateActiveTab,
-    enqueueHumanWrite: (fn: () => void) => fn(),
-    closeOtherPanels,
     history,
   })
   controller.attachViews(shell)
@@ -85,43 +91,39 @@ function setupController(activeHolder: 'agent' | 'human' = 'agent') {
     history,
     controller,
     tabBar,
+    historyTabView,
+    openHistoryTab,
     openTab,
     navigateActiveTab,
-    closeOtherPanels,
     setActiveTab: (tab: any) => { activeTab = tab },
   }
 }
 
 describe('history-controller', () => {
-  it('打开历史面板时会互斥关闭下载面板与联想下拉', () => {
-    const { history, controller, closeOtherPanels } = setupController()
+  it('点击历史按钮或 Ctrl+H 打开独立历史标签页并收起地址栏联想', () => {
+    const { history, controller, openHistoryTab, historyTabView } = setupController()
     history.recordVisit({ url: 'https://example.com', title: 'Example', actor: 'human' })
 
     controller.handleUrlSuggestIpc(null, 'query', { query: 'ex', anchor: { x: 120, width: 480 } })
     expect(controller.isSuggestOpen()).toBe(true)
 
-    controller.toggleHistoryPanel()
-    expect(controller.isHistoryPanelOpen()).toBe(true)
+    controller.handleHistoryIpc(null, 'toggle')
+    expect(openHistoryTab).toHaveBeenCalledTimes(1)
     expect(controller.isSuggestOpen()).toBe(false)
-    expect(closeOtherPanels).toHaveBeenCalledTimes(1)
+    const lastPush = historyTabView.webContents.sent.filter(m => m.channel === 'dsh-history-state').at(-1)
+    expect(lastPush?.payload.items).toHaveLength(1)
   })
 
-  it('点击历史打开页面时遵守控制权：agent 持有强制新开标签，human 持有才允许当前页打开', () => {
-    const { controller, openTab, navigateActiveTab, setActiveTab } = setupController('agent')
+  it('在历史标签页点击记录时始终新开普通标签页打开', () => {
+    const { controller, openTab, navigateActiveTab } = setupController({ id: 'tab-hist', holder: 'human', isHistoryTab: true })
 
-    controller.handleHistoryIpc(null, 'open', { url: 'https://example.com', mode: 'current' })
+    controller.handleHistoryIpc(null, 'open', { url: 'https://example.com' })
     expect(navigateActiveTab).not.toHaveBeenCalled()
-    expect(openTab).toHaveBeenCalledWith('https://example.com', { announce: true })
-
-    openTab.mockClear()
-    setActiveTab({ id: 'tab-1', holder: 'human' })
-    controller.handleHistoryIpc(null, 'open', { url: 'https://example.com/2', mode: 'current' })
-    expect(navigateActiveTab).toHaveBeenCalledWith('https://example.com/2')
-    expect(openTab).not.toHaveBeenCalled()
+    expect(openTab).toHaveBeenCalledWith('https://example.com', { announce: true, humanForeground: true })
   })
 
-  it('地址栏联想支持键盘上下移动与回车选中导航', () => {
-    const { history, controller, navigateActiveTab, tabBar } = setupController('human')
+  it('地址栏联想支持键盘上下移动与回车选中导航（在历史标签页时新开普通标签）', () => {
+    const { history, controller, navigateActiveTab, openTab, tabBar, setActiveTab } = setupController({ id: 'tab-1', holder: 'human' })
     history.recordVisit({ url: 'https://alpha.example.com', title: 'Alpha', actor: 'human' })
     history.recordVisit({ url: 'https://beta.example.com', title: 'Beta', actor: 'agent' })
 
@@ -136,15 +138,19 @@ describe('history-controller', () => {
     controller.handleUrlSuggestIpc(null, 'select')
     expect(navigateActiveTab).toHaveBeenCalledWith(firstUrl)
     expect(controller.isSuggestOpen()).toBe(false)
+
+    setActiveTab({ id: 'tab-hist', holder: 'human', isHistoryTab: true })
+    controller.handleUrlSuggestIpc(null, 'select', { url: 'https://alpha.example.com' })
+    expect(openTab).toHaveBeenCalledWith('https://alpha.example.com', { announce: true, humanForeground: true })
   })
 
   it('Ctrl+Shift+T 恢复最近关闭的标签页', () => {
-    const { history, controller, openTab } = setupController('human')
+    const { history, controller, openTab } = setupController()
     history.pushClosedTab({ url: 'https://closed.example.com', title: 'Closed', actor: 'human' })
 
     const reopened = controller.reopenClosedTab()
     expect(reopened?.url).toBe('https://closed.example.com')
-    expect(openTab).toHaveBeenCalledWith('https://closed.example.com', { announce: true })
+    expect(openTab).toHaveBeenCalledWith('https://closed.example.com', { announce: true, humanForeground: true })
     expect(controller.reopenClosedTab()).toBeUndefined()
   })
 })
