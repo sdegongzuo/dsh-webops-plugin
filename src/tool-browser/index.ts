@@ -15,6 +15,7 @@ import { registerFind, registerElement } from './tools/discovery.ts'
 import { registerToolLoader } from './tools/loader.ts'
 import { registerSystemPrompt } from './system-prompt.ts'
 import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure, webpageToolName } from './disclosure.ts'
+import { callerOf } from './tool-runtime.ts'
 import { noteLoaded } from '../debug.ts'
 
 export {
@@ -79,6 +80,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(function* () {
     yield stopLeaseWatch
   }, 'webpage-tools.lease-watch()')
+
+  // 对话销毁时自动释放该对话持有的全部标签租约，允许后续新会话复用或由 maxIdleTabs 回收，
+  // 避免长时间多会话运行后累积大量无人持有的孤儿标签与 renderer。
+  ctx.on('agent/disposed', payload => {
+    ctx.browser.releaseCaller?.(callerOf({ agent: payload.agent }))
+    return undefined
+  })
 
   // 逐步披露：状态属于对话。先建控制器（装屏蔽要用「已注册的网页工具名」），
   // 注册完工具后再给已存在的对话补装。

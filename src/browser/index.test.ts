@@ -1475,4 +1475,24 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     expect(provider.sessions.size).toBe(1)
     await browser.dispose()
   })
+
+  it('releaseCaller 释放已销毁对话名下的全部标签租约，且 maxIdleTabs 超限时按顺序关闭多余空闲标签', async () => {
+    const { browser, provider } = await mountWithProvider({ maxOwnedTabs: 5, maxIdleTabs: 2 })
+    const s1 = await openBlank(browser, ALICE)
+    const s2 = await openBlank(browser, ALICE)
+    const s3 = await openBlank(browser, ALICE)
+    expect(provider.sessions.size).toBe(3)
+
+    // 模拟 ALICE 会话销毁：释放其全部 3 个租约（不立即关闭，供后续复用）
+    expect(browser.releaseCaller(ALICE)).toBe(3)
+    expect(provider.sessions.size).toBe(3)
+
+    // BOB 新建标签时，空闲池已有 3 个（超出 maxIdleTabs=2），自动关闭最早的 1 个空闲标签 s1
+    const b1 = await openBlank(browser, BOB)
+    expect(provider.sessions.has(s1.id)).toBe(false)
+    expect(provider.sessions.has(s2.id)).toBe(true)
+    expect(provider.sessions.has(s3.id)).toBe(true)
+    expect(provider.sessions.has(b1.id)).toBe(true)
+    await browser.dispose()
+  })
 })

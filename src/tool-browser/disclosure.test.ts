@@ -466,10 +466,30 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     expect(upgraded).not.toContain('Webpage tools appear in stages')
   })
 
-  it('可加载清单与加载入口的枚举一致', () => {
+  it('可加载清单与加载入口说明一致，且已可见基础工具名归入 already_visible 而不整批报错', async () => {
     const bed = mount()
-    const parameters = bed.tools.get('webpage_tools')?.parameters as { properties: { tools: { items?: { enum?: string[] } } } }
-    expect(parameters.properties.tools.items?.enum).toEqual([...WEBPAGE_LOADABLE_TOOLS])
+    const parameters = bed.tools.get('webpage_tools')?.parameters as { properties: { tools: { description?: string } } }
+    for (const name of WEBPAGE_LOADABLE_TOOLS) {
+      expect(parameters.properties.tools.description).toContain(name)
+    }
+
+    const alice = bed.createAgent('alice')
+    // navigate 展开基础工具后，顺手把已可见基础工具 webpage_snapshot 与扩展工具 webpage_find 一起传给 webpage_tools：
+    // 不应整批报错，而是将 webpage_snapshot 归入 already_visible，正常加载 webpage_find。
+    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
+    const res = await bed.run(alice, 'webpage_tools', { tools: ['webpage_snapshot', 'webpage_find'] }) as {
+      loaded: string[]
+      already_visible: string[]
+    }
+    expect(res.loaded).toEqual(['webpage_find'])
+    expect(res.already_visible).toEqual(['webpage_snapshot'])
+
+    // 非本插件未知工具仍严格拒绝
+    await expect(bed.run(alice, 'webpage_tools', { tools: ['bash'] })).rejects.toThrow(/BROWSER_INVALID_PARAMS/)
+
+    // 未解锁基础工具的新对话传入 webpage_snapshot 仍应拒绝（不绕过阶段展开）
+    const bob = bed.createAgent('bob')
+    await expect(bed.run(bob, 'webpage_tools', { tools: ['webpage_snapshot'] })).rejects.toThrow(/BROWSER_INVALID_PARAMS/)
   })
 })
 

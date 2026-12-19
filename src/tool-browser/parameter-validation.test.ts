@@ -169,4 +169,18 @@ describe('region_tail 参数契约（会话 07e69431）', () => {
     await expect(h.execute('webpage_navigate', { url: 'https://example.com', new_tab: true })).rejects.toBe(h.sentinel)
     expect(h.dispatched).toHaveLength(1)
   })
+
+  it('webpage_input(select) 允许 observe / wait_text / timeout_ms / region_ref', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_input', {
+      session_id: 's1',
+      action: 'select',
+      ref: 'e1',
+      value: 'shanghai',
+      observe: true,
+      timeout_ms: 5000,
+      region_ref: 'e2',
+    })).rejects.toBe(h.sentinel)
+    expect(h.dispatched).toHaveLength(1)
+  })
 })

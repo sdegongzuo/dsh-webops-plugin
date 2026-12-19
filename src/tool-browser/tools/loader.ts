@@ -81,8 +81,8 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
       tools: {
         type: 'array',
         required: true,
-        description: 'Tool names to load.',
-        items: { type: 'string', enum: [...WEBPAGE_LOADABLE_TOOLS] },
+        description: `Tool names to load (${WEBPAGE_LOADABLE_TOOLS.join(', ')}).`,
+        items: { type: 'string' },
       },
       // 其余网页工具都按标签收 session_id，模型会顺手一起传（打包态重复出现）。
       // 加载作用于整个对话而非单个标签，这里接受并忽略，避免为一个多余字段丢掉整次调用。
@@ -99,8 +99,9 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
       const requested = Array.isArray(args.tools) ? args.tools.map(entry => String(entry)) : []
-      // schema 已挡住枚举外的值，这里再兜一次：加载入口不能把别的插件的工具名带进来。
-      const rejected = rejectedLoadNames(requested)
+      // 允许已对当前对话可见的基础网页工具名幂等归入 already_visible，避免整批调用因顺手带入基础名而失败；
+      // 未解锁的基础工具或别的插件工具名仍严格拒绝。
+      const rejected = rejectedLoadNames(requested, disclosure.visible(exec.agent))
       if (rejected.length > 0) {
         throw new BrowserError(
           `webpage_tools 只接受这些名字：${WEBPAGE_LOADABLE_TOOLS.join(', ')}；不接受 ${rejected.map(n => `"${n}"`).join(', ')}。本次未加载任何工具。`,

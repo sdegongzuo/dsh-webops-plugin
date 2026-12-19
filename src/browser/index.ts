@@ -235,6 +235,13 @@ export interface BrowserRuntimeConfig {
    * 回执里列出当前持有的标签让它先关掉几个或改用 navigate，而不是无界增长。
    */
   readonly maxOwnedTabs?: number
+  /**
+   * 跨会话已释放的空闲受控标签数上限（默认 8；0 表示不自动关闭空闲标签）。
+   *
+   * 每次新建受控标签时，若无人持有的空闲受控标签超过该上限，按最早空闲顺序安全关闭超出部分，
+   * 防止长时间多会话运行后累积大量孤儿 renderer；绝不触碰活跃会话或人工新建标签。
+   */
+  readonly maxIdleTabs?: number
 }
 
 /**
@@ -255,10 +262,13 @@ export const BROWSER_PROVIDER_ENV = 'DSH_BROWSER_PROVIDER'
  */
 export const DEFAULT_MAX_OWNED_TABS = 8
 
+/** 跨会话空闲受控标签的默认上限。 */
+export const DEFAULT_MAX_IDLE_TABS = 8
+
 function isPointerPost(
   request: BrowserMutationRequest,
-): request is Extract<BrowserMutationRequest, { kind: 'click' | 'press' | 'hover' | 'drag' }> {
-  return request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag'
+): request is Extract<BrowserMutationRequest, { kind: 'click' | 'press' | 'hover' | 'drag' | 'fill' }> {
+  return request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag' || request.kind === 'fill'
 }
 
 export class BrowserRuntime extends Service {
@@ -272,6 +282,7 @@ export class BrowserRuntime extends Service {
     // 同样用 `.default`：这条上限必须能从配置回执里读出来。`0` 不做「等于关闭」的约定 ——
     // 关闭用不着它（档 2 才是关闭开关），而 0 会让任何 open 都失败，是配置错误不是用法。
     maxOwnedTabs: z.number().default(DEFAULT_MAX_OWNED_TABS),
+    maxIdleTabs: z.number().default(DEFAULT_MAX_IDLE_TABS),
   })
 
   private readonly providers = new Map<string, BrowserProvider>()
@@ -284,6 +295,8 @@ export class BrowserRuntime extends Service {
   private readonly reuseOwnTabOnOpen: boolean
   /** 本对话同时持有的标签数上限（见 {@link BrowserRuntimeConfig.maxOwnedTabs}）。 */
   private readonly maxOwnedTabs: number
+  /** 跨会话已释放空闲受控标签数上限（见 {@link BrowserRuntimeConfig.maxIdleTabs}）。 */
+  private readonly maxIdleTabs: number
 
   constructor(ctx: Context, config: BrowserRuntimeConfig = {}) {
     super(ctx, 'browser')
@@ -295,6 +308,11 @@ export class BrowserRuntime extends Service {
     // 与 tabLeaseIdleMs 同一套校验口径：非正整数是**配置错误**，当场抛出而不是悄悄回落默认值。
     // 静默回落会让「我把上限改成 8 了」和「我根本没改」在运行态完全同形。
     this.maxOwnedTabs = requirePositiveCount(config.maxOwnedTabs ?? DEFAULT_MAX_OWNED_TABS, 'maxOwnedTabs')
+    const rawIdle = config.maxIdleTabs ?? DEFAULT_MAX_IDLE_TABS
+    if (typeof rawIdle !== 'number' || !Number.isInteger(rawIdle) || rawIdle < 0) {
+      throw new BrowserError('maxIdleTabs must be a non-negative integer', 'BROWSER_INVALID_PARAMS')
+    }
+    this.maxIdleTabs = rawIdle
     this.lease = new TabLeaseRegistry({
       // 展开写而不是直接赋值：`exactOptionalPropertyTypes` 下把 undefined 显式传进去
       // 与「不传」是两回事，而这里要的恰恰是「不传就用默认值」。
@@ -586,7 +604,43 @@ export class BrowserRuntime extends Service {
       await provider.close(session.id).catch(() => undefined)
       throw error
     }
+    await this.pruneIdleTabs(provider)
     return session
+  }
+
+  /**
+   * 释放指定对话（caller）名下持有的全部标签租约（不关闭页面，降级为 available 供后续复用）。
+   * 用于宿主 `agent/disposed` 时清理已销毁会话遗留的标签占用。
+   */
+  releaseCaller(caller: BrowserCaller | undefined): number {
+    const ownerId = caller?.ownerId
+    if (ownerId === undefined || ownerId.trim().length === 0) return 0
+    let released = 0
+    for (const provider of this.providers.values()) {
+      const held = this.lease.listHeld(provider.id, ownerId)
+      for (const view of held) {
+        try {
+          this.lease.release(provider.id, view.targetId, ownerId)
+          released += 1
+        } catch {
+          // 已被并发释放或关闭时忽略
+        }
+      }
+    }
+    return released
+  }
+
+  /** 按 FIFO/LRU 回收超出 `maxIdleTabs` 上限的空闲受控标签；仅关闭 state=available 的标签。 */
+  private async pruneIdleTabs(provider: BrowserProvider): Promise<void> {
+    if (this.maxIdleTabs <= 0) return
+    const available = this.lease.listAvailable(provider.id)
+    if (available.length <= this.maxIdleTabs) return
+    const toClose = available.slice(0, available.length - this.maxIdleTabs)
+    for (const targetId of toClose) {
+      if (this.lease.view(provider.id, targetId)?.state !== 'available') continue
+      this.lease.forget(provider.id, targetId)
+      await provider.close(targetId).catch(() => undefined)
+    }
   }
 
   /**

@@ -786,7 +786,18 @@ export type BrowserMutationRequest =
     readonly waitText?: string
     readonly timeoutMs?: number
   }
-  | { readonly kind: 'fill'; readonly sessionId: string; readonly ref: string; readonly value: string }
+  | {
+    readonly kind: 'fill'
+    readonly sessionId: string
+    readonly ref: string
+    readonly value: string
+    /** 动作完成后附带一份快照（用于下拉选择联动刷新等场景）。 */
+    readonly observe?: boolean
+    readonly observeRef?: string
+    readonly observeRegion?: BrowserObserveRegion
+    readonly waitText?: string
+    readonly timeoutMs?: number
+  }
   | {
     readonly kind: 'press'
     readonly sessionId: string

@@ -359,9 +359,9 @@ function inputParameterErrors(
     return errors
   }
   const observeOn = OBSERVE_FIELDS.some(field => args[field] !== undefined)
-  if (action === 'press') errors.push(...observeParameterErrors(args, nonEmpty, range))
+  if (action === 'press' || action === 'select') errors.push(...observeParameterErrors(args, nonEmpty, range))
   else if (observeOn) {
-    errors.push('action=fill 与 action=select 不接受观察或等待参数。请改用 action=press（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
+    errors.push('action=fill 不接受观察或等待参数。请改用 action=press / action=select（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
   }
   if (action === 'press') {
     if (args.value !== undefined) errors.push('press 不能提供 value')

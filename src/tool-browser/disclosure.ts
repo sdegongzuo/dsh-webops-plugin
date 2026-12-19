@@ -104,9 +104,18 @@ export function deniedToolNames(registered: readonly string[], visible: Readonly
   return registered.filter(name => !visible.has(name))
 }
 
-/** 加载请求里不被接受的名字；调用方以此回绝整次加载。 */
-export function rejectedLoadNames(names: readonly string[]): string[] {
-  return names.filter(name => !WEBPAGE_LOADABLE_TOOLS.includes(name))
+/**
+ * 加载请求里不被接受的名字；调用方以此回绝整次加载。
+ *
+ * 当传入该对话当前已可见的网页工具集合 `visible` 时，已经可见的基础/初始/加载器工具名
+ * 不再触发整批拒绝，而交由 `load()` 幂等归入 `already_visible`；未解锁的基础工具或
+ * 非本插件工具名仍严格拒绝。
+ */
+export function rejectedLoadNames(
+  names: readonly string[],
+  visible?: ReadonlySet<string>,
+): string[] {
+  return names.filter(name => !WEBPAGE_LOADABLE_TOOLS.includes(name) && !(visible?.has(name) ?? false))
 }
 
 /** 每个对话可见的网页工具集合；加载入口与 open / claim 的展开都经它。 */

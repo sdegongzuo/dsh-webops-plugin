@@ -130,7 +130,7 @@ function refuseDisabled(toolName: string, action: string): never {
 const POST_ACTION_PARAMETERS = {
   observe: { type: 'boolean', description: '附观察（默认操作区块）；wait_text时忽略。' },
   wait_text: { type: 'string', description: '本轮独有完成文本；等后附观察。' },
-  timeout_ms: { type: 'integer', description: '1–30000ms（默认10000）；配wait_text或observe。' },
+  timeout_ms: { type: 'integer', description: '1–30000ms（默认10000）；仅与wait_text或observe=true同用。' },
   region_ref: { type: 'string', description: '同snapshot.region_ref，不是按钮ref。' },
 } as const
 
@@ -371,7 +371,7 @@ export function registerMutations(
     action: 'fill',
     description:
       'Typing tool (action required): fill (replaces value; "" clears; supports contenteditable), select (dropdown value/label), press (named key or 1 ASCII char; use fill for CJK). '
-      + 'Observe/wait only for press. '
+      + 'Observe/wait for press/select. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -388,6 +388,9 @@ export function registerMutations(
       if (action === 'press' && !enabled.press) refuseDisabled('webpage_input', 'press')
       if (action === 'press') {
         return { kind: 'press', sessionId, ref: args['ref'] as string, key: args['key'] as string, ...postActionOptions(args) }
+      }
+      if (action === 'select') {
+        return { kind: 'fill', sessionId, ref: args['ref'] as string, value: args['value'] as string, ...postActionOptions(args) }
       }
       return { kind: 'fill', sessionId, ref: args['ref'] as string, value: args['value'] as string }
     },
