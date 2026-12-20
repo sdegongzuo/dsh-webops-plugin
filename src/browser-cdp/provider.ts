@@ -42,6 +42,7 @@ import {
 } from '../browser/types.ts'
 import { RefAllocator, RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
+import { scriptInput } from '../browser/script-input.ts'
 import { NetworkCollector } from './network.ts'
 import { explainNetworkMatch, formatActionRef, parseActionRef } from './network-evidence.ts'
 import { SessionDirtyTracker } from './dirty.ts'
@@ -1047,6 +1048,29 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   /** 受控页面执行仍由 provider 门禁和当前会话状态约束。 */
+  watchScript(sessionId: string) {
+    const session = this.require(sessionId)
+    const generation = session.controlGeneration
+    let blocked = ''
+    const dispose = session.connection.on('Network.requestWillBeSent', event => {
+      const request = (event as { request?: { method?: string; url?: string } })?.request
+      if (!request?.url || !/^(POST|PUT|PATCH|DELETE)$/i.test(request.method ?? '')) return
+      try {
+        const dest = new URL(request.url)
+        if (dest.origin !== new URL(session.url).origin) blocked = dest.origin
+      } catch { blocked = 'unknown' }
+    })
+    return {
+      check: () => {
+        if (session.holder === 'human' || session.controlGeneration !== generation)
+          throw new BrowserError('Control changed during script', 'BROWSER_HUMAN_HOLDING')
+        if (blocked) throw new BrowserError('cross_origin_write_detected: ' + blocked, 'BROWSER_EXECUTE_POLICY_BLOCKED')
+        return { url: session.url, epoch: session.refs.currentEpoch }
+      },
+      dispose,
+    }
+  }
+
   async execute(request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult> {
     return this.execution.execute(this.require(request.sessionId), request, signal, executionBatch)
   }
@@ -1218,7 +1242,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     if (capability === undefined) return undefined
     signal?.throwIfAborted()
     const requestId = `wi-${tabId || 'window'}-${String(++this.inputRequestSeq)}`
+    const onForegroundWait = signal && scriptInput.get(signal)
     const acquire = capability.acquire({
+      ...(onForegroundWait ? { onForegroundWait } : {}),
       tabId,
       requestId,
       budgetMs: this.config.inputQueueBudgetMs,

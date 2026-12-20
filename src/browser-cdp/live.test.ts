@@ -33,6 +33,7 @@ import { validateEndpoint } from './url-policy.ts'
 import { DEFAULT_SNAPSHOT_LIMITS } from './snapshot.ts'
 import { rememberSnapshot, searchOutline } from '../tool-browser/snapshot-cache.ts'
 import {
+  compileFailure,
   createExecuteMarker,
   unwrapExecuteEnvelope,
   wrapExecuteFunctionBody,
@@ -195,6 +196,26 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
     await new Promise<void>(resolve => server.close(() => { resolve() }))
     // 保留真实截图证据；清理须由用户按文件删除规则手动执行。
     console.info(`[live] 验收目录保留：${home}`)
+  })
+
+  it('按快照 frame_id 在子文档求值，动态 ref 在节点复用后拒绝点击', async () => {
+    const session = await provider.open({ url: pageUrl + 'execute' })
+    const sessionId = session.id
+    try {
+      const snap = await provider.observe({ kind:'snapshot',sessionId })
+      if (snap.kind !== 'snapshot') throw Error('快照不可用')
+      const frameId = /frame_id=([^\s]+)/.exec(snap.outline)?.[1]
+      if (!frameId) throw Error(snap.outline)
+      const run = async (body:string, frame?:string) => unwrapExecuteEnvelope((await provider.execute({
+        sessionId, method:'Runtime.evaluate', webpageEnvelope:true,
+        ...(frame ? { webpageFrameId:frame } : {}), params:{expression:wrapExecuteFunctionBody(body)},
+      })).value)
+      expect((await run('return document.querySelector("button").innerText',frameId)).value).toBe('框内按钮')
+      const token = await run('const b=document.createElement("button"); b.innerText="before"; document.body.append(b); return toRef(b,{mint:true})')
+      const ref = (token.value as {ref:string}).ref
+      await run('document.body.lastElementChild.innerText="after"')
+      await expect(provider.mutate({sessionId,kind:'click',ref})).rejects.toMatchObject({code:'BROWSER_EXECUTE_REF_STALE'})
+    } finally { await provider.close(sessionId) }
   })
 
   it('reports the endpoint as available', () => {
@@ -502,14 +523,7 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
       const awaitError = unwrapExecuteEnvelope(awaitResult.value).script_error
       expect(locateExecuteError(awaitCode, awaitMarker, awaitError!)).toMatchObject({ line: 4, column: 7 })
 
-      const compileMarker = createExecuteMarker()
-      const compileResult = await provider.execute({
-        sessionId: session.id, ref, method: 'Runtime.evaluate',
-        elementFunction: wrapExecuteFunctionBodyForElement('return 1 =;', { marker: compileMarker }),
-      })
-      const compileError = unwrapExecuteEnvelope(compileResult.value).script_error
-      expect(compileError).toMatchObject({ phase: 'compile', name: 'SyntaxError' })
-      expect(locateExecuteError('return 1 =;', compileMarker, compileError!)).toBeUndefined()
+      expect(compileFailure('return 1 =;', true)).toContain('SyntaxError')
 
       await provider.execute({
         sessionId: session.id, method: 'Runtime.evaluate',

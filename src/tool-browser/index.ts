@@ -3,6 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '../browser/index.ts'
+import { quickRef } from './orchestrator/help.ts'
 import type { Config } from './config.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
 import { registerNavigate, registerSnapshot, registerScreenshot } from './tools/observation.ts'
@@ -70,6 +71,14 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // find 的「最近一次 snapshot」缓存：本插件的 tool 层持有，provider 不掺和（零状态检索）。
   const snapshotCache: SnapshotCache = new Map()
+  const taught = new Set<string>()
+  const teach = (owner?: string, error = false) => {
+    if (!enabled.execute || !owner) return undefined
+    if (config.quickRefPolicy === 'on_error') return error ? quickRef : undefined
+    if (config.quickRefPolicy !== 'always' && taught.has(owner)) return undefined
+    taught.add(owner)
+    return quickRef
+  }
 
   // 占用被**自动**回收（空闲超时 / 移交码过期）时，这份本地大纲缓存也要一起作废：
   // ref 纪元由能力缝隙通知 provider 作废，但缓存是纯本地的，provider 一个字都看不见它。
@@ -84,6 +93,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   // 对话销毁时自动释放该对话持有的全部标签租约，允许后续新会话复用或由 maxIdleTabs 回收，
   // 避免长时间多会话运行后累积大量无人持有的孤儿标签与 renderer。
   ctx.on('agent/disposed', payload => {
+    const owner = callerOf({ agent: payload.agent })?.ownerId
+    if (owner) taught.delete(owner)
     ctx.browser.releaseCaller?.(callerOf({ agent: payload.agent }))
     return undefined
   })
@@ -107,7 +118,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // navigate 也要拿到同一份缓存与披露控制器：省略 session_id 打开/复用标签或带 session_id 导航都会作废旧 ref 纪元并展开基础组。
   if (enabled.open || enabled.navigate) {
-    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate })
+    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate }, teach)
   }
   if (enabled.snapshot) registerSnapshot(ctx, snapshotCache)
   if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)
@@ -121,7 +132,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (enabled.console || enabled.network) {
     registerDebug(ctx, { console: enabled.console, network: enabled.network })
   }
-  if (enabled.execute) registerExecute(ctx, snapshotCache)
+  if (enabled.execute) registerExecute(ctx, snapshotCache, config, teach)
   if (enabled.find) registerFind(ctx, snapshotCache)
   if (enabled.element) registerElement(ctx, snapshotCache)
   if (enabled.dialog) registerDialog(ctx)

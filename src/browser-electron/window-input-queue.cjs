@@ -144,12 +144,13 @@ class WindowInputQueue {
    */
   acquire(request) {
     const entry = makeEntry(request, this)
+    entry.defer = request.defer
     return new Promise((resolve) => {
       entry.resolve = resolve
       entry.timer = setTimeout(() => {
         this.removePending(entry)
         entry.stage = CANCELLED
-        resolve({ status: this.humanForegroundAllows() ? 'human-foreground' : 'timeout' })
+        resolve({ status: this.humanForegroundAllows() || entry.defer?.() ? 'human-foreground' : 'timeout' })
       }, Math.max(0, request.budgetMs))
       this.pending.push(entry)
       this.startNext()
@@ -426,7 +427,9 @@ class WindowInputQueue {
     }
     if (this.humanForegroundAllows()) return
     while (this.current === undefined && this.pending.length > 0) {
-      const entry = this.pending.shift()
+      const next = this.pending.findIndex(item => !item.defer?.())
+      if (next < 0) return
+      const entry = this.pending.splice(next,1)[0]
       clearTimeout(entry.timer)
       if (entry.stage !== QUEUED) continue
       entry.stage = PREPARING

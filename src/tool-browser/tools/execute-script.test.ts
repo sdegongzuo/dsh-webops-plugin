@@ -1,5 +1,7 @@
+import { runInThisContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import {
+  compileFailure,
   createExecuteMarker,
   unwrapExecuteEnvelope,
   wrapExecuteFunctionBody,
@@ -44,28 +46,19 @@ describe('webpage_execute async function body wrapper', () => {
     expect(unwrapExecuteEnvelope(await run('const local = 1; void local;'))).toEqual({ has_value: false })
   })
 
-  it('names the undefined field and the fix so the next attempt can succeed', async () => {
-    const topLevelField = unwrapExecuteEnvelope(await run('return { a: 1, b: undefined };'))
-    expect(topLevelField.has_value).toBe(false)
-    // 路径必须和措辞连在一起断：只查 '$.b' 时把字段写成 $.bx 也照样绿。
-    expect(topLevelField.serialization_error).toContain('$.b is undefined')
-    expect(topLevelField.serialization_error).toContain('?? null')
-
-    // 真实失败形状（东财行情）：第一行没有 BASIC_EPS 字段，模型照抄 d.BASIC_EPS。
-    const fromPageRows = unwrapExecuteEnvelope(await run(
-      "const rows = [{ rd: 'x' }]; return rows.map(d => ({ rd: d.rd, eps: d.BASIC_EPS }));",
-    ))
-    // 同上：路径 + 措辞一起断，错字段（$[0].epsx）或换掉措辞都会红。
-    expect(fromPageRows.serialization_error).toContain('$[0].eps is undefined')
-    expect(fromPageRows.serialization_error).toContain('?? null')
+  it('规范化现代类型及缺省值', async () => {
+    const result = unwrapExecuteEnvelope(await run(`
+      return { a: undefined, b: [undefined, 1n, new Date(0), new Date(NaN), /a/i],
+        c: new Map([['k', new Set([2])]]), d: new Map([[1, 'v']]) }
+    `))
+    expect(result.value).toEqual({ b: [null, '1', '1970-01-01T00:00:00.000Z', null, '/a/i'], c: { k: [2] }, d: [[1, 'v']] })
+    expect(result.logs).toEqual(['[pack] Map with non-string keys serialized as entries'])
   })
 
-  it('reports an undefined array slot by index instead of a bare type name', async () => {
-    const result = unwrapExecuteEnvelope(await run('return [null, undefined];'))
-    expect(result.has_value).toBe(false)
-    // 下标必须和措辞一起断：只查 '$[1]' 时错成 $[10] / $[1].x 也照样绿。
-    expect(result.serialization_error).toContain('$[1] is undefined')
-    expect(result.serialization_error).toContain('?? null')
+  it('运行失败保留进度，包装器不依赖页面动态编译', async () => {
+    expect(wrapExecuteFunctionBody('return 1')).not.toMatch(/eval\(|new Function/)
+    expect(unwrapExecuteEnvelope(await run('checkpoint({ n: 2 }); throw Error("stop")')))
+      .toMatchObject({ checkpoint: { n: 2 }, script_error: { phase: 'runtime' } })
   })
 
   it('points a non-finite number at Number() before Number.isFinite', async () => {
@@ -83,11 +76,11 @@ describe('webpage_execute async function body wrapper', () => {
     // 1900 字符的键让路径 + 提示超过 2000 字符上限：旧实现按整串 slice(0, 2000)，
     // 路径先吃满预算，把 ?? null 这段修法截掉；现在只截路径、提示全长保留。
     const longKey = 'k'.repeat(1900)
-    const result = unwrapExecuteEnvelope(await run('return { ' + longKey + ': undefined };'))
+    const result = unwrapExecuteEnvelope(await run('return { ' + longKey + ': NaN };'))
     expect(result.has_value).toBe(false)
-    expect(result.serialization_error).toContain('?? null')
+    expect(result.serialization_error).toContain('Number.isFinite')
     // 提示本身完整：路径可截，措辞不可截。
-    expect(result.serialization_error).toContain(' is undefined')
+    expect(result.serialization_error).toContain(' is not a finite number')
     expect((result.serialization_error ?? '').length).toBeLessThanOrEqual(2_000)
   })
 
@@ -109,13 +102,11 @@ describe('webpage_execute async function body wrapper', () => {
     expect(arrayAccessor.serialization_error).toContain('Object.getOwnPropertyDescriptor')
   })
 
-  it('keeps functions, symbols and bigints on the generic unsupported-type message', async () => {
+  it('keeps functions, symbols  on the generic unsupported-type message', async () => {
     const fn = unwrapExecuteEnvelope(await run('return { fmt: () => 1 };'))
     expect(fn.serialization_error).toContain('$.fmt has unsupported type function')
     expect(unwrapExecuteEnvelope(await run('return { tag: Symbol("s") };')).serialization_error)
       .toContain('has unsupported type symbol')
-    expect(unwrapExecuteEnvelope(await run('return { n: 1n };')).serialization_error)
-      .toContain('has unsupported type bigint')
   })
 
   it('tells the model how to fix a cycle and a non-plain object', async () => {
@@ -123,7 +114,7 @@ describe('webpage_execute async function body wrapper', () => {
     expect(cyclic.serialization_error).toContain('$.self contains a circular reference')
     expect(cyclic.serialization_error).toContain('return a copy')
 
-    const notPlain = unwrapExecuteEnvelope(await run('return { when: new Date(0) };'))
+    const notPlain = unwrapExecuteEnvelope(await run('return { when: new (class {})() };'))
     expect(notPlain.serialization_error).toContain('$.when is not a plain object or array')
     expect(notPlain.serialization_error).toContain('built from the fields you need')
   })
@@ -172,10 +163,10 @@ describe('webpage_execute async function body wrapper', () => {
 
   it('collects bounded local log entries on success, throw and serialization failure', async () => {
     expect(unwrapExecuteEnvelope(await run('log("start",{n:1}); return 2;')))
-      .toEqual({ has_value: true, value: 2, logs: ['start {"n":1}'] })
+      .toEqual({ has_value: true, value: 2, logs: ['start {"n":1}'], log_ms: [expect.any(Number)] })
     expect(unwrapExecuteEnvelope(await run('log("before error"); throw Error("boom");')))
       .toMatchObject({ logs: ['before error'], script_error: { phase: 'runtime' } })
-    expect(unwrapExecuteEnvelope(await run('log("before result"); return {x:undefined};')))
+    expect(unwrapExecuteEnvelope(await run('log("before result"); return {x:NaN};')))
       .toMatchObject({ logs: ['before result'], serialization_error: expect.stringContaining('$.x') })
     const limited = unwrapExecuteEnvelope(await run('log("x".repeat(2000)); for(let i=0;i<100;i++) log(i); return 1;'))
     expect(limited.logs_truncated).toBe(true)
@@ -191,10 +182,7 @@ describe('webpage_execute async function body wrapper', () => {
   })
 
   it('captures syntax errors and runtime failures as typed envelope data', async () => {
-    expect(unwrapExecuteEnvelope(await run('return ; const =;'))).toMatchObject({
-      has_value: false,
-      script_error: { name: 'SyntaxError' },
-    })
+    expect(compileFailure('return ; const =;', false)).toContain('SyntaxError')
     const thrown = unwrapExecuteEnvelope(await run('const value = 1; throw new TypeError("bad value");'))
     expect(thrown).toMatchObject({
       has_value: false,
@@ -215,18 +203,15 @@ describe('webpage_execute async function body wrapper', () => {
   it('captures the native stack with the sourceURL marker for real Chromium/Node errors', async () => {
     const marker = createExecuteMarker()
     const expression = wrapExecuteFunctionBody('const x = 1;\nthrow new Error("boom");', { marker })
-    const evaluate = new Function(`return ${expression}`) as () => Promise<unknown>
-    const result = unwrapExecuteEnvelope(await evaluate())
+    const result = unwrapExecuteEnvelope(await (0, eval)(expression))
     expect(result.script_error).toMatchObject({ name: 'Error', message: 'boom', phase: 'runtime' })
-    expect(result.script_error?.stack).toContain(`at eval (${marker}:4:7)`)
+    expect(result.script_error?.stack).toContain(`${marker}:4:7`)
   })
 
   it('treats an element parameter declaration as a compile error in the ref wrapper', async () => {
-    const marker = createExecuteMarker()
-    const wrapper = wrapExecuteFunctionBodyForElement('const element = 1; return element;', { marker })
-    const evaluate = new Function(`return (${wrapper}).call({})`) as () => Promise<unknown>
-    const result = unwrapExecuteEnvelope(await evaluate())
-    expect(result.script_error).toMatchObject({ name: 'SyntaxError', phase: 'compile' })
+    const source = wrapExecuteFunctionBodyForElement('return element.n')
+    expect(unwrapExecuteEnvelope(await runInThisContext('(' + source + ').call({n:3})')).value).toBe(3)
+    expect(compileFailure('const element = 1;', true)).toContain('SyntaxError')
   })
 })
 

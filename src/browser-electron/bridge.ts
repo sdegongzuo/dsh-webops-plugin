@@ -327,6 +327,7 @@ export interface TabHostChannel {
    *   按超时口径回执：等待输入权阶段、动作未派发、候补已移除）。
    */
   acquireInput: (request: {
+    readonly onForegroundWait?: (waiting: boolean) => void
     readonly tabId: string
     readonly requestId: string
     readonly budgetMs: number
@@ -403,6 +404,7 @@ export class ElectronWindowBridge implements TabHostChannel {
   private readonly tabWokenListeners = new Set<(tabId: string) => void>()
   private readonly tabOpenedListeners = new Set<TabOpenedListener>()
   private readonly tabCreatedListeners = new Set<TabCreatedListener>()
+  private readonly waitingInputs = new Map<string, (waiting: boolean) => void>()
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
   private readonly closeListeners = new Set<() => void>()
   private readonly windowSize: { readonly width: number; readonly height: number } | undefined
@@ -728,15 +730,21 @@ export class ElectronWindowBridge implements TabHostChannel {
 
   /** @inheritdoc */
   async acquireInput(request: {
+    readonly onForegroundWait?: (waiting: boolean) => void
     readonly tabId: string
     readonly requestId: string
     readonly budgetMs: number
   }): Promise<InputTicket | undefined> {
+    if (request.onForegroundWait) this.waitingInputs.set(request.requestId,request.onForegroundWait)
     const response = await this.request({
       op: 'acquire-input',
+      ...(request.onForegroundWait ? { deferHuman: true } : {}),
       tabId: request.tabId,
       requestId: request.requestId,
       budgetMs: request.budgetMs,
+    }).finally(() => {
+      this.waitingInputs.delete(request.requestId)
+      request.onForegroundWait?.(false)
     })
     const ticket = response['ticket']
     if (response['reason'] === 'human-foreground') {
@@ -945,6 +953,10 @@ export class ElectronWindowBridge implements TabHostChannel {
       return
     }
 
+    if (type === 'input-deferred') {
+      this.waitingInputs.get(String(message['requestId']))?.(true)
+      return
+    }
     if (type === 'input-revoked') {
       // 窗口输入权被撤销（方案 §4）：人工接管 / 控制代次变化 / 窗口销毁。
       // 同样是私有编排消息，**不进 CDP 事件流**。`dispatched=true` 时父进程必须

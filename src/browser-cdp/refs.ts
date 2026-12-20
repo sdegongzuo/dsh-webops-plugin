@@ -22,6 +22,7 @@
  * @module dsh-webops-plugin/browser-cdp/refs
  */
 
+import { staleMint, type RefAnchor } from './execute-anchor.ts'
 import { BrowserError } from '../browser/types.ts'
 import type { BrowserRef, BrowserStaleRefReason } from '../browser/types.ts'
 
@@ -31,6 +32,7 @@ import type { BrowserRef, BrowserStaleRefReason } from '../browser/types.ts'
  * **不能当跨导航锚点** —— 跨重启的锚点是 `semanticKey`。
  */
 export interface RefTarget {
+  readonly executeAnchor?: RefAnchor
   readonly ref: string
   readonly role: string
   readonly name: string
@@ -171,6 +173,29 @@ export class RefRegistry {
   private readonly ownerId = `r${nextRegistryOwner += 1}`
 
   private epoch = 0
+  // 动态目标不参加语义重绑、快照归档或跨纪元恢复。
+  private readonly dynamic = new Map<string, RefTarget>()
+  private readonly retiredDynamic = new Set<string>()
+
+  frameTarget(frameId: string, backendNodeId?: number): RefTarget | undefined {
+    for (const target of this.targets?.values() ?? []) {
+      if (target.frameId === frameId && (backendNodeId === undefined || target.backendNodeId === backendNodeId)) return target
+    }
+    return undefined
+  }
+
+  mintExecute(backendNodeId: number, anchor: RefAnchor, frame?: RefTarget): RefTarget {
+    if (!this.observed || !this.targets) throw staleMint()
+    const row = { ...frame, backendNodeId, role: anchor.role || anchor.tag, name: anchor.idOrName, anchor: false }
+    const target = { ...this.mint(row, ''), executeAnchor: anchor }
+    this.dynamic.set(target.ref, target)
+    if (this.dynamic.size > 256) {
+      const first = this.dynamic.keys().next().value!
+      this.dynamic.delete(first)
+      this.retiredDynamic.add(first)
+    }
+    return target
+  }
 
   /**
    * @param options.onStale - 拒绝一条 ref 时的回调；只为 P0 计数存在，见 {@link onStale}。
@@ -291,6 +316,8 @@ export class RefRegistry {
     // 粗门既比不出东西、又挡住 `restore()` 回填（判据是「没有地址才填」）。
     this.epochUrl = url === undefined || url === '' ? undefined : url
     this.epoch += 1
+    this.dynamic.clear()
+    this.retiredDynamic.clear()
     this.fullObservedEpoch = this.epoch
     this.trimLive()
     // `publish()` 的号是**发新的**（跨重启复用走 `pendingRebind`，那是另一个语义：
@@ -380,6 +407,8 @@ export class RefRegistry {
   invalidate(): number {
     this.archiveCurrent()
     this.epoch += 1
+    this.dynamic.clear()
+    this.retiredDynamic.clear()
     this.targets = new Map<string, RefTarget>()
     this.loaderId = undefined
     this.epochUrl = undefined
@@ -403,8 +432,9 @@ export class RefRegistry {
         'BROWSER_SNAPSHOT_REQUIRED',
       )
     }
-    const target = targets.get(ref)
+    const target = targets.get(ref) ?? this.dynamic.get(ref)
     if (target === undefined) {
+      if (this.retiredDynamic.has(ref)) throw staleMint()
       this.onStale?.('obsolete_epoch')
       throw new BrowserError(
         `ref "${ref}" belongs to an obsolete observation epoch (current epoch ${this.epoch}); run webpage_snapshot again and use the refs it returns `

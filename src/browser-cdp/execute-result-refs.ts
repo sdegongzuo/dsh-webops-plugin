@@ -1,4 +1,6 @@
 /** 把网页执行的节点占位转换为当前快照里的真实 ref。 */
+import type { RefTarget } from './refs.ts'
+import { READ_ANCHOR, parseAnchor } from './execute-anchor.ts'
 import { BrowserError } from '../browser/types.ts'
 import type { SessionState, CallFunctionResult, DescribeNodeResult } from './provider-session.ts'
 import { extractEvaluateException, extractEvaluateValue } from './execute.ts'
@@ -23,10 +25,11 @@ const CHECK_REFERENCES_FUNCTION = `function() {
   return this.ref_nodes.every(node => node instanceof Element && node.isConnected && node.ownerDocument === document);
 }`
 
-function replaceReference(value: unknown, path: readonly PathPart[], ref: string): unknown {
+function replaceReference(value: unknown, path: readonly PathPart[], ref: string, query = false): unknown {
+  const replacement = query ? ref : { ref }
   if (path.length === 0) {
     if (value !== null) throw invalidTarget('invalid result placeholder')
-    return { ref }
+    return replacement
   }
   let parent = value
   for (const part of path.slice(0, -1)) {
@@ -38,11 +41,13 @@ function replaceReference(value: unknown, path: readonly PathPart[], ref: string
   const last = path[path.length - 1]!
   if (parent === null || typeof parent !== 'object' || !Object.hasOwn(parent, last)
     || (parent as Record<PathPart, unknown>)[last] !== null) throw invalidTarget('invalid result placeholder')
-  Object.defineProperty(parent, last, { value: { ref }, writable: true, configurable: true, enumerable: true })
+  Object.defineProperty(parent, last, { value: replacement, writable: true, configurable: true, enumerable: true })
   return value
 }
 
 export interface ExecuteRefScope {
+  readonly frame?: RefTarget
+  readonly query?: boolean
   readonly epoch: number
   readonly controlGeneration: number
 }
@@ -70,7 +75,8 @@ export async function readExecuteEnvelope(
   const send = <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     const timeoutMs = remaining()
     if (timeoutMs <= 0) throw new BrowserError('the page execution result retrieval timed out', 'BROWSER_CDP_COMMAND_TIMEOUT')
-    return session.connection.send<T>(method, params, { signal, timeoutMs })
+    return session.connection.send<T>(method, params, { signal, timeoutMs,
+      ...(scope.frame?.cdpSessionId ? { sessionId: scope.frame.cdpSessionId } : {}) })
   }
   const data = await send('Runtime.callFunctionOn', {
     objectId, functionDeclaration: READ_ENVELOPE_FUNCTION, returnByValue: true, objectGroup,
@@ -84,6 +90,8 @@ export async function readExecuteEnvelope(
   }
   const record = value as Record<string, unknown>
   const paths = record['ref_paths']
+  const mint = record['ref_mint']
+  delete record['ref_mint']
   if (paths === undefined) return { value: record, returnedRefs: false }
   if (!Array.isArray(paths) || paths.length === 0 || paths.length > 32
     || paths.some(path => !Array.isArray(path) || path.length > 40 || path.some(part => typeof part !== 'string' && (!Number.isSafeInteger(part) || part < 0)))) {
@@ -102,13 +110,21 @@ export async function readExecuteEnvelope(
       }
       const described = await send<DescribeNodeResult>('DOM.describeNode', { objectId: nodeId, depth: 0 })
       const backendId = described.node?.backendNodeId
-      const target = backendId === undefined ? undefined : session.refs.findByBackend(backendId, true)
+      let target = backendId === undefined ? undefined : scope.frame?.frameId
+        ? session.refs.frameTarget(scope.frame.frameId, backendId) : session.refs.findByBackend(backendId, true)
       assertExecuteRefScope(session, scope)
-      if (target === undefined || target.anchor === true || target.frameId !== undefined
-        || target.frameUrl !== undefined || target.cdpSessionId !== undefined) {
+      if (Array.isArray(mint) && mint[index] === true && backendId !== undefined && !target?.anchor) {
+        const response = await send<CallFunctionResult>('Runtime.callFunctionOn', {
+          objectId: nodeId, functionDeclaration: READ_ANCHOR, returnByValue: true,
+        })
+        assertExecuteRefScope(session, scope)
+        target = session.refs.mintExecute(backendId, parseAnchor(response.result?.value), scope.frame)
+      }
+      if (target === undefined || target.anchor === true || target.frameId !== scope.frame?.frameId
+        || target.frameUrl !== scope.frame?.frameUrl || target.cdpSessionId !== scope.frame?.cdpSessionId) {
         throw invalidTarget('the exact main-document element has no actionable ref in the current snapshot')
       }
-      record['value'] = replaceReference(record['value'], path as PathPart[], target.ref)
+      record['value'] = replaceReference(record['value'], path as PathPart[], target.ref, scope.query)
     }
     // 前几项在解析后可能被异步重渲染摘除，返回前一起复查。
     const checked = await send<CallFunctionResult>('Runtime.callFunctionOn', {

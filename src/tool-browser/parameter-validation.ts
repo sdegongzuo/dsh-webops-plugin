@@ -208,15 +208,24 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     }
     case 'webpage_execute':
-      nonEmpty('session_id', 'ref', 'result_id', 'code')
-      if ((args.code === undefined) === (args.result_id === undefined)) errors.push('code 和 result_id 必须且只能指定一个')
+      if (args.help !== undefined) break
+      if (args.session_id === undefined) errors.push('需要 session_id')
+      if (args.mode !== undefined && args.result_id !== undefined) errors.push('mode 与 result_id 互斥')
+      if (args.mode === 'script' && args.ref !== undefined) errors.push('script 不接受 ref')
+      if (args.mode !== 'script' && args.max_ops !== undefined) errors.push('仅 script 可指定 max_ops')
+      range('max_ops', 1, 100)
+      if (args.export_as !== undefined && args.code === undefined) errors.push('export_as 需要 code')
+      if (args.frame_id !== undefined && (args.result_id !== undefined || args.mode === 'script')) errors.push('frame_id 仅用于页面模式')
+      nonEmpty('session_id', 'ref', 'result_id', 'code', 'frame_id')
+      if (args.code === undefined && args.result_id === undefined) errors.push('需要 code 或 result_id')
       if (args.result_id !== undefined) {
+        if (args.code !== undefined && (args.offset !== undefined || args.limit !== undefined)) errors.push('缓存查询不能指定 offset 或 limit')
         if (args.ref !== undefined || args.timeout_ms !== undefined) errors.push('result_id 续读不接受 ref 或 timeout_ms')
         range('offset', 0, EXECUTE_RESULT_MAX_CHARS)
         range('limit', EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_PAGE_MAX_CHARS)
       } else {
         if (args.offset !== undefined || args.limit !== undefined) errors.push('offset、limit 仅配合 result_id 使用')
-        range('timeout_ms', 1, MAX_WAIT_TIME_MS)
+        range('timeout_ms', 1, args.mode === 'script' ? 120000 : MAX_WAIT_TIME_MS)
       }
       break
     case 'webpage_tools':

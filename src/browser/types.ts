@@ -81,6 +81,14 @@ export type BrowserErrorCode =
    * P2：`webpage_execute` 的返回值无法序列化（`document.body` 会**静默**变成 `{}`，
    * 循环引用 / `Symbol` 会抛错，`[V22]`）。提示模型改用原始值或 JSON 字符串。
    */
+  | 'BROWSER_EXECUTE_INTERRUPTED_BY_NAVIGATION'
+  | 'BROWSER_EXECUTE_FOREGROUND_BUSY'
+  | 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED'
+  | 'BROWSER_EXECUTE_BUDGET_EXCEEDED'
+  | 'BROWSER_EXECUTE_CIRCUIT_OPEN'
+  | 'BROWSER_EXECUTE_POLICY_BLOCKED'
+  | 'BROWSER_EXECUTE_REF_STALE'
+  | 'BROWSER_EXECUTE_RESULT_TOO_LARGE'
   | 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE'
   /** 网页执行的大结果续读句柄已经过期、被淘汰或不属于当前租约。 */
   | 'BROWSER_EXECUTE_RESULT_EXPIRED'
@@ -313,6 +321,14 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   // 报的是带 `$` 路径的缺字段（修法已写进 message），provider 路径（browser-cdp/execute.ts）
   // 报的是 DOM 节点 / 函数 / 空对象 / 未 await 的 Promise，message 里根本没有字段名。
   // 所以这里按「message 说的是哪种」分派，不假定有字段名，也不把成因清单当成缺字段场景的追加建议。
+  BROWSER_EXECUTE_INTERRUPTED_BY_NAVIGATION: 'Observe the destination before continuing. Prior side effects may have occurred.',
+  BROWSER_EXECUTE_FOREGROUND_BUSY: 'Wait for the user to release the foreground or return to this tab.',
+  BROWSER_EXECUTE_STATIC_GUARD_BLOCKED: 'Use ops.click, ops.fill or ops.press for input.',
+  BROWSER_EXECUTE_BUDGET_EXCEEDED: 'Split the script or aggregate in ops.query.',
+  BROWSER_EXECUTE_CIRCUIT_OPEN: 'Inspect the trace and change the failing operation.',
+  BROWSER_EXECUTE_POLICY_BLOCKED: 'Inspect the destination before continuing.',
+  BROWSER_EXECUTE_REF_STALE: 'Refresh the snapshot or locate the element again with toRef(el, {mint:true}).',
+  BROWSER_EXECUTE_RESULT_TOO_LARGE: 'Filter or aggregate the data before returning it.',
   BROWSER_EXECUTE_RESULT_UNSERIALIZABLE: 'the message shows which case this is: when it names a $ field path, fix that field or give it a fallback with ?? null; when it reports a DOM node, a function, an empty object or an unawaited Promise crossing the bridge, return a primitive or a JSON string of the fields you need instead.',
   BROWSER_EXECUTE_RESULT_EXPIRED: 'check result_id and session_id; an expired result cannot be recovered. Do not repeat potentially mutating code without inspecting current page state.',
   BROWSER_EXECUTE_SCRIPT_ERROR: 'fix the reported JavaScript syntax or runtime error; the function body is not automatically retried.',
@@ -873,6 +889,8 @@ export type BrowserMutationRequest =
      * 与 time_ms / text / ref 四选一；`timeoutMs` 是 text/ref/stable 共用的 deadline。
      */
     readonly until?: 'stable'
+    /** 编排等待指定的连续安静时长，分两次观察。 */
+    readonly stableMs?: number
     /** text/ref/stable 的共同 deadline（毫秒）；默认 waitTimeoutMs，timeMs 不可同时指定。 */
     readonly timeoutMs?: number
   }
@@ -1258,6 +1276,9 @@ export interface BrowserExecuteRequest {
    */
   readonly timeoutMs?: number
   /** 网页工具使用的有界 JSON 信封。内部原始 CDP 调用保持原裁剪预算。 */
+  readonly webpageFrameId?: string
+  readonly webpageQuery?: boolean
+  readonly webpageExport?: boolean
   readonly webpageEnvelope?: boolean
 }
 
@@ -1435,6 +1456,7 @@ export interface BrowserLocateResult {
  * （CDP 直连、Playwright、Electron 代持都实现它）。
  */
 export interface BrowserProvider {
+  watchScript?(sessionId: string): { check(): { url: string; epoch: number }; dispose(): void }
   readonly id: string
   /** 人工持有时无值；用于确认恢复观察期间控制权代次未改变。 */
   refRecoveryState?(sessionId: string): number | undefined

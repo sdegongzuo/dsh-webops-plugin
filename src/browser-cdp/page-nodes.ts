@@ -6,6 +6,7 @@ import {
   BrowserError,
   type BrowserRevalidateFailure,
 } from '../browser/types.ts'
+import { staleMint, verifyAnchor } from './execute-anchor.ts'
 import type { RefTarget } from './refs.ts'
 import { sameDocumentIdentity } from './dirty.ts'
 import type { StaleRefMetrics } from './metrics.ts'
@@ -85,6 +86,7 @@ export class PageNodes {
     // 映射统一走 `resolveBackendNodeId`（detach / 连接丢失照原码上抛，其余算 ref 失效）——
     // 这里原本自己写了一份，抽出去之后 mutate 与 elementClip 才用得上同一个口径。
     const objectId = await this.resolveBackendNodeId(session, request.ref, target.backendNodeId, signal, target.cdpSessionId)
+    if (objectId === undefined && target.executeAnchor) throw staleMint()
     if (objectId === undefined) {
       this.metrics.noteStale(session.targetId, 'node_gone')
       throw new BrowserError(
@@ -94,6 +96,7 @@ export class PageNodes {
       )
     }
     try {
+      if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
       // 守卫 2（[V36]）：resolveNode 成功 ≠ 节点还连在文档上，量 rect 之前先查 isConnected。
       const connected = await session.connection.send<EvaluateResult>(
         'Runtime.callFunctionOn',
@@ -340,6 +343,7 @@ export class PageNodes {
     // 走 `resolveBackendNodeId` 而不是裸调 `resolveNodeObjectId`：后者把「节点没了」的
     // 两种形态分开处理，映射交给调用方 —— 这一处以前漏了，裸协议错误会一路穿透到模型。
     const objectId = await this.resolveBackendNodeId(session, ref, target.backendNodeId, signal, target.cdpSessionId, options?.budget)
+    if (objectId === undefined && target.executeAnchor) throw staleMint()
     if (objectId === undefined) {
       this.metrics.noteStale(session.targetId, 'node_gone')
       throw new BrowserError(
@@ -349,6 +353,7 @@ export class PageNodes {
       )
     }
     try {
+      if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
       await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true, target.cdpSessionId, options?.budget)
       return objectId
     } catch (error) {
@@ -402,6 +407,7 @@ export class PageNodes {
           { reason: 'node_gone', dispatchState: 'not_dispatched' },
         )
       }
+      if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
       await this.assertPreActionGate(session, ref, objectId, signal, false, target.cdpSessionId, budget)
       const checked = await session.connection.send<EvaluateResult>(
         'Runtime.callFunctionOn',

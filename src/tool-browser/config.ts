@@ -27,6 +27,9 @@ export const UNTRUSTED_PAGE_CONTENT_NOTICE =
 
 /** 插件配置：可以整体关掉某个工具。 */
 export interface Config {
+  quickRefPolicy?: 'once_per_session' | 'on_error' | 'always'
+  staticGuard?: 'block' | 'warn'
+  pluginDataDir?: string
   /** 允许 `webpage_navigate` 省略 `session_id` 打开页面。默认 true。 */
   open?: boolean
   /** 允许 `webpage_navigate` 在已有会话上导航/历史切换。默认 true。 */
@@ -79,6 +82,9 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
+  quickRefPolicy: z.union(['once_per_session','on_error','always']).default('once_per_session'),
+  staticGuard: z.union(['block','warn']).default('block'),
+  pluginDataDir: z.string(),
   open: z.boolean().default(true),
   navigate: z.boolean().default(true),
   snapshot: z.boolean().default(true),

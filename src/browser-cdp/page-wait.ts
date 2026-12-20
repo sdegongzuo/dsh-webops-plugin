@@ -53,7 +53,7 @@ export class PageWait {
     let signals: BrowserMutationResult['signals']
     let refState: 'hidden' | 'visible' | 'removed' | undefined
     if (wantsStable) {
-      const outcome = await this.waitUntilStable(session, request.timeoutMs, signal)
+      const outcome = await this.waitUntilStable(session, request.timeoutMs, signal, request.stableMs)
       satisfied = outcome.satisfied
       signals = outcome.signals
     } else if (request.timeMs !== undefined) {
@@ -240,9 +240,10 @@ export class PageWait {
     session: SessionState,
     timeoutMs: number | undefined,
     signal?: AbortSignal,
+    stableMs?: number,
   ): Promise<{ satisfied: boolean; signals: NonNullable<BrowserMutationResult['signals']> }> {
     const deadlineMs = timeoutMs ?? this.config.waitTimeoutMs
-    const windowMs = this.config.stableQuietWindowMs
+    const windowMs = stableMs === undefined ? this.config.stableQuietWindowMs : Math.ceil(stableMs / 2)
     const graceMs = this.config.stableNetworkGraceMs
     const deadline = Date.now() + deadlineMs
     let quietStreak = 0

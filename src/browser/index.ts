@@ -378,6 +378,10 @@ export class BrowserRuntime extends Service {
    * 不属于自己的标签上做本地检索，读到别人的页面大纲。ref 纪元由本服务自己作废，
    * 不需要订阅者操心。
    */
+  onLeaseEnd(listener: (sessionId: string) => void): () => void {
+    return this.lease.onEnd(listener)
+  }
+
   onLeaseRelease(listener: TabLeaseReleaseListener): () => void {
     return this.lease.onRelease(listener)
   }
@@ -388,6 +392,11 @@ export class BrowserRuntime extends Service {
    * `webpage_find` 要用它 —— 那条工具查的是工具层自己的缓存，一个 CDP 命令都不发，
    * 所以它必须**自己**在检索前过门禁，否则缓存会变成绕过占用的后门。
    */
+  watchScript(sessionId: string, caller: BrowserCaller) {
+    this.assertHeld(sessionId, caller)
+    return this.resolve().watchScript?.(sessionId)
+  }
+
   assertHeld(sessionId: string, caller: BrowserCaller | undefined): string {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()

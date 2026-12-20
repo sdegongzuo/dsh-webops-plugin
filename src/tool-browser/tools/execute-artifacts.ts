@@ -1,0 +1,97 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { EXECUTE_EXPORT_MAX_CHARS } from '../../browser/execute-limits.ts'
+import { BrowserError } from '../../browser/types.ts'
+
+const mimeTypes = {
+  json: 'application/json', csv: 'text/csv', text: 'text/plain', binary: 'application/octet-stream',
+}
+type Format = keyof typeof mimeTypes
+
+function invalid(message: string): never {
+  throw new BrowserError('execute_state=result_unavailable. ' + message, 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+}
+
+function csv(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (!Array.isArray(value)) return invalid('CSV requires rows or CSV text.')
+  if (!value.length) return ''
+  const cell = (v: unknown) => {
+    const text = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+    return '"' + text.replaceAll('"', '""') + '"'
+  }
+  if (value.every(Array.isArray)) return value.map(row => row.map(cell).join(',')).join('\r\n')
+  if (!value.every(row => row && typeof row === 'object' && !Array.isArray(row))) return invalid('CSV rows must be objects.')
+  const keys = [...new Set(value.flatMap(row => Object.keys(row)))]
+  if (keys.length * value.length > 1_000_000) return invalid('Too many CSV cells.')
+  return [keys.map(cell).join(','), ...value.map(row =>
+    keys.map(key => cell(Object.hasOwn(row, key) ? row[key] : null)).join(','))].join('\r\n')
+}
+
+function encode(value: unknown, format: Format): Buffer {
+  if (format === 'json') return Buffer.from(JSON.stringify(value))
+  if (format === 'csv') return Buffer.from(csv(value))
+  if (typeof value !== 'string') return invalid('Use a string for text or a base64 string for binary.')
+  if (format === 'text') return Buffer.from(value)
+  const bytes = Buffer.from(value, 'base64')
+  if (bytes.toString('base64') !== value) return invalid('Expected canonical base64 data.')
+  return bytes
+}
+
+interface Bucket {
+  dir: string
+  bytes: number
+  files: string[]
+}
+
+export class ExecuteArtifacts {
+  private readonly sessions = new Map<string, Bucket>()
+
+  save(session: string, format: Format, value: unknown, filename?: string) {
+    if (filename !== undefined && (!/^[a-zA-Z0-9._-]{1,128}$/.test(filename) || filename.endsWith('.') ||
+      /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename))) return invalid('Invalid filename.')
+    const bytes = encode(value, format)
+    let bucket = this.sessions.get(session)
+    if (bytes.length > EXECUTE_EXPORT_MAX_CHARS || (bucket?.bytes ?? 0) + bytes.length > 50_000_000)
+      return invalid('Artifact quota exceeded (10 MB per file, 50 MB per session).')
+    if (!bucket) {
+      const root = join(tmpdir(), 'webops-artifacts')
+      mkdirSync(root, { recursive: true, mode: 0o700 })
+      if (lstatSync(root).isSymbolicLink()) return invalid('Invalid artifact directory.')
+      const prefix = createHash('sha256').update(session).digest('hex').slice(0, 16)
+      bucket = { dir: mkdtempSync(join(root, prefix + '-')), bytes: 0, files: [] }
+      this.sessions.set(session, bucket)
+    }
+    if (lstatSync(bucket.dir).isSymbolicLink()) return invalid('Invalid session directory.')
+    const name = filename ?? randomUUID() + '.' + ({ json: 'json', csv: 'csv', text: 'txt', binary: 'bin' })[format]
+    const path = join(bucket.dir, name)
+    writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
+    bucket.files.push(path)
+    bucket.bytes += bytes.length
+    return {
+      path, name, mime: mimeTypes[format], bytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      sample: format === 'binary' ? bytes.subarray(0, 48).toString('base64')
+        : bytes.subarray(0, 2000).toString().split(/\r?\n/).slice(0, 20).join('\n'),
+    }
+  }
+
+  release(session: string) {
+    const bucket = this.sessions.get(session)
+    if (!bucket) return
+    this.sessions.delete(session)
+    try {
+      if (lstatSync(join(bucket.dir, '..')).isSymbolicLink() || lstatSync(bucket.dir).isSymbolicLink()) return
+      for (const file of bucket.files) {
+        try { unlinkSync(file) } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+      rmdirSync(bucket.dir)
+    } catch (error) {
+      console.warn('网页执行导出清理失败', error)
+    }
+  }
+}

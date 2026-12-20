@@ -61,6 +61,11 @@ export class ExecuteResultStore<T> {
   }
 
   read(scope: ExecuteResultScope, resultId: string, offset: number, limit: number): T & ExecuteResultPage {
+    const entry = this.lookup(scope, resultId)
+    return this.slicePage(resultId, entry, offset, limit)
+  }
+
+  lookup(scope: ExecuteResultScope, resultId: string): Readonly<Entry<T>> {
     this.purge()
     const entry = this.entries.get(resultId)
     if (entry === undefined || entry.scope.sessionId !== scope.sessionId
@@ -71,6 +76,10 @@ export class ExecuteResultStore<T> {
         'BROWSER_EXECUTE_RESULT_EXPIRED',
       )
     }
+    return entry
+  }
+
+  private slicePage(resultId: string, entry: Entry<T>, offset: number, limit: number): T & ExecuteResultPage {
     if (offset < 0 || offset > entry.text.length || splitsSurrogatePair(entry.text, offset)) {
       throw new BrowserError(
         'execute_state=not_started. The result offset is out of range; use next_offset from the previous receipt. No page code was dispatched.',

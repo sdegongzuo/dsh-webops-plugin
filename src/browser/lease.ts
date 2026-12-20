@@ -163,6 +163,18 @@ export class TabLeaseRegistry {
   private readonly clock: TabLeaseClock
   private readonly entries = new Map<string, LeaseEntry>()
   private readonly releaseListeners = new Set<TabLeaseReleaseListener>()
+  private readonly endListeners = new Set<(sessionId: string) => void>()
+
+  /** 含显式释放、移交、关闭和到期，供租约私有数据销毁使用。 */
+  onEnd(listener: (sessionId: string) => void): () => void {
+    this.endListeners.add(listener)
+    return () => this.endListeners.delete(listener)
+  }
+
+  private end(key: string): void {
+    const { targetId } = splitLeaseKey(key)
+    for (const listener of this.endListeners) listener(targetId)
+  }
   private timer: unknown
   /**
    * 归属代次的发号器，**全局单调**。
@@ -288,7 +300,8 @@ export class TabLeaseRegistry {
 
   /** 摘掉一条记录（标签关闭、连接断开）。幂等。 */
   forget(providerId: string, targetId: string): void {
-    this.entries.delete(leaseKey(providerId, targetId))
+    const key = leaseKey(providerId, targetId)
+    if (this.entries.delete(key)) this.end(key)
   }
 
   /** 是否在受控台账里（含空闲与移交）。 */
@@ -409,6 +422,7 @@ export class TabLeaseRegistry {
       member.state = 'handoff'
       member.ownerId = undefined
       member.handoffHash = hashHandoffCode(code)
+      this.end(memberKey)
       member.deadline = now + this.config.handoffTtlMs
       member.generation = this.allocateGeneration()
     }
@@ -470,6 +484,7 @@ export class TabLeaseRegistry {
     if (entry === undefined) return
     if (entry.generation !== generation || entry.ownerId !== ownerId || entry.closing !== true) return
     this.entries.delete(key)
+    this.end(key)
   }
 
   /**
@@ -591,6 +606,8 @@ export class TabLeaseRegistry {
 
   /** 卸载：清空表与定时器。 */
   dispose(): void {
+    for (const key of this.entries.keys()) this.end(key)
+    this.endListeners.clear()
     this.entries.clear()
     this.releaseListeners.clear()
     if (this.timer !== undefined) {
@@ -720,6 +737,7 @@ export class TabLeaseRegistry {
       const member = this.entries.get(memberKey)
       if (member === undefined) continue
       member.state = 'available'
+      this.end(memberKey)
       member.ownerId = undefined
       member.handoffHash = undefined
       member.generation = this.allocateGeneration()
@@ -832,6 +850,7 @@ export class TabLeaseRegistry {
       // 通知按**标签**粒度发：宿主需要逐个作废 ref 纪元。
       const { providerId, targetId } = splitLeaseKey(memberKey)
       if (wasHeld || reason === 'handoff-expired') {
+        this.end(memberKey)
         for (const listener of [...this.releaseListeners]) listener(providerId, targetId, reason)
       }
     }

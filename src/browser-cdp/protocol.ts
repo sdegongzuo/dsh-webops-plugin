@@ -146,6 +146,7 @@ export interface CdpWindowInputRevoked {
 /** 窗口输入权能力面（{@link CdpTransport.windowInput}）。 */
 export interface CdpWindowInputCapability {
   acquire(request: {
+    readonly onForegroundWait?: (waiting: boolean) => void
     readonly tabId: string
     readonly requestId: string
     readonly budgetMs: number

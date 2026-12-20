@@ -1,6 +1,6 @@
 /** CDP 执行：内部白名单、页面求值、共享预算和网页工具信封。 */
 import { BrowserError, type BrowserExecuteRequest, type BrowserExecuteResult, type BrowserPageChanged } from '../browser/types.ts'
-import { EXECUTE_ENVELOPE_MAX_CHARS } from '../browser/execute-limits.ts'
+import { EXECUTE_ENVELOPE_MAX_CHARS, EXECUTE_EXPORT_MAX_CHARS } from '../browser/execute-limits.ts'
 import { assertExecuteAllowed, translateEvaluateError, extractEvaluateException, extractEvaluateValue } from './execute.ts'
 import { NAVIGATION_COMMANDS, type ResolvedConfig } from './provider-config.ts'
 import { capResult } from './provider-helpers.ts'
@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 export class PageExecution {
   constructor(
     private readonly config: Pick<ResolvedConfig, 'commandTimeoutMs'>,
-    private readonly nodes: Pick<PageNodes, 'resolveExecuteElement' | 'releaseObject'>,
+    private readonly nodes: Pick<PageNodes, 'resolveExecuteElement' | 'resolveObjectId' | 'releaseObject'>,
     private readonly navigation: Pick<PageNavigation, 'detectNavigation' | 'settleDocument'>,
     private readonly assertWritable: (session: SessionState, beforeInput?: boolean, requireObservation?: boolean, executionBatch?: symbol) => void,
   ) {}
@@ -31,6 +31,14 @@ export class PageExecution {
   async execute(session: SessionState, request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult> {
     this.assertWritable(session, request.webpageEnvelope === true, true, executionBatch)
     assertExecuteAllowed(request.method)
+    if (request.webpageFrameId !== undefined && request.ref === undefined) {
+      const target = session.refs.frameTarget(request.webpageFrameId)
+      const expression = request.params?.['expression']
+      if (!target || !request.webpageEnvelope || request.method !== 'Runtime.evaluate' || typeof expression !== 'string')
+        throw new BrowserError('Frame unavailable. Refresh the snapshot or open the frame URL separately.',
+          'BROWSER_EXECUTE_TARGET_UNSUPPORTED', { dispatchState: 'not_dispatched' })
+      return this.executeOnElement(session, request, target.ref, 'function(){return ' + expression + '\n}', signal, executionBatch)
+    }
     if (request.ref !== undefined || request.elementFunction !== undefined) {
       if (request.method !== 'Runtime.evaluate'
         || typeof request.ref !== 'string' || request.ref.trim().length === 0
@@ -45,7 +53,7 @@ export class PageExecution {
       return this.executeOnElement(session, request, request.ref, request.elementFunction, signal, executionBatch)
     }
     const beforeUrl = session.url
-    const scope: ExecuteRefScope = { epoch: session.refs.currentEpoch, controlGeneration: session.controlGeneration }
+    const scope: ExecuteRefScope = { epoch: session.refs.currentEpoch, controlGeneration: session.controlGeneration, query: request.webpageQuery === true }
     const effectiveTimeoutMs = Math.min(request.timeoutMs ?? this.config.commandTimeoutMs, this.config.commandTimeoutMs)
     const deadline = Date.now() + effectiveTimeoutMs
     const objectGroup = request.webpageEnvelope === true ? `dsh-webpage-execute-${randomUUID()}` : undefined
@@ -152,13 +160,19 @@ export class PageExecution {
       remaining: () => deadline - Date.now(),
     }
     const beforeUrl = session.url
-    const scope: ExecuteRefScope = { epoch: session.refs.currentEpoch, controlGeneration: session.controlGeneration }
+    const frame = request.webpageFrameId ? session.refs.resolve(ref) : undefined
+    if (frame && frame.frameId !== request.webpageFrameId)
+      throw new BrowserError('Frame and ref mismatch', 'BROWSER_EXECUTE_TARGET_UNSUPPORTED', { dispatchState: 'not_dispatched' })
+    const scope: ExecuteRefScope = { epoch: session.refs.currentEpoch, controlGeneration: session.controlGeneration,
+      query: request.webpageQuery === true, ...(frame ? { frame } : {}) }
     const objectGroup = request.webpageEnvelope === true ? `dsh-webpage-execute-${randomUUID()}` : undefined
     let dispatched = false
     let objectId: string | undefined
     try {
       try {
-        objectId = await this.nodes.resolveExecuteElement(session, ref, signal, budget)
+        if (frame && request.ref && frame.anchor) throw new BrowserError('Read-only frame anchor', 'BROWSER_READ_ONLY_ANCHOR')
+        objectId = frame ? await this.nodes.resolveObjectId(session, ref, signal, { budget })
+          : await this.nodes.resolveExecuteElement(session, ref, signal, budget)
       } catch (error) {
         throw this.normalizeExecuteBudgetError(error, effectiveTimeoutMs, false)
       }
@@ -193,14 +207,15 @@ export class PageExecution {
         }, {
           signal,
           timeoutMs: Math.max(1, Math.min(remaining, this.config.commandTimeoutMs)),
+          ...(frame?.cdpSessionId ? { sessionId: frame.cdpSessionId } : {}),
         })
       } catch (error: unknown) {
         throw this.normalizeExecuteBudgetError(translateEvaluateError(error), effectiveTimeoutMs, dispatched)
       }
       return await this.completeEvaluate(session, request, raw, beforeUrl, scope, budget.remaining, objectGroup, signal)
     } finally {
-      if (objectId !== undefined) this.nodes.releaseObject(session, objectId)
-      if (dispatched) this.releaseEnvelope(session, objectGroup)
+      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, undefined, frame?.cdpSessionId)
+      if (dispatched) this.releaseEnvelope(session, objectGroup, frame?.cdpSessionId)
     }
   }
 
@@ -219,7 +234,8 @@ export class PageExecution {
     const read = objectGroup !== undefined
       ? await readExecuteEnvelope(session, raw, objectGroup, scope, remaining, signal)
       : { value: extractEvaluateValue(raw), returnedRefs: false }
-    const capped = capResult(read.value, request.webpageEnvelope ? EXECUTE_ENVELOPE_MAX_CHARS : undefined)
+    const limit = request.webpageExport ? EXECUTE_EXPORT_MAX_CHARS + 24_000 : EXECUTE_ENVELOPE_MAX_CHARS
+    const capped = capResult(read.value, request.webpageEnvelope ? limit : undefined)
     // 地址检测保持既有语义，不为异步导航增加轮询。ref 在工具回执之前再核一次纪元，
     // 后续 mouse/input/element 仍经过各自原有写前门。
     const navigated = await this.navigation.detectNavigation(session, beforeUrl, false, signal)
@@ -240,10 +256,10 @@ export class PageExecution {
   }
 
   /** 信封、DOM 引用和读回数据的 CDP 句柄均归此组，无需写入页面全局变量。 */
-  private releaseEnvelope(session: SessionState, objectGroup?: string): void {
+  private releaseEnvelope(session: SessionState, objectGroup?: string, sessionId?: string): void {
     if (objectGroup === undefined) return
     void session.connection.send('Runtime.releaseObjectGroup', { objectGroup },
-      { timeoutMs: Math.min(1000, this.config.commandTimeoutMs) }).catch(() => undefined)
+      { timeoutMs: Math.min(1000, this.config.commandTimeoutMs), ...(sessionId ? { sessionId } : {}) }).catch(() => undefined)
   }
 
   /** 把共享预算内任一步的超时统一成总预算口径，并在未派发时标 not_dispatched。 */

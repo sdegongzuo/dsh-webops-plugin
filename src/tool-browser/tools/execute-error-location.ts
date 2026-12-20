@@ -5,8 +5,8 @@
  * 调用方从跨 CDP 信封里取出的 name/message/stack 已经是普通字符串。
  *
  * 实测口径（2026-12-19，Node 26.13.1 与真实 Headless Chromium 159 一致）：
- * - 包装器用 `new AsyncFunction(code + '\n//# sourceURL=' + marker)`；
- * - V8 在函数体前补两行，堆栈行号 = 用户行号 + 2；
+ * - 包装器末尾注入独立的 sourceURL；
+ * - 两条包装路径都在函数体前保留两行，堆栈行号 = 用户行号 + 2；
  * - 列号是 1-based UTF-16 列（emoji 占 2 列，制表符占 1 列）；
  * - `\r\n`、`\r`、`\u2028`、`\u2029` 都算行终止符；
  * - 帧形如 `    at eval (marker:5:7)`、`at f (marker:5:22)`、
@@ -26,7 +26,7 @@ export interface ExecuteErrorLocation {
   readonly snippet: string
 }
 
-/** V8 AsyncFunction 在函数体前固定补两行（`async function anonymous(\n) {\n`）。 */
+/** 页面包装器在函数体前固定保留两行。 */
 const ASYNC_FUNCTION_LINE_OFFSET = 2
 const SNIPPET_LIMIT = 600
 const DEFAULT_STACK_LIMIT = 1200

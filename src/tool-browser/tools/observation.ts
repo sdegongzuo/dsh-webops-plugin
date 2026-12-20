@@ -128,6 +128,7 @@ export function registerNavigate(
   cache: SnapshotCache,
   disclosure?: ToolDisclosure,
   enabled: { open: boolean; navigate: boolean } = { open: true, navigate: true },
+  teach?: (owner?: string) => string | undefined,
 ): void {
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
@@ -148,7 +149,7 @@ export function registerNavigate(
       },
       new_tab: {
         type: 'boolean',
-        description: 'Open a new tab instead of reusing a held tab (only when session_id is omitted).',
+        description: '省略 session_id 时强制新开。',
       },
     },
     output: {
@@ -179,7 +180,8 @@ export function registerNavigate(
         )
         const unlocked = disclosure?.markOpened(exec.agent)
         cache.delete(session.id)
-        return toSessionOutput(session, unlocked)
+        const card = teach?.(callerOf(exec)?.ownerId)
+        return { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
       }
       if (!enabled.navigate) {
         throw new BrowserError(
@@ -223,7 +225,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'Full snapshot invalidates refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find. truncated=true: raise max_lines.',
+      '全页使旧 ref 失效；regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find。truncated=true 调高 max_lines。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {

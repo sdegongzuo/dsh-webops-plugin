@@ -421,6 +421,10 @@ export function graftFrames(
         ? noticeOutline('（这个 iframe 暂时没有读到内容）', 0)
         : buildOutline(frame.nodes, limitsForFrame)
     let grafted = decorate(base, frame)
+    if (!frame.error && frame.nodes.length) {
+      const label = { depth: 0, text: 'iframe frame_id=' + frame.id + ' ' + frame.url.slice(0,300).replace(/[\r\n]/g,' ') }
+      grafted = { ...grafted, lines: [label,...grafted.lines], unfoldedLines: [label,...grafted.unfoldedLines] }
+    }
     for (const child of childrenOf(frame.id)) {
       if (grafted.lines.length >= limitsForFrame.maxLines) {
         grafted = {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RefRegistry, type RefPublishRow } from './refs.ts'
 import { readExecuteEnvelope } from './execute-result-refs.ts'
+import { verifyAnchor } from './execute-anchor.ts'
 import type { SessionState } from './provider-session.ts'
 
 const url = 'https://fixture.test/'
@@ -30,6 +31,20 @@ function fixture(rows: readonly RefPublishRow[], backendId: number, options: { d
 }
 
 describe('execute toRef identity conversion', () => {
+  it('动态目标按签发顺序淘汰，换文案或换纪元后拒绝使用', async () => {
+    const { session } = fixture([], 1)
+    const old = session.refs.publish([{backendNodeId:500,role:'button',name:'旧'}],false,'loader-1',url).refs[0]!
+    session.refs.publish([],false,'loader-1',url)
+    const anchor = { tag: 'button', role: 'button', textHash: 1, idOrName: '' }
+    const refs = Array.from({ length: 257 }, (_, i) => session.refs.mintExecute(i + 1, anchor))
+    expect(() => session.refs.resolve(refs[0]!.ref)).toThrowError(expect.objectContaining({ code: 'BROWSER_EXECUTE_REF_STALE' }))
+    const target = session.refs.resolve(refs[1]!.ref)
+    expect(() => session.refs.resolve(old.ref)).toThrowError(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
+    vi.mocked(session.connection.send).mockResolvedValueOnce({ result: { value: { ...anchor, textHash: 2 } } })
+    await expect(verifyAnchor(session, target, 'node')).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_REF_STALE' })
+    session.refs.invalidate()
+    expect(() => session.refs.resolve(target.ref)).toThrow()
+  })
   const button = (backendNodeId: number): RefPublishRow => ({ backendNodeId, role: 'button', name: 'Same name' })
 
   it('maps identical-named neighboring buttons only by backend identity', async () => {

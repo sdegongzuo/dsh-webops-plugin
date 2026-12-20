@@ -2204,7 +2204,12 @@ async function handle(command) {
       const budgetMs = typeof command.budgetMs === 'number' && Number.isFinite(command.budgetMs) && command.budgetMs > 0
         ? command.budgetMs
         : 15000
-      const result = await inputQueue.acquire({ requestId, tabId, budgetMs })
+      const defer = command.deferHuman === true ? () => {
+        if (tabId === activeTabId || tabs.get(activeTabId)?.holder !== 'human') return false
+        send({ type: 'input-deferred', requestId })
+        return true
+      } : undefined
+      const result = await inputQueue.acquire({ requestId, tabId, budgetMs, defer })
       if (result.status === 'acquired') {
         send({ type: 'input-ticket', id: command.id, ticket: result.ticket })
       } else {

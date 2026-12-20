@@ -690,7 +690,7 @@ describe('registration', () => {
     const ctx = {
       tools: { register: (definition: ToolDefinition) => { tools.set(definition.name, definition); return () => undefined }, get: () => undefined },
       systemPrompt: { section: () => () => undefined },
-      browser: new Proxy({ onLeaseRelease: () => () => undefined }, { get: (target, key) => key in target ? target[key as keyof typeof target] : () => { calls.push(String(key)); throw new Error('dispatched') } }),
+      browser: new Proxy({ onLeaseRelease: () => () => undefined, onLeaseEnd: () => () => undefined }, { get: (target, key) => key in target ? target[key as keyof typeof target] : () => { calls.push(String(key)); throw new Error('dispatched') } }),
       effect: () => () => undefined,
       on: () => () => undefined,
       get: () => undefined,
@@ -1264,6 +1264,30 @@ describe('webpage_debug / webpage_execute', () => {
     harness = mount()
   })
 
+  it('脚本帮助不触发浏览器，状态、查询和真实点击走对应入口', async () => {
+    const definition = tool(harness, 'webpage_execute')
+    await expect(definition.execute({ help: 'script' }, exec())).resolves.toMatchObject({ sdk_version: '2.0' })
+    expect(harness.browserCalls).toEqual([])
+    harness.executeEnvelope = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'e1' }
+    const output = await definition.execute({ session_id: 's1', mode: 'script', code: `
+      const ref = await ops.query((kw,{toRef})=>toRef(document.querySelector(kw)), 'button')
+      await ops.state.set("ref",ref)
+      checkpoint({ref})
+      await ops.click(ref)
+      return await ops.state.get('ref')
+    ` }, exec())
+    expect(output).toMatchObject({ sdk_version: '2.0', value: 'e1', checkpoint: { ref: 'e1' }, quick_ref: expect.any(String) })
+    expect(validateJsonSchemaValue(definition.output.schema, output)).toEqual([])
+    expect(harness.browserCalls.map(c=>c.method)).toEqual(['execute','mutate'])
+  })
+
+  it('页面写绕过在派发前阻断', async () => {
+    await expect(tool(harness,'webpage_execute').execute({
+      session_id: 's1', mode: 'script', code: 'await ops.query(()=>document.body.click())',
+    }, exec())).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    expect(harness.browserCalls).toEqual([])
+  })
+
   it('forwards console filters and maps replayTruncated to snake_case', async () => {
     const definition = tool(harness, 'webpage_debug')
     const value = await definition.execute(
@@ -1483,7 +1507,7 @@ describe('webpage_debug / webpage_execute', () => {
     })
     expect(args['params']).toBeUndefined()
     expect(String(args['elementFunction'])).toContain('function(){')
-    expect(String(args['elementFunction'])).toContain("'element'")
+    expect(String(args['elementFunction'])).toContain('async function(element)')
     expect(String(args['elementFunction'])).toContain('return element.innerText;')
     expect(value).toMatchObject({ session_id: 's1', method: 'Runtime.evaluate', has_value: true, value: 2 })
   })
@@ -1497,7 +1521,7 @@ describe('webpage_debug / webpage_execute', () => {
       script_error: { name: 'SyntaxError', message: "Unexpected token '='", phase: 'compile' },
     }
     const failure = await tool(harness, 'webpage_execute')
-      .execute({ session_id: 's1', code: 'return 1 =;' }, exec())
+      .execute({ session_id: 's1', code: 'const =;' }, exec())
       .then(() => undefined, (error: unknown) => error as { code: string; message: string })
 
     // 两条 script_error 分支共用同一个错误码，只有 phase 决定文案。
@@ -1508,6 +1532,7 @@ describe('webpage_debug / webpage_execute', () => {
     expect(failure?.message).not.toContain('threw a JavaScript runtime error')
     // name/message 同样要带出，否则模型不知道是哪个语法错。
     expect(failure?.message).toContain("Unexpected token '='")
+    expect(failure?.message).toContain('code line 1, column 7')
   })
 
   it('rejects a page result that is not a valid execute envelope', async () => {
@@ -1638,8 +1663,12 @@ describe('webpage_debug / webpage_execute', () => {
     expect(first.value).toBeUndefined()
     expect(first.total_chars).toBe(JSON.stringify(original).length)
     expect(validateJsonSchemaValue(definition.output.schema, first)).toEqual([])
-    let text = first.chunk
-    let offset = first.next_offset
+    expect(first.chunk).toBeUndefined()
+    expect(first).toMatchObject({ schema_summary: { root_type: 'array', length: 400, item_keys: ['id', 'text'] } })
+    await expect(definition.execute({ session_id: 's1', result_id: first.result_id, code: 'data.length' }, exec()))
+      .resolves.toMatchObject({ value: 400 })
+    let text = ''
+    let offset: number | undefined = 0
     while (offset !== undefined) {
       const next = await definition.execute({ session_id: 's1', result_id: first.result_id, offset, limit: 251 }, exec()) as typeof first
       expect(validateJsonSchemaValue(definition.output.schema, next)).toEqual([])
@@ -1667,7 +1696,7 @@ describe('webpage_debug / webpage_execute', () => {
       .toMatchObject({ has_value: true, value, truncated: false })
     for (const args of [
       { session_id: 's1' },
-      { session_id: 's1', code: 'return 1', result_id: 'x' },
+      { session_id: 's1', code: 'return 1', result_id: 'x', offset: 0 },
       { session_id: 's1', code: 'return 1', offset: 1 },
       { session_id: 's1', result_id: 'x', ref: 'e1' },
       { session_id: 's1', result_id: 'x', timeout_ms: 100 },

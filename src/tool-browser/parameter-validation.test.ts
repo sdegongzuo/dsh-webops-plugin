@@ -8,7 +8,7 @@ function mount() {
   const tools = new Map<string, ToolDefinition>()
   const dispatched: string[] = []
   const sentinel = new Error('服务已派发')
-  const browser = new Proxy({}, { get: (_target, key) => key === 'onLeaseRelease'
+  const browser = new Proxy({}, { get: (_target, key) => key === 'onLeaseRelease' || key === 'onLeaseEnd'
     ? () => () => {}
     : () => { dispatched.push(String(key)); throw sentinel } })
   // 逐步披露要接宿主生命周期：桩给最小的事件口（`on`）与探测口（`get`），
