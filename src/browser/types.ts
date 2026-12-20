@@ -337,7 +337,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_EXECUTE_TARGET_UNSUPPORTED: 'webpage_execute(ref) only accepts an Element from the current main document of the latest snapshot; run webpage_snapshot and choose a main-document element ref, or omit ref and query the page inside code.',
   BROWSER_EXECUTE_TIMEOUT: 'if the message confirms the function body was not dispatched, nothing ran and you may retry after checking the ref; otherwise inspect the page state before retrying because the result is unconfirmed and page code may still finish.',
   BROWSER_EXECUTE_NOT_ALLOWED: 'this internal CDP command is not exposed by webpage_execute; use its documented session_id, code, and optional timeout_ms interface.',
-  BROWSER_HUMAN_HOLDING: 'a human is holding this tab — do not retry; wait for them to release it, then take a fresh webpage_snapshot (old refs stay invalid).',
+  BROWSER_HUMAN_HOLDING: '用户已接管。立即结束本轮，直接回复已确认的进度和未完成项。不要再调用工具继续此任务，包括轮询、重试、新标签、pwsh 或 HTTP 请求。用户交还并要求继续后，先用 webpage_snapshot 重新观察，旧 ref 已失效。',
   BROWSER_PICK_ACTIVE: 'an element pick is in progress — do not retry the write; wait for the pick to finish, then take a fresh webpage_snapshot.',
   BROWSER_WINDOW_HUMAN_FOREGROUND: '窗口前台由人工使用；不要自动切换或重试。等待人工交还或主动选择 agent 标签后再操作，目标标签的归属未因此改变。',
   BROWSER_CALLER_REQUIRED: 'the runtime did not pass a caller identity; report this as an environment problem.',

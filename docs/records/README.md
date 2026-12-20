@@ -12,6 +12,7 @@
 
 | 日期 | 主题 | 记录位置 |
 |---|---|---|
+| 2026-12-20 | webpage_execute P3.2 小样本，E7B 两路真实中断，E4 未采用脚本，正式组未启动 | [P3.2 小样本](2026-12-20-webpage-execute-p32-小样本.md) |
 | 2026-12-20 | webpage_execute P3 综合评测：Layer1 双 Provider 通过、E1–E8×3 严格 14/24（任务 20/24）、E7A 静默错点、单步脚本 78%、L2 自修复 83.3%，No-Go 与下一阶段校准建议 | [P3 综合评测](2026-12-20-webpage-execute-p3-综合评测.md) |
 | 2026-12-20 | webpage_execute P3.1 双模型复测：GLM/DeepSeek 试跑、hy4flash-free 下限组；E2/E7A/误杀/自修复达标，但上限 E3/E4 轮次、单步比例、E4 trace、E7B 脚本 checkpoint 均未过，AC-6 No-Go | [P3.1 双模型复测](2026-12-20-webpage-execute-p31-复测.md) |
 | 2026-12-20 | webpage_execute 修复后三轮真实浏览器针对性复验，发现守卫误杀/绕过与插桩回归 | [复验报告](2026-12-20-webpage-execute修复复验.md) |

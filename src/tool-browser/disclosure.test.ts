@@ -590,6 +590,8 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     expect(afterOpen).not.toContain('Webpage tools appear in stages')
     expect(afterOpen).toContain('webpage_wait({session_id, text:"...", timeout_ms:15000})')
     expect(afterOpen).toContain('webpage_mouse({session_id, action:"click"')
+    expect(afterOpen).toContain('循环放进一次')
+    expect(afterOpen).not.toContain('真实点击/输入/导航/上传走专用工具')
     expect(afterOpen).toContain('webpage_execute 在当前页面运行一次 async 函数体')
     expect(afterOpen).not.toContain('webpage_debug console/network_list')
 

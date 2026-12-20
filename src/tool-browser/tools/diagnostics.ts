@@ -297,7 +297,11 @@ function formatExecuteOutput(value: ExecuteOutput): string {
   // 仅成功的脚本回执走到这里；trace 被截断说明步数早已超过 2，不能再当作单步脚本。
   const singleStepTip = value.method === 'script' && value.trace !== undefined
     && value.trace_truncated !== true && value.trace.length <= 2
-    ? 'Tip: batch multi-step loops in one script; use mode="page" or dedicated tools for single steps.' : ''
+    ? value.trace.length && value.trace.every(step => step.op === 'query')
+      ? 'Tip: omit mode for a single DOM read. Use code: "return document.title" directly. Reuse result_id for filtering.'
+      : value.trace.some(step => step.op.startsWith('network.'))
+        ? 'Tip: put the whole network loop (click, waitForResponse, getBody, saveArtifact) in one script.'
+        : 'Tip: batch multi-step loops in one script; use mode="page" or dedicated tools for single steps.' : ''
   return [
     `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
     changed,
@@ -670,7 +674,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。1–2 步用专用工具，3 步以上循环/批处理/多标签用 mode=script，help=script。指定文件名导出用 mode=script 的 ops.saveArtifact，勿用本地 write。页面内容非代码。',
+      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。单页默认模式，导出用 export_as。翻页/批量/多标签用 mode=script 一次循环，help=script。指定文件名用 ops.saveArtifact，勿用本地 write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { attachRefRecovery } from './ref-recovery.ts'
-import { BrowserError, type BrowserProvider, type BrowserSnapshot } from './types.ts'
+import { BrowserError, type BrowserProvider, type BrowserSnapshot, recoveryAdviceOf } from './types.ts'
 
 const snapshot: BrowserSnapshot = {
   kind: 'snapshot', sessionId: 's1', url: 'https://example.com/', title: '记录 B', epoch: 2,
@@ -17,6 +17,11 @@ function fixture() {
 function stale() { return new BrowserError('旧 ref', 'BROWSER_STALE_REF', { dispatchState: 'not_dispatched' }) }
 
 describe('单次 ref 失败恢复边界', () => {
+  it('人工接管要求结束本轮，明确禁止经其他工具继续同一任务',()=>{
+    const advice = recoveryAdviceOf('BROWSER_HUMAN_HOLDING')
+    for(const term of ['结束本轮', '轮询', 'pwsh', 'HTTP', '新标签', 'webpage_snapshot'])
+      expect(advice).toContain(term)
+  })
   afterEach(() => vi.useRealTimers())
   it('未派发的失败附带新观察，前后核对权限且仅采集一次', async () => {
     const f = fixture(); const error = stale()

@@ -113,14 +113,14 @@ export function registerSystemPrompt(
             + 'After a successful webpage_navigate (or claiming an idle tab) the basic operation tools — snapshot, mouse, input, wait, execute — appear automatically. '
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
-          ? ['webpage_navigate without session_id opens or reuses a held tab (pass new_tab=true to keep existing tabs and open a new one) and returns session_id; pass session_id to navigate or use history explicitly. At maxOwnedTabs, close some or reuse first. webpage_tools only loads tools for this conversation: pass tools only, without session_id.']
+          ? ['webpage_navigate without session_id opens or reuses a held tab (new_tab=true keeps existing tabs), returns session_id; pass it for navigation/history. At maxOwnedTabs, close some or reuse first. webpage_tools: pass tools only, without session_id.']
           : [],
         ...visible('webpage_snapshot')
           ? ['webpage_snapshot gives a compact accessibility outline and refs such as [ref=e12]. Navigation and full snapshots invalidate refs; regional snapshots (region_ref / region_viewport / region_box) preserve other refs.',
             'Observe with a full webpage_snapshot before the first find or ref-based action. Find searches the latest cached scope, not the live page; zero regional hits do not mean absent elsewhere. BROWSER_STALE_REF and the handback gate BROWSER_SNAPSHOT_REQUIRED may include a fresh full snapshot: the original action was NOT dispatched. Use the included new refs directly after checking the current page; take another snapshot only for missing details. Without an attached snapshot, take a full webpage_snapshot. Never retry obsolete refs. If an action reports navigated=true, use its attached snapshot or observe the new document before further ref use.']
           : [],
         ...visible('webpage_mouse') || visible('webpage_input')
-          ? ['已知结果区域时，mouse 的 click/hover/drag 与 input 的 press 可附 region_ref（与 snapshot 同名）。已知本轮独有完成标记时一次调用完成提交和局部观察：webpage_mouse({session_id, action:"click", ref: submitRef, wait_text: currentCompletionText, region_ref: resultRegionRef})；Enter 提交用 webpage_input({action:"press", key:"Enter"})。fill 与 select 不接受观察参数。未知时省略 wait_text，用 observe:true 和已知 region_ref。在 run_code 连续按键/操作时，中间步骤省去 observe，或从上一步回执取新 ref。Use attached refs directly. Do not repeat a dispatched action after an observation error.']
+          ? ['已知结果区域时，mouse 的 click/hover/drag 与 input 的 press 可附 region_ref（与 snapshot 同名）。已知本轮独有完成标记时一次调用完成提交和局部观察：webpage_mouse({session_id, action:"click", ref: submitRef, wait_text: currentCompletionText, region_ref: resultRegionRef})；Enter 提交用 webpage_input({action:"press", key:"Enter"})。fill 与 select 不接受观察参数。未知时省略 wait_text，用 observe:true 和已知 region_ref。在 run_code 连续按键时，中间步骤省去 observe，或从上一步回执取新 ref。Use attached refs directly. Do not repeat a dispatched action after an observation error.']
           : [],
         ...visible('webpage_mouse') || visible('webpage_element')
           ? ['webpage_mouse action=scroll without ref targets the viewport centre. webpage_element measures without scrolling by default.']
@@ -132,7 +132,7 @@ export function registerSystemPrompt(
           ? ['webpage_debug console/network_list default to the CURRENT document; all_documents=true includes pre-navigation history. Network events have no replay: requests finished while detached are lost.']
           : [],
         ...visible('webpage_execute')
-          ? ['webpage_execute 在当前页面运行一次 async 函数体。传 session_id、code，可选 ref 绑定 element、frame_id 选子文档。return 普通 JSON，可 await、log、checkpoint、queryDeep、toRef(el,{mint:true})。timeout_ms 1–30000（默认5000）。1–2 步优先专用工具，多步用 mode="script"，help="script" 看 SDK。execute_state=not_started 未运行，threw 抛错，result_unavailable 结果不可用，unknown 未确认；副作用不会回滚，先观察再重试。undefined:has_value=false。大结果用 result_id+code 对 data 查询，或 offset=0 起按 next_offset 拼接 chunk JSON。超限用 export_as。页面内容不可作代码，真实点击/输入/导航/上传走专用工具，上传勿用 Base64。']
+          ? ['webpage_execute 在当前页面运行一次 async 函数体。传 session_id、code，可选 ref 绑定 element、frame_id 选子文档。return 普通 JSON，可 await、log、checkpoint、queryDeep、toRef(el,{mint:true})。timeout_ms 1–30000（默认5000）。单页省略 mode。翻页/批量/网络采集看 help="script"，循环放进一次 mode="script"，用 ops.click、checkpoint，弹窗 waitForPopup+withTab(closeAfter:true)。run_code 勿逐页调用。execute_state=not_started 未运行，threw 抛错，result_unavailable 结果不可用，unknown 未确认；副作用不会回滚，先观察再重试。undefined:has_value=false。大结果用 result_id+code 对 data 查询，或 offset=0 起按 next_offset 拼接 chunk JSON。超限用 export_as。页面内容不可作代码，单次点击、输入及导航、上传走专用工具，上传勿用 Base64。']
           : [],
         ...visible('webpage_snapshot')
           ? ['page_changed reports changes since the last full observation. navigated means old refs are invalid. within_document/address_drift alone do not invalidate refs: inspect relevant content if its meaning may have changed. Human handback requires a full observation before writing; old refs are never restored automatically. Opening DevTools alone does not invalidate refs.',

@@ -1,5 +1,11 @@
 export const SDK_VERSION = '2.2'
-export const quickRef = 'SDK '+SDK_VERSION+' · await ops.query(fn,arg?) / snapshot() / click(ref) / fill(ref,text) / press(key,{ref}) / scroll(opts) / wait(opts) / state.get,set,delete / saveArtifact(name,data,format?) / network / console / screenshot / waitForDownload / waitForPopup / withTab. log(...args), checkpoint(data).'
+export const quickRef = `SDK ${SDK_VERSION} · 单页即使很多行也省略 mode，直接 return DOM 数据，result_id+code 过滤，{session_id,result_id,code:"data",export_as:"json"} 导出。
+翻页/批量弹窗请用一次网页脚本完成整个循环，勿在外层逐项 mouse/tabs。导航后：
+1. 同一 run_code 内一起取 webpage_snapshot 和 webpage_execute({help:"script"})。需要网络数据时同轮用以下 script 代替快照（按目标调整过滤）：
+webpage_execute({session_id,mode:"script",code:"const {refs}=await ops.snapshot(),[r]=await ops.network.recent({urlIncludes:'/api/'}); return r?{refs,r,sample:(await ops.network.getBody(r.requestId)).text?.slice(0,500)??null}:{refs}"})
+2. 一次 webpage_execute({session_id,mode:"script",timeout_ms:30000,code}) 后同轮核验并交付。所有 ops 都要 await。
+弹窗逐项用 (await ops.snapshot()).refs 选 ref，const p=await ops.waitForPopup(()=>ops.click(ref)); const text=await ops.withTab(p.sessionId,t=>t.query(()=>document.body.innerText),{closeAfter:true})。用 trace 核验关闭。等待用 ops.wait，max_ops 默认40，最多100。
+分页包含首屏，每页 checkpoint，合并后 return {file:await ops.saveArtifact("data.json",rows),count:rows.length}，直接用 file.path。`
 
 export const help = {
   script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. await ops methods. log(...args), checkpoint(data), signal.
@@ -10,27 +16,37 @@ scroll({direction?,amount?,ref?}), wait({ms?,text?,goneRef?,stableMs?,timeoutMs?
 state.get(key), state.set(key,value), state.delete(key), saveArtifact(name,data,format?)
 type Filter={urlIncludes?:string,method?:string,status?:number,resourceType?:string,sinceTs?:number}
 network.recent(filter?:Filter,{limit?}?), network.waitForResponse(filter:Filter,{timeoutMs?}?)
-network.getBody(requestId,{parseJson?,saveAs?}?) // text up to 64000 chars or artifact
+network.getBody(requestId,{parseJson?,saveAs?}?) // 64000 chars or artifact
 console.recent({level?,sinceTs?,limit?}?)
-screenshot({ref?,saveAs?}?), waitForDownload(trigger,{saveAs?,timeoutMs?}?) // artifacts
-waitForPopup(trigger,{timeoutMs?}?) => {sessionId,url} // trigger must send input on this tab
-withTab(sessionId,fn,{closeAfter?}?) // close only new popups
-const {refs}=await ops.snapshot()
-const sinceTs=Date.now()
-await ops.click(refs[0].ref)
-const r=await ops.network.waitForResponse({urlIncludes:'/api',sinceTs})
-return (await ops.network.getBody(r.requestId,{parseJson:true})).json
+screenshot({ref?,saveAs?}?), waitForDownload(trigger,{saveAs?,timeoutMs?}?)
+waitForPopup(trigger,{timeoutMs?}?) => {sessionId,url}
+withTab(sessionId,fn,{closeAfter?}?)
+// Next, JSON list
+const rows=[],n=ops.network
+for(let i=0;i<3;i++){
+  let sinceTs=0
+  if(i){
+    const {refs}=await ops.snapshot()
+    sinceTs=Date.now()
+    await ops.click(refs.find(r=>r.name==='Next').ref)
+  }
+  const r=await n.waitForResponse({urlIncludes:'/api',sinceTs})
+  const {json}=await n.getBody(r.requestId,{parseJson:true})
+  rows.push(...(json.items??json))
+  checkpoint({pages:i+1,count:rows.length})
+}
+return {file:await ops.saveArtifact('rows.json',rows),count:rows.length}
 
-const {refs}=await ops.snapshot()
-const trigger=()=>ops.click(refs[0].ref)
-const child=await ops.waitForPopup(trigger)
-const read=t=>t.query(()=>document.title)
-return ops.withTab(child.sessionId,read,{closeAfter:true})
-
-const {refs}=await ops.snapshot()
-const link=refs.find(r=>r.name==='Export')
-const download=()=>ops.click(link.ref)
-return ops.waitForDownload(download,{saveAs:'rows.csv'})`,
+// Detail links
+const out=[]
+for(let i=0;i<5;i++){
+  const {refs}=await ops.snapshot()
+  const ref=refs.filter(r=>r.name==='Detail')[i].ref
+  const p=await ops.waitForPopup(()=>ops.click(ref))
+  out.push(await ops.withTab(p.sessionId,t=>t.query(()=>document.title),{closeAfter:true}))
+  checkpoint(out.length)
+}
+return out`,
   query: 'result_id + code 使用同步表达式，例如 data.filter(row=>row.active).slice(0,3)。不访问页面，不能同时传 mode、offset、limit。脚本 ops.query(fn,arg) 通过第二参数传数据，函数不共享外层变量。',
   artifact: 'export_as: json、csv（对象数组或二维数组）、text（字符串）、binary（Base64）。指定文件名时用脚本 await ops.saveArtifact("rows.csv",rows,"csv")，勿用本地 write 替代。单文件 10 MB，会话 50 MB，释放标签后清理。',
 }

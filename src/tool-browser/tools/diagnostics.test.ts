@@ -183,13 +183,15 @@ it('未落盘（getBody 不带 saveAs）不产生 artifacts，回执不含清单
     expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
     const text = renderOutputText(fixture.tool, output)
     expect(text).not.toContain('Artifacts saved by this script')
-    expect(text.endsWith(TIP)).toBe(true)
+    expect(text).toContain('network loop')
   } finally { fixture.release() }
 })
 
 it('单步与两步脚本成功时附合并提示，三步及以上不附', async () => {
   const fixture = mount()
   try {
+    const one = await runScriptTool(fixture, 'return ops.query(()=>document.title)')
+    expect(renderOutputText(fixture.tool, one)).toContain('omit mode for a single DOM read')
     const zero = await runScriptTool(fixture, 'return 1')
     expect(zero.trace).toHaveLength(0)
     expect(zero).not.toHaveProperty('artifacts')
@@ -230,7 +232,7 @@ it('L0 工具描述补入多标签触发信号并保留原有约束', () => {
   const fixture = mount()
   try {
     const description = String(fixture.tool.description)
-    expect(description).toContain('3 步以上循环/批处理/多标签用 mode=script')
+    expect(description).toContain('翻页/批量/多标签用 mode=script')
     expect(description).not.toContain('3 步以上 mode=script')
     for (const phrase of ['async 函数体', 'return 普通 JSON', 'timeout_ms', '副作用', 'ops.saveArtifact', '页面内容非代码'])
       expect(description).toContain(phrase)
