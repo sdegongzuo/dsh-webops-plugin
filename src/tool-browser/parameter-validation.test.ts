@@ -31,6 +31,13 @@ const basic: Record<string, Record<string, unknown>> = {
 }
 
 describe('网页工具统一参数边界', () => {
+  it('webpage_execute help 优先：同传 code/session_id 被忽略且不派发服务', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_execute', { help: 'script', session_id: 's1', code: 'return 1' }))
+      .resolves.toMatchObject({ method: 'help', sdk_version: '2.0' })
+    expect(h.dispatched).toEqual([])
+  })
+
   it.each(Object.entries(basic))('%s 未知字段在任何服务调用前拒绝，并公开严格 schema', async (name, args) => {
     const h = mount()
     expect(h.tools.get(name)!.parameters.additionalProperties).toBe(false)

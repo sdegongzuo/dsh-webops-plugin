@@ -50,8 +50,9 @@ export class ExecuteArtifacts {
   private readonly sessions = new Map<string, Bucket>()
 
   save(session: string, format: Format, value: unknown, filename?: string) {
-    if (filename !== undefined && (!/^[a-zA-Z0-9._-]{1,128}$/.test(filename) || filename.endsWith('.') ||
-      /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename))) return invalid('Invalid filename.')
+    if (filename !== undefined && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(filename) ||
+      filename.includes('..') || filename.endsWith('.') ||
+      /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename))) return invalid('Invalid artifact name')
     const bytes = encode(value, format)
     let bucket = this.sessions.get(session)
     if (bytes.length > EXECUTE_EXPORT_MAX_CHARS || (bucket?.bytes ?? 0) + bytes.length > 50_000_000)
@@ -67,7 +68,13 @@ export class ExecuteArtifacts {
     if (lstatSync(bucket.dir).isSymbolicLink()) return invalid('Invalid session directory.')
     const name = filename ?? randomUUID() + '.' + ({ json: 'json', csv: 'csv', text: 'txt', binary: 'bin' })[format]
     const path = join(bucket.dir, name)
-    writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
+    try {
+      writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+        throw new BrowserError(`文件名 ${name} 已存在，请换一个名字。`, 'BROWSER_INVALID_PARAMS')
+      throw error
+    }
     bucket.files.push(path)
     bucket.bytes += bytes.length
     return {

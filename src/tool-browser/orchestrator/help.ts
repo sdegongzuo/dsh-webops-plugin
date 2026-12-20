@@ -25,5 +25,5 @@ const ref=await ops.query((kw,{toRef})=>{
   return toRef(el,{mint:true})
 },kw); await ops.click(ref)`,
   query: 'result_id + code 使用同步表达式，例如 data.filter(row=>row.active).slice(0,3)。不访问页面，不能同时传 mode、offset、limit。脚本 ops.query(fn,arg) 通过第二参数传数据，函数不共享外层变量。',
-  artifact: 'export_as: json、csv（对象数组或二维数组）、text（字符串）、binary（Base64）。脚本可 await ops.saveArtifact("rows.csv",rows,"csv")。单文件 10 MB，会话 50 MB，释放标签后清理。',
+  artifact: 'export_as: json、csv（对象数组或二维数组）、text（字符串）、binary（Base64）。指定文件名时用脚本 await ops.saveArtifact("rows.csv",rows,"csv")，勿用本地 write 替代。单文件 10 MB，会话 50 MB，释放标签后清理。',
 }

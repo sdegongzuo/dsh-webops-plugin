@@ -177,6 +177,7 @@ export interface DescribeNodeResult {
 
 /** `Page.navigate` 的返回体。 */
 export interface NavigateResult {
+  readonly loaderId?: string
   readonly errorText?: string
   readonly isDownload?: boolean
 }

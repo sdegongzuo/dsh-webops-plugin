@@ -212,15 +212,16 @@ export class PageNavigation {
       if (result.errorText !== undefined && result.errorText.length > 0) {
         throw new BrowserError(`navigation to ${url} failed: ${result.errorText}`, 'BROWSER_NAVIGATION_FAILED')
       }
-      return this.waitForNavigation(connection, previousUrl, signal, this.config.navigationTimeoutMs)
+      return this.waitForNavigation(connection, previousUrl, signal, this.config.navigationTimeoutMs,
+        url === previousUrl ? result.loaderId : undefined)
     }
     return this.waitForDocument(connection, signal, this.config.navigationTimeoutMs)
   }
 
   /**
-   * 轮询到「地址已经变了，且新文档加载完成」。
+   * 同址重载先核对主文档 loaderId，再检查加载状态。
    *
-   * 判据必须是**地址变化**而不是 `readyState`：新标签页在导航提交前就是一个
+   * 其他导航要检查**地址变化**：新标签页在导航提交前就是一个
    * `readyState === 'complete'` 的空白页，只看 readyState 会立刻判定加载完成，
    * 随后读到的 url / title / 大纲全是空白页的。
    *
@@ -235,9 +236,10 @@ export class PageNavigation {
     previousUrl: string,
     signal: AbortSignal | undefined,
     timeoutMs: number,
+    loaderId?: string,
   ): Promise<boolean> {
     return await pollUntil(
-      () => this.navigationSettled(connection, previousUrl, signal),
+      () => this.navigationSettled(connection, previousUrl, signal, loaderId),
       { timeoutMs, signal },
     )
   }
@@ -247,8 +249,15 @@ export class PageNavigation {
     connection: CdpConnection,
     previousUrl: string,
     signal?: AbortSignal,
+    loaderId?: string,
   ): Promise<boolean> {
     try {
+      if (loaderId) {
+        const tree = await connection.send<FrameTreeResult>('Page.getFrameTree', {}, {
+          signal, timeoutMs: this.config.commandTimeoutMs,
+        })
+        if (tree.frameTree?.frame?.loaderId !== loaderId) return false
+      }
       const evaluated = await connection.send<EvaluateResult>(
         'Runtime.evaluate',
         {
@@ -259,6 +268,7 @@ export class PageNavigation {
       )
       const state = readNavigationState(evaluated.result?.value)
       if (state === undefined || !state.ready) return false
+      if (loaderId) return true
       // 从空白页出发时只要求「不再是空白页」；否则要求「不再是刚才那个地址」。
       return previousUrl === 'about:blank' ? state.href !== 'about:blank' : state.href !== previousUrl
     } catch (error: unknown) {

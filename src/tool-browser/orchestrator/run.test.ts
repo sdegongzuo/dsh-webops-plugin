@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { BrowserError } from '../../browser/types.ts'
+import { scriptInput } from '../../browser/script-input.ts'
 import { runScript } from './run.ts'
 
 const options = { timeout: 2000, maxOps: 40, assertHeld() {}, async call() { return 1 } }
@@ -12,9 +13,84 @@ it('脚本已失败时不再派发未等待的动作，包括空字符串异常'
   expect(calls).toEqual([])
 })
 
+it('抛错对象无法转字符串时仍按脚本错误处理', async () => {
+  await expect(runScript({ ...options, code: 'throw Object.create(null)' }))
+    .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+})
+
+it('输入单步超时按前台预算收缩，人工占前台时报前台忙', async () => {
+  const start = Date.now()
+  await expect(runScript({ ...options, timeout: 5000, foregroundBudgetMs: 50,
+    code: "await ops.click('e1')",
+    call(_op, _args, signal) {
+      scriptInput.get(signal!)!(true)
+      return new Promise(() => {})
+    },
+  })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_FOREGROUND_BUSY' })
+  expect(Date.now() - start).toBeLessThan(3000)
+})
+
+it('抛出后 finally 中 await 的点击不再派发', async () => {
+  const clicks: string[] = []
+  await expect(runScript({ ...options,
+    code: "try { throw new Error('x') } finally { await ops.click('e1') }",
+    async call(op) { clicks.push(op) },
+  })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+  expect(clicks).toEqual([])
+})
+
+it('catch 处理过的异常不阻断后续动作', async () => {
+  const calls: string[] = []
+  await runScript({ ...options,
+    code: "try { throw new Error('x') } catch (e) { log('handled') } await ops.snapshot()",
+    async call(op) { calls.push(op); return 1 },
+  })
+  expect(calls).toEqual(['snapshot'])
+})
+
+it('catch 后再抛出仍阻断后续点击', async () => {
+  const clicks: string[] = []
+  await expect(runScript({ ...options,
+    code: "try { throw new Error('x') } catch (e) { throw e } finally { await ops.click('e1') }",
+    async call(op) { clicks.push(op); return 1 },
+  })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+  expect(clicks).toEqual([])
+})
+
+it('条件 throw 不破坏 if/else 的单语句绑定', async () => {
+  const calls: string[] = []
+  await runScript({ ...options,
+    code: "if (false) throw new Error('x'); else await ops.snapshot()",
+    async call(op) { calls.push(op); return 1 },
+  })
+  expect(calls).toEqual(['snapshot'])
+})
+
+it('字符串与注释里的 throw 字样不触发插桩', async () => {
+  const calls: string[] = []
+  await runScript({ ...options,
+    code: "log('throw catch'); /* throw */ await ops.snapshot()",
+    async call(op) { calls.push(op); return 1 },
+  })
+  expect(calls).toEqual(['snapshot'])
+})
 it('同步空转仍能交回已保存进度', async () => {
   await expect(runScript({ ...options, code:'checkpoint("first"); while(true){}', timeout:600 }))
     .rejects.toThrow(/first/)
+})
+
+it('checkpoint 值未超 4000 字符时，同步死循环仍应带回进度', async () => {
+  const value = '"\\'.repeat(1990) + 'MARK'
+  await expect(runScript({ ...options, timeout: 600,
+    code: `checkpoint(${JSON.stringify(value)}); while(true){}`,
+  })).rejects.toThrow(/Untrusted progress:.*MARK/)
+})
+
+it('恰好 4000 字符的 checkpoint 应可回读', async () => {
+  const value = 'A'.repeat(4000)
+  await expect(runScript({ ...options, timeout: 600,
+    code: `checkpoint(${JSON.stringify(value)}); while(true){}`,
+  })).rejects.toThrow(/AAAAAAAAAAAAAAAAAAAA/)
 })
 
 it('脚本禁止动态编译和访问宿主', async () => {

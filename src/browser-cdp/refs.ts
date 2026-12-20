@@ -376,6 +376,10 @@ export class RefRegistry {
     for (const target of targets) {
       if (!this.claim(target.ref)) continue
       this.targets.set(target.ref, target)
+      // restore 装回的是普通快照 ref：它可能曾作为动态 mint 被淘汰并留在 retiredDynamic 里。
+      // 号被快照接管后，旧动态身份已失效，必须清掉记录，否则该号再次从当前表消失时
+      // resolve 会把它误报成 BROWSER_EXECUTE_REF_STALE（动态失效），而不是普通过期。
+      this.retiredDynamic.delete(target.ref)
       this.evicted.delete(target.ref)
       this.touch(target.ref)
       const serial = refSerial(target.ref)

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserError } from '../browser/types.ts'
 import type { BrowserSnapshot } from '../browser/types.ts'
+import { scriptInput } from '../browser/script-input.ts'
 import { METRICS_ENV, StaleRefMetrics } from './metrics.ts'
 import { CdpBrowserProvider } from './provider.ts'
 import type { BrowserHolder } from './provider.ts'
@@ -221,6 +222,7 @@ class FakeChrome {
   fillEditable = false
   /** 主 frame 文档身份；`Page.getFrameTree` 按需读取。 */
   loaderId = 'loader-1'
+  navigationLoader?: string
   /** `DOM.resolveNode` 对这些 backendNodeId 返回空对象（节点已死）。 */
   missingBackendNodeIds = new Set<number>()
   /**
@@ -548,7 +550,7 @@ class FakeChrome {
         return { body: this.responseBody, base64Encoded: false }
       case 'Page.navigate':
         this.href = String(params['url'])
-        return this.navigateErrorText === undefined ? {} : { errorText: this.navigateErrorText }
+        return this.navigateErrorText === undefined ? { loaderId: this.navigationLoader } : { errorText: this.navigateErrorText }
       // B2-b：历史栈。`navigateToHistoryEntry` 一被调用就换地址，模拟「回退真的发生了」。
       case 'Page.getNavigationHistory':
         return { currentIndex: this.history.currentIndex, entries: this.history.entries }
@@ -1403,6 +1405,16 @@ describe('CdpBrowserProvider', () => {
     expect(second.refs.map(ref => ref.ref)).toEqual(['e4', 'e5', 'e6'])
     await expect(provider.observe({ kind: 'screenshot', sessionId: session.id, ref: 'e1' }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
+  })
+
+  it('同址重载等待新文档，旧文档 complete 不算完成', async () => {
+    const session = await provider.open({ url: 'https://example.com/' })
+    chrome.navigationLoader = 'loader-new'
+    const timer = setTimeout(() => { chrome.loaderId = 'loader-new' }, 30)
+    try {
+      await provider.navigate({ sessionId: session.id, url: 'https://example.com/' })
+      expect(chrome.loaderId).toBe('loader-new')
+    } finally { clearTimeout(timer) }
   })
 
   it('invalidates refs on navigation and fails a stale ref instead of capturing the wrong element', async () => {
@@ -4637,14 +4649,60 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     expect(chrome.newTabTickets).toEqual([undefined])
   })
 
-  it('人工持有前台（如用户自开标签页）时，open 降级后台建标签，不抛 BROWSER_WINDOW_HUMAN_FOREGROUND', async () => {
+  it('人工持有前台（如用户自开标签页）时，open 不降级无票建标签，抛 BROWSER_WINDOW_HUMAN_FOREGROUND', async () => {
     chrome.windowInputHumanForeground = true
 
-    const session = await provider.open({ url: 'https://example.com/' })
-
-    expect(session).toMatchObject({ id: 'tab-1' })
+    await expect(provider.open({ url: 'https://example.com/' })).rejects.toMatchObject({
+      code: 'BROWSER_WINDOW_HUMAN_FOREGROUND',
+    })
     expect(chrome.windowInputAcquires.map(entry => entry.tabId)).toEqual([''])
-    expect(chrome.newTabTickets).toEqual([undefined])
+    expect(chrome.newTabTickets).toEqual([])
+  })
+
+  it('脚本带 signal 时，人工前台拒绝绝不切走人工前台（无票建标签计数为空）', async () => {
+    const foregroundSwitches: string[] = []
+    const connection = {
+      onClose: () => () => {},
+      on: () => () => {},
+      setWindowTicket() {},
+      close() {},
+      async send(method: string, params: Record<string, unknown> = {}) {
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.expression ?? '')
+          if (expression.includes('readyState')) return { result: { value: true } }
+          return { result: { value: { url: 'about:blank', title: '' } } }
+        }
+        return {}
+      },
+    }
+    const transport = {
+      async version() { return { browser: 'fake', webSocketDebuggerUrl: 'fake' } },
+      async list() { return [] },
+      async newTab(url: string, _signal?: unknown, ticket?: unknown) {
+        if (ticket === undefined) foregroundSwitches.push(url)
+        throw new Error('STOP_AFTER_CREATE')
+      },
+      async closeTarget() {},
+      async connect() { return connection },
+      windowInput: {
+        async acquire(request: { onForegroundWait?: (waiting: boolean) => void }) {
+          request.onForegroundWait?.(true)
+          throw new BrowserError('human foreground', 'BROWSER_WINDOW_HUMAN_FOREGROUND')
+        },
+        async release() {},
+        async cancel() { return { status: 'cancelled', stage: 'queued' } },
+        async resolveBlocked() { return true },
+        async onRevoked() { return () => {} },
+      },
+    }
+    const controller = new AbortController()
+    scriptInput.set(controller.signal, () => {})
+    const local = new AdoptableProvider({ navigationTimeoutMs: 200 }, transport as unknown as CdpTransport)
+
+    await expect(local.open({ url: 'https://example.com/' }, controller.signal)).rejects.toMatchObject({
+      code: 'BROWSER_WINDOW_HUMAN_FOREGROUND',
+    })
+    expect(foregroundSwitches).toEqual([])
   })
 
   it('排队超时回执明确「等待输入权阶段、动作未派发、候补已移除」，且零输入副作用', async () => {

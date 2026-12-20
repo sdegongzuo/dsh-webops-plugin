@@ -1,0 +1,260 @@
+import type { Context } from '@deepseek-ai/cordis'
+import { describe, expect, it } from 'vitest'
+import type { BrowserCaller, BrowserExecuteResult, BrowserMutationResult, BrowserSnapshot } from '../../browser/types.ts'
+import { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
+import { ExecuteAudit } from './audit.ts'
+import { ScriptSessions } from './ops.ts'
+
+const CALLER: BrowserCaller = { ownerId: 'captcha-content-test' }
+const PAGE_URL = 'https://example.com/page'
+const ENVELOPE_KEY = '__dsh_webpage_execute_result_v1__'
+
+function fakeSnapshot(outline: string, title = '普通页面'): BrowserSnapshot {
+  return {
+    kind: 'snapshot', sessionId: 's1', epoch: 1, url: PAGE_URL, title,
+    outline, refs: [], truncated: false, outlineLines: 1,
+  } as BrowserSnapshot
+}
+
+function envelope(value: unknown): Record<string, unknown> {
+  return { [ENVELOPE_KEY]: 1, has_value: true, value }
+}
+
+function executeResult(value: unknown): BrowserExecuteResult {
+  return {
+    kind: 'execute', sessionId: 's1', method: 'Runtime.evaluate',
+    epoch: 1, url: PAGE_URL, navigated: false, value: envelope(value),
+  } as BrowserExecuteResult
+}
+
+function plainExecuteResult(value: unknown): BrowserExecuteResult {
+  return {
+    kind: 'execute', sessionId: 's1', method: 'Runtime.evaluate',
+    epoch: 1, url: PAGE_URL, navigated: false, value,
+  } as BrowserExecuteResult
+}
+
+function mutationResult(extra: Partial<BrowserMutationResult> = {}): BrowserMutationResult {
+  return {
+    kind: 'mutation', sessionId: 's1', action: 'click',
+    epoch: 1, url: PAGE_URL, title: '普通页面', navigated: false, ...extra,
+  } as BrowserMutationResult
+}
+
+interface FakeReceipts {
+  observe?: () => Promise<BrowserSnapshot>
+  execute?: () => Promise<BrowserExecuteResult>
+  mutate?: () => Promise<BrowserMutationResult>
+}
+
+function executeScript(code: string, receipts: FakeReceipts = {}) {
+  const browser = {
+    assertHeld: () => 7,
+    observe: receipts.observe ?? (async () => fakeSnapshot('普通正文')),
+    execute: receipts.execute ?? (async () => executeResult('ok')),
+    mutate: receipts.mutate ?? (async () => mutationResult()),
+  }
+  const ctx = { browser } as unknown as Context
+  const sessions = new ScriptSessions(ctx, new Map(), new ExecuteArtifacts(), {})
+  return sessions.run('s1', CALLER, code, 5000, 20, new ExecuteAudit())
+}
+
+async function expectBlocked(promise: Promise<unknown>) {
+  const error = await promise.catch(e => e)
+  expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+  const message = String((error as Error).message)
+  expect(message).toContain('captcha_or_login_wall_detected')
+  expect(message).toMatch(/"audit_flags":\[[^\]]*captcha_or_login_wall_detected/)
+}
+
+
+describe('审查反例：query 参数与静态守卫', () => {
+  it('query 不传 arg 时不生成 JSON.parse(undefined)', async () => {
+    let expression = ''
+    const browser = {
+      assertHeld: () => 7,
+      observe: async () => fakeSnapshot('普通正文'),
+      execute: async (options: { params?: { expression?: string } }) => {
+        expression = String(options.params?.expression ?? '')
+        return executeResult('ok')
+      },
+      mutate: async () => mutationResult(),
+    }
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), new ExecuteArtifacts(), {})
+    await sessions.run('s1', CALLER, 'return await ops.query(() => document.title)', 5000, 20, new ExecuteAudit())
+    expect(expression).not.toContain('JSON.parse(undefined)')
+  })
+
+  it('重复文件名的 saveArtifact 报参数错误而非裸 EEXIST', async () => {
+    await expect(executeScript("await ops.saveArtifact('page.json',1); await ops.saveArtifact('page.json',2)"))
+      .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS',
+        message: expect.stringContaining('execute_state=threw. 文件名 page.json 已存在，请换一个名字。\nUntrusted progress: ') })
+  })
+
+  it.each([
+    ["window['fetch']('/test')", 'BROWSER_EXECUTE_POLICY_BLOCKED'],
+    ['document.body.value++', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED'],
+  ])('静态拒绝 %s', async (expr, code) => {
+    await expect(executeScript('await ops.query(() => ' + expr + ')'))
+      .rejects.toMatchObject({ code })
+  })
+
+  it.each(['..', 'a..b', '_foo', 'con.csv'])('拒绝非法文件名 %s', async name => {
+    await expect(executeScript(`await ops.saveArtifact('${name}',1)`))
+      .rejects.toThrow(/Invalid artifact name/)
+  })
+
+  it('非法 ms 不被 1ms 假超时盖掉', async () => {
+    const browser = {
+      assertHeld: () => 7,
+      observe: async () => fakeSnapshot('普通正文'),
+      execute: async () => executeResult('ok'),
+      mutate: async () => { await new Promise(r => setTimeout(r, 30)); return mutationResult() },
+    }
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), new ExecuteArtifacts(), {})
+    await expect(sessions.run('s1', CALLER, "await ops.wait({ms:'5s'})", 5000, 20, new ExecuteAudit()))
+      .rejects.toThrow(/Invalid wait duration/)
+  })
+
+  it('声明名为 location 的局部变量不被静态守卫误杀', async () => {
+    await expect(executeScript("const location = 'local'; return location"))
+      .resolves.toMatchObject({ text: '"local"' })
+  })
+
+  it('下标写法的点击绕过被静态守卫拦住', async () => {
+    await expect(executeScript("await ops.query(() => document.body['click']())"))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('字符串与模板字面量里的 .click( 文本不被静态守卫误杀', async () => {
+    await expect(executeScript('return await ops.query(() => "el.click()")'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+    await expect(executeScript('return await ops.query(() => `el.click()`)'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it('模板插值里的真实点击仍被静态守卫拦住', async () => {
+    await expect(executeScript('await ops.query(() => `${document.body.click()}`)'))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('反引号下标写法的点击绕过被静态守卫拦住', async () => {
+    await expect(executeScript('await ops.query(() => document.body[`click`]())'))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('反引号下标的 dispatchEvent/submit/requestSubmit/value 写入同样被拦住', async () => {
+    const codes = [
+      'await ops.query(() => document.body[`dispatchEvent`](new Event(`x`)))',
+      'await ops.query(() => document.forms[0][`submit`]())',
+      'await ops.query(() => document.forms[0][`requestSubmit`]())',
+      'await ops.query(() => document.body[`value`] = `x`)',
+    ]
+    for (const code of codes) {
+      await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    }
+  })
+
+  it('双引号下标仍被拦住，注释里的点击不被误杀', async () => {
+    await expect(executeScript('await ops.query(() => document.body["click"]())'))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    await expect(executeScript('return await ops.query(() => { /* el.click() */ return document.title })'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it('字符串里的 fetch/location 文本不触发导航拦截，真实导航仍被拦', async () => {
+    await expect(executeScript('return await ops.query(() => `fetch(/x) location.href = /y`)'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+    await expect(executeScript('await ops.query(() => fetch(`/x`))'))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+    await expect(executeScript('await ops.query(() => { location.href = `https://example.com/` })'))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+  })
+
+  it('动态变量下标调用危险方法按绕过拒绝', async () => {
+    const code = "await ops.query(() => { const el = document.body; const kw = 'click'; return el[kw]() })"
+    await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('拼接下标调用危险方法按绕过拒绝', async () => {
+    const code = "await ops.query(() => document.body['cl' + 'ick']())"
+    await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('模板插值下标调用危险方法按绕过拒绝', async () => {
+    const code = 'await ops.query(() => document.body[`click`]())'
+    await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('动态下标写 value 也按绕过拒绝', async () => {
+    const code = "await ops.query(() => { const key = 'value'; document.body[key] = 'x' })"
+    await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('非危险方法的动态下标同样拒绝（根因堵住 obj[expr]）', async () => {
+    const code = 'await ops.query(() => { const i = 0; return document.forms[i] })'
+    await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('正则字面量里的 .click( 文本不误杀', async () => {
+    await expect(executeScript('return await ops.query(() => /x.click()/.test(`x`))'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it('普通正文含 click 文本不误杀', async () => {
+    await expect(executeScript(
+      'return await ops.query(() => document.body.innerText)',
+      { execute: async () => executeResult('please click here') },
+    )).resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it('语法错误的 query 函数不静默放行', async () => {
+    await expect(executeScript('await ops.query(() => { return document.title')).rejects.toThrow()
+  })
+})
+
+describe('脚本执行：普通 URL 上的验证码内容也必须拦截', () => {
+  it('query 回执的结果值含 verify you are human 时拒绝', async () => {
+    await expectBlocked(executeScript(
+      'return await ops.query(() => document.body.innerText)',
+      { execute: async () => executeResult('verify you are human') },
+    ))
+  })
+
+  it('mutate 回执附带快照的大纲含请完成滑块验证时拒绝', async () => {
+    await expectBlocked(executeScript(
+      "await ops.click('e1')",
+      { mutate: async () => mutationResult({ snapshot: fakeSnapshot('请完成滑块验证') }) },
+    ))
+  })
+
+  it('execute 回执的 value 为纯文本且含验证码迹象时拒绝', async () => {
+    await expectBlocked(executeScript(
+      'return await ops.query(() => document.body.innerText)',
+      { execute: async () => plainExecuteResult('i am not a robot') },
+    ))
+  })
+
+  it('mutate 回执标题含 recaptcha 时拒绝', async () => {
+    await expectBlocked(executeScript(
+      'await ops.scroll({amount:200})',
+      { mutate: async () => mutationResult({ title: 'recaptcha check' }) },
+    ))
+  })
+
+  it('已有行为：snapshot 大纲含验证码时拒绝', async () => {
+    await expectBlocked(executeScript(
+      'await ops.snapshot()',
+      { observe: async () => fakeSnapshot('verify you are human') },
+    ))
+  })
+
+  it('普通正文与正常回执不被误拦截', async () => {
+    await expect(executeScript('return await ops.query(() => document.title)'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+    await expect(executeScript("await ops.click('e1')"))
+      .resolves.toMatchObject({ url: PAGE_URL })
+    await expect(executeScript('const {text} = await ops.snapshot(); return text'))
+      .resolves.toMatchObject({ url: PAGE_URL })
+  })
+})

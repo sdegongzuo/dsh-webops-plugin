@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { LIVE_BINDING_CAP, RefAllocator, RefRegistry } from './refs.ts'
+import type { RefAnchor } from './execute-anchor.ts'
 
 /** 一行可操作元素的候选登记项。 */
 function target(role: string, name: string, backendNodeId: number): { role: string; name: string; backendNodeId: number } {
   return { role, name, backendNodeId }
+}
+
+/** 构造 mintExecute 所需的执行锚点（测试不关心 textHash 具体值）。 */
+function mintAnchor(idOrName: string): RefAnchor {
+  return { tag: 'button', role: 'button', textHash: 0, idOrName }
 }
 
 describe('RefRegistry', () => {
@@ -522,5 +528,32 @@ describe('RefRegistry', () => {
     expect(() => other.resolve('e1')).toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
     expect(other.resolve(rebound ?? '').backendNodeId).toBe(21)
     expect(kept.resolve('e1').backendNodeId).toBe(21)
+  })
+
+  it('动态 ref 被淘汰后，同名普通快照 ref 被软淘汰时不得误报为动态失效', () => {
+    const registry = new RefRegistry()
+    registry.publish([target('button', '占位', 1)], false, 'loader-a')
+
+    // 257 个动态 mint 让第一条动态 ref 进入 retiredDynamic。
+    const mints = Array.from({ length: 257 }, (_, index) =>
+      registry.mintExecute(100 + index, mintAnchor('dynamic')))
+    const retired = mints[0]?.ref ?? ''
+    expect(() => registry.resolve(retired)).toThrow(expect.objectContaining({ code: 'BROWSER_EXECUTE_REF_STALE' }))
+
+    // 把同一个 ref 号作为普通快照 ref 装回当前纪元（restore 不清空 retiredDynamic）。
+    registry.restore([{ ref: retired, role: 'button', name: '普通快照', backendNodeId: 777, semanticKey: 'snapshot-key' }])
+    expect(registry.resolve(retired).backendNodeId).toBe(777)
+
+    // adopt 大量 rows 触发 trimLive 软淘汰这条普通快照 ref：它现在应报 obsolete_epoch，
+    // 而不是 BROWSER_EXECUTE_REF_STALE（后者只属于动态 mint 失效）。
+    const rows = Array.from({ length: LIVE_BINDING_CAP + 2 }, (_, index) => ({
+      ...target('button', `Row ${String(index)}`, 10000 + index),
+      ancestorPath: `n${String(index)}`,
+    }))
+    registry.adopt(rows)
+    expect(() => registry.resolve(retired)).toThrow(expect.objectContaining({
+      code: 'BROWSER_STALE_REF',
+      reason: 'obsolete_epoch',
+    }))
   })
 })

@@ -1075,8 +1075,7 @@ const inputQueue = new WindowInputQueue({
       reason: snapshot.reason,
     })
   },
-  // 接管粒度为标签页：不因当前前台为人工标签而阻塞其他 agent 标签的打开或输入；
-  // 目标标签本身的 holder === 'human' 仍由 cdp / activate 与 BrowserRuntime 严格拦截。
+  // 人工接管按标签隔离，脚本通过下方 deferHuman 单独等待，普通动作仍可切到自己的标签。
 })
 
 /** 父进程断连后是否继续活着（演示用：让窗口留在屏幕上）。 */

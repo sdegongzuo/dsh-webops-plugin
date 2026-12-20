@@ -1,6 +1,9 @@
 import { Worker } from 'node:worker_threads'
+import { parse, type Node } from 'acorn'
 
 // 脚本与桥接器分开编译。沙箱只接收字符串，不能拿到 parentPort、宿主函数或 Promise。
+export const CHECKPOINT_LIMIT = 24002
+export const CHECKPOINT_STRIDE = CHECKPOINT_LIMIT + 1
 const bootstrap = String.raw`
 (() => {
   const pending = new Map(), queue = []
@@ -45,19 +48,29 @@ const bootstrap = String.raw`
     if (stringify([...logs,line]).length<=4000) logs.push(line)
   }
   // 共享区由沙箱创建，宿主仅复制 UTF-16 数据。双缓冲确保被强杀时仍能读上一份完整进度。
-  const saved = new Uint16Array(new SharedArrayBuffer(8003*2))
+  // 每槽 1 个长度字 + 24002 个数据字：4000 字符的值最坏被 JSON 转义成约 24002 字符。
+  const saved = new Uint16Array(new SharedArrayBuffer(${(1 + CHECKPOINT_STRIDE * 2) * 2}))
   const checkpoint = value => {
     const text = stringify(value)
-    if (!text || text.length>4000) throw Error('checkpoint exceeds 4000 characters')
+    if (!text || text.length>${CHECKPOINT_LIMIT}) throw Error('checkpoint exceeds ${CHECKPOINT_LIMIT} serialized characters')
     progress = parse(text)
     const next = 1-Atomics.load(saved,0)
-    const offset = 1+next*4001
+    const offset = 1+next*${CHECKPOINT_STRIDE}
     saved[offset] = text.length
     for(let i=0;i<text.length;i++)saved[offset+i+1] = text.charCodeAt(i)
     Atomics.store(saved,0,next)
+    if (notify) { try { notify(progress) } catch {} }
   }
-  const fail = e => { done = {error:String(e).slice(0,2000),code:e?.code} }
-  const start = fn => {
+  let notify
+  const fail = e => {
+    let message, code
+    try { message = String(e).slice(0,2000) } catch { message = 'Script error' }
+    try { code = e?.code } catch { code = undefined }
+    done = {error:message, code}
+    if (notify) { try { notify(progress) } catch {} }
+  }
+  const start = (fn, notifyProgress) => {
+    notify = notifyProgress
     fn(ops,signal,log,checkpoint).then(value=>{
       const text = stringify(value)
       done = {text}
@@ -68,21 +81,103 @@ const bootstrap = String.raw`
       const {id,value,error,code} = parse(reply)
       const call = pending.get(id)
       pending.delete(id)
-      if (error) call.reject(Object.assign(Error(error),{code}))
-      else call.resolve(value)
+      if (call) {
+        if (error) call.reject(Object.assign(Error(error),{code}))
+        else call.resolve(value)
+      }
     }
-    return stringify({logs,checkpoint:progress,request:queue.shift(),done})
+    const request = aborted || done !== undefined ? undefined : queue.shift()
+    return stringify({logs,checkpoint:progress,request,done})
   }
   const abort = () => {
     aborted = true
     for(const fn of listeners) { try { fn({type:'abort'}) } catch {} }
+    queue.length = 0
     for(const call of pending.values())call.reject(Error('Aborted'))
+    pending.clear()
     return stringify({checkpoint:progress,logs})
   }
   return {start,pump,abort,saved}
 })()
 `
 
+type SourceEdit = { start: number; end: number; text: string; order: number }
+
+/**
+ * 遍历 AST 收集插桩点：只有真正的 ThrowStatement 置失败标志，进入 catch 清标志。
+ * 位置来自解析器，属性名、成员名、方法名、字符串与注释中的 throw 都不会被误判。
+ */
+function collectEdits(source: string, root: Node): SourceEdit[] {
+  const edits: SourceEdit[] = []
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return
+    const node = value as Node & Record<string, unknown>
+    if (typeof node.start !== 'number' || typeof node.end !== 'number') return
+    if (node.type === 'ThrowStatement') {
+      edits.push({ start: node.start, end: node.start, text: '{ __markFailure(); ', order: 1 })
+      // Acorn 已含显式分号，紧随其后的空语句必须保留。
+      edits.push({ start: node.end, end: node.end, text: ' }', order: 2 })
+    } else if (node.type === 'TryStatement' && node['handler']) {
+      // 内层 catch 只能恢复进入 try 时的状态，不能清除外层 finally 正在传播的异常。
+      const body = (node['handler'] as { body: Node }).body
+      edits.push({ start: node.start, end: node.start, text: '{ const __priorFailure = __thrown; ', order: 1 })
+      edits.push({ start: body.start + 1, end: body.start + 1, text: '\n__thrown = __priorFailure;', order: 0 })
+      edits.push({ start: node.end, end: node.end, text: ' }', order: 0 })
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
+      const child = node[key]
+      if (Array.isArray(child)) for (const item of child) visit(item)
+      else visit(child)
+    }
+  }
+  visit(root)
+  return edits.sort((a, b) => a.start - b.start || a.order - b.order)
+}
+
+/** AST 插桩：throw 置失败、catch 清失败；解析失败原样返回，绝不生成非法 JS。 */
+export function instrumentScript(source: string): string {
+  let tree: Node
+  try {
+    tree = parse(source, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
+    })
+  } catch {
+    return source
+  }
+  const edits = collectEdits(source, tree)
+  if (edits.length === 0) return source
+  const out: string[] = []
+  let cursor = 0
+  for (const edit of edits) {
+    if (edit.start < cursor) continue
+    out.push(source.slice(cursor, edit.start), edit.text)
+    cursor = edit.end
+  }
+  out.push(source.slice(cursor))
+  return out.join('')
+}
+
+export const instrumentPrologue = String.raw`
+let __thrown = false
+const __markFailure = () => { __thrown = true }
+const __guardOps = target => {
+  const copy = {}
+  for (const key of Object.keys(target)) {
+    const value = target[key]
+    if (typeof value === 'function') copy[key] = (...args) => {
+      if (__thrown) throw new Error('Script aborted: an exception is propagating; actions after throw are not dispatched')
+      return value.apply(target, args)
+    }
+    else copy[key] = value !== null && typeof value === 'object' ? __guardOps(value) : value
+  }
+  return copy
+}
+const ops = __guardOps(__rawOps)
+`
 const entry = String.raw`
 const {workerData,parentPort} = require('node:worker_threads')
 const vm = require('node:vm')
@@ -90,8 +185,10 @@ const context = vm.createContext(Object.create(null), {codeGeneration:{strings:f
 try {
   const bridge = vm.runInContext(workerData.bootstrap,context)
   parentPort.postMessage(bridge.saved)
-  const fn = vm.runInContext('(async function(ops,signal,log,checkpoint){"use strict";\n'+workerData.code+'\n})', context)
-  bridge.start(fn)
+  const fn = vm.runInContext('(async function(__rawOps,signal,log,checkpoint){"use strict";\n'+workerData.prologue+'\n'+workerData.code+'\n})', context)
+  bridge.start(fn, value => {
+    parentPort.postMessage(JSON.stringify({progress:true,checkpoint:value}))
+  })
   function tick(reply) {
     try {
       if(reply==='abort'){
@@ -113,7 +210,7 @@ try {
 
 export function scriptWorker(code: string) {
   return new Worker(entry, {
-    eval: true, execArgv: [], workerData: { code, bootstrap },
+    eval: true, execArgv: [], workerData: { code: instrumentScript(code), prologue: instrumentPrologue, bootstrap },
     resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
   })
 }

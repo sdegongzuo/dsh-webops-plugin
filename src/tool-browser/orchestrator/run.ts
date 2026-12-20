@@ -1,16 +1,26 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BrowserError } from '../../browser/types.ts'
+import { DEFAULT_CONFIG } from '../../browser-cdp/provider-config.ts'
 import { scriptInput } from '../../browser/script-input.ts'
-import { scriptWorker } from './worker.ts'
+import { CHECKPOINT_LIMIT, CHECKPOINT_STRIDE, scriptWorker } from './worker.ts'
 
 type Step = { step: number; op: string; ms: number; ok: boolean; err_code?: string }
 export type Progress = { logs: string[]; checkpoint?: unknown; trace: Step[]; audit_flags: string[]; trace_truncated?: boolean }
+/** 大返回值只取首尾与长度参与熔断签名，避免每步全量 JSON.stringify + sha256 的抖动。 */
+function stepSignature(op: string, args: unknown[], value: unknown): string {
+  const raw = JSON.stringify([op, args, value]) ?? ''
+  const input = raw.length <= 16000 ? raw : raw.slice(0, 8000) + raw.slice(-8000) + String(raw.length)
+  return createHash('sha256').update(input).digest('hex')
+}
+
 type Options = {
   code: string
   timeout: number
   maxOps: number
   signal?: AbortSignal | undefined
+  /** 前台等待预算；输入单步超时必须比它长，否则人工占前台时会先报预算超限。 */
+  foregroundBudgetMs?: number
   assertHeld(): void
   call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void): Promise<unknown>
 }
@@ -21,9 +31,10 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     options.assertHeld()
     const worker = scriptWorker(options.code)
     let saved: Uint16Array | undefined
+    let finalHandler: ((raw: unknown) => void) | undefined
     const controller = new AbortController()
     const progress: Progress = { logs: [], trace: [], audit_flags: [] }
-    let steps = 0, same = 0, last = '', lastWrite = 0
+    let steps = 0, same = 0, last = '', lastWrite = 0, failed = false
     let readLogs = 0
     function append(line: string) {
       if (progress.logs.length < 20 && JSON.stringify([...progress.logs,line]).length <= 4000) progress.logs.push(line)
@@ -57,7 +68,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (terminate) void worker.terminate()
     }
     function fail(error: unknown) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || failed) return
+      failed = true
       stop(false)
       const e = error instanceof BrowserError ? error : new BrowserError('Script failed', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       if (e.code === 'BROWSER_HUMAN_HOLDING') progress.audit_flags.push('human_takeover_aborted')
@@ -68,11 +80,13 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (e.code === 'BROWSER_EXECUTE_CIRCUIT_OPEN') progress.audit_flags.push('circuit_breaker_open')
       const finish = () => {
         clearTimeout(grace)
+        if (finalHandler) worker.off('message', finalHandler)
         void worker.terminate()
         if (saved) {
-          const offset = 1 + Atomics.load(saved,0)*4001
+          // 步长与 worker.ts 的共享缓冲一致：1 长度字 + 24002 数据字。
+          const offset = 1 + Atomics.load(saved,0)*CHECKPOINT_STRIDE
           const length = saved[offset] ?? 0
-          if (length > 0 && length <= 4000) {
+          if (length > 0 && length <= CHECKPOINT_LIMIT) {
             try { progress.checkpoint = JSON.parse(String.fromCharCode(...saved.slice(offset+1,offset+1+length))) }
             catch { /* 保留最近一次通过 RPC 收到的进度 */ }
           }
@@ -80,17 +94,20 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         reject(new BrowserError('execute_state=threw. ' + e.message + '\nUntrusted progress: ' + JSON.stringify(progress), e.code))
       }
       const grace = setTimeout(finish,200)
-      worker.once('message', (raw:unknown) => {
+      finalHandler = (raw:unknown) => {
         if (typeof raw !== 'string') return
-        const final = JSON.parse(raw)
+        let final: Record<string, unknown>
+        try { final = JSON.parse(raw) } catch { return }
+        if (final?.['progress'] === true) return
         if (final?.checkpoint !== undefined) progress.checkpoint = final.checkpoint
         if (Array.isArray(final?.logs)) merge(final.logs)
         finish()
-      })
+      }
+      worker.on('message', finalHandler)
       worker.postMessage('abort')
     }
     async function handle(raw: string) {
-      if (controller.signal.aborted) return
+      if (failed || controller.signal.aborted) return
       const msg = JSON.parse(raw)
       if (!msg) throw new BrowserError('Invalid script or output limit exceeded', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       merge(msg.logs)
@@ -98,7 +115,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       options.assertHeld()
       if (msg.done && Object.hasOwn(msg.done,'error')) {
         throw previousError && previousError.code === msg.done.code ? previousError :
-          new BrowserError(String(msg.done.error), 'BROWSER_EXECUTE_SCRIPT_ERROR')
+          new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       }
       if (!msg.request && msg.done) {
         stop()
@@ -111,14 +128,19 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const started = Date.now()
       const input = ['click','fill','press'].includes(op)
       if (input && started - lastWrite < 80) await delay(100, undefined, { signal: controller.signal })
+      if (failed || controller.signal.aborted) return
       options.assertHeld()
       if (input) lastWrite = Date.now()
       const opts = op === 'query' ? args[2] : args[0]
+      // 输入单步必须比 provider 的前台排队预算长，否则人工持续占前台时会先报预算超限。
+      const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
+      const rawTimeout = Number(opts?.timeoutMs ?? (opts?.ms ? Number(opts.ms) + 1000 : 10000))
       const timeout = op === 'wait' || op === 'query'
-        ? Math.min(30000, Math.max(1, Number(opts?.timeoutMs ?? (opts?.ms ? Number(opts.ms)+1000 : 10000)))) : 10000
+        ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000)) : input ? inputTimeout : 10000
       const timer = setTimeout(() => fail(budget('Step timeout: ' + op)), timeout)
       let value: unknown
       try {
+        if (failed || controller.signal.aborted) return
         value = await options.call(op, args, controller.signal, append)
         previousError = undefined
       } catch (error) {
@@ -135,7 +157,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const code = previousError?.code
       progress.trace.push({ step: steps, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
       if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
-      const signature = code ?? createHash('sha256').update(JSON.stringify([op,args,value])).digest('hex')
+      const signature = code ?? stepSignature(op, args, value)
       same = signature === last ? same + 1 : 1
       last = signature
       if (same >= (code ? 3 : 5) && (code || op !== 'wait'))
@@ -144,6 +166,15 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     }
     worker.on('message', raw => {
       if (ArrayBuffer.isView(raw)) { saved = raw as Uint16Array; return }
+      if (typeof raw === 'string') {
+        try {
+          const msg = JSON.parse(raw)
+          if (msg && msg['progress'] === true) {
+            if (msg['checkpoint'] !== undefined) progress.checkpoint = msg['checkpoint']
+            return
+          }
+        } catch { /* 非进度消息交给 handle */ }
+      }
       void handle(raw).catch(fail)
     })
     worker.on('error', () => fail(budget('Worker failure or memory limit')))

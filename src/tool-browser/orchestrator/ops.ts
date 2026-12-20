@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { parse } from 'acorn'
 import { BrowserError, type BrowserCaller, type BrowserMutationRequest } from '../../browser/types.ts'
 import { rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
@@ -17,6 +18,163 @@ function string(value: unknown): string {
 }
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
+}
+
+/** 验证码/登录墙文本特征：snapshot 大纲、query 结果值、mutate 回执文本共用同一判定。 */
+const CAPTCHA_OR_LOGIN_WALL_TEXT = /\b(?:recaptcha|hcaptcha|verify you are human|i am not a robot)\b|请完成安全验证|请完成滑块验证/i
+
+interface WallTextReceipt {
+  readonly outline?: unknown
+  readonly text?: unknown
+  readonly title?: unknown
+  readonly value?: unknown
+  readonly snapshot?: { readonly outline?: unknown }
+}
+
+function hasCaptchaOrLoginWall(receipt: WallTextReceipt): boolean {
+  const { outline, text, title, value, snapshot } = receipt
+  const nested = value !== null && typeof value === 'object' ? Object.values(value as Record<string, unknown>) : []
+  const candidates = [outline, text, title, snapshot?.outline, ...nested, ...(typeof value === 'string' ? [value] : [])]
+  return candidates.some(part => typeof part === 'string' && CAPTCHA_OR_LOGIN_WALL_TEXT.test(part))
+}
+
+/** acorn 节点的结构视图：只按语法树判定，不读取字符串/注释/正则的文本。 */
+type AstNode = { type: string } & Record<string, unknown>
+
+function asNode(value: unknown): AstNode | undefined {
+  return value !== null && typeof value === 'object' && typeof (value as AstNode).type === 'string'
+    ? value as AstNode : undefined
+}
+
+/** 迭代遍历整棵 AST，只下钻节点与节点数组，避免深递归爆栈。 */
+function walkAst(root: unknown, visit: (node: AstNode) => void): void {
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i--) stack.push(current[i])
+      continue
+    }
+    const node = asNode(current)
+    if (!node) continue
+    visit(node)
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value) || asNode(value)) stack.push(value)
+    }
+  }
+}
+
+/** 计算成员的键只有字面量（含无插值模板）才算静态，其余一律按绕过拒绝。 */
+function isStaticMemberKey(node: unknown): boolean {
+  const ast = asNode(node)
+  if (!ast) return false
+  if (ast.type === 'Literal') return true
+  return ast.type === 'TemplateLiteral'
+    && Array.isArray(ast['expressions']) && (ast['expressions'] as unknown[]).length === 0
+}
+
+/** 字面量键的静态值；动态键返回 undefined，不参与危险方法名判定。 */
+function staticKeyText(node: unknown): string | undefined {
+  const ast = asNode(node)
+  if (!ast) return undefined
+  if (ast.type === 'Literal') {
+    const value = ast['value']
+    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null
+      ? String(value) : undefined
+  }
+  if (ast.type === 'TemplateLiteral' && isStaticMemberKey(ast)) {
+    const quasis = ast['quasis']
+    const first = Array.isArray(quasis) ? quasis[0] : undefined
+    const parts = first !== null && typeof first === 'object'
+      ? (first as Record<string, unknown>)['value'] : undefined
+    if (parts !== null && typeof parts === 'object') {
+      const text = parts as Record<string, unknown>
+      return typeof text['cooked'] === 'string' ? text['cooked']
+        : typeof text['raw'] === 'string' ? text['raw'] : undefined
+    }
+  }
+  return undefined
+}
+
+/** 点号与字面量下标写法的成员名；动态下标返回 undefined。 */
+function memberName(node: unknown): string | undefined {
+  const ast = asNode(node)
+  if (!ast || ast.type !== 'MemberExpression') return undefined
+  const property = asNode(ast['property'])
+  if (!property) return undefined
+  if (ast['computed'] === true) return staticKeyText(property)
+  return property.type === 'Identifier' && typeof property['name'] === 'string' ? property['name'] : undefined
+}
+
+/** location 本体（含 window/document.location）及其 href 才算导航目标。 */
+function isLocationTarget(node: unknown): boolean {
+  const ast = asNode(node)
+  if (!ast) return false
+  if (ast.type === 'Identifier') return ast['name'] === 'location'
+  if (ast.type === 'MemberExpression') {
+    const name = memberName(ast)
+    if (name === 'location') return true
+    if (name === 'href') return isLocationTarget(ast['object'])
+  }
+  return false
+}
+
+const DANGEROUS_QUERY_METHODS = new Set(['click', 'dispatchEvent', 'submit', 'requestSubmit'])
+const NETWORK_GLOBALS = new Set(['fetch', 'sendBeacon', 'XMLHttpRequest', 'WebSocket'])
+const LOCATION_METHODS = new Set(['assign', 'replace', 'reload'])
+
+interface QueryGuardFindings {
+  write: string | undefined
+  dynamic: string | undefined
+  network: string | undefined
+}
+
+/** 用 acorn AST 判定 query 函数的静态风险；解析失败按既有策略拒绝。 */
+function inspectQueryFunction(fn: string): QueryGuardFindings {
+  const findings: QueryGuardFindings = { write: undefined, dynamic: undefined, network: undefined }
+  let root: AstNode | undefined
+  try {
+    root = asNode(parse('(' + fn + ')', { ecmaVersion: 'latest' }))
+  } catch (error) {
+    return invalid('Invalid query function: ' + (error instanceof Error ? error.message : String(error)))
+  }
+  if (!root) return invalid('Invalid query function')
+  walkAst(root, node => {
+    if (node.type === 'MemberExpression' && node['computed'] === true && !isStaticMemberKey(node['property']))
+      findings.dynamic ??= 'Computed member key must be a literal'
+
+    if (node.type === 'CallExpression' || node.type === 'NewExpression' || node.type === 'TaggedTemplateExpression') {
+      const callee = asNode(node.type === 'TaggedTemplateExpression' ? node['tag'] : node['callee'])
+      const name = memberName(callee)
+      if (name !== undefined && DANGEROUS_QUERY_METHODS.has(name)) findings.write ??= name + '()'
+      else if (name === 'call' || name === 'apply') {
+        const target = memberName(asNode(callee?.['object']))
+        if (target !== undefined && DANGEROUS_QUERY_METHODS.has(target)) findings.write ??= target + '()'
+      }
+    }
+
+    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+      const left = asNode(node[node.type === 'UpdateExpression' ? 'argument' : 'left'])
+      if (memberName(left) === 'value') findings.write ??= 'value ='
+      if (isLocationTarget(left)) findings.network ??= 'navigation'
+    }
+
+    if (node.type === 'MemberExpression' && NETWORK_GLOBALS.has(memberName(node) ?? '')) findings.network ??= 'network'
+    if (node.type === 'Identifier' && NETWORK_GLOBALS.has(String(node['name']))) findings.network ??= 'network'
+
+    if (node.type === 'MemberExpression' && memberName(node) === 'open') {
+      const object = asNode(node['object'])
+      if (object?.type === 'Identifier' && object['name'] === 'window') findings.network ??= 'window.open'
+    }
+
+    if (node.type === 'CallExpression') {
+      const callee = asNode(node['callee'])
+      const name = memberName(callee)
+      if (name !== undefined && LOCATION_METHODS.has(name) && isLocationTarget(callee?.['object']))
+        findings.network ??= 'navigation'
+    }
+  })
+  return findings
 }
 
 function mutation(sessionId: string, op: string, [a,b]: unknown[]): BrowserMutationRequest {
@@ -68,7 +226,7 @@ export class ScriptSessions {
     this.states.set(sessionId, state)
     const page = { epoch: 0, url: '', navigated: false }
     const monitor = browser.watchScript?.(sessionId, caller)
-    const update = (result: { epoch: number; url: string; navigated?: boolean }) => {
+    const update = (result: { epoch: number; url: string; navigated?: boolean } & WallTextReceipt) => {
       try { validateTargetUrl(result.url) } catch {
         throw new BrowserError('Navigation destination blocked by URL policy', 'BROWSER_EXECUTE_POLICY_BLOCKED')
       }
@@ -76,7 +234,7 @@ export class ScriptSessions {
       page.url = result.url
       audit.visit(result.url)
       if (result.navigated) { page.navigated = true; this.cache.delete(sessionId) }
-      if (/\/(login|signin|captcha)([/?#]|$)/i.test(page.url))
+      if (/\/(login|signin|captcha)([/?#]|$)/i.test(page.url) || hasCaptchaOrLoginWall(result))
         throw new BrowserError('captcha_or_login_wall_detected: ' + page.url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
     }
     const assertHeld = () => {
@@ -101,9 +259,9 @@ export class ScriptSessions {
           return
         }
         if (op === 'saveArtifact') {
-          if (!/^[a-zA-Z0-9._-]+$/.test(string(a))) return invalid('Invalid artifact name')
+          const name = string(a)
           if (c !== undefined && c !== 'csv' && c !== 'text' && c !== 'json') return invalid('Invalid format')
-          const file = this.files.save(sessionId, c ?? 'json', b, string(a))
+          const file = this.files.save(sessionId, c ?? 'json', b, name)
           audit.bytes += file.bytes
           return file
         }
@@ -114,17 +272,19 @@ export class ScriptSessions {
           assertHeld()
           if (snap.kind !== 'snapshot') return invalid('Snapshot unavailable')
           update(snap)
-          if (/\b(?:recaptcha|hcaptcha|verify you are human|i am not a robot)\b|请完成安全验证|请完成滑块验证/i.test(snap.outline))
-            throw new BrowserError('captcha_or_login_wall_detected: ' + snap.url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
           rememberBrowserSnapshot(this.cache, snap)
           return { epoch: snap.epoch, refs: snap.refs, text: snap.outline }
         }
         if (op === 'query') {
           const fn = string(a)
-          const write = /\.\s*(?:(?:click|dispatchEvent|submit|requestSubmit)\s*\(|value\s*=(?!=))/.exec(fn)
-          if (write && this.config.staticGuard !== 'warn') throw new BrowserError(write[0] + ' blocked. Use ops.click, ops.fill or ops.press.', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED')
-          if (write) flags.add('static_write_bypass_hint')
-          if (/\b(fetch|sendBeacon|XMLHttpRequest|WebSocket|window\.open)\b|\blocation(?:\.href)?\s*=(?!=)|\blocation\.(?:assign|replace|reload)\s*\(/.test(fn))
+          const findings = inspectQueryFunction(fn)
+          if (findings.dynamic)
+            throw new BrowserError(findings.dynamic + ' in query blocked', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED')
+          if (findings.write) {
+            if (this.config.staticGuard === 'warn') flags.add('static_write_bypass_hint')
+            else throw new BrowserError(findings.write + ' blocked. Use ops.click, ops.fill or ops.press.', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED')
+          }
+          if (findings.network)
             throw new BrowserError('Network or navigation in query blocked', 'BROWSER_EXECUTE_POLICY_BLOCKED')
           const frame = record(c)['frameId']
           if (frame !== undefined && !string(frame).trim()) return invalid('Invalid frameId')

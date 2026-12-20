@@ -1,4 +1,6 @@
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const nodeRequire = createRequire(import.meta.url)
@@ -479,5 +481,41 @@ describe('实测回归：窗口占用与终止事实', () => {
     expect(queue.noteDialogBlocked('t1')).toBe(true)
     expect(queue.status().blocked).toBe(false)
     await expect(bPromise).resolves.toMatchObject({ status: 'acquired', ticket: { tabId: 't2' } })
+  })
+})
+
+describe('人工前台保护：宿主接线与行为', () => {
+  it('生产构造按请求等待人工前台，不阻塞其他标签的普通输入', () => {
+    const source = readFileSync(fileURLToPath(new URL('./host.cjs', import.meta.url)), 'utf8')
+    const start = source.indexOf('new WindowInputQueue({')
+    expect(start).toBeGreaterThanOrEqual(0)
+    const constructorBlock = source.slice(start, start + 1200)
+    expect(constructorBlock).not.toContain('humanForegroundAllows:')
+    expect(source).toContain('command.deferHuman === true')
+  })
+
+  it('NORMAL_WHILE_HUMAN_FOREGROUND：普通动作不颁票，超时回 human-foreground', async () => {
+    const human = { on: true }
+    const { queue } = makeQueue({ humanForegroundAllows: () => human.on })
+    const normal = queue.acquire({ requestId: 'normal', tabId: 't1', budgetMs: 5 })
+    expect(queue.status().current).toBeNull()
+    await expect(normal).resolves.toEqual({ status: 'human-foreground' })
+    human.on = false
+    queue.foregroundChanged()
+    await expect(queue.acquire({ requestId: 'normal-after', tabId: 't1', budgetMs: 5 })).resolves.toMatchObject({ status: 'acquired' })
+  })
+
+  it('脚本 defer 仍拿 human-foreground（宿主级保护不吞掉脚本 opt-in）', async () => {
+    const { queue } = makeQueue({ humanForegroundAllows: () => false })
+    const script = queue.acquire({ requestId: 'script', tabId: 't2', budgetMs: 5, defer: () => true })
+    await expect(script).resolves.toEqual({ status: 'human-foreground' })
+  })
+
+  it('AGENT_AUTO_DISPLAY：人工持前台时 agent 自动展示不执行，人工选择仍执行', async () => {
+    const { queue } = makeQueue({ humanForegroundAllows: () => true })
+    const applied: string[] = []
+    await queue.enqueueWindowWrite(async () => { applied.push('open') }, { kind: 'agent' })
+    await queue.enqueueWindowWrite(async () => { applied.push('select') }, { kind: 'human' })
+    expect(applied).toEqual(['select'])
   })
 })

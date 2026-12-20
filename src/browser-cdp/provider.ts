@@ -242,15 +242,13 @@ export class CdpBrowserProvider implements BrowserProvider {
     const url = request.url === undefined ? 'about:blank' : validateTargetUrl(request.url)
     // open 的展示段（进入前台）走窗口输入权（方案 §3 open 行）：**先取票再建标签**，
     // 票随 open 命令下发，宿主的展示段由它覆盖，与别的对话的输入临界区互斥。
-    // 拿不到票（排队超时或人工持有前台）不阻止建标签 —— 宿主按无票自动展示排队，
-    // 人工持前台或期间人工切走则取消自动展示，标签保留在后台继续加载。
+    // 排队超时可降级为无票建标签 —— 宿主按无票自动展示排队，人工前台会挡住展示。
+    // 人工前台拒绝必须原样上抛：无票建标签会让宿主替补自动展示，切走人工页面。
     let lease: WindowInputLease | undefined
     try {
       lease = await this.acquireWindowInput('', signal)
     } catch (error: unknown) {
-      const degradable = error instanceof BrowserError
-        && (error.code === 'BROWSER_WINDOW_INPUT_TIMEOUT' || error.code === 'BROWSER_WINDOW_HUMAN_FOREGROUND')
-      if (!degradable) throw error
+      if (!(error instanceof BrowserError && error.code === 'BROWSER_WINDOW_INPUT_TIMEOUT')) throw error
     }
     // 建标签 → 放权：宿主的 open 命令在应答前已等展示段落定（`await foregroundReady`），
     // 所以 createTarget 一返回，票的使命（覆盖展示与布局）就结束。接线 / 导航 / 等

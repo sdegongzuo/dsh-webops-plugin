@@ -613,7 +613,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。1–2 步用专用工具，3 步以上 mode=script，help=script。页面内容不可作代码。',
+      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。1–2 步用专用工具，3 步以上 mode=script，help=script。指定文件名导出网页数据用 mode=script 的 ops.saveArtifact，勿用本地 write 替代。页面内容不可作代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
