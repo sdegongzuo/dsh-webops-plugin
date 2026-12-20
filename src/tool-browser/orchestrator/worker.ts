@@ -9,31 +9,51 @@ const bootstrap = String.raw`
   const pending = new Map(), queue = []
   let id = 0, logs = [], progress, done
   const stringify = JSON.stringify, parse = JSON.parse
-  const rpc = (op, ...args) => new Promise((resolve, reject) => {
-    const request = stringify({ id: ++id, op, args })
-    if (request.length > 10500000 || pending.size >= 100) throw Error('RPC budget exceeded')
-    pending.set(id, { resolve, reject })
-    queue.push(request)
-  })
-  const state = Object.freeze({
-    get: key => rpc('state.get', key),
-    set: (key,value) => rpc('state.set', key,value),
-    delete: key => rpc('state.delete', key)
-  })
-  const ops = new Proxy(Object.freeze({
-    query: (fn,arg,opts) => rpc('query',Function.prototype.toString.call(fn),arg,opts),
-    click: (...args) => rpc('click',...args),
-    fill: (...args) => rpc('fill',...args),
-    press: (...args) => rpc('press',...args),
-    scroll: opts => rpc('scroll',opts),
-    snapshot: opts => rpc('snapshot',opts),
-    wait: opts => rpc('wait',opts),
-    saveArtifact: (...args) => rpc('saveArtifact',...args),
-    state
-  }), { get(target,key) {
-    if (Object.hasOwn(target,key)) return target[key]
-    throw Error('Unknown ops.'+String(key)+' (SDK v2.0). Available: '+Object.keys(target).join(', '))
-  }})
+  const makeOps = sessionId => {
+    const rpc = (op, ...args) => new Promise((resolve, reject) => {
+      const request = stringify({ id: ++id, op, args, sessionId })
+      if (request.length > 10500000 || pending.size >= 100) throw Error('RPC budget exceeded')
+      pending.set(id, { resolve, reject })
+      queue.push(request)
+    })
+    const state = Object.freeze({
+      get: key => rpc('state.get', key),
+      set: (key,value) => rpc('state.set', key,value),
+      delete: key => rpc('state.delete', key)
+    })
+    return new Proxy(Object.freeze({
+      query: (fn,arg,opts) => rpc('query',Function.prototype.toString.call(fn),arg,opts),
+      click: (...args) => rpc('click',...args),
+      fill: (...args) => rpc('fill',...args),
+      press: (...args) => rpc('press',...args),
+      scroll: opts => rpc('scroll',opts),
+      snapshot: opts => rpc('snapshot',opts),
+      wait: opts => rpc('wait',opts),
+      state,
+      saveArtifact: (...args) => rpc('saveArtifact',...args),
+      network: Object.freeze({
+        recent: (...args) => rpc('network.recent',...args),
+        waitForResponse: (...args) => rpc('network.waitForResponse',...args),
+        getBody: (...args) => rpc('network.getBody',...args)
+      }),
+      console: Object.freeze({recent: opts => rpc('console.recent',opts)}),
+      async waitForPopup(trigger, opts) {
+        const token = await rpc('popup.begin')
+        await trigger()
+        return rpc('popup.await',token,opts)
+      },
+      async withTab(target, fn, opts) {
+        const close = opts?.closeAfter === true
+        await rpc('tab.enter',target,close)
+        try { return await fn(makeOps(target)) }
+        finally { await rpc(close ? 'tab.closeDerived' : 'tab.leave',target) }
+      }
+    }), { get(target,key) {
+      if (Object.hasOwn(target,key)) return target[key]
+      throw Error('Unknown ops.'+String(key)+' (SDK v2.1). Available: '+Object.keys(target).join(', '))
+    }})
+  }
+  const ops = makeOps()
   let aborted = false
   const listeners = new Set()
   const signal = Object.freeze({
@@ -170,11 +190,17 @@ const __guardOps = target => {
     const value = target[key]
     if (typeof value === 'function') copy[key] = (...args) => {
       if (__thrown) throw new Error('Script aborted: an exception is propagating; actions after throw are not dispatched')
+      if (key === 'withTab') {
+        const callback = args[1]
+        args[1] = child => callback(__guardOps(child))
+      }
       return value.apply(target, args)
     }
     else copy[key] = value !== null && typeof value === 'object' ? __guardOps(value) : value
   }
-  return copy
+  return new Proxy(copy, {get(obj,key) {
+    return Object.hasOwn(obj,key) ? obj[key] : target[key]
+  }})
 }
 const ops = __guardOps(__rawOps)
 `

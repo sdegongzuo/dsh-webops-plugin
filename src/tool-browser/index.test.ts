@@ -1266,7 +1266,7 @@ describe('webpage_debug / webpage_execute', () => {
 
   it('脚本帮助不触发浏览器，状态、查询和真实点击走对应入口', async () => {
     const definition = tool(harness, 'webpage_execute')
-    await expect(definition.execute({ help: 'script' }, exec())).resolves.toMatchObject({ sdk_version: '2.0' })
+    await expect(definition.execute({ help: 'script' }, exec())).resolves.toMatchObject({ sdk_version: '2.1' })
     expect(harness.browserCalls).toEqual([])
     harness.executeEnvelope = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'e1' }
     const output = await definition.execute({ session_id: 's1', mode: 'script', code: `
@@ -1276,7 +1276,7 @@ describe('webpage_debug / webpage_execute', () => {
       await ops.click(ref)
       return await ops.state.get('ref')
     ` }, exec())
-    expect(output).toMatchObject({ sdk_version: '2.0', value: 'e1', checkpoint: { ref: 'e1' }, quick_ref: expect.any(String) })
+    expect(output).toMatchObject({ sdk_version: '2.1', value: 'e1', checkpoint: { ref: 'e1' }, quick_ref: expect.any(String) })
     expect(validateJsonSchemaValue(definition.output.schema, output)).toEqual([])
     expect(harness.browserCalls.map(c=>c.method)).toEqual(['execute','mutate'])
   })

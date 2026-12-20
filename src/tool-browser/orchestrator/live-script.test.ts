@@ -18,9 +18,12 @@ for (const kind of ['cdp','electron']) {
   const ready = root && (kind === 'cdp' ? endpoint : electronPath && process.env['DSH_BROWSER_USER_DATA_DIR'])
   it.runIf(!!ready)(kind + ' 严格 CSP 页面一次脚本翻三页并导出', async () => {
     const server = createServer((req,res) => {
+      if (req.url === '/api') { res.end(JSON.stringify({data:'x'.repeat(70000)})); return }
       if (req.url === '/app.js') {
         res.setHeader('Content-Type','text/javascript')
-        res.end(`let n=1; document.querySelector('button').onclick=()=>{
+        res.end(`document.querySelector('#api').onclick=()=>{console.error('api-click'); fetch('/api')}
+          document.querySelector('#popup').onclick=()=>window.open('/child')
+          let n=1; document.querySelector('button').onclick=()=>{
           document.querySelector('td').innerText=String(++n);document.querySelector('details').open=false
         }`)
         return
@@ -28,7 +31,7 @@ for (const kind of ['cdp','electron']) {
       res.setHeader('Content-Security-Policy',"script-src 'self'")
       if (req.url === '/child') { res.end('<button>inside</button>'); return }
       if (req.url === '/outer') { res.end('<iframe src="http://localhost:'+addrForFrame+'/child"></iframe>'); return }
-      res.end('<!doctype html><meta charset=utf-8><table><tr><td>1</td></tr></table><details><summary>more</summary><span>detail</span></details><button>next</button><script src="/app.js"></script>')
+      res.end('<!doctype html><meta charset=utf-8><table><tr><td>1</td></tr></table><details><summary>more</summary><span>detail</span></details><button>next</button><button id="api">api</button><button id="popup">popup</button><script src="/app.js"></script>')
     })
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
     const addr = server.address()
@@ -49,6 +52,44 @@ for (const kind of ['cdp','electron']) {
     try {
       const {id} = await browser.open({url:'http://127.0.0.1:'+addr.port+'/'},caller)
       await browser.observe({kind:'snapshot',sessionId:id},caller)
+      if (kind === 'cdp') {
+        // 模拟登记会话后、通报租约前失去父页。断连后原弹窗仍应可重新接入。
+        const signal = new AbortController().signal
+        const before = new Set(await provider.scriptPopups(id,undefined,signal,()=>{}))
+        await tool.execute({session_id:id,mode:'script',code:`
+          const {refs}=await ops.snapshot()
+          await ops.click(refs.find(r=>r.name==='popup').ref)
+        `},exec)
+        let checks = 0
+        await expect(provider.scriptPopups(id,before,signal,()=>{
+          if (++checks === 2) throw Error('父租约变化')
+        })).rejects.toThrow('父租约变化')
+        expect((await provider.tabs({kind:'list'})).tabs.map(t=>t.sessionId)).toEqual([id])
+        const [retry] = await browser.scriptPopups(id,caller,before,signal)
+        if (!retry) throw Error('取消接入后原弹窗丢失')
+        await browser.tabs({kind:'close',sessionId:retry},caller,signal)
+        console.info('取消接入后释放连接、原弹窗重新接入通过')
+      }
+      const probe = await tool.execute({session_id:id,mode:'script',timeout_ms:30000,code:`
+        const {refs}=await ops.snapshot()
+        const sinceTs=Date.now()
+        await ops.click(refs.find(r=>r.name==='api').ref)
+        const row=await ops.network.waitForResponse({urlIncludes:'/api',sinceTs,resourceType:'Fetch',method:'get'})
+        const errors=await ops.console.recent({level:'error',sinceTs})
+        const small=await ops.network.getBody(row.requestId)
+        const {artifact}=await ops.network.getBody(row.requestId,{saveAs:'response.json'})
+        const button=await ops.query((_,{toRef})=>toRef(document.querySelector('#popup'),{mint:true}))
+        const child=await ops.waitForPopup(()=>ops.click(button))
+        const text=await ops.withTab(child.sessionId,t=>t.query(()=>document.querySelector('button').innerText),{closeAfter:true})
+        return {child,text,errors,status:row.status,artifact,size:small.text.length,truncated:small.truncated,
+          parent:await ops.query(()=>document.querySelector('td').innerText)}
+      `},exec) as {value:{artifact:{path:string};child:{sessionId:string}};trace:unknown[]}
+      expect(probe.value).toMatchObject({status:200,text:'inside',parent:'1',size:64000,truncated:true,
+        errors:expect.arrayContaining([expect.objectContaining({text:expect.stringContaining('api-click')})])})
+      expect(probe.trace).toContainEqual(expect.objectContaining({tab:probe.value.child.sessionId,op:'query'}))
+      expect(JSON.parse(readFileSync(probe.value.artifact.path,'utf8')).data.length).toBe(70000)
+      expect((await browser.tabs({kind:'list'},caller)).tabs.map(t=>t.sessionId)).toEqual([id])
+      console.info(kind,'接口落盘、控制台、弹窗提取与关闭通过',probe.value.artifact)
       const stored = await tool.execute({session_id:id,code:`
         const host = document.createElement('div')
         document.body.appendChild(host)
@@ -94,6 +135,7 @@ for (const kind of ['cdp','electron']) {
         await provider.close(other.id)
       }
       browser.releaseCaller(caller)
+      expect(existsSync(probe.value.artifact.path)).toBe(false)
       expect(existsSync(output.artifact.path)).toBe(false)
       expect(existsSync(large.artifact.path)).toBe(false)
       await provider.close(id)
@@ -127,6 +169,7 @@ for (const kind of ['cdp','electron']) {
       Reflect.apply(Reflect.get(provider,'setHolder'),provider,[session_id,'agent'])
       await provider.close(session_id)
     } finally {
+      browser.releaseCaller(caller)
       await provider.dispose()
       server.closeAllConnections()
       server.close()

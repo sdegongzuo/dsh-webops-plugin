@@ -1183,6 +1183,7 @@ export type BrowserNetworkRequest =
   | {
     readonly kind: 'list'
     readonly sessionId: string
+    readonly scriptWindow?: boolean
     /** 最多返回多少条（从最新往回）。省略 = provider 默认（50）。 */
     readonly limit?: number
     /** 只保留 URL 包含该子串的条目（大小写不敏感）。 */
@@ -1190,7 +1191,7 @@ export type BrowserNetworkRequest =
     /** 连更早文档（导航前那几页）的请求一起列。默认 false：只给当前文档的。 */
     readonly allDocuments?: boolean
   }
-  | { readonly kind: 'body'; readonly sessionId: string; readonly requestId: string }
+  | { readonly kind: 'body'; readonly sessionId: string; readonly requestId: string; readonly scriptBody?: boolean }
   | { readonly kind: 'mark'; readonly sessionId: string }
   | {
     readonly kind: 'wait'
@@ -1204,6 +1205,9 @@ export type BrowserNetworkRequest =
 
 /** 一条网络请求记录（可能是缺请求头的降级记录）。 */
 export interface BrowserNetworkEntry {
+  readonly ts?: number
+  readonly resourceType?: string
+  readonly phase?: string
   readonly requestId: string
   /** 请求方法；缺 `requestWillBeSent` 的降级记录里未知。 */
   readonly method?: string
@@ -1456,6 +1460,8 @@ export interface BrowserLocateResult {
  * （CDP 直连、Playwright、Electron 代持都实现它）。
  */
 export interface BrowserProvider {
+  scriptPopups?(parent: string, before: ReadonlySet<string> | undefined, signal: AbortSignal,
+    check: () => void): Promise<string[]>
   watchScript?(sessionId: string): { check(): { url: string; epoch: number }; dispose(): void }
   readonly id: string
   /** 人工持有时无值；用于确认恢复观察期间控制权代次未改变。 */

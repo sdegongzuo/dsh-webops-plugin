@@ -55,8 +55,9 @@ function executeScript(code: string, receipts: FakeReceipts = {}) {
     mutate: receipts.mutate ?? (async () => mutationResult()),
   }
   const ctx = { browser } as unknown as Context
-  const sessions = new ScriptSessions(ctx, new Map(), new ExecuteArtifacts(), {})
-  return sessions.run('s1', CALLER, code, 5000, 20, new ExecuteAudit())
+  const files = new ExecuteArtifacts()
+  const sessions = new ScriptSessions(ctx, new Map(), files, {})
+  return sessions.run('s1', CALLER, code, 5000, 20, new ExecuteAudit()).finally(()=>files.release('s1'))
 }
 
 async function expectBlocked(promise: Promise<unknown>) {

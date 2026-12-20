@@ -386,17 +386,34 @@ export class BrowserRuntime extends Service {
     return this.lease.onRelease(listener)
   }
 
+  async scriptPopups(parent: string, caller: BrowserCaller, before: ReadonlySet<string> | undefined, signal: AbortSignal) {
+    const provider = this.resolve()
+    const generation = this.assertHeld(parent, caller)
+    const check = () => {
+      signal.throwIfAborted()
+      if (this.assertHeld(parent, caller) !== generation)
+        throw new BrowserError('Parent changed', 'BROWSER_TAB_NOT_HELD')
+    }
+    const external = await provider.scriptPopups?.(parent, before, signal, check) ?? []
+    check()
+    if (!before) return [...this.lease.familyTargets(provider.id, parent), ...external]
+    const {tabs} = await this.tabs({kind:'list'},caller,signal)
+    check()
+    return tabs.filter(t => !before.has(t.sessionId) && this.lease.isDirectChild(provider.id,parent,t.sessionId)
+      && t.url && t.url !== 'about:blank').map(t=>t.sessionId)
+  }
+
+  watchScript(sessionId: string, caller: BrowserCaller) {
+    this.assertHeld(sessionId, caller)
+    return this.resolve().watchScript?.(sessionId)
+  }
+
   /**
    * 门禁的同步查询口：这个标签现在归本对话持有吗？
    *
    * `webpage_find` 要用它 —— 那条工具查的是工具层自己的缓存，一个 CDP 命令都不发，
    * 所以它必须**自己**在检索前过门禁，否则缓存会变成绕过占用的后门。
    */
-  watchScript(sessionId: string, caller: BrowserCaller) {
-    this.assertHeld(sessionId, caller)
-    return this.resolve().watchScript?.(sessionId)
-  }
-
   assertHeld(sessionId: string, caller: BrowserCaller | undefined): string {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()

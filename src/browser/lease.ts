@@ -707,6 +707,10 @@ export class TabLeaseRegistry {
     return false
   }
 
+  isDirectChild(providerId: string, parent: string, child: string) {
+    return this.entries.get(leaseKey(providerId, child))?.parentKey === leaseKey(providerId, parent)
+  }
+
   /**
    * 与本标签同族（弹窗父子）的全部标签 id，**含自己**。
    *

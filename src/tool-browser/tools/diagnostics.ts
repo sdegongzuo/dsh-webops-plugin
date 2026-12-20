@@ -31,7 +31,7 @@ import { annotateExecuteFailure, executeFailureState, executeLogText, executeScr
 import type { Config } from '../config.ts'
 import { ExecuteAudit } from '../orchestrator/audit.ts'
 import { ScriptSessions } from '../orchestrator/ops.ts'
-import { help, quickRef } from '../orchestrator/help.ts'
+import { help, quickRef, SDK_VERSION } from '../orchestrator/help.ts'
 import { ExecuteArtifacts } from './execute-artifacts.ts'
 import { queryResult, summarize, tooLarge } from './execute-query.ts'
 import { ExecuteResultStore, type ExecuteResultPage } from './execute-result-store.ts'
@@ -636,7 +636,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
     async execute(args, exec): Promise<ExecuteOutput> {
       if (args.help) return {
         session_id: '', method: 'help', has_value: true, epoch: 0, url: '', navigated: false,
-        truncated: false, sdk_version: '2.0', value: help[args.help],
+        truncated: false, sdk_version: SDK_VERSION, value: help[args.help],
       }
       if (!args.session_id) throw new BrowserError('Missing session_id', 'BROWSER_INVALID_PARAMS')
       const sessionId = args.session_id
@@ -654,7 +654,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           const card = teach(caller.ownerId)
           const base: ExecuteOutput = {
             session_id: sessionId, method: 'script', has_value: run.text !== undefined,
-            epoch: run.epoch, url: run.url, navigated: run.navigated, truncated: false, sdk_version: '2.0',
+            epoch: run.epoch, url: run.url, navigated: run.navigated, truncated: false, sdk_version: SDK_VERSION,
             trace: run.trace, audit_flags: run.audit_flags, logs: run.logs,
             ...(run.trace_truncated ? { trace_truncated: true } : {}),
             ...(card ? { quick_ref: card } : {}),

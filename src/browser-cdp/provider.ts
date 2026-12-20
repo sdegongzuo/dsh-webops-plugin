@@ -387,6 +387,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     target: CdpTarget,
     openerTargetId: string | undefined,
     signal?: AbortSignal,
+    beforeAdopt?: () => void,
   ): Promise<BrowserSession> {
     const connection = await this.transport.connect(target.webSocketDebuggerUrl, signal)
     const session: SessionState = {
@@ -431,19 +432,35 @@ export class CdpBrowserProvider implements BrowserProvider {
     })
     // 收编时这个标签页可能还在加载：那一段的换文档事件不是「模型之外有人动过」，记笔赊账，
     // 下面的 `reset()` 清掉已经数进去的、赊账接住迟到的。
-    session.dirty.expectSelfNavigation()
-    await this.navigation.waitForDocument(connection, signal, this.config.navigationTimeoutMs).catch(error => {
-      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') return false
+    try {
+      session.dirty.expectSelfNavigation()
+      await this.navigation.waitForDocument(connection, signal, this.config.navigationTimeoutMs).catch(error => {
+        if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') return false
+        throw error
+      })
+      const meta = await this.navigation.readPageMeta(connection, signal)
+      if (meta !== undefined && meta.url !== '') {
+        session.url = meta.url
+        session.title = meta.title
+      }
+      // 与 `open()` 同理：收编发生在这个页面加载的尾巴上，那些换文档事件不是「模型之外有人动过」——
+      // 模型这时还没见过这个页面。
+      session.dirty.reset()
+      beforeAdopt?.()
+    } catch (error) {
+      // 接入未完成时只解除调试连接，不关闭用户可见的页面。
+      if (this.sessions.get(target.id) === session) {
+        this.sessions.delete(target.id)
+        this.stateRegistry.forget(target.id)
+        this.metrics.forget(target.id)
+      }
+      session.consoleCollector.dispose()
+      session.networkCollector.dispose()
+      session.dirty.dispose()
+      releaseFrameWatch(session)
+      connection.close()
       throw error
-    })
-    const meta = await this.navigation.readPageMeta(connection, signal)
-    if (meta !== undefined && meta.url !== '') {
-      session.url = meta.url
-      session.title = meta.title
     }
-    // 与 `open()` 同理：收编发生在这个页面加载的尾巴上，那些换文档事件不是「模型之外有人动过」——
-    // 模型这时还没见过这个页面。
-    session.dirty.reset()
     // 会话**先登记在 provider 里**（上面 `sessions.set`），再通报收编 —— 通报的订阅方
     // （能力缝隙）需要立刻能对同一个 id 记账，顺序反了会让「刚收编就被操作」落空。
     for (const listener of [...this.adoptListeners]) listener(session.targetId, openerTargetId)
@@ -952,7 +969,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     await session.networkCollector.refresh(options)
     if (request.kind === 'mark' || request.kind === 'wait') return this.networkWindow(session, request, signal)
     if (request.kind === 'body') {
-      const body = await session.networkCollector.body(request.requestId, options)
+      const body = await session.networkCollector.body(request.requestId, options, request.scriptBody)
       return {
         kind: 'network',
         sessionId: session.targetId,
@@ -963,6 +980,12 @@ export class CdpBrowserProvider implements BrowserProvider {
         base64Encoded: body.base64Encoded,
         truncated: body.truncated,
       }
+    }
+    if (request.scriptWindow) {
+      const collector = session.networkCollector
+      const { document } = collector.mark()
+      return { kind: 'network', sessionId: session.targetId, action: 'list',
+        requests: collector.entries().filter(entry => entry.document === document).reverse() }
     }
     const listed = session.networkCollector.list(
       normalizeLimit(request.limit),
@@ -1045,7 +1068,31 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
   }
 
-  /** 受控页面执行仍由 provider 门禁和当前会话状态约束。 */
+  // 外部 Chrome 没有 Electron 的创建通知，仅在显式等待期间接入新的直接子页。
+  private readonly adoptingPopups = new Set<string>()
+
+  async scriptPopups(parent: string, before: ReadonlySet<string> | undefined, signal: AbortSignal, check: () => void) {
+    if (this.id !== CDP_PROVIDER_ID) return []
+    const {targetInfos} = await this.require(parent).connection.send<{
+      targetInfos: {targetId:string; type:string; openerId?:string}[]
+    }>('Target.getTargets', {}, {signal,timeoutMs:this.config.commandTimeoutMs})
+    if (!before) return targetInfos.map(t=>t.targetId)
+    const fresh = targetInfos.filter(t=>t.type === 'page' && t.openerId === parent && !before.has(t.targetId))
+    if (!fresh.length) return []
+    for (const target of await this.transport.list(signal)) {
+      if (!fresh.some(t=>t.targetId === target.id) || this.sessions.has(target.id)
+        || this.adoptingPopups.has(target.id) || !target.url || target.url === 'about:blank') continue
+      check()
+      validateTargetUrl(target.url)
+      this.adoptingPopups.add(target.id)
+      try {
+        await this.adoptSession(target, parent, signal, check)
+      } finally { this.adoptingPopups.delete(target.id) }
+      break
+    }
+    return []
+  }
+
   watchScript(sessionId: string) {
     const session = this.require(sessionId)
     const generation = session.controlGeneration

@@ -8,6 +8,8 @@ import { compileFailure, createExecuteMarker, unwrapExecuteEnvelope, wrapExecute
 import type { Config } from '../config.ts'
 import { validateTargetUrl } from '../../browser-cdp/url-policy.ts'
 import type { ExecuteAudit } from './audit.ts'
+import { setTimeout as delay } from 'node:timers/promises'
+import { readData } from './data.ts'
 import { runScript } from './run.ts'
 
 function invalid(message: string): never {
@@ -224,29 +226,102 @@ export class ScriptSessions {
     const flags = audit.flags
     const state = this.states.get(sessionId) ?? new Map<string, unknown>()
     this.states.set(sessionId, state)
-    const page = { epoch: 0, url: '', navigated: false }
-    const monitor = browser.watchScript?.(sessionId, caller)
-    const update = (result: { epoch: number; url: string; navigated?: boolean } & WallTextReceipt) => {
-      try { validateTargetUrl(result.url) } catch {
-        throw new BrowserError('Navigation destination blocked by URL policy', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+    const main = sessionId
+    const derived = new Map<string, string>()
+    const pending = new Map<number, Set<string>>()
+    let token = 0
+    const bind = (sessionId: string) => {
+      const generation = browser.assertHeld(sessionId, caller)
+      const monitor = browser.watchScript?.(sessionId, caller)
+      const page = { epoch: 0, url: '', navigated: false }
+      const update = (result: { epoch: number; url: string; navigated?: boolean } & WallTextReceipt) => {
+        try { validateTargetUrl(result.url) } catch {
+          throw new BrowserError('Navigation destination blocked by URL policy', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+        }
+        page.epoch = result.epoch
+        page.url = result.url
+        audit.visit(result.url)
+        if (result.navigated) { page.navigated = true; this.cache.delete(sessionId) }
+        if (/\/(login|signin|captcha)([/?#]|$)/i.test(page.url) || hasCaptchaOrLoginWall(result))
+          throw new BrowserError('captcha_or_login_wall_detected: ' + page.url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
       }
-      page.epoch = result.epoch
-      page.url = result.url
-      audit.visit(result.url)
-      if (result.navigated) { page.navigated = true; this.cache.delete(sessionId) }
-      if (/\/(login|signin|captcha)([/?#]|$)/i.test(page.url) || hasCaptchaOrLoginWall(result))
-        throw new BrowserError('captcha_or_login_wall_detected: ' + page.url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
+      const check = () => {
+        if (monitor) update(monitor.check())
+        if (browser.assertHeld(sessionId, caller) !== generation || this.states.get(main) !== state)
+          throw new BrowserError('Lease changed', 'BROWSER_HUMAN_HOLDING')
+      }
+      return {check, update, page, generation, users: 0, dispose:()=>monitor?.dispose()}
     }
+    const root = bind(main)
+    const scopes = new Map([[main,root]])
     const assertHeld = () => {
-      if (monitor) update(monitor.check())
-      if (browser.assertHeld(sessionId, caller) !== leaseGeneration || this.states.get(sessionId) !== state)
-        throw new BrowserError('Lease changed', 'BROWSER_HUMAN_HOLDING')
+      for (const scope of scopes.values()) scope.check()
     }
     const result = await runScript({
       code, timeout, signal, maxOps, assertHeld,
-      call: async (op,args,stepSignal,log) => {
+      call: async (op,args,stepSignal,log,sessionId = main) => {
         audit.op(op)
         const [a,b,c] = args
+        const binding = scopes.get(sessionId)
+        if (!binding) throw new BrowserError('Tab unavailable','BROWSER_TAB_NOT_HELD')
+        const {update} = binding
+        const group = op.startsWith('network.') ? 'network' : op.startsWith('console.') ? 'console'
+          : op.startsWith('popup.') || op.startsWith('tab.') ? 'tabs' : undefined
+        if (group && this.config[group] === false)
+          throw new BrowserError(group + ' disabled', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+        if (group === 'network' || group === 'console')
+          return readData(browser,caller,sessionId,op,args,stepSignal,assertHeld,this.files,main,audit)
+        if (op === 'popup.begin') {
+          const ids = await browser.scriptPopups(sessionId,caller,undefined,stepSignal)
+          pending.set(++token, new Set(ids))
+          return token
+        }
+        if (op === 'popup.await') {
+          const before = pending.get(Number(a))
+          if (!before) return invalid('Unknown popup token')
+          pending.delete(Number(a))
+          for (;;) {
+            assertHeld()
+            const ids = await browser.scriptPopups(sessionId,caller,before,stepSignal)
+            stepSignal.throwIfAborted()
+            const child = ids.find(id=>id !== main && !derived.has(id) && !scopes.has(id))
+            if (child) {
+              const popup = bind(child)
+              try {
+                popup.check()
+                derived.set(child,popup.generation)
+                return {sessionId:child,url:popup.page.url}
+              } finally { popup.dispose() }
+            }
+            await delay(250,undefined,{signal:stepSignal})
+          }
+        }
+        if (group === 'tabs') {
+          const target = string(a)
+          const generation = browser.assertHeld(target,caller)
+          const closing = b === true || op === 'tab.closeDerived'
+          if (closing && (target === main || derived.get(target) !== generation))
+            throw new BrowserError('Can only close a popup from this script','BROWSER_INVALID_PARAMS')
+          if (op === 'tab.enter') {
+            const scope = scopes.get(target) ?? bind(target)
+            scopes.set(target,scope)
+            scope.users++
+            assertHeld()
+            return
+          }
+          const scope = scopes.get(target)
+          if (!scope || !scope.users) return invalid('Tab scope expired')
+          if (--scope.users === 0 && target !== main) {
+            scope.dispose()
+            scopes.delete(target)
+          }
+          if (closing) {
+            if (scope.users) return invalid('Tab is still in use')
+            derived.delete(target)
+            await browser.tabs({kind:'close',sessionId:target},caller,stepSignal)
+          }
+          return
+        }
         if (['snapshot','click','fill','press','scroll','wait'].includes(op) && this.config[op as keyof Config] === false)
           throw new BrowserError(op + ' disabled by configuration', 'BROWSER_EXECUTE_POLICY_BLOCKED')
         if (op === 'state.get') return state.get(string(a))
@@ -261,7 +336,7 @@ export class ScriptSessions {
         if (op === 'saveArtifact') {
           const name = string(a)
           if (c !== undefined && c !== 'csv' && c !== 'text' && c !== 'json') return invalid('Invalid format')
-          const file = this.files.save(sessionId, c ?? 'json', b, name)
+          const file = this.files.save(main, c ?? 'json', b, name)
           audit.bytes += file.bytes
           return file
         }
@@ -321,7 +396,8 @@ export class ScriptSessions {
         if (outcome.satisfied === false) return invalid('Wait condition not met')
         return { epoch: outcome.epoch, navigated: outcome.navigated }
       },
-    }).finally(() => monitor?.dispose())
+    }).finally(() => { for (const scope of scopes.values()) scope.dispose() })
+    const {page} = root
     for (const flag of result.audit_flags) flags.add(flag)
     return { ...result, ...page, audit_flags: [...flags], leaseGeneration }
   }

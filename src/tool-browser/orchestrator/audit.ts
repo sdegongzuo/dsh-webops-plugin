@@ -1,5 +1,6 @@
 import { appendFileSync, lstatSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { SDK_VERSION } from './help.ts'
 import { BrowserError } from '../../browser/types.ts'
 
 const cleaned = new Map<string, string>()
@@ -40,7 +41,7 @@ export class ExecuteAudit {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
       appendFileSync(file, JSON.stringify({
-        ts, session_id:session, mode, sdk_version:'2.0', duration_ms:Math.round(performance.now()-this.start),
+        ts, session_id:session, mode, sdk_version:SDK_VERSION, duration_ms:Math.round(performance.now()-this.start),
         ops_total:ops, ops_counts:this.counts, domains_visited:[...this.domains], artifact_bytes:this.bytes,
         failure_code:failure instanceof BrowserError ? failure.code : failure ? 'UNKNOWN' : undefined,
         audit_flags:[...this.flags], single_step_script_flag:mode==='script' && ops<=2,

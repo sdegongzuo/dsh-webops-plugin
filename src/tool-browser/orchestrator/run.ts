@@ -5,7 +5,7 @@ import { DEFAULT_CONFIG } from '../../browser-cdp/provider-config.ts'
 import { scriptInput } from '../../browser/script-input.ts'
 import { CHECKPOINT_LIMIT, CHECKPOINT_STRIDE, scriptWorker } from './worker.ts'
 
-type Step = { step: number; op: string; ms: number; ok: boolean; err_code?: string }
+type Step = { tab?: string; step: number; op: string; ms: number; ok: boolean; err_code?: string }
 export type Progress = { logs: string[]; checkpoint?: unknown; trace: Step[]; audit_flags: string[]; trace_truncated?: boolean }
 /** 大返回值只取首尾与长度参与熔断签名，避免每步全量 JSON.stringify + sha256 的抖动。 */
 function stepSignature(op: string, args: unknown[], value: unknown): string {
@@ -22,7 +22,7 @@ type Options = {
   /** 前台等待预算；输入单步超时必须比它长，否则人工占前台时会先报预算超限。 */
   foregroundBudgetMs?: number
   assertHeld(): void
-  call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void): Promise<unknown>
+  call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string): Promise<unknown>
 }
 
 export function runScript(options: Options): Promise<Progress & { text?: string }> {
@@ -44,7 +44,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       readLogs = lines.length
     }
     let previousError: BrowserError | undefined
-    let foreground = false
+    let callbackError: BrowserError | undefined
+    let foreground = false, depth = 0
     scriptInput.set(controller.signal, waiting => {
       foreground = waiting
       if (waiting && !progress.audit_flags.includes('foreground_wait_deferred')) progress.audit_flags.push('foreground_wait_deferred')
@@ -114,7 +115,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       progress.checkpoint = msg.checkpoint
       options.assertHeld()
       if (msg.done && Object.hasOwn(msg.done,'error')) {
-        throw previousError && previousError.code === msg.done.code ? previousError :
+        const cause = previousError ?? callbackError
+        throw cause && cause.code === msg.done.code ? cause :
           new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       }
       if (!msg.request && msg.done) {
@@ -123,25 +125,33 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         return
       }
       if (++steps > options.maxOps) throw budget('max_ops exceeded')
-      const { op, args, id } = JSON.parse(msg.request)
+      const { op, args, id, sessionId: tab } = JSON.parse(msg.request)
       if (typeof op !== 'string' || !Array.isArray(args)) throw budget('Invalid RPC')
+      if (op === 'tab.enter' && depth >= 2) throw budget('withTab depth exceeded')
       const started = Date.now()
       const input = ['click','fill','press'].includes(op)
       if (input && started - lastWrite < 80) await delay(100, undefined, { signal: controller.signal })
       if (failed || controller.signal.aborted) return
       options.assertHeld()
       if (input) lastWrite = Date.now()
-      const opts = op === 'query' ? args[2] : args[0]
+      const polling = op === 'network.waitForResponse' || op === 'popup.await'
+      const opts = polling ? args[1] : op === 'query' ? args[2] : args[0]
+      if (polling && opts?.timeoutMs !== undefined && !Number.isFinite(opts.timeoutMs))
+        throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       // 输入单步必须比 provider 的前台排队预算长，否则人工持续占前台时会先报预算超限。
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
       const rawTimeout = Number(opts?.timeoutMs ?? (opts?.ms ? Number(opts.ms) + 1000 : 10000))
-      const timeout = op === 'wait' || op === 'query'
+      const timeout = polling || op === 'wait' || op === 'query'
         ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000)) : input ? inputTimeout : 10000
       const timer = setTimeout(() => fail(budget('Step timeout: ' + op)), timeout)
       let value: unknown
       try {
         if (failed || controller.signal.aborted) return
-        value = await options.call(op, args, controller.signal, append)
+        value = await options.call(op, args, controller.signal, append, tab)
+        if (op === 'tab.enter') depth++
+        if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
+        // finally 中的标签清理成功时，保留回调原始错误码，但本步仍返回成功。
+        callbackError = op === 'tab.leave' || op === 'tab.closeDerived' ? previousError ?? callbackError : undefined
         previousError = undefined
       } catch (error) {
         if (error instanceof BrowserError && error.code === 'BROWSER_WINDOW_HUMAN_FOREGROUND')
@@ -155,12 +165,12 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (controller.signal.aborted) return
       options.assertHeld()
       const code = previousError?.code
-      progress.trace.push({ step: steps, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
+      progress.trace.push({ ...(tab ? {tab} : {}), step: steps, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
       if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
-      const signature = code ?? stepSignature(op, args, value)
+      const signature = code ?? stepSignature(tab ? tab + ":" + op : op, args, value)
       same = signature === last ? same + 1 : 1
       last = signature
-      if (same >= (code ? 3 : 5) && (code || op !== 'wait'))
+      if (!polling && same >= (code ? 3 : 5) && (code || op !== 'wait'))
         throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
       worker.postMessage(JSON.stringify({ id, value, error: previousError?.message, code }))
     }

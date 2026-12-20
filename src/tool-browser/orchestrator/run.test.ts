@@ -124,3 +124,11 @@ it('接管中断挂起等待并保留进度，不执行后续输入', async () =
   expect(cancelled).toBe(true)
   expect(calls).toEqual(['wait'])
 })
+
+it('子标签共用预算、追踪及深度上限', async () => {
+  const code = "return ops.withTab('child', t=>t.network.recent())"
+  expect((await runScript({...options,code})).trace).toContainEqual(expect.objectContaining({tab:'child',op:'network.recent'}))
+  await expect(runScript({...options,code,maxOps:1})).rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+  await expect(runScript({...options,code:"const f=()=>ops.withTab('child',f); await f()"}))
+    .rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+})

@@ -83,6 +83,8 @@ export const NETWORK_TABLE_MAX_URL_CHARS = 2_000_000
 
 /** 一条网络请求（可能是降级的半截记录）。 */
 export interface NetworkEntry {
+  readonly ts?: number
+  readonly resourceType?: string
   readonly requestId: string
   /** 请求方法；半截记录里未知（缺 `requestWillBeSent`）。 */
   readonly method?: string
@@ -120,6 +122,8 @@ interface LoadingFailedParams {
 
 /** 一条请求在表里的可变形态。 */
 interface MutableEntry {
+  ts?: number
+  resourceType?: string
   requestId: string
   method?: string
   url: string
@@ -292,7 +296,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
    * @param requestId - 事件里的请求 id。
    * @param options - 单次命令的超时与取消信号。
    */
-  async body(requestId: string, options: { signal?: AbortSignal | undefined; timeoutMs: number }): Promise<NetworkBodyResult> {
+  async body(requestId: string, options: { signal?: AbortSignal | undefined; timeoutMs: number }, scriptBody = false): Promise<NetworkBodyResult> {
     const response = await this.connection.send<{ body?: unknown; base64Encoded?: unknown }>(
       'Network.getResponseBody',
       { requestId },
@@ -300,7 +304,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     )
     const body = typeof response.body === 'string' ? response.body : ''
     const base64Encoded = response.base64Encoded === true
-    const cap = base64Encoded ? NETWORK_MAX_BASE64_CHARS : NETWORK_MAX_BODY_CHARS
+    const cap = scriptBody ? 14_000_000 : base64Encoded ? NETWORK_MAX_BASE64_CHARS : NETWORK_MAX_BODY_CHARS
     if (body.length <= cap) return { body, base64Encoded, truncated: false }
     return {
       body: `${body.slice(0, cap)}\n…[truncated ${body.length - cap} chars]`,
@@ -338,6 +342,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     const phase = entry.phase ?? previous?.phase ?? (entry.errorText !== undefined ? 'failed' : entry.status !== undefined ? 'headers' : 'started')
     const stored = {
       ...entry,
+      ts: previous?.ts ?? entry.ts ?? Date.now(),
       document: previous?.document ?? entry.document ?? this.document,
       seq,
       phase,
@@ -366,6 +371,8 @@ function readString(source: Record<string, unknown>, key: string): string | unde
       requestId,
       url: readString(requestRecord, 'url') ?? '',
       phase: 'started',
+      ...(typeof record['type'] === 'string' ? { resourceType: record['type'] } : {}),
+      ...(typeof record['wallTime'] === 'number' ? { ts: Math.round(record['wallTime'] * 1000) } : {}),
       ...method !== undefined ? { method } : {},
     })
     this.inflightIds.add(requestId)
