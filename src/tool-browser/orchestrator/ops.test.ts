@@ -259,3 +259,79 @@ describe('脚本执行：普通 URL 上的验证码内容也必须拦截', () =>
       .resolves.toMatchObject({ url: PAGE_URL })
   })
 })
+
+describe('AC-3：query 静态守卫放行普通局部对象动态键并保留 DOM 写绕过拦截', () => {
+  it('放行 e2-1 真实表格提取脚本 headers.forEach((h,i) => o[h] = cells[i])', async () => {
+    const e21 = [
+      'return await ops.query(() => {',
+      "  const headers = Array.from(document.querySelectorAll('thead th')).map(th => th.innerText.trim())",
+      "  const rows = Array.from(document.querySelectorAll('tbody tr'))",
+      '  return rows.map(tr => {',
+      "    const cells = Array.from(tr.querySelectorAll('td')).map(td => td.innerText.trim())",
+      '    const o = {}',
+      '    headers.forEach((h, i) => o[h] = cells[i])',
+      '    return o',
+      '  })',
+      '})',
+    ].join('\n')
+    await expect(executeScript(e21)).resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it.each([
+    "return await ops.query(() => { const o = {}; const h = 'k'; const cells = [1]; const i = 0; o[h] = cells[i]; return o[h] })",
+    "return await ops.query(() => { const map = {}; const key = 'k'; const val = 2; map[key] = val; return map[key] })",
+    "return await ops.query(() => { const list = []; const i = 0; list[i] = 3; return list[i] })",
+    "return await ops.query(() => { const counts = {a: 1}; const k = 'a'; counts[k]++; return counts[k] })",
+    "return await ops.query(() => { const obj = {a: {b: 1}}; const k = 'a'; return obj[k].b })",
+    "return await ops.query(() => { const cells = Array.from(document.querySelectorAll('td')).map(td => td.innerText); const i = 0; return cells[i] })",
+  ])('放行普通局部对象的动态键读写：%s', async code => {
+    await expect(executeScript(code)).resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it.each([
+    "await ops.query(() => { const el = document.body; el.click() })",
+    "await ops.query(() => { const el = document.body; el['click']() })",
+    "await ops.query(() => { const el = document.body; el['dispatchEvent'](new Event('x')) })",
+    "await ops.query(() => { const el = document.body; el.submit() })",
+    "await ops.query(() => { const el = document.body; el.requestSubmit() })",
+    "await ops.query(() => { const el = document.body; el.value = 'x' })",
+    "await ops.query(() => { const el = document.body; el['value'] = 'x' })",
+    "await ops.query(() => { const el = document.body; const kw = 'click'; el[kw]() })",
+    "await ops.query(() => { const el = document.body; const kw = 'click'; el[kw].call(el) })",
+    "await ops.query(() => { const el = document.body; const k = 'value'; el[k] = 'x' })",
+    "await ops.query(() => { const key = 'value'; document.body[key] = 'x' })",
+    "await ops.query(() => { const key = 'value'; document.body[key]++ })",
+    "await ops.query(() => { const o = {}; { const o = document.body; const k = 'value'; o[k] = 'x' } })",
+    "await ops.query(() => { let o = {}; o = document.body; const k = 'value'; o[k] = 'x' })",
+    'await ops.query(() => { const i = 0; return document.forms[i] })',
+  ])('仍拦截 DOM 写绕过与 document 根动态读：%s', async code => {
+    await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+  })
+
+  it('动态方法调用按写绕过分类，报错引导使用 ops.click/fill/press', async () => {
+    const error = await executeScript("await ops.query(() => { const el = document.body; const kw = 'click'; el[kw]() })").catch(e => e)
+    expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    expect(String(error.message)).toContain('Dynamic method call blocked. Use ops.click, ops.fill or ops.press.')
+  })
+})
+
+describe('脚本宿主全局守卫：document/window 访问即抛 ops.query 引导', () => {
+  it.each([
+    "document.querySelector('a')",
+    'window.location.href',
+    'document',
+    'window',
+    'globalThis.document',
+    'globalThis.window',
+  ])('顶层访问 %s 得到明确文案', async expression => {
+    const error = await executeScript('return ' + expression).catch(e => e)
+    expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    const message = String((error as Error).message)
+    expect(message).toContain('execute_state=threw')
+    expect(message).toContain('document/window is not available in script host; run DOM code inside await ops.query(() => ...)')
+  })
+
+  it('守卫不影响脚本宿主 bootstrap 与普通脚本返回', async () => {
+    await expect(executeScript('const a = 1 + 1; return { a }')).resolves.toMatchObject({ text: '{"a":2}' })
+  })
+})

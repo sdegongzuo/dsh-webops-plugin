@@ -2,7 +2,7 @@ export const SDK_VERSION = '2.2'
 export const quickRef = 'SDK '+SDK_VERSION+' · await ops.query(fn,arg?) / snapshot() / click(ref) / fill(ref,text) / press(key,{ref}) / scroll(opts) / wait(opts) / state.get,set,delete / saveArtifact(name,data,format?) / network / console / screenshot / waitForDownload / waitForPopup / withTab. log(...args), checkpoint(data).'
 
 export const help = {
-  script: `SDK ${SDK_VERSION} · await ops methods. log(...args), checkpoint(data), signal.
+  script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. await ops methods. log(...args), checkpoint(data), signal.
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?) // no closure
 snapshot({regionRef?}?) => {refs,text,epoch}
 click(ref,{waitText?}?), fill(ref,text), press(key,{ref?,waitText?}?)

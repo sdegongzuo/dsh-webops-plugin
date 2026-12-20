@@ -6,7 +6,22 @@ import { scriptInput } from '../../browser/script-input.ts'
 import { CHECKPOINT_LIMIT, CHECKPOINT_STRIDE, scriptWorker } from './worker.ts'
 
 type Step = { tab?: string; step: number; op: string; ms: number; ok: boolean; err_code?: string }
-export type Progress = { logs: string[]; checkpoint?: unknown; trace: Step[]; audit_flags: string[]; trace_truncated?: boolean }
+/** 本次脚本通过 ops.* 成功落盘的文件；只保留回显与校验所需字段（不含 sample 正文）。 */
+export type ScriptArtifact = { path: string; name: string; mime: string; bytes: number; sha256: string }
+export type Progress = { logs: string[]; checkpoint?: unknown; trace: Step[]; audit_flags: string[]; trace_truncated?: boolean; artifacts?: ScriptArtifact[] }
+/** 会产生落盘文件的 op；network.getBody 只有带 saveAs 时结果里才有 artifact。 */
+const ARTIFACT_OPS = new Set(['saveArtifact', 'screenshot', 'network.getBody', 'download.await'])
+/** 从成功步骤的返回值里提取落盘记录；字段不全（如未落盘的 getBody）返回 undefined。 */
+function savedArtifact(op: string, value: unknown): ScriptArtifact | undefined {
+  if (!ARTIFACT_OPS.has(op) || value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const source = op === 'network.getBody' ? record['artifact'] : record
+  if (source === null || typeof source !== 'object') return undefined
+  const { path, name, mime, bytes, sha256 } = source as Record<string, unknown>
+  if (typeof path !== 'string' || !path || typeof name !== 'string' || !name || typeof mime !== 'string' || !mime
+    || typeof bytes !== 'number' || !Number.isFinite(bytes) || typeof sha256 !== 'string' || !sha256) return undefined
+  return { path, name, mime, bytes, sha256 }
+}
 /** 大返回值只取首尾与长度参与熔断签名，避免每步全量 JSON.stringify + sha256 的抖动。 */
 function stepSignature(op: string, args: unknown[], value: unknown): string {
   const raw = JSON.stringify([op, args, value]) ?? ''
@@ -167,6 +182,12 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (controller.signal.aborted) return
       options.assertHeld()
       const code = previousError?.code
+      // 落盘成功即记录（即便后续步骤失败，进度里也能看到已生成的文件）；失败步骤的返回值不采信。
+      const artifact = code ? undefined : savedArtifact(op, value)
+      if (artifact) {
+        progress.artifacts ??= []
+        if (!progress.artifacts.some(item => item.path === artifact.path)) progress.artifacts.push(artifact)
+      }
       progress.trace.push({ ...(tab ? {tab} : {}), step: steps, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
       if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
       const signature = code ?? stepSignature(tab ? tab + ":" + op : op, args, value)

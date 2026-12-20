@@ -33,6 +33,8 @@ import type { BrowserRef, BrowserStaleRefReason } from '../browser/types.ts'
  */
 export interface RefTarget {
   readonly executeAnchor?: RefAnchor
+  /** 快照 ref 的最近行容器上下文哈希；写前校验用，行内容变化即 stale。 */
+  readonly rowContextHash?: string
   readonly ref: string
   readonly role: string
   readonly name: string
@@ -651,6 +653,7 @@ function bindTarget(ref: string, row: RefPublishRow, semanticKey: string): RefTa
     ...(row.frameUrl !== undefined && row.frameUrl !== '' ? { frameUrl: row.frameUrl } : {}),
     ...(row.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: row.rootOwnerBackendNodeId } : {}),
     ...(row.cdpSessionId !== undefined ? { cdpSessionId: row.cdpSessionId } : {}),
+    ...(row.rowContextHash !== undefined && row.rowContextHash !== '' ? { rowContextHash: row.rowContextHash } : {}),
   }
 }
 

@@ -54,3 +54,33 @@ it('离线审计汇总支持 --days/等号参数、失败码 Top 10 与非法参
 function tomorrow(day:string) {
   return new Date(Date.parse(day + 'T00:00:00.000Z') + 86400000).toISOString().slice(0,10)
 }
+
+it('单条记录内重复 audit_flags 去重，占比不超过 1',()=>{
+  const dir = mkdtempSync(join(tmpdir(),'audit-summary-'))
+  try {
+    writeFileSync(join(dir,'2026-01-03.jsonl'),[
+      JSON.stringify({mode:'page',audit_flags:['dup','dup','dup']}),
+      JSON.stringify({mode:'script',ops_total:3,duration_ms:10,audit_flags:['dup','other','other']}),
+      JSON.stringify({mode:'page',audit_flags:['other']}),
+    ].join('\n'))
+    const result = spawnSync(process.execPath,['scripts/audit-summary.mjs','--dir',dir,'--json'],{encoding:'utf8'})
+    expect(result.status).toBe(0)
+    const summary = JSON.parse(result.stdout)
+    expect(summary.total).toBe(3)
+    expect(summary.audit_flags).toEqual({dup:{count:2,ratio:2/3},other:{count:2,ratio:2/3}})
+    for (const {count,ratio} of Object.values(summary.audit_flags) as {count:number,ratio:number}[]) {
+      expect(count).toBeLessThanOrEqual(summary.total)
+      expect(ratio).toBeLessThanOrEqual(1)
+    }
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+})
+
+it('离线审计汇总忽略 pnpm 透传的 -- 参数',()=>{
+  const dir = mkdtempSync(join(tmpdir(),'audit-summary-'))
+  try {
+    writeFileSync(join(dir,'2026-01-04.jsonl'),JSON.stringify({mode:'page',audit_flags:['x']})+'\n')
+    const result = spawnSync(process.execPath,['scripts/audit-summary.mjs','--','--dir',dir,'--json'],{encoding:'utf8'})
+    expect(result.status).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({total:1,malformed_lines:0,audit_flags:{x:{count:1,ratio:1}}})
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+})

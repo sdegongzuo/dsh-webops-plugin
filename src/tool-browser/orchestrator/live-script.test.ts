@@ -37,7 +37,7 @@ for (const kind of ['cdp','electron']) {
         req.on('close',()=>clearInterval(timer))
         return
       }
-      if (req.url === '/api') { res.end(JSON.stringify({data:'x'.repeat(70000)})); return }
+      if (req.url === '/api') { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({data:'x'.repeat(70000)})); return }
       if (req.url === '/app.js') {
         res.setHeader('Content-Type','text/javascript')
         res.end(`document.querySelector('#api').onclick=()=>{console.error('api-click'); fetch('/api')}

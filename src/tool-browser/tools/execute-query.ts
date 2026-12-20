@@ -11,8 +11,16 @@ const context = vm.createContext(Object.create(null), {
 })
 try {
   const input = JSON.stringify(workerData.text)
-  const source = '"use strict"; const data = JSON.parse(' + input + '); JSON.stringify((\n' + workerData.code + '\n))'
-  const text = vm.runInContext(source, context, { timeout: 1000, displayErrors: false })
+  const head = '"use strict"; const data = JSON.parse(' + input + '); JSON.stringify('
+  let script
+  try {
+    // 先只编译裸同步表达式（不执行）；能编译就不尝试函数体，避免副作用执行两次。
+    script = new vm.Script(head + '(\n' + workerData.code + '\n))')
+  } catch {
+    // 仅在表达式编译失败时才回退为带 return 的函数体。
+    script = new vm.Script(head + '(function(){\n' + workerData.code + '\n})())')
+  }
+  const text = script.runInContext(context, { timeout: 1000, displayErrors: false })
   parentPort.postMessage(typeof text !== 'string' ? null : text.length > workerData.limit ? false : text)
 } catch {
   parentPort.postMessage(null)
@@ -29,7 +37,7 @@ export function queryResult(text: string, code: string, signal?: AbortSignal, ex
     const fail = () => {
       stop()
       reject(new BrowserError(
-      'execute_state=not_started. Cache query failed. Use a synchronous expression such as data.slice(0, 3) within 1000 ms.',
+      'execute_state=not_started. Cache query failed. Use a synchronous expression or a function body with return, such as data.slice(0, 3) or return data.slice(0, 3), within 1000 ms.',
       'BROWSER_EXECUTE_SCRIPT_ERROR', { actionSent: 'false', retry: 'retry' },
       ))
     }

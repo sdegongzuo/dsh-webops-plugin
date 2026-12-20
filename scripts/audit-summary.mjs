@@ -16,6 +16,7 @@ function parseArgs(argv) {
   const options = { json: false }
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i]
+    if (arg === '--') continue
     let inline
     const eq = arg.indexOf('=')
     if (arg.startsWith('--') && eq > 2) {
@@ -67,13 +68,15 @@ function listFiles(dir) {
     if (error?.code === 'ENOENT') return []
     throw error
   }
+  let dirIsSymbolicLink = false
+  try { dirIsSymbolicLink = lstatSync(dir).isSymbolicLink() } catch { /* 读取期间被清理的目录按空处理 */ }
+  if (dirIsSymbolicLink) return []
   const files = []
   for (const name of names) {
     if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue
     const path = join(dir, name)
     try {
-      const stat = lstatSync(path)
-      if (stat.isFile() && !lstatSync(dir).isSymbolicLink()) files.push({ name, path, day: name.slice(0, 10) })
+      if (lstatSync(path).isFile()) files.push({ name, path, day: name.slice(0, 10) })
     } catch { /* 读取期间被清理的文件跳过 */ }
   }
   return files.sort((a, b) => a.name.localeCompare(b.name))
@@ -117,7 +120,7 @@ function summarize(records) {
       failures.set(record.failure_code, (failures.get(record.failure_code) ?? 0) + 1)
     else failures.set('UNKNOWN', (failures.get('UNKNOWN') ?? 0) + 1)
     if (Array.isArray(record.audit_flags))
-      for (const flag of record.audit_flags)
+      for (const flag of new Set(record.audit_flags))
         if (typeof flag === 'string') flags.set(flag, (flags.get(flag) ?? 0) + 1)
     if (isFiniteNumber(record.artifact_bytes) && record.artifact_bytes >= 0) {
       artifactTotal += record.artifact_bytes

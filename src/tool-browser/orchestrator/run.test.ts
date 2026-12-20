@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
 import { BrowserError } from '../../browser/types.ts'
 import { scriptInput } from '../../browser/script-input.ts'
@@ -184,4 +186,81 @@ it('子标签共用预算、追踪及深度上限', async () => {
   await expect(runScript({...options,code,maxOps:1})).rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
   await expect(runScript({...options,code:"const f=()=>ops.withTab('child',f); await f()"}))
     .rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+})
+
+/** 模拟 ops.* 成功落盘时的返回值（save() 还带 sample 正文，落盘清单不应转抄它）。 */
+function saved(name: string, extra: Record<string, unknown> = {}) {
+  return {
+    path: join(tmpdir(), 'webops-artifacts', 'fixture', name), name, mime: 'application/json',
+    bytes: 11, sha256: 'a'.repeat(64), sample: '{"ok":true}', ...extra,
+  }
+}
+
+it('saveArtifact 仅 return {ok:true} 时也记录落盘清单，且不含 sample', async () => {
+  const file = saved('out.json')
+  const result = await runScript({ ...options,
+    code: "await ops.saveArtifact('out.json',{ok:true}); return {ok:true}",
+    async call(op) { return op === 'saveArtifact' ? file : 1 },
+  })
+  expect(result.text).toBe('{"ok":true}')
+  expect(result.artifacts).toEqual([{
+    path: file.path, name: 'out.json', mime: 'application/json', bytes: 11, sha256: file.sha256,
+  }])
+  expect(result.artifacts?.[0]).not.toHaveProperty('sample')
+})
+
+it('脚本返回 undefined 仍带 artifacts；未落盘时结果不含 artifacts 字段', async () => {
+  const savedOnly = await runScript({ ...options,
+    code: "await ops.saveArtifact('only.json',{a:1})",
+    async call(op) { return op === 'saveArtifact' ? saved('only.json') : 1 },
+  })
+  expect(savedOnly.text).toBeUndefined()
+  expect(savedOnly.artifacts).toEqual([expect.objectContaining({ path: expect.any(String), name: 'only.json' })])
+  const plain = await runScript({ ...options, code: 'return 1' })
+  expect(plain).not.toHaveProperty('artifacts')
+  const getBodyInline = await runScript({ ...options,
+    code: "return await ops.network.getBody('req-1')",
+    async call(op) { return op === 'network.getBody' ? { truncated: false, text: '{"ok":true}' } : 1 },
+  })
+  expect(JSON.parse(getBodyInline.text ?? 'null')).toEqual({ truncated: false, text: '{"ok":true}' })
+  expect(getBodyInline).not.toHaveProperty('artifacts')
+})
+
+it('screenshot、waitForDownload 与 network.getBody(saveAs) 的落盘都记入 artifacts', async () => {
+  const shot = saved('shot-1.png', { mime: 'image/png', bytes: 3, sample: 'iVBORw0KGgo=' })
+  const download = saved('report.txt', { mime: 'text/plain', bytes: 4, sample: 'data' })
+  const body = saved('body.json', { mime: 'text/plain', bytes: 11, sample: '{"ok":true}' })
+  const result = await runScript({ ...options,
+    code: `
+      await ops.screenshot()
+      await ops.waitForDownload(() => ops.click('e1'), { saveAs: 'report.txt' })
+      await ops.network.getBody('req-1', { saveAs: 'body.json' })
+      return { ok: true }
+    `,
+    async call(op) {
+      if (op === 'screenshot') return shot
+      if (op === 'download.begin') return 1
+      if (op === 'download.await') return download
+      if (op === 'network.getBody') return { truncated: false, artifact: {
+        path: body.path, name: body.name, mime: body.mime, bytes: body.bytes, sha256: body.sha256,
+      } }
+      if (op === 'click') return { epoch: 1, navigated: false }
+      return 1
+    },
+  })
+  expect(result.artifacts?.map(item => item.name)).toEqual(['shot-1.png', 'report.txt', 'body.json'])
+  for (const item of result.artifacts ?? [])
+    expect(Object.keys(item).sort()).toEqual(['bytes', 'mime', 'name', 'path', 'sha256'])
+  expect(result.artifacts?.[2]).toEqual({ path: body.path, name: 'body.json', mime: 'text/plain', bytes: 11, sha256: body.sha256 })
+})
+
+it('超过 50 步 trace 截断时 artifacts 仍完整保留', async () => {
+  const result = await runScript({ ...options, timeout: 5000, maxOps: 60,
+    code: "for (let i = 0; i < 51; i++) await ops.saveArtifact('f' + i + '.json', i); return {ok:true}",
+    async call(_op, args) { return saved(String(args[0])) },
+  })
+  expect(result.trace_truncated).toBe(true)
+  expect(result.trace).toHaveLength(50)
+  expect(result.artifacts).toHaveLength(51)
+  expect(result.artifacts?.map(item => item.name)).toEqual(Array.from({ length: 51 }, (_, i) => `f${i}.json`))
 })

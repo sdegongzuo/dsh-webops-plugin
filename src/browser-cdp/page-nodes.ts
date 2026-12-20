@@ -6,8 +6,8 @@ import {
   BrowserError,
   type BrowserRevalidateFailure,
 } from '../browser/types.ts'
-import { staleMint, verifyAnchor } from './execute-anchor.ts'
-import type { RefTarget } from './refs.ts'
+import { READ_ROW_CONTEXT_HASH, staleMint, verifyAnchor } from './execute-anchor.ts'
+import type { RefPublishRow, RefTarget } from './refs.ts'
 import { sameDocumentIdentity } from './dirty.ts'
 import type { StaleRefMetrics } from './metrics.ts'
 import {
@@ -20,6 +20,7 @@ import {
   type ScreenshotClip,
   type BoxModelResult,
   type LayoutMetricsResult,
+  type CallFunctionResult,
 } from './provider-session.ts'
 import {
   boxCenteredInViewport,
@@ -50,6 +51,64 @@ export class PageNodes {
     private readonly config: Pick<ResolvedConfig, 'commandTimeoutMs'>,
     private readonly metrics: StaleRefMetrics,
   ) {}
+
+  /**
+   * 给本次快照的可操作行补充最近行容器上下文哈希（并发上限 16，单行失败不拖垮整次快照）。
+   * 只有快照时记下「按钮当时属于哪一行」，写前才能识别原地复用 DOM 换行号的静默错点。
+   */
+  async withRowContextHashes(session: SessionState, rows: readonly RefPublishRow[], signal?: AbortSignal): Promise<RefPublishRow[]> {
+    if (rows.length === 0) return []
+    const annotated = new Array<RefPublishRow>(rows.length)
+    let next = 0
+    const lane = async () => {
+      for (;;) {
+        const index = next++
+        if (index >= rows.length) return
+        const row = rows[index] as RefPublishRow
+        annotated[index] = await this.readRowContextHash(session, row, signal)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(16, rows.length) }, lane))
+    return annotated
+  }
+
+  private async readRowContextHash(session: SessionState, row: RefPublishRow, signal?: AbortSignal): Promise<RefPublishRow> {
+    // 只有当 AX 祖先里确有行容器（tr→row / li→listitem）才值得采样；普通控件不额外发
+    // DOM.resolveNode，避免快照阶段无谓碰节点（loaderId 变化时写前必须零节点解析）。
+    if (!/(?:^|>)(?:row|listitem)(?::|>|$)/.test(row.ancestorPath ?? '')) return row
+    try {
+      const objectId = await this.resolveNodeObjectId(session, row.backendNodeId, signal, row.cdpSessionId)
+      if (objectId === undefined) return row
+      try {
+        const response = await session.connection.send<CallFunctionResult>('Runtime.callFunctionOn',
+          { objectId, functionDeclaration: READ_ROW_CONTEXT_HASH, returnByValue: true },
+          this.nodeOptions(signal, row.cdpSessionId))
+        const hash = response.result?.value
+        return typeof hash === 'string' && hash.length > 0 ? { ...row, rowContextHash: hash } : row
+      } finally {
+        this.releaseObject(session, objectId, undefined, row.cdpSessionId)
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error
+      return row
+    }
+  }
+
+  /** 快照 ref 的写前校验：行上下文哈希与快照时不一致即 BROWSER_STALE_REF，绝不继续派发。 */
+  private async verifyRowContext(session: SessionState, target: RefTarget, objectId: string, signal?: AbortSignal, budget?: NodeCommandBudget): Promise<void> {
+    if (target.rowContextHash === undefined) return
+    const response = await session.connection.send<CallFunctionResult>('Runtime.callFunctionOn',
+      { objectId, functionDeclaration: READ_ROW_CONTEXT_HASH, returnByValue: true },
+      this.nodeOptionsWithBudget(signal, target.cdpSessionId, budget))
+    if (response.result?.value !== target.rowContextHash) {
+      this.metrics.noteStale(session.targetId, 'row_changed')
+      throw new BrowserError(
+        `the row containing ref "${target.ref}" changed since the snapshot (the page may have reused the row for another item); the action was NOT dispatched; run webpage_snapshot again`,
+        'BROWSER_STALE_REF',
+        { reason: 'row_changed', dispatchState: 'not_dispatched' },
+      )
+    }
+  }
 
   /**
    * P3：按 ref 现算元素的视口坐标盒（方案 4.3 / 4.4）。
@@ -354,6 +413,7 @@ export class PageNodes {
     }
     try {
       if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
+      else await this.verifyRowContext(session, target, objectId, signal, options?.budget)
       await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true, target.cdpSessionId, options?.budget)
       return objectId
     } catch (error) {
@@ -408,6 +468,7 @@ export class PageNodes {
         )
       }
       if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
+      else await this.verifyRowContext(session, target, objectId, signal, budget)
       await this.assertPreActionGate(session, ref, objectId, signal, false, target.cdpSessionId, budget)
       const checked = await session.connection.send<EvaluateResult>(
         'Runtime.callFunctionOn',

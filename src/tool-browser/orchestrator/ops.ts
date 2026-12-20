@@ -49,21 +49,199 @@ function asNode(value: unknown): AstNode | undefined {
     ? value as AstNode : undefined
 }
 
-/** 迭代遍历整棵 AST，只下钻节点与节点数组，避免深递归爆栈。 */
-function walkAst(root: unknown, visit: (node: AstNode) => void): void {
+/** 词法作用域：bindings 记录名字是否绑定到 `const` 对象/数组字面量。 */
+type QueryScope = { parent: QueryScope | undefined; bindings: Map<string, boolean> }
+
+/** 收集绑定模式里的所有标识符（解构、默认值、剩余参数都按非普通字面量处理）。 */
+function patternNames(pattern: unknown, names: string[]): void {
+  const node = asNode(pattern)
+  if (!node) return
+  if (node.type === 'Identifier') {
+    if (typeof node['name'] === 'string') names.push(node['name'])
+  } else if (node.type === 'AssignmentPattern') {
+    patternNames(node['left'], names)
+  } else if (node.type === 'RestElement') {
+    patternNames(node['argument'], names)
+  } else if (node.type === 'ArrayPattern') {
+    const elements = node['elements']
+    if (Array.isArray(elements)) for (const element of elements) patternNames(element, names)
+  } else if (node.type === 'ObjectPattern') {
+    const properties = node['properties']
+    if (Array.isArray(properties)) for (const property of properties) {
+      const prop = asNode(property)
+      if (prop) patternNames(prop.type === 'RestElement' ? prop['argument'] : prop['value'], names)
+    }
+  }
+}
+
+function bindPattern(scope: QueryScope, pattern: unknown, plainLiteral: boolean): void {
+  const names: string[] = []
+  patternNames(pattern, names)
+  for (const name of names) scope.bindings.set(name, plainLiteral)
+}
+
+/** 仅 `const x = {}` / `const x = []` 这类不可重新赋值的普通局部字面量绑定允许动态键写入。 */
+function isPlainLiteralInit(node: unknown): boolean {
+  const ast = asNode(node)
+  return ast?.type === 'ObjectExpression' || ast?.type === 'ArrayExpression'
+}
+
+/** 块级 let/const/函数/类声明；逐声明判断，避免同一行里混入的普通绑定被一起放行。 */
+function declareLexical(scope: QueryScope, statements: unknown): void {
+  if (!Array.isArray(statements)) return
+  for (const raw of statements) {
+    const stmt = asNode(raw)
+    if (!stmt) continue
+    if (stmt.type === 'VariableDeclaration' && stmt['kind'] !== 'var') {
+      const declarations = stmt['declarations']
+      if (!Array.isArray(declarations)) continue
+      for (const rawDecl of declarations) {
+        const decl = asNode(rawDecl)
+        if (!decl) continue
+        const id = asNode(decl['id'])
+        const plainLiteral = stmt['kind'] === 'const' && id?.type === 'Identifier' && isPlainLiteralInit(decl['init'])
+        bindPattern(scope, decl['id'], plainLiteral)
+      }
+    } else if (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') {
+      const id = asNode(stmt['id'])
+      if (id?.type === 'Identifier' && typeof id['name'] === 'string') scope.bindings.set(id['name'], false)
+    }
+  }
+}
+
+/** var 提升到函数/程序作用域，可能被重新赋值为 DOM 对象，一律不算普通字面量绑定。 */
+function collectVarBindings(root: unknown, scope: QueryScope): void {
   const stack: unknown[] = [root]
   while (stack.length > 0) {
     const current = stack.pop()
     if (Array.isArray(current)) {
-      for (let i = current.length - 1; i >= 0; i--) stack.push(current[i])
+      for (const item of current) stack.push(item)
       continue
     }
     const node = asNode(current)
     if (!node) continue
-    visit(node)
+    if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression'
+      || node.type === 'FunctionDeclaration' || node.type === 'ClassExpression' || node.type === 'ClassDeclaration') continue
+    if (node.type === 'VariableDeclaration' && node['kind'] === 'var') {
+      const declarations = node['declarations']
+      if (Array.isArray(declarations)) for (const rawDecl of declarations) {
+        const decl = asNode(rawDecl)
+        if (decl) bindPattern(scope, decl['id'], false)
+      }
+    }
     for (const value of Object.values(node)) {
       if (Array.isArray(value) || asNode(value)) stack.push(value)
     }
+  }
+}
+
+/** 节点自身创建词法作用域时返回子作用域；块级声明先登记，支持在声明语句之前被闭包引用。 */
+function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope | undefined {
+  let scope: QueryScope | undefined
+  const child = (): QueryScope => {
+    scope ??= { parent, bindings: new Map() }
+    return scope
+  }
+  switch (node.type) {
+    case 'Program':
+      collectVarBindings(node['body'], child())
+      declareLexical(child(), node['body'])
+      return scope
+    case 'FunctionExpression':
+    case 'ArrowFunctionExpression':
+    case 'FunctionDeclaration': {
+      if (node.type === 'FunctionExpression' && node['id']) bindPattern(child(), node['id'], false)
+      const params = node['params']
+      if (Array.isArray(params)) for (const param of params) bindPattern(child(), param, false)
+      collectVarBindings(node['body'], child())
+      return scope
+    }
+    case 'BlockStatement':
+    case 'StaticBlock':
+      declareLexical(child(), node['body'])
+      return scope
+    case 'ForStatement': {
+      const init = asNode(node['init'])
+      if (init?.type !== 'VariableDeclaration' || init['kind'] === 'var') return undefined
+      declareLexical(child(), [init])
+      return scope
+    }
+    case 'ForInStatement':
+    case 'ForOfStatement': {
+      const left = asNode(node['left'])
+      if (left?.type !== 'VariableDeclaration' || left['kind'] === 'var') return undefined
+      declareLexical(child(), [left])
+      return scope
+    }
+    case 'CatchClause':
+      if (!node['param']) return undefined
+      bindPattern(child(), node['param'], false)
+      return scope
+    case 'SwitchStatement': {
+      const cases = node['cases']
+      if (Array.isArray(cases)) for (const rawCase of cases) {
+        const item = asNode(rawCase)
+        if (item) declareLexical(child(), item['consequent'])
+      }
+      return scope
+    }
+    default:
+      return undefined
+  }
+}
+
+/** 迭代遍历整棵 AST 并携带当前词法作用域，只下钻节点与节点数组，避免深递归爆栈。 */
+function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | undefined) => void): void {
+  const stack: { value: unknown; scope: QueryScope | undefined }[] = [{ value: root, scope: undefined }]
+  while (stack.length > 0) {
+    const frame = stack.pop()!
+    const current = frame.value
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i--) stack.push({ value: current[i], scope: frame.scope })
+      continue
+    }
+    const node = asNode(current)
+    if (!node) continue
+    const scope = scopeForNode(node, frame.scope) ?? frame.scope
+    visit(node, scope)
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value) || asNode(value)) stack.push({ value, scope })
+    }
+  }
+}
+
+/** 赋值/更新/循环左值里真正被写入的成员表达式（含解构目标）。 */
+function collectWriteTargets(pattern: unknown, out: AstNode[]): void {
+  const node = asNode(pattern)
+  if (!node) return
+  if (node.type === 'MemberExpression') { out.push(node); return }
+  if (node.type === 'AssignmentPattern') { collectWriteTargets(node['left'], out); return }
+  if (node.type === 'RestElement') { collectWriteTargets(node['argument'], out); return }
+  if (node.type === 'ArrayPattern') {
+    const elements = node['elements']
+    if (Array.isArray(elements)) for (const element of elements) collectWriteTargets(element, out)
+    return
+  }
+  if (node.type === 'ObjectPattern') {
+    const properties = node['properties']
+    if (Array.isArray(properties)) for (const property of properties) {
+      const prop = asNode(property)
+      if (prop) collectWriteTargets(prop.type === 'RestElement' ? prop['argument'] : prop['value'], out)
+    }
+  }
+}
+
+/** 成员链最左侧的标识符名；用于判断动态读是否以 document/window 为根。 */
+function rootIdentifier(node: unknown): string | undefined {
+  let current = asNode(node)
+  for (;;) {
+    if (!current) return undefined
+    if (current.type === 'Identifier') return typeof current['name'] === 'string' ? current['name'] : undefined
+    if (current.type === 'MemberExpression') { current = asNode(current['object']); continue }
+    if (current.type === 'ChainExpression' || current.type === 'ParenthesizedExpression') { current = asNode(current['expression']); continue }
+    if (current.type === 'CallExpression') { current = asNode(current['callee']); continue }
+    if (current.type === 'TaggedTemplateExpression') { current = asNode(current['tag']); continue }
+    return undefined
   }
 }
 
@@ -142,24 +320,70 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
     return invalid('Invalid query function: ' + (error instanceof Error ? error.message : String(error)))
   }
   if (!root) return invalid('Invalid query function')
-  walkAst(root, node => {
-    if (node.type === 'MemberExpression' && node['computed'] === true && !isStaticMemberKey(node['property']))
-      findings.dynamic ??= 'Computed member key must be a literal'
-
+  const callTargets = new Set<AstNode>()
+  const writeTargets = new Set<AstNode>()
+  const isDynamicMember = (node: AstNode | undefined): node is AstNode =>
+    node?.type === 'MemberExpression' && node['computed'] === true && !isStaticMemberKey(node['property'])
+  /** 仅当动态写目标直接是当前词法作用域里的 const 字面量绑定（或数组）时放行。 */
+  const isLocalLiteralObject = (object: unknown, scope: QueryScope | undefined): boolean => {
+    const ast = asNode(object)
+    if (ast?.type !== 'Identifier' || typeof ast['name'] !== 'string') return false
+    for (let current = scope; current; current = current.parent) {
+      if (current.bindings.has(ast['name'])) return current.bindings.get(ast['name']) === true
+    }
+    return false
+  }
+  const inspectWriteTargets = (pattern: unknown, scope: QueryScope | undefined): void => {
+    const targets: AstNode[] = []
+    collectWriteTargets(pattern, targets)
+    for (const target of targets) {
+      writeTargets.add(target)
+      if (memberName(target) === 'value') findings.write ??= 'value ='
+      else if (isDynamicMember(target) && !isLocalLiteralObject(target['object'], scope))
+        findings.write ??= 'Dynamic member assignment'
+      if (isLocationTarget(target)) findings.network ??= 'navigation'
+    }
+  }
+  walkQueryAst(root, (node, scope) => {
     if (node.type === 'CallExpression' || node.type === 'NewExpression' || node.type === 'TaggedTemplateExpression') {
       const callee = asNode(node.type === 'TaggedTemplateExpression' ? node['tag'] : node['callee'])
-      const name = memberName(callee)
-      if (name !== undefined && DANGEROUS_QUERY_METHODS.has(name)) findings.write ??= name + '()'
-      else if (name === 'call' || name === 'apply') {
-        const target = memberName(asNode(callee?.['object']))
-        if (target !== undefined && DANGEROUS_QUERY_METHODS.has(target)) findings.write ??= target + '()'
+      if (isDynamicMember(callee)) {
+        // 动态方法调用（el[kw]()、el[kw]?.()、动态 new/标签模板）一律按写绕过拦截。
+        findings.write ??= 'Dynamic method call'
+        callTargets.add(callee)
+      } else {
+        const name = memberName(callee)
+        if (name !== undefined && DANGEROUS_QUERY_METHODS.has(name)) findings.write ??= name + '()'
+        else if (name === 'call' || name === 'apply' || name === 'bind') {
+          const receiver = asNode(callee?.['object'])
+          const target = memberName(receiver)
+          if (target !== undefined && DANGEROUS_QUERY_METHODS.has(target)) findings.write ??= target + '()'
+          else if (isDynamicMember(receiver)) {
+            // el[kw].call(...) / el[kw].apply(...) / el[kw].bind(...) 同属动态方法绕过。
+            findings.write ??= 'Dynamic method call'
+            callTargets.add(receiver)
+          }
+        }
       }
     }
 
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const left = asNode(node[node.type === 'UpdateExpression' ? 'argument' : 'left'])
-      if (memberName(left) === 'value') findings.write ??= 'value ='
-      if (isLocationTarget(left)) findings.network ??= 'navigation'
+      if (left) {
+        inspectWriteTargets(left, scope)
+        if (isLocationTarget(left)) findings.network ??= 'navigation'
+      }
+    }
+    if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+      const left = asNode(node['left'])
+      if (left && left.type !== 'VariableDeclaration') inspectWriteTargets(left, scope)
+    }
+
+    if (isDynamicMember(node) && !callTargets.has(node) && !writeTargets.has(node)) {
+      // 动态读只拦 document/window 根；普通局部对象、数组元素和变量下标放行。
+      const rootName = rootIdentifier(node)
+      if (rootName === 'document' || rootName === 'window')
+        findings.dynamic ??= 'Computed member key on document/window must be a literal'
     }
 
     if (node.type === 'MemberExpression' && NETWORK_GLOBALS.has(memberName(node) ?? '')) findings.network ??= 'network'

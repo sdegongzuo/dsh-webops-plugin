@@ -235,6 +235,8 @@ export type BrowserStaleRefReason =
   | 'stale_document'
   /** `revalidate` 的四道门对不上（loaderId / role+name）—— 归档恢复的拒绝理由。 */
   | 'identity_mismatch'
+  /** 快照 ref 所在行容器的上下文哈希变了（原地换行/内容更新）：旧 ref 不可继续写。 */
+  | 'row_changed'
 export class BrowserError extends Error {
   readonly code: BrowserErrorCode
   /** HTTP 状态码；仅当错误源自一次真实的 HTTP 响应时才有值（如 DevTools 端点回 404/403）。 */

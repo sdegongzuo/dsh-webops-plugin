@@ -30,6 +30,34 @@ it('页面协作取消可返回部分进度', async () => {
   expect(unwrapExecuteEnvelope(await (0, eval)(expression))).toMatchObject({ value: true, checkpoint: { done: 1 } })
 })
 
+it('缓存查询同时接受裸同步表达式与带 return 的函数体，结果一致且只执行一次', async () => {
+  const text = JSON.stringify([
+    { id: 1, name: 'a' }, { id: 2, name: 'b' }, { id: 3, name: 'c' }, { id: 4, name: 'd' },
+  ])
+  const byExpression = await queryResult(text, 'data.slice(0, 3)')
+  expect(byExpression).toBe('[{"id":1,"name":"a"},{"id":2,"name":"b"},{"id":3,"name":"c"}]')
+  expect(await queryResult(text, 'return data.slice(0, 3)')).toBe(byExpression)
+
+  const filtered = await queryResult(text, 'data.filter(x => x.id > 2).slice(0, 1)')
+  expect(await queryResult(text, 'return data.filter(x => x.id > 2).slice(0, 1)')).toBe(filtered)
+  expect(filtered).toBe('[{"id":3,"name":"c"}]')
+
+  const statementBody = await queryResult(text, 'const picked = data.filter(x => x.id > 1); return picked.slice(0, 2)')
+  expect(statementBody).toBe(await queryResult(text, 'data.filter(x => x.id > 1).slice(0, 2)'))
+
+  // 表达式编译成功时不得再按函数体执行一遍，否则 push 会执行两次。
+  expect(await queryResult('[1,2]', '(data.push(3), data.length)')).toBe('3')
+  expect(await queryResult('[1,2]', 'data.push(3); return data.length')).toBe('3')
+})
+
+it('缓存查询失败文案同时提示裸同步表达式与 return 函数体', async () => {
+  const error = await queryResult('[]', 'return (').catch(e => e)
+  expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+  expect(String(error.message)).toContain('execute_state=not_started')
+  expect(String(error.message)).toContain('synchronous expression or a function body with return')
+  expect(String(error.message)).toContain('return data.slice(0, 3)')
+})
+
 it('大结果直接导出并按会话清理', async () => {
   const store = new ExecuteArtifacts()
   const expression = wrapExecuteFunctionBody('return "x".repeat(1200000)', { exporting: true })

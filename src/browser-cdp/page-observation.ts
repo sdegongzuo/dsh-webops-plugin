@@ -350,9 +350,12 @@ export class PageObservation {
     signal?.throwIfAborted()
     // 脏标记要在**建立新锚点之前**取：它说的是「上**一**次快照之后」，而下面这次 publish 就是新锚点。
     const changed = session.dirty.report()
+    // 行上下文哈希只属于这一次快照：给可操作行记录「当时所在行」的文本指纹，写前才认得出原地换行。
+    const rows = await this.nodes.withRowContextHashes(session, outline.rows, signal)
+    signal?.throwIfAborted()
     const publication = regional
-      ? session.refs.adopt(outline.rows)
-      : session.refs.publish(outline.rows, outline.truncated, loaderId, meta?.url)
+      ? session.refs.adopt(rows)
+      : session.refs.publish(rows, outline.truncated, loaderId, meta?.url)
     // 可继承状态按**区域种类**记录：动作区块（输入框所在块）不是回复区，只留诊断记录；
     // tail/viewport/box 记种类，后续 wait 按当前页面重算；全页观察清空两者。
     if (!regional || controlGeneration !== session.controlGeneration) {

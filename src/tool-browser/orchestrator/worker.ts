@@ -99,6 +99,9 @@ const bootstrap = String.raw`
   const fail = e => {
     let message, code
     try { message = String(e).slice(0,2000) } catch { message = 'Script error' }
+    // 部分 Node/vm 版本会把全局只读 getter 抛出的异常折叠成 ReferenceError；仍统一给出 DOM 引导文案。
+    if (message === 'ReferenceError: document is not defined' || message === 'ReferenceError: window is not defined')
+      message = 'document/window is not available in script host; run DOM code inside await ops.query(() => ...)'
     try { code = e?.code } catch { code = undefined }
     done = {error:message, code}
     if (notify) { try { notify(progress) } catch {} }
@@ -221,8 +224,17 @@ const ops = __guardOps(__rawOps)
 const entry = String.raw`
 const {workerData,parentPort} = require('node:worker_threads')
 const vm = require('node:vm')
-const context = vm.createContext(Object.create(null), {codeGeneration:{strings:false,wasm:false}})
+// Node 22+ 的普通 contextify 全局会把 getter 抛错折叠成 ReferenceError（globalThis.document 甚至静默成 undefined）；
+// 有 DONT_CONTEXTIFY 时用真正的普通全局对象，让只读 getter 按规格直接抛出引导。旧 Node 退回原行为（下方 fail 仍兜底）。
+const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? Object.create(null), {codeGeneration:{strings:false,wasm:false}})
 try {
+  // 脚本宿主没有 DOM：顶层访问 document/window 立即抛出明确引导，避免只得到 ReferenceError。
+  vm.runInContext(
+    'for (const name of ["document", "window"]) Object.defineProperty(globalThis, name, {' +
+    'get() { throw new Error("document/window is not available in script host; run DOM code inside await ops.query(() => ...)") },' +
+    'enumerable: false, configurable: false })',
+    context,
+  )
   const bridge = vm.runInContext(workerData.bootstrap,context)
   parentPort.postMessage(bridge.saved)
   const fn = vm.runInContext('(async function(__rawOps,signal,log,checkpoint){"use strict";\n'+workerData.prologue+'\n'+workerData.code+'\n})', context)

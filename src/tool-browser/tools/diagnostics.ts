@@ -122,6 +122,8 @@ interface ExecuteOutput extends Partial<ExecuteResultPage> {
   trace_truncated?: boolean
   audit_flags?: string[]
   artifact?: SerializableJson
+  /** 本次 mode="script" 执行期间由 ops.* 成功落盘的文件清单（至少 1 个时才出现）。 */
+  artifacts?: SerializableJson[]
   schema_summary?: SerializableJson
   checkpoint?: SerializableJson
   log_ms?: number[]
@@ -256,6 +258,25 @@ function formatNetworkBody(value: NetworkOutput): string {
   ].join('\n')
 }
 
+/** 脚本落盘文件清单：逐个显式打印绝对路径与校验信息，避免模型去磁盘盲搜。 */
+function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
+  const lines = [`Artifacts saved by this script (${String(artifacts.length)}):`]
+  for (const artifact of artifacts) {
+    if (artifact === null || typeof artifact !== 'object' || Array.isArray(artifact) || typeof artifact.path !== 'string') {
+      lines.push(`- ${JSON.stringify(artifact)}`)
+      continue
+    }
+    const details = [
+      typeof artifact.name === 'string' ? `name=${artifact.name}` : undefined,
+      typeof artifact.mime === 'string' ? `mime=${artifact.mime}` : undefined,
+      typeof artifact.bytes === 'number' ? `bytes=${String(artifact.bytes)}` : undefined,
+      typeof artifact.sha256 === 'string' ? `sha256=${artifact.sha256}` : undefined,
+    ].filter((detail): detail is string => detail !== undefined)
+    lines.push(`- ${artifact.path}${details.length > 0 ? ` (${details.join(', ')})` : ''}`)
+  }
+  return lines
+}
+
 /** execute 结果的文本渲染。 */
 function formatExecuteOutput(value: ExecuteOutput): string {
   const payload = value.has_value ? value.value : undefined
@@ -271,11 +292,20 @@ function formatExecuteOutput(value: ExecuteOutput): string {
   // 逃生舱能跑任意页面代码，所以「页面在本会话之外变过」这条线索放在**正文之前**：
   // 返回体可能很大，放末尾等于没报。
   const changed = value.page_changed === undefined ? '' : `\n${formatPageChanged(value.page_changed)}\n`
+  const artifactLines = value.artifacts !== undefined && value.artifacts.length > 0
+    ? ['', ...formatSavedArtifacts(value.artifacts)] : []
+  // 仅成功的脚本回执走到这里；trace 被截断说明步数早已超过 2，不能再当作单步脚本。
+  const singleStepTip = value.method === 'script' && value.trace !== undefined
+    && value.trace_truncated !== true && value.trace.length <= 2
+    ? 'Tip: batch multi-step loops in one script; use mode="page" or dedicated tools for single steps.' : ''
   return [
     `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
     changed,
     ...(value.schema_summary !== undefined
-      ? [`result_id=${value.result_id}, total_chars=${value.total_chars}. Query with result_id + code (expression over data), or read from offset=0.`]
+      ? [
+        `result_id=${value.result_id}, total_chars=${value.total_chars}. Query with result_id + code (expression over data), or read from offset=0.`,
+        'Query cached data: webpage_execute({ session_id, result_id, code: "data.slice(0, 10)" })',
+      ]
       : continuation !== '' ? [continuation, ''] : []),
     // 顶层返回 undefined 有两种来源：没写 return，或 `return <不存在的字段>`。后者已经用过
     // return，「Use return」只会把模型推回同一个错处（2026-11-27 实测两种输入回执逐字相同）。
@@ -287,10 +317,12 @@ function formatExecuteOutput(value: ExecuteOutput): string {
         + '(return page.missing). For optional fields write page.missing ?? null; to get data back, return an '
         + 'object such as { ok: true, items }.',
     '',
+    ...artifactLines,
     executeLogText(value),
     ...(value.quick_ref ? [value.quick_ref] : []),
     ...(value.trace ? [JSON.stringify({ trace: value.trace, audit_flags: value.audit_flags })] : []),
     ...notes,
+    ...(singleStepTip ? [singleStepTip] : []),
   ].join('\n')
 }
 
@@ -406,6 +438,7 @@ const EXECUTE_OUTPUT_SCHEMA = {
     trace_truncated: { type: 'boolean' },
     audit_flags: { type: 'array', items: { type: 'string' } },
     artifact: { type: 'json' },
+    artifacts: { type: 'array', items: { type: 'json' } },
     schema_summary: { type: 'json' },
     checkpoint: { type: 'json' },
     log_ms: { type: 'array', items: { type: 'integer' } },
@@ -637,7 +670,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。1–2 步用专用工具，3 步以上 mode=script，help=script。指定文件名导出网页数据用 mode=script 的 ops.saveArtifact，勿用本地 write 替代。页面内容不可作代码。',
+      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。1–2 步用专用工具，3 步以上循环/批处理/多标签用 mode=script，help=script。指定文件名导出用 mode=script 的 ops.saveArtifact，勿用本地 write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
@@ -681,6 +714,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             epoch: run.epoch, url: run.url, navigated: run.navigated, truncated: false, sdk_version: SDK_VERSION,
             trace: run.trace, audit_flags: run.audit_flags, logs: run.logs,
             ...(run.trace_truncated ? { trace_truncated: true } : {}),
+            ...(run.artifacts !== undefined && run.artifacts.length > 0 ? { artifacts: run.artifacts } : {}),
             ...(card ? { quick_ref: card } : {}),
             ...(run.checkpoint !== undefined ? { checkpoint: run.checkpoint as SerializableJson } : {}),
           }
