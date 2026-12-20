@@ -272,6 +272,13 @@ function isPointerPost(
   return request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag' || request.kind === 'fill'
 }
 
+/** 一次触发回调独享，只有进入父页队列且实际派发输入后才可用来认领弹窗。 */
+export interface PopupTrigger {
+  before?: ReadonlySet<string>
+  release?: () => void
+  dispatched?: boolean
+}
+
 export class BrowserRuntime extends Service {
   static Config: z<BrowserRuntimeConfig> = z.object({
     provider: z.string(),
@@ -289,6 +296,17 @@ export class BrowserRuntime extends Service {
   private readonly providers = new Map<string, BrowserProvider>()
   /** 同标签调用互斥，包含失败后的恢复观察；不同标签仍可并行。 */
   private readonly tabCalls = new TabCallQueue()
+  private readonly popupInputs = new Map<string, PopupTrigger>()
+
+  private checkPopupInput(provider: BrowserProvider, sessionId: string, trigger?: PopupTrigger) {
+    const key = `${provider.id}:${sessionId}`
+    const current = this.popupInputs.get(key)
+    if (current && current !== trigger)
+      throw new BrowserError('Popup trigger in progress on this tab', 'BROWSER_TAB_BUSY', {
+        actionSent: 'false', retry: 'reobserve', dispatchState: 'not_dispatched',
+      })
+    return key
+  }
   private readonly providerId: string | undefined
   /** 标签占用表。内存态，插件卸载即清空（不从历史回执恢复权限）。 */
   private readonly lease: TabLeaseRegistry
@@ -698,8 +716,10 @@ export class BrowserRuntime extends Service {
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserSession> {
-    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) =>
-      provider.navigate(request, signal, owner.executionBatch), signal)
+    return this.withLease(request.sessionId, caller, (provider, _ownerId, owner) => {
+      this.checkPopupInput(provider, request.sessionId)
+      return provider.navigate(request, signal, owner.executionBatch)
+    }, signal)
   }
 
   /**
@@ -850,6 +870,7 @@ export class BrowserRuntime extends Service {
     request: BrowserMutationRequest,
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
+    trigger?: PopupTrigger,
   ): Promise<BrowserMutationResult> {
     if ((request.kind === 'wait' || isPointerPost(request)) && request.observeRef !== undefined) {
       if (request.observeRef.trim().length === 0 || (request.kind !== 'wait' && request.observe !== true && request.waitText === undefined)) {
@@ -870,7 +891,22 @@ export class BrowserRuntime extends Service {
       }
     }
     return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+      // 在已有标签队列内截取基线，防止排队前别的动作打开的子页进入本次差集。
+      // 等待阶段不占用队列；同页竞争输入在派发前失败，其他标签与只读调用照常。
+      if (request.kind !== 'wait') {
+        const key = this.checkPopupInput(provider, request.sessionId, trigger)
+        if (trigger && !trigger.before && signal) {
+          const ids = await this.scriptPopups(request.sessionId, owner, undefined, signal)
+          signal.throwIfAborted()
+          trigger.before = new Set(ids)
+          this.popupInputs.set(key, trigger)
+          trigger.release = () => {
+            if (this.popupInputs.get(key) === trigger) this.popupInputs.delete(key)
+          }
+        }
+      }
       const result = await provider.mutate(request, signal, owner.executionBatch)
+      if (trigger && request.kind !== 'wait') trigger.dispatched = true
       let filtered = this.filterOpenedTabs(provider, ownerId, result)
       // 动作后的等待条件：已知本轮完成原文时等文本；只给 observe=true+timeout_ms 时等页面安静（至多 timeout_ms）。
       const followUpWait: Extract<BrowserMutationRequest, { kind: 'wait' }> | undefined =
@@ -1078,11 +1114,14 @@ export class BrowserRuntime extends Service {
     request: BrowserExecuteRequest,
     caller: BrowserCaller | undefined,
     signal?: AbortSignal,
+    trigger?: PopupTrigger,
   ): Promise<BrowserExecuteResult> {
     // recoverRefs=true：可信的「未派发」ref 失效（STALE_REF / SNAPSHOT_REQUIRED 且
     // dispatchState=not_dispatched）随失败回执附一次完整观察（网页交互 §3.1）。
     // 超时、断连、取消与派发后失败不带 not_dispatched，天然不触发恢复。
     return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+      // query 也能触发页面事件，不能仅凭网页查询标记放行其他脚本的 JavaScript。
+      this.checkPopupInput(provider, request.sessionId, trigger)
       const leaseGeneration = `${provider.id}:${this.lease.assertHeld(provider.id, request.sessionId, ownerId)}`
       return { ...await provider.execute(request, signal, owner.executionBatch), leaseGeneration }
     }, signal, true)

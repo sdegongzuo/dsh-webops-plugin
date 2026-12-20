@@ -39,7 +39,11 @@ const bootstrap = String.raw`
       console: Object.freeze({recent: opts => rpc('console.recent',opts)}),
       async waitForPopup(trigger, opts) {
         const token = await rpc('popup.begin')
-        await trigger()
+        try { await trigger() }
+        catch (error) {
+          await rpc('popup.cancel',token)
+          throw error
+        }
         return rpc('popup.await',token,opts)
       },
       async withTab(target, fn, opts) {

@@ -151,7 +151,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         if (op === 'tab.enter') depth++
         if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
         // finally 中的标签清理成功时，保留回调原始错误码，但本步仍返回成功。
-        callbackError = op === 'tab.leave' || op === 'tab.closeDerived' ? previousError ?? callbackError : undefined
+        callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel'
+          ? previousError ?? callbackError : undefined
         previousError = undefined
       } catch (error) {
         if (error instanceof BrowserError && error.code === 'BROWSER_WINDOW_HUMAN_FOREGROUND')

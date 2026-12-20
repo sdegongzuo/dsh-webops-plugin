@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { parse } from 'acorn'
+import type { PopupTrigger } from '../../browser/index.ts'
 import { BrowserError, type BrowserCaller, type BrowserMutationRequest } from '../../browser/types.ts'
 import { rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
@@ -228,7 +229,7 @@ export class ScriptSessions {
     this.states.set(sessionId, state)
     const main = sessionId
     const derived = new Map<string, string>()
-    const pending = new Map<number, Set<string>>()
+    const pending = new Map<string, PopupTrigger & { token: number }>()
     let token = 0
     const bind = (sessionId: string) => {
       const generation = browser.assertHeld(sessionId, caller)
@@ -272,28 +273,35 @@ export class ScriptSessions {
         if (group === 'network' || group === 'console')
           return readData(browser,caller,sessionId,op,args,stepSignal,assertHeld,this.files,main,audit)
         if (op === 'popup.begin') {
-          const ids = await browser.scriptPopups(sessionId,caller,undefined,stepSignal)
-          pending.set(++token, new Set(ids))
+          if (pending.has(sessionId)) throw new BrowserError('Overlapping popup triggers', 'BROWSER_TAB_BUSY')
+          pending.set(sessionId,{token:++token})
           return token
         }
-        if (op === 'popup.await') {
-          const before = pending.get(Number(a))
-          if (!before) return invalid('Unknown popup token')
-          pending.delete(Number(a))
-          for (;;) {
-            assertHeld()
-            const ids = await browser.scriptPopups(sessionId,caller,before,stepSignal)
-            stepSignal.throwIfAborted()
-            const child = ids.find(id=>id !== main && !derived.has(id) && !scopes.has(id))
-            if (child) {
-              const popup = bind(child)
-              try {
-                popup.check()
-                derived.set(child,popup.generation)
-                return {sessionId:child,url:popup.page.url}
-              } finally { popup.dispose() }
+        if (op === 'popup.await' || op === 'popup.cancel') {
+          const trigger = pending.get(sessionId)
+          if (!trigger || trigger.token !== a) return invalid('Unknown popup token')
+          try {
+            if (op === 'popup.cancel') return
+            if (!trigger.dispatched || !trigger.before)
+              throw new BrowserError('Popup trigger must send input on this tab', 'BROWSER_INVALID_PARAMS')
+            for (;;) {
+              assertHeld()
+              const ids = await browser.scriptPopups(sessionId,caller,trigger.before,stepSignal)
+              stepSignal.throwIfAborted()
+              const child = ids.find(id=>id !== main && !derived.has(id) && !scopes.has(id))
+              if (child) {
+                const popup = bind(child)
+                try {
+                  popup.check()
+                  derived.set(child,popup.generation)
+                  return {sessionId:child,url:popup.page.url}
+                } finally { popup.dispose() }
+              }
+              await delay(250,undefined,{signal:stepSignal})
             }
-            await delay(250,undefined,{signal:stepSignal})
+          } finally {
+            trigger.release?.()
+            pending.delete(sessionId)
           }
         }
         if (group === 'tabs') {
@@ -370,7 +378,7 @@ export class ScriptSessions {
           if (error) return invalid(error)
           const raw = await browser.execute({ sessionId, method: 'Runtime.evaluate', timeoutMs, webpageEnvelope: true, webpageQuery: true,
             ...(frame ? { webpageFrameId: string(frame) } : {}),
-            params: { expression: wrapExecuteFunctionBody(body, { timeoutMs, marker: createExecuteMarker() }) } }, caller, stepSignal)
+            params: { expression: wrapExecuteFunctionBody(body, { timeoutMs, marker: createExecuteMarker() }) } }, caller, stepSignal, pending.get(sessionId))
           assertHeld()
           update(raw)
           const envelope = unwrapExecuteEnvelope(raw.value)
@@ -384,19 +392,22 @@ export class ScriptSessions {
           const raw = await browser.execute({
             sessionId, method:'Runtime.evaluate', webpageEnvelope:true, webpageQuery:true,
             params:{expression:wrapExecuteFunctionBody('return toRef(document.activeElement, {mint:true})')},
-          },caller,stepSignal)
+          },caller,stepSignal,pending.get(sessionId))
           assertHeld()
           update(raw)
           args[1] = { ...record(b), ref: string(unwrapExecuteEnvelope(raw.value).value) }
         }
-        const outcome = await browser.mutate(mutation(sessionId,op,args), caller, stepSignal)
+        const outcome = await browser.mutate(mutation(sessionId,op,args), caller, stepSignal, pending.get(sessionId))
         assertHeld()
         update(outcome)
         if (outcome.snapshot) rememberBrowserSnapshot(this.cache, outcome.snapshot)
         if (outcome.satisfied === false) return invalid('Wait condition not met')
         return { epoch: outcome.epoch, navigated: outcome.navigated }
       },
-    }).finally(() => { for (const scope of scopes.values()) scope.dispose() })
+    }).finally(() => {
+      for (const trigger of pending.values()) trigger.release?.()
+      for (const scope of scopes.values()) scope.dispose()
+    })
     const {page} = root
     for (const flag of result.audit_flags) flags.add(flag)
     return { ...result, ...page, audit_flags: [...flags], leaseGeneration }

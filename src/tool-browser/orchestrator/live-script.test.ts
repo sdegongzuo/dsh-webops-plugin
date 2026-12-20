@@ -70,6 +70,27 @@ for (const kind of ['cdp','electron']) {
         await browser.tabs({kind:'close',sessionId:retry},caller,signal)
         console.info('取消接入后释放连接、原弹窗重新接入通过')
       }
+      // 同一个父页、两个独立 Worker。只读等待者即使设置了 closeAfter 也不能认领另一方的弹窗。
+      const reader = tool.execute({session_id:id,mode:'script',code:`
+        const child=await ops.waitForPopup(()=>ops.query(()=>document.title),{timeoutMs:4500})
+        return ops.withTab(child.sessionId,async t=>{
+          await t.wait({ms:1700})
+          return child.sessionId
+        },{closeAfter:true})
+      `},exec)
+      // 若点击先取得归属，竞争查询会直接报忙；只读回调先完成则拒绝认领。
+      const rejected = expect(reader).rejects.toMatchObject({
+        code:expect.stringMatching(/^BROWSER_(INVALID_PARAMS|TAB_BUSY)$/),
+      })
+      const opening = tool.execute({session_id:id,mode:'script',code:`
+        const {refs}=await ops.snapshot()
+        const child=await ops.waitForPopup(()=>ops.click(refs.find(r=>r.name==='popup').ref))
+        return child.sessionId
+      `},exec)
+      const [opener] = await Promise.all([opening as Promise<{value:string}>, rejected])
+      expect((await browser.tabs({kind:'list'},caller)).tabs.map(t=>t.sessionId)).toContain(opener.value)
+      await browser.tabs({kind:'close',sessionId:opener.value},caller)
+      console.info(kind,'并发只读等待者未认领或误关弹窗')
       const probe = await tool.execute({session_id:id,mode:'script',timeout_ms:30000,code:`
         const {refs}=await ops.snapshot()
         const sinceTs=Date.now()

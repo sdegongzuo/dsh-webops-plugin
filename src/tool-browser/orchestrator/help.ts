@@ -12,7 +12,7 @@ type Filter={urlIncludes?:string,method?:string,status?:number,resourceType?:str
 network.recent(filter?:Filter,{limit?}?), network.waitForResponse(filter:Filter,{timeoutMs?}?)
 network.getBody(requestId,{parseJson?,saveAs?}?) // text up to 64000 chars or artifact
 console.recent({level?,sinceTs?,limit?}?)
-waitForPopup(trigger,{timeoutMs?}?) => {sessionId,url}
+waitForPopup(trigger,{timeoutMs?}?) => {sessionId,url} // trigger must send input on this tab
 withTab(sessionId,fn,{closeAfter?}?) // close only new popups
 const {refs}=await ops.snapshot()
 const sinceTs=Date.now()
