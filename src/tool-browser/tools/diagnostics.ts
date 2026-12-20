@@ -91,6 +91,16 @@ interface NetworkOutput {
   note?: string
 }
 
+/** `webpage_execute` trace 中的一步，与 run.ts 的 Step 对齐。 */
+interface ExecuteTraceStep {
+  tab?: string
+  step: number
+  op: string
+  ms: number
+  ok: boolean
+  err_code?: string
+}
+
 /** `webpage_execute` 的输出。 */
 interface ExecuteOutput extends Partial<ExecuteResultPage> {
   session_id: string
@@ -108,7 +118,7 @@ interface ExecuteOutput extends Partial<ExecuteResultPage> {
   returned_chars?: number
   sdk_version?: string
   quick_ref?: string
-  trace?: SerializableJson
+  trace?: ExecuteTraceStep[]
   trace_truncated?: boolean
   audit_flags?: string[]
   artifact?: SerializableJson
@@ -359,6 +369,20 @@ const DEBUG_OUTPUT_SCHEMA = {
   },
 } as const
 
+/** `webpage_execute` trace 中的一步。 */
+const EXECUTE_TRACE_STEP_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    tab: { type: 'string' },
+    step: { type: 'integer', required: true },
+    op: { type: 'string', required: true },
+    ms: { type: 'integer', required: true },
+    ok: { type: 'boolean', required: true },
+    err_code: { type: 'string' },
+  },
+} as const
+
 /** `webpage_execute` 的输出契约；仅有返回值时包含 value，undefined 由 has_value 区分。 */
 const EXECUTE_OUTPUT_SCHEMA = {
   type: 'object',
@@ -378,7 +402,7 @@ const EXECUTE_OUTPUT_SCHEMA = {
     returned_chars: { type: 'integer' },
     sdk_version: { type: 'string' },
     quick_ref: { type: 'string' },
-    trace: { type: 'json' },
+    trace: { type: 'array', items: EXECUTE_TRACE_STEP_SCHEMA },
     trace_truncated: { type: 'boolean' },
     audit_flags: { type: 'array', items: { type: 'string' } },
     artifact: { type: 'json' },

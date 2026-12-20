@@ -1,10 +1,11 @@
 import { Context } from '@deepseek-ai/cordis'
 import { expect, it, vi } from 'vitest'
-import { BrowserRuntime } from '../../browser/index.ts'
+import { BrowserError, BrowserRuntime } from '../../browser/index.ts'
 import type { BrowserMutationRequest, BrowserProvider } from '../../browser/types.ts'
 import { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
 import { ExecuteAudit } from './audit.ts'
 import { ScriptSessions } from './ops.ts'
+import { runScript } from './run.ts'
 
 /** 使用真实租约、标签队列及 Worker。只替换浏览器端，逐次记录实际派发。 */
 async function fixture() {
@@ -95,4 +96,22 @@ it('触发异常在同一脚本内释放，等待超时后其他脚本可继续'
     .rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
   await run("await ops.click('retry')")
   expect(calls).toEqual(['first','open3','timeout','retry'])
+})
+
+it('弹窗触发抛错时即使取消失败也保留原始错误码与消息',async ()=>{
+  const calls: string[] = []
+  const result = await runScript({
+    timeout: 2000, maxOps: 20, assertHeld() {},
+    code: `
+      try { await ops.waitForPopup(() => { throw Object.assign(Error('original'), {code: 'TRIGGER_FAILED'}) }) }
+      catch (error) { return {code: error.code, message: error.message} }
+    `,
+    async call(op) {
+      calls.push(op)
+      if (op === 'popup.cancel') throw new BrowserError('cleanup','BROWSER_INVALID_PARAMS')
+      return 1
+    },
+  })
+  expect(JSON.parse(result.text!)).toEqual({code:'TRIGGER_FAILED',message:'original'})
+  expect(calls).toEqual(['popup.begin','popup.cancel'])
 })

@@ -37,7 +37,9 @@ export async function readData(browser: Context['browser'], caller: BrowserCalle
       audit.bytes += bytes
       return {truncated:false, artifact:{path,bytes,sha256}}
     }
-    const raw = result.base64Encoded ? Buffer.from(result.body,'base64').toString('utf8') : result.body
+    if (result.base64Encoded)
+      return {truncated:true,hint:'Binary response; use saveAs to save as artifact'}
+    const raw = result.body
     const text = raw.slice(0,64000)
     if (result.truncated || raw.length > text.length) return {truncated:true,text,hint:'Use saveAs for the full body'}
     if (opts['parseJson']) {

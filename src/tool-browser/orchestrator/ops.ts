@@ -359,10 +359,17 @@ export class ScriptSessions {
           if (closing && (target === main || derived.get(target) !== generation))
             throw new BrowserError('Can only close a popup from this script','BROWSER_INVALID_PARAMS')
           if (op === 'tab.enter') {
-            const scope = scopes.get(target) ?? bind(target)
-            scopes.set(target,scope)
+            const existing = scopes.get(target)
+            const scope = existing ?? bind(target)
+            try {
+              assertHeld()
+              if (!existing) scope.check()
+            } catch (error) {
+              if (!existing) scope.dispose()
+              throw error
+            }
+            if (!existing) scopes.set(target,scope)
             scope.users++
-            assertHeld()
             return
           }
           const scope = scopes.get(target)

@@ -136,8 +136,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (input) lastWrite = Date.now()
       const polling = op === 'network.waitForResponse' || op === 'popup.await' || op === 'download.await'
       const opts = polling ? args[1] : op === 'query' ? args[2] : args[0]
-      if (polling && opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
-        && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs < 1))
+      if (opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
+        && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0))
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       // 输入单步必须比 provider 的前台排队预算长，否则人工持续占前台时会先报预算超限。
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
@@ -172,7 +172,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const signature = code ?? stepSignature(tab ? tab + ":" + op : op, args, value)
       same = signature === last ? same + 1 : 1
       last = signature
-      if (!polling && same >= (code ? 3 : 5) && (code || op !== 'wait'))
+      if ((!polling || code) && same >= (code ? 3 : 5) && (code || op !== 'wait'))
         throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
       worker.postMessage(JSON.stringify({ id, value, error: previousError?.message, code }))
     }

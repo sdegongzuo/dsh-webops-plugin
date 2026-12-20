@@ -17,6 +17,35 @@ it('下载等待 timeoutMs 的 null 按默认处理，负数拒绝',async()=>{
   })).rejects.toMatchObject({code:'BROWSER_INVALID_PARAMS'})
 })
 
+it('轮询连续同错三次触发熔断，成功重复六次仍豁免',async ()=>{
+  await expect(runScript({...options,
+    code:"for(let i=0;i<3;i++){try{await ops.network.waitForResponse({urlIncludes:'/api'})}catch{}}",
+    async call(op) {
+      if (op === 'network.waitForResponse') throw new BrowserError('boom','BROWSER_INVALID_PARAMS')
+      return 1
+    },
+  })).rejects.toMatchObject({code:'BROWSER_EXECUTE_CIRCUIT_OPEN'})
+  const ok = await runScript({...options,
+    code:"for(let i=0;i<6;i++)await ops.network.waitForResponse({urlIncludes:'/api'}); return 1",
+    async call() { return 1 },
+  })
+  expect(ok.text).toBe('1')
+})
+
+it('timeoutMs 非正数报 BROWSER_INVALID_PARAMS，覆盖轮询与 ops.wait',async ()=>{
+  const calls: string[] = []
+  for (const code of [
+    "await ops.network.waitForResponse({}, {timeoutMs:0})",
+    "await ops.network.waitForResponse({}, {timeoutMs:-100})",
+    "await ops.wait({text:'x', timeoutMs:0})",
+    "await ops.wait({text:'x', timeoutMs:-100})",
+  ]) {
+    await expect(runScript({...options,code,async call(op){calls.push(op); return 1}}))
+      .rejects.toMatchObject({code:'BROWSER_INVALID_PARAMS'})
+  }
+  expect(calls).toEqual([])
+})
+
 it('下载触发抛错时即使取消失败也保留原始异常',async()=>{
   const calls:string[] = []
   await expect(runScript({...options,code:"return ops.waitForDownload(()=>{throw Error('original')})",

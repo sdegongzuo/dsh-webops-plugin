@@ -1281,6 +1281,19 @@ describe('webpage_debug / webpage_execute', () => {
     expect(harness.browserCalls.map(c=>c.method)).toEqual(['execute','mutate'])
   })
 
+  it('withTab 的 trace.tab 通过严格输出 Schema 校验', async () => {
+    const definition = tool(harness, 'webpage_execute')
+    const output = await definition.execute({ session_id: 's1', mode: 'script',
+      code: "return ops.withTab('child', t => t.state.get('key'))" }, exec())
+    expect(output).toMatchObject({ trace: expect.arrayContaining([expect.objectContaining({ tab: 'child', op: 'state.get' })]) })
+    expect(validateJsonSchemaValue(definition.output.schema, output)).toEqual([])
+    const traceSchema = (definition.output.schema as { properties?: { trace?: unknown } }).properties?.trace
+    expect(traceSchema).toMatchObject({
+      type: 'array',
+      items: { additionalProperties: false, properties: { tab: { type: 'string' } } },
+    })
+  })
+
   it('页面写绕过在派发前阻断', async () => {
     await expect(tool(harness,'webpage_execute').execute({
       session_id: 's1', mode: 'script', code: 'await ops.query(()=>document.body.click())',

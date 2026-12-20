@@ -51,7 +51,7 @@ const bootstrap = String.raw`
         const token = await rpc('popup.begin')
         try { await trigger() }
         catch (error) {
-          await rpc('popup.cancel',token)
+          try { await rpc('popup.cancel',token) } catch {}
           throw error
         }
         return rpc('popup.await',token,opts)

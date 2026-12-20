@@ -6,7 +6,7 @@ import { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
 import { ExecuteAudit } from './audit.ts'
 import { ScriptSessions } from './ops.ts'
 
-function fixture(config: { screenshot?: boolean; download?: boolean } = {}) {
+function fixture(config: { screenshot?: boolean; download?: boolean } = {}, hooks: { assertHeld?: (id: string) => void } = {}) {
   const audit = new ExecuteAudit()
   const files = new ExecuteArtifacts()
   const blocked = new Set<string>()
@@ -21,6 +21,7 @@ function fixture(config: { screenshot?: boolean; download?: boolean } = {}) {
     assertHeld(id:string) {
       if (id === 'foreign') throw new BrowserError('foreign','BROWSER_TAB_NOT_HELD')
       if (blocked.has(id)) throw new BrowserError('human','BROWSER_HUMAN_HOLDING')
+      hooks.assertHeld?.(id)
       return id
     },
     network:vi.fn(async ({kind}:{kind:string})=>kind === 'body' ? {body:'{"ok":true}'} :
@@ -32,6 +33,8 @@ function fixture(config: { screenshot?: boolean; download?: boolean } = {}) {
     observe:vi.fn(async ({kind}:{kind:string})=>kind === 'screenshot'
       ? {kind:'screenshot',data:new Uint8Array([1,2,3]),mediaType:'image/png'}
       : {kind:'snapshot',sessionId:'main',url:'https://example.org/',title:'t',epoch:1,outline:'',truncated:false,outlineLines:0,refs:[]}),
+    execute:vi.fn(async ()=>({kind:'execute',sessionId:'main',method:'Runtime.evaluate',epoch:1,url:'https://example.org/',title:'t',navigated:false,
+      value:{__dsh_webpage_execute_result_v1__:1,has_value:true,value:'ok'},truncated:false})),
     mutate:vi.fn(async ()=>{ if (trigger) trigger.dispatched = true
       return {epoch:1,url:'https://example.org/',navigated:false,satisfied:true} }),
     scriptDownload:vi.fn(async (_sessionId:string,_caller:unknown,t:{dispatched?:boolean})=>{
@@ -154,4 +157,33 @@ it('关闭截图或下载开关时在派发前拒绝',async ()=>{
   await expect(run("return ops.waitForDownload(()=>ops.click('e1'))")).rejects.toMatchObject({code:'BROWSER_EXECUTE_POLICY_BLOCKED'})
   expect(browser.observe).not.toHaveBeenCalled()
   expect(browser.scriptDownload).not.toHaveBeenCalled()
+})
+
+it('withTab 进入失败时回滚新建 scope，主标签后续 query 正常',async ()=>{
+  let childHeld = 0
+  const {run} = fixture({}, {assertHeld(id) {
+    if (id === 'child' && ++childHeld >= 3) throw new BrowserError('bad-tab','BROWSER_TAB_NOT_HELD')
+  }})
+  const result = await run(`
+    try { await ops.withTab('child', async () => 1) } catch {}
+    return await ops.query(() => 'ok')
+  `)
+  expect(JSON.parse(result.text!)).toBe('ok')
+  expect(childHeld).toBe(3)
+})
+
+it('二进制响应未传 saveAs 返回落盘提示，传 saveAs 按二进制落盘',async ()=>{
+  const {run,browser,files} = fixture()
+  const bytes = Buffer.from([0xff,0x00,0xfe])
+  browser.network.mockImplementation(async ({kind}:{kind:string})=>kind === 'body'
+    ? {body:bytes.toString('base64'),base64Encoded:true}
+    : {requests:[]})
+  try {
+    const inline = JSON.parse((await run("return ops.network.getBody('bin')")).text!)
+    expect(inline).toEqual({truncated:true,hint:'Binary response; use saveAs to save as artifact'})
+    expect(inline).not.toHaveProperty('text')
+    const saved = JSON.parse((await run("return ops.network.getBody('bin',{saveAs:'bin.dat'})")).text!)
+    expect(saved).toMatchObject({truncated:false})
+    expect(readFileSync(saved.artifact.path)).toEqual(bytes)
+  } finally { files.release('main') }
 })
