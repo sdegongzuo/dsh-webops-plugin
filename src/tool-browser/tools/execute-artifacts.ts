@@ -49,11 +49,16 @@ interface Bucket {
 export class ExecuteArtifacts {
   private readonly sessions = new Map<string, Bucket>()
 
+  saveBytes(session: string, bytes: Uint8Array, mime: string, filename: string) {
+    const {path,name,sha256} = this.save(session,'binary',Buffer.from(bytes),filename)
+    return {path,name,sha256,mime,bytes:bytes.length}
+  }
+
   save(session: string, format: Format, value: unknown, filename?: string) {
     if (filename !== undefined && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(filename) ||
       filename.includes('..') || filename.endsWith('.') ||
       /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename))) return invalid('Invalid artifact name')
-    const bytes = encode(value, format)
+    const bytes = format === 'binary' && Buffer.isBuffer(value) ? value : encode(value, format)
     let bucket = this.sessions.get(session)
     if (bytes.length > EXECUTE_EXPORT_MAX_CHARS || (bucket?.bytes ?? 0) + bytes.length > 50_000_000)
       return invalid('Artifact quota exceeded (10 MB per file, 50 MB per session).')

@@ -53,6 +53,7 @@
     }
   },
   "scripts": {
+    "audit:summary": "node scripts/audit-summary.mjs",
     "build": "tsdown && node scripts/copy-assets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

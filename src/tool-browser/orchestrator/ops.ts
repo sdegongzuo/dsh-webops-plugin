@@ -216,10 +216,15 @@ function mutation(sessionId: string, op: string, [a,b]: unknown[]): BrowserMutat
 
 export class ScriptSessions {
   private readonly states = new Map<string, Map<string, unknown>>()
+  /** 默认截图名按会话累计步号，避免两次独立脚本都生成 shot-<step>.png 而重名。 */
+  private readonly steps = new Map<string, number>()
   constructor(private readonly ctx: Context, private readonly cache: SnapshotCache, private readonly files: ExecuteArtifacts,
     private readonly config: Config) {}
 
-  release(session: string) { this.states.delete(session) }
+  release(session: string) {
+    this.states.delete(session)
+    this.steps.delete(session)
+  }
 
   async run(sessionId: string, caller: BrowserCaller, code: string, timeout: number, maxOps: number, audit: ExecuteAudit, signal?: AbortSignal) {
     const browser = this.ctx.browser
@@ -229,7 +234,7 @@ export class ScriptSessions {
     this.states.set(sessionId, state)
     const main = sessionId
     const derived = new Map<string, string>()
-    const pending = new Map<string, PopupTrigger & { token: number }>()
+    const pending = new Map<string, PopupTrigger & { token: number; capture?: import('../../browser/types.ts').ScriptDownload }>()
     let token = 0
     const bind = (sessionId: string) => {
       const generation = browser.assertHeld(sessionId, caller)
@@ -261,6 +266,8 @@ export class ScriptSessions {
     const result = await runScript({
       code, timeout, signal, maxOps, assertHeld,
       call: async (op,args,stepSignal,log,sessionId = main) => {
+        const currentStep = (this.steps.get(main) ?? 0) + 1
+        this.steps.set(main, currentStep)
         audit.op(op)
         const [a,b,c] = args
         const binding = scopes.get(sessionId)
@@ -272,6 +279,47 @@ export class ScriptSessions {
           throw new BrowserError(group + ' disabled', 'BROWSER_EXECUTE_POLICY_BLOCKED')
         if (group === 'network' || group === 'console')
           return readData(browser,caller,sessionId,op,args,stepSignal,assertHeld,this.files,main,audit)
+        if (op === 'screenshot' || op.startsWith('download.')) {
+          const shot = op === 'screenshot'
+          if (this.config[shot ? 'screenshot' : 'download'] === false)
+            throw new BrowserError(op + ' disabled','BROWSER_EXECUTE_POLICY_BLOCKED')
+          const opts = record(shot ? a : b)
+          const save = (data: Uint8Array, mime: string, fallback: string) => {
+            stepSignal.throwIfAborted()
+            assertHeld()
+            const name = opts['saveAs'] === undefined ? fallback : string(opts['saveAs'])
+            const file = this.files.saveBytes(main,data,mime,name)
+            audit.bytes += file.bytes
+            return file
+          }
+          if (shot) {
+            const result = await browser.observe({kind:'screenshot',sessionId,
+              ...(opts['ref'] === undefined ? {} : {ref:string(opts['ref'])})},caller,stepSignal)
+            if (result.kind !== 'screenshot') return invalid('Screenshot unavailable')
+            return save(result.data,result.mediaType,'shot-'+currentStep+'.png')
+          }
+          if (op === 'download.begin') {
+            if (pending.has(sessionId)) throw new BrowserError('Overlapping triggers','BROWSER_TAB_BUSY')
+            const trigger = {token:++token,download:true}
+            const capture = await browser.scriptDownload(sessionId,caller,trigger,stepSignal)
+            pending.set(sessionId,Object.assign(trigger,{capture}))
+            return token
+          }
+          const trigger = pending.get(sessionId)
+          if (!trigger?.capture || trigger.token !== a) return invalid('Unknown download token')
+          try {
+            if (op === 'download.cancel') return
+            if (!trigger.dispatched)
+              throw new BrowserError('Download trigger must send input on this tab','BROWSER_INVALID_PARAMS')
+            const file = await trigger.capture.result
+            return save(file.bytes,file.mime,file.name)
+          } finally {
+            try { await trigger.capture.close() } finally {
+              trigger.release?.()
+              pending.delete(sessionId)
+            }
+          }
+        }
         if (op === 'popup.begin') {
           if (pending.has(sessionId)) throw new BrowserError('Overlapping popup triggers', 'BROWSER_TAB_BUSY')
           pending.set(sessionId,{token:++token})
@@ -404,9 +452,14 @@ export class ScriptSessions {
         if (outcome.satisfied === false) return invalid('Wait condition not met')
         return { epoch: outcome.epoch, navigated: outcome.navigated }
       },
-    }).finally(() => {
-      for (const trigger of pending.values()) trigger.release?.()
-      for (const scope of scopes.values()) scope.dispose()
+    }).finally(async () => {
+      try {
+        await Promise.allSettled([...pending.values()].map(async trigger => {
+          try { await trigger.capture?.close() } finally { trigger.release?.() }
+        }))
+      } finally {
+        for (const scope of scopes.values()) scope.dispose()
+      }
     })
     const {page} = root
     for (const flag of result.audit_flags) flags.add(flag)

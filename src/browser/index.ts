@@ -274,6 +274,7 @@ function isPointerPost(
 
 /** 一次触发回调独享，只有进入父页队列且实际派发输入后才可用来认领弹窗。 */
 export interface PopupTrigger {
+  download?: boolean
   before?: ReadonlySet<string>
   release?: () => void
   dispatched?: boolean
@@ -402,6 +403,23 @@ export class BrowserRuntime extends Service {
 
   onLeaseRelease(listener: TabLeaseReleaseListener): () => void {
     return this.lease.onRelease(listener)
+  }
+
+  async scriptDownload(sessionId: string, caller: BrowserCaller, trigger: PopupTrigger, signal: AbortSignal) {
+    return this.withLease(sessionId, caller, async provider => {
+      const key = this.checkPopupInput(provider, sessionId)
+      if (!provider.scriptDownload) throw new BrowserError('Download unavailable','BROWSER_INVALID_PARAMS')
+      const capture = await provider.scriptDownload(sessionId, signal)
+      if (signal.aborted) {
+        await capture.close()
+        signal.throwIfAborted()
+      }
+      this.popupInputs.set(key, trigger)
+      trigger.release = () => {
+        if (this.popupInputs.get(key) === trigger) this.popupInputs.delete(key)
+      }
+      return capture
+    }, signal)
   }
 
   async scriptPopups(parent: string, caller: BrowserCaller, before: ReadonlySet<string> | undefined, signal: AbortSignal) {
@@ -895,7 +913,7 @@ export class BrowserRuntime extends Service {
       // 等待阶段不占用队列；同页竞争输入在派发前失败，其他标签与只读调用照常。
       if (request.kind !== 'wait') {
         const key = this.checkPopupInput(provider, request.sessionId, trigger)
-        if (trigger && !trigger.before && signal) {
+        if (trigger && !trigger.download && !trigger.before && signal) {
           const ids = await this.scriptPopups(request.sessionId, owner, undefined, signal)
           signal.throwIfAborted()
           trigger.before = new Set(ids)

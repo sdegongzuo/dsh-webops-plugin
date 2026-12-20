@@ -430,6 +430,19 @@ function mapCdpError(error: CdpErrorPayload): BrowserError {
       { dispatchState: 'not_dispatched' },
     )
   }
+  if (detail.includes('BROWSER_HUMAN_HOLDING')) {
+    return new BrowserError(
+      `tab is under human control (${detail}); wait for handback, then take a fresh webpage_snapshot.`,
+      'BROWSER_HUMAN_HOLDING',
+      { dispatchState: 'not_dispatched' },
+    )
+  }
+  if (detail.includes('BROWSER_TAB_BUSY')) {
+    return new BrowserError(
+      `another capture is already active on this tab (${detail})`,
+      'BROWSER_TAB_BUSY',
+    )
+  }
   if (detail.includes('BROWSER_PICK_ACTIVE')) {
     return new BrowserError(
       'an element pick is waiting for the user; the write was not sent. Wait until the pick finishes, then take a fresh webpage_snapshot.',

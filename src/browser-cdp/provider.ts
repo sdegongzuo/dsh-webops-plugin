@@ -1,6 +1,7 @@
 /** CDP provider 入口：受控会话生命周期、控制权门禁、输入派发与操作编排。 */
 
 import { statSync } from 'node:fs'
+import { captureDownload } from './script-download.ts'
 
 import { type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
 import { releaseFrameWatch } from './frame-snapshot.ts'
@@ -1069,6 +1070,13 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   // 外部 Chrome 没有 Electron 的创建通知，仅在显式等待期间接入新的直接子页。
+  async scriptDownload(sessionId: string, signal: AbortSignal) {
+    const session = this.require(sessionId)
+    // 捕获建立在任何 CDP 命令之前过写门禁，人工接管时直接报可恢复的 HUMAN_HOLDING。
+    this.assertWritable(session, false, false)
+    return captureDownload(this.transport, session.connection, this.id === 'electron', signal)
+  }
+
   private readonly adoptingPopups = new Set<string>()
 
   async scriptPopups(parent: string, before: ReadonlySet<string> | undefined, signal: AbortSignal, check: () => void) {

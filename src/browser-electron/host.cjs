@@ -374,6 +374,7 @@ function isTabBusy(tabId) {
 
 function sleepTab(entry) {
   if (!entry || entry.sleeping === true || entry.isHistoryTab === true) return false
+  endCapture(entry.id)
   try {
     entry.savedUrl = !entry.view?.webContents?.isDestroyed() ? entry.view.webContents.getURL() : (entry.savedUrl ?? 'about:blank')
     entry.savedTitle = !entry.view?.webContents?.isDestroyed() ? entry.view.webContents.getTitle() : (entry.savedTitle ?? '')
@@ -556,6 +557,7 @@ function releaseWindowResources() {
   inputQueue.bumpWindowEpoch()
   // 壳没了，立即销毁全部页面及关联监听、定时器和调试器会话（内置历史页不通报）。
   for (const [id, entry] of [...tabs.entries()]) {
+    endCapture(id)
     tabs.delete(id)
     clearTimeout(entry.registrationTimer)
     prompts().cancel(id)
@@ -1408,6 +1410,43 @@ function ensureShell(size) {
  *   迟到 / 失效即不展示（保留后台标签）。
  * @returns 描述这个标签的记录；`foregroundReady` 等展示段落定（总有终点）。
  */
+// 与普通下载共用唯一的 will-download 分派，令牌隔离迟到的取消。
+const scriptCaptures = new Map()
+function endCapture(id) {
+  const capture = scriptCaptures.get(id)
+  if (!capture) return
+  scriptCaptures.delete(id)
+  try {
+    if (capture.item && !capture.done) capture.item.cancel()
+  } catch { /* 下载项可能已随视图销毁 */ }
+}
+function endAllCaptures() {
+  for (const id of [...scriptCaptures.keys()]) endCapture(id)
+}
+function receiveCapture(tab, item) {
+  const capture = scriptCaptures.get(tab.id)
+  if (!capture || capture.done || capture.item || capture.contents !== tab.view.webContents) return false
+  capture.item = item
+  const finish = state => {
+    if (capture.done) return
+    capture.done = true
+    const name = item.getFilename(), mime = item.getMimeType()
+    capture.item = undefined
+    send({type:'event',tabId:tab.id,method:'Dsh.captureDone',params:{token:capture.token,state,name,mime}})
+  }
+  const oversized = () => item.getTotalBytes() > 10000000 || item.getReceivedBytes() > 10000000
+  const check = () => {
+    if (capture.done || !oversized()) return
+    finish('oversized')
+    item.cancel()
+  }
+  item.on('updated',check)
+  item.once('done',(_event,state) => finish(oversized() ? 'oversized' : state))
+  item.setSavePath(capture.file)
+  check()
+  return true
+}
+
 function watchDownloads(webContents) {
   const ses = webContents.session
   if (ses === undefined || hookedDownloadSessions.has(ses)) return
@@ -1415,6 +1454,7 @@ function watchDownloads(webContents) {
   ses.on('will-download', (_event, item, contents) => {
     const tab = [...tabs.values()].find(entry => !entry.sleeping && entry.view?.webContents === contents)
     if (tab === undefined) return
+    if (receiveCapture(tab,item)) return
     const claimed = browserDownloads.receive({
       sessionId: tab.id,
       filename: item.getFilename(),
@@ -1510,6 +1550,7 @@ function attachTabView(entry, window) {
   view.webContents.once('destroyed', () => {
     inputQueue.confirmEndpointDestroyed(id)
     browserDownloads.markUnknown(id)
+    endCapture(id)
   })
   watchDownloads(view.webContents)
   view.webContents.on('devtools-closed', () => { attachDebugger(entry) })
@@ -1678,6 +1719,7 @@ function closeTab(id) {
   }
   browserDownloads.markUnknown(id)
   prompts().cancel(id)
+  endCapture(id)
   const wasActive = id === activeTabId
   if (wasActive) clearAction()
   tabs.delete(id)
@@ -2063,6 +2105,19 @@ async function handle(command) {
           inputQueue.noteDispatched(command.ticket.ticketId, command.method, command.params)
         }
         // 私有宿主方法不发送给 Chromium；仅按已解析的节点投影输入位置。
+        if (command.method === 'Dsh.captureBegin' || command.method === 'Dsh.captureEnd') {
+          const {token,file} = command.params
+          const current = scriptCaptures.get(entry.id)
+          if (command.method === 'Dsh.captureBegin') {
+            if (entry.holder === 'human') throw Error('BROWSER_HUMAN_HOLDING')
+            if (current && (current.done || current.contents !== entry.view.webContents
+              || current.contents.isDestroyed())) endCapture(entry.id)
+            if (scriptCaptures.has(entry.id)) throw Error('BROWSER_TAB_BUSY')
+            scriptCaptures.set(entry.id,{token,file,contents:entry.view.webContents})
+          } else if (current?.token === token) endCapture(entry.id)
+          send({type:'cdp',id:command.id,result:{}})
+          return
+        }
         if (command.method === 'Dsh.projectTyping') {
           await projectAction(entry, command.params ?? {}, true)
           send({ type: 'cdp', id: command.id, result: {} })
@@ -2472,6 +2527,7 @@ app.whenReady().then(() => {
     socket.on('close', () => {
       if (connection !== socket) return
       connection = undefined
+      endAllCaptures()
       // 父进程走了。keepAlive 时把窗口留给用户，否则这个宿主没有存在意义了。
       if (!keepAlive) app.quit()
     })

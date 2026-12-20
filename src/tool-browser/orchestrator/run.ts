@@ -134,13 +134,14 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (failed || controller.signal.aborted) return
       options.assertHeld()
       if (input) lastWrite = Date.now()
-      const polling = op === 'network.waitForResponse' || op === 'popup.await'
+      const polling = op === 'network.waitForResponse' || op === 'popup.await' || op === 'download.await'
       const opts = polling ? args[1] : op === 'query' ? args[2] : args[0]
-      if (polling && opts?.timeoutMs !== undefined && !Number.isFinite(opts.timeoutMs))
+      if (polling && opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
+        && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs < 1))
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       // 输入单步必须比 provider 的前台排队预算长，否则人工持续占前台时会先报预算超限。
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
-      const rawTimeout = Number(opts?.timeoutMs ?? (opts?.ms ? Number(opts.ms) + 1000 : 10000))
+      const rawTimeout = Number(opts?.timeoutMs ?? (op === 'download.await' ? 15000 : opts?.ms ? Number(opts.ms) + 1000 : 10000))
       const timeout = polling || op === 'wait' || op === 'query'
         ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000)) : input ? inputTimeout : 10000
       const timer = setTimeout(() => fail(budget('Step timeout: ' + op)), timeout)
@@ -151,7 +152,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         if (op === 'tab.enter') depth++
         if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
         // finally 中的标签清理成功时，保留回调原始错误码，但本步仍返回成功。
-        callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel'
+        callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel' || op === 'download.cancel'
           ? previousError ?? callbackError : undefined
         previousError = undefined
       } catch (error) {

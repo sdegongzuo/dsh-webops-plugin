@@ -5,6 +5,30 @@ import { runScript } from './run.ts'
 
 const options = { timeout: 2000, maxOps: 40, assertHeld() {}, async call() { return 1 } }
 
+it('下载等待 timeoutMs 的 null 按默认处理，负数拒绝',async()=>{
+  let awaited = false
+  const result = await runScript({...options, code:"return ops.waitForDownload(()=>1,{timeoutMs:null})",
+    async call(op) { if (op === 'download.await') awaited = true; return 1 },
+  })
+  expect(awaited).toBe(true)
+  expect(result.text).toBe('1')
+  await expect(runScript({...options, code:"return ops.waitForDownload(()=>1,{timeoutMs:-1})",
+    async call() { return 1 },
+  })).rejects.toMatchObject({code:'BROWSER_INVALID_PARAMS'})
+})
+
+it('下载触发抛错时即使取消失败也保留原始异常',async()=>{
+  const calls:string[] = []
+  await expect(runScript({...options,code:"return ops.waitForDownload(()=>{throw Error('original')})",
+    async call(op) {
+      calls.push(op)
+      if (op === 'download.cancel') throw new BrowserError('cleanup','BROWSER_INVALID_PARAMS')
+      return 1
+    },
+  })).rejects.toThrow('original')
+  expect(calls).toEqual(['download.begin','download.cancel'])
+})
+
 it('脚本已失败时不再派发未等待的动作，包括空字符串异常', async () => {
   const calls: string[] = []
   await expect(runScript({ ...options, code: "ops.click('e1'); throw ''",

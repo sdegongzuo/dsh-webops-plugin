@@ -3879,6 +3879,8 @@ describe('§6.5 控制权（人工接管按钮）', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HUMAN_HOLDING' }))
     await expect(provider.close(sessionId))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HUMAN_HOLDING' }))
+    await expect(provider.scriptDownload(sessionId, new AbortController().signal))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HUMAN_HOLDING' }))
 
     // 这一半才是「零静默」：不是「拒是拒了、但已经点下去了」—— 与写前门同一条纪律。
     expect(chrome.calls.slice(mark)).toEqual([])

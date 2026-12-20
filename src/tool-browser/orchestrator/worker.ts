@@ -37,6 +37,16 @@ const bootstrap = String.raw`
         getBody: (...args) => rpc('network.getBody',...args)
       }),
       console: Object.freeze({recent: opts => rpc('console.recent',opts)}),
+      screenshot: opts => rpc('screenshot',opts),
+      async waitForDownload(trigger, opts) {
+        const token = await rpc('download.begin')
+        try { await trigger() }
+        catch (error) {
+          try { await rpc('download.cancel',token) } catch {}
+          throw error
+        }
+        return rpc('download.await',token,opts)
+      },
       async waitForPopup(trigger, opts) {
         const token = await rpc('popup.begin')
         try { await trigger() }
@@ -54,7 +64,7 @@ const bootstrap = String.raw`
       }
     }), { get(target,key) {
       if (Object.hasOwn(target,key)) return target[key]
-      throw Error('Unknown ops.'+String(key)+' (SDK v2.1). Available: '+Object.keys(target).join(', '))
+      throw Error('Unknown ops.'+String(key)+' (SDK v2.2). Available: '+Object.keys(target).join(', '))
     }})
   }
   const ops = makeOps()

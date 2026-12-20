@@ -654,6 +654,12 @@ export interface BrowserSnapshot {
   readonly searchRefs?: readonly BrowserRef[]
 }
 
+/** 脚本下载捕获：自建临时目录，Worker 只拿文件内容由宿主落盘，不传二进制。 */
+export interface ScriptDownload {
+  result: Promise<{bytes: Buffer; mime: string; name: string}>
+  close(): Promise<void>
+}
+
 /** 截图。字节落盘走 `ctx.attachments.saveImage`，消息里只留引用。 */
 export interface BrowserScreenshot {
   readonly kind: 'screenshot'
@@ -1460,6 +1466,7 @@ export interface BrowserLocateResult {
  * （CDP 直连、Playwright、Electron 代持都实现它）。
  */
 export interface BrowserProvider {
+  scriptDownload?(sessionId: string, signal: AbortSignal): Promise<ScriptDownload>
   scriptPopups?(parent: string, before: ReadonlySet<string> | undefined, signal: AbortSignal,
     check: () => void): Promise<string[]>
   watchScript?(sessionId: string): { check(): { url: string; epoch: number }; dispose(): void }

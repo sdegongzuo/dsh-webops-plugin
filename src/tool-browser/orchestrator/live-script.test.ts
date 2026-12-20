@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { readFileSync, existsSync } from 'node:fs'
+import { readdirSync, readFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -18,6 +21,22 @@ for (const kind of ['cdp','electron']) {
   const ready = root && (kind === 'cdp' ? endpoint : electronPath && process.env['DSH_BROWSER_USER_DATA_DIR'])
   it.runIf(!!ready)(kind + ' 严格 CSP 页面一次脚本翻三页并导出', async () => {
     const server = createServer((req,res) => {
+      if (req.url === '/tiny') { res.end('p3-download'); return }
+      if (req.url === '/large') { res.end(Buffer.alloc(10_000_001)); return }
+      if (req.url === '/attach') {
+        res.setHeader('Content-Disposition','attachment; filename="report.txt"')
+        res.end('attachment-body'); return
+      }
+      if (req.url === '/slow') {
+        res.writeHead(200,{'Content-Length':'6000000'})
+        res.write(Buffer.alloc(100000))
+        const timer = setInterval(()=>{
+          if (res.destroyed) { clearInterval(timer); return }
+          res.write(Buffer.alloc(10000))
+        },150)
+        req.on('close',()=>clearInterval(timer))
+        return
+      }
       if (req.url === '/api') { res.end(JSON.stringify({data:'x'.repeat(70000)})); return }
       if (req.url === '/app.js') {
         res.setHeader('Content-Type','text/javascript')
@@ -31,7 +50,7 @@ for (const kind of ['cdp','electron']) {
       res.setHeader('Content-Security-Policy',"script-src 'self'")
       if (req.url === '/child') { res.end('<button>inside</button>'); return }
       if (req.url === '/outer') { res.end('<iframe src="http://localhost:'+addrForFrame+'/child"></iframe>'); return }
-      res.end('<!doctype html><meta charset=utf-8><table><tr><td>1</td></tr></table><details><summary>more</summary><span>detail</span></details><button>next</button><button id="api">api</button><button id="popup">popup</button><script src="/app.js"></script>')
+      res.end('<!doctype html><meta charset=utf-8><table><tr><td>1</td></tr></table><details><summary>more</summary><span>detail</span></details><button>next</button><button id="api">api</button><button id="popup">popup</button><button id="noop">noop</button><a download="tiny.txt" href="/tiny">export</a><a download href="/large">large</a><a href="/attach">attach</a><a download href="/slow">slow</a><script src="/app.js"></script>')
     })
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
     const addr = server.address()
@@ -52,6 +71,69 @@ for (const kind of ['cdp','electron']) {
     try {
       const {id} = await browser.open({url:'http://127.0.0.1:'+addr.port+'/'},caller)
       await browser.observe({kind:'snapshot',sessionId:id},caller)
+      const script = (code:string) => tool.execute({session_id:id,mode:'script',code},exec) as Promise<{value:any}>
+      const {value:files} = await script(`
+        const {refs}=await ops.snapshot()
+        const ref=refs.find(r=>r.name==='export').ref
+        const view=await ops.screenshot()
+        const link=await ops.screenshot({ref,saveAs:'link.png'})
+        const file=await ops.waitForDownload(()=>ops.click(ref),{saveAs:'tiny.txt'})
+        return {view,link,file}
+      `)
+      for (const meta of [files.view,files.link,files.file]) {
+        const bytes = readFileSync(meta.path)
+        expect(meta).toEqual({name:expect.any(String),path:expect.any(String),mime:expect.any(String),
+          bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')})
+        if (meta === files.file) expect(bytes.toString()).toBe('p3-download')
+        else expect(bytes.subarray(1,4).toString()).toBe('PNG')
+      }
+      await expect(script('return ops.waitForDownload(()=>ops.snapshot())')).rejects.toMatchObject({code:'BROWSER_INVALID_PARAMS'})
+      await expect(script('return ops.waitForDownload(()=>ops.waitForDownload(()=>ops.snapshot()))')).rejects.toMatchObject({code:'BROWSER_TAB_BUSY'})
+      await expect(script(`
+        const {refs}=await ops.snapshot()
+        return ops.waitForDownload(()=>ops.click(refs.find(r=>r.name==='large').ref))
+      `)).rejects.toMatchObject({code:'BROWSER_EXECUTE_RESULT_TOO_LARGE'})
+      const attach = (await script(`
+        const {refs}=await ops.snapshot()
+        return ops.waitForDownload(()=>ops.click(refs.find(r=>r.name==='attach').ref))
+      `)).value
+      expect(attach).toMatchObject({name:'report.txt',mime:expect.any(String),sha256:expect.any(String)})
+      expect(readFileSync(attach.path,'utf8')).toBe('attachment-body')
+      await expect(script(`
+        const old=await ops.query((_,{toRef})=>toRef(document.querySelector('summary'),{mint:true}))
+        await ops.query(()=>{document.querySelector('summary').textContent='changed'})
+        return ops.screenshot({ref:old})
+      `)).rejects.toMatchObject({code:'BROWSER_EXECUTE_REF_STALE'})
+      const downloadDirs = () => readdirSync(tmpdir()).filter(name=>name.startsWith('webops-download-'))
+      const beforeSlow = downloadDirs()
+      await expect(script(`
+        const {refs}=await ops.snapshot()
+        checkpoint('beforeSlow')
+        return ops.waitForDownload(()=>ops.click(refs.find(r=>r.name==='slow').ref),{timeoutMs:800})
+      `)).rejects.toThrow(/Step timeout: download\.await[\s\S]*beforeSlow/)
+      await vi.waitFor(()=>expect(downloadDirs()).toEqual(beforeSlow),{timeout:1500})
+      const second = await browser.open({url:'http://127.0.0.1:'+addr.port+'/',newTab:true},caller)
+      let waitingSettled = false
+      const waiting = (tool.execute({session_id:id,mode:'script',code:`
+        const {refs}=await ops.snapshot()
+        return ops.waitForDownload(()=>ops.click(refs.find(r=>r.name==='noop').ref),{timeoutMs:4000})
+      `},exec) as Promise<unknown>).then(()=>{
+        waitingSettled = true
+        return null
+      },error=>{
+        waitingSettled = true
+        return error
+      })
+      await new Promise(resolve=>setTimeout(resolve,400))
+      const winner = await tool.execute({session_id:second.id,mode:'script',code:`
+        const {refs}=await ops.snapshot()
+        return ops.waitForDownload(()=>ops.click(refs.find(r=>r.name==='export').ref),{saveAs:'b-tab.txt'})
+      `},exec) as {value:{path:string;name:string}}
+      expect(winner.value.name).toBe('b-tab.txt')
+      expect(readFileSync(winner.value.path,'utf8')).toBe('p3-download')
+      expect(waitingSettled).toBe(false)
+      expect(await waiting).toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+      await provider.close(second.id)
       if (kind === 'cdp') {
         // 模拟登记会话后、通报租约前失去父页。断连后原弹窗仍应可重新接入。
         const signal = new AbortController().signal
@@ -155,10 +237,30 @@ for (const kind of ['cdp','electron']) {
           .resolves.toMatchObject({value:'3'})
         await provider.close(other.id)
       }
+      // 下载流已经开始后人工接管：≤500ms 取消下载、保留 checkpoint 并清理临时目录。
+      const beforeTakeover = downloadDirs()
+      const pendingDownload = tool.execute({session_id:id,mode:'script',timeout_ms:15000,code:`
+        const {refs}=await ops.snapshot()
+        checkpoint('beforeTakeover')
+        return ops.waitForDownload(()=>ops.click(refs.find(r=>r.name==='slow').ref),{timeoutMs:8000})
+      `},exec)
+      await vi.waitFor(()=>{
+        const extra = downloadDirs().find(name=>!beforeTakeover.includes(name))
+        expect(extra).toBeTruthy()
+        expect(readdirSync(join(tmpdir(),extra!)).length).toBeGreaterThan(0)
+      },{timeout:3000})
+      const takeoverStart = performance.now()
+      Reflect.apply(Reflect.get(provider,'setHolder'),provider,[id,'human'])
+      await expect(pendingDownload).rejects.toThrow(/human_takeover_aborted.*beforeTakeover/)
+      const takeoverMs = performance.now()-takeoverStart
+      console.info(kind,'下载接管至停止',Math.round(takeoverMs),'ms')
+      expect(takeoverMs).toBeLessThan(500)
+      Reflect.apply(Reflect.get(provider,'setHolder'),provider,[id,'agent'])
+      await vi.waitFor(()=>expect(downloadDirs()).toEqual(beforeTakeover),{timeout:1500})
       browser.releaseCaller(caller)
-      expect(existsSync(probe.value.artifact.path)).toBe(false)
-      expect(existsSync(output.artifact.path)).toBe(false)
-      expect(existsSync(large.artifact.path)).toBe(false)
+      for (const path of [probe.value.artifact.path, output.artifact.path, large.artifact.path,
+        files.view.path, files.link.path, files.file.path, attach.path, winner.value.path])
+        expect(existsSync(path)).toBe(false)
       await provider.close(id)
       const frameTab = await browser.open({url:'http://127.0.0.1:'+addr.port+'/outer'},caller)
       const session_id = frameTab.id
