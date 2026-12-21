@@ -171,7 +171,10 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       errors.push(...inputParameterErrors(args, nonEmpty, range))
       break
     case 'webpage_wait': {
-      nonEmpty('session_id', 'text', 'ref', 'url', 'region_ref')
+      nonEmpty('session_id', 'text', 'ref', 'url', 'region_ref', 'frame_id')
+      if (args.frame_id !== undefined && args.text === undefined) {
+        errors.push('frame_id 仅能与 text 同用')
+      }
       if (args.region_tail === true && args.region_ref !== undefined) {
         errors.push('region_tail 与 region_ref 互斥；只能提供一种区域')
       }
@@ -362,7 +365,7 @@ function mouseParameterErrors(
     nonEmpty('to_ref')
     const hasTo = typeof args['to_ref'] === 'string' && args['to_ref'].trim().length > 0
     const hasDelta = args['delta_x'] !== undefined || args['delta_y'] !== undefined
-    if (hasTo === hasDelta) errors.push('to_ref 与 delta_x/delta_y 必须二选一')
+    if (hasTo === hasDelta) errors.push('to_ref 与 delta_x/delta_y 必须二选一（示例：{"action":"drag","ref":"e1","to_ref":"e2"}）')
     for (const field of ['delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y']) {
       const value = args[field]
       if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) errors.push(`${field} 必须是有限数值`)
@@ -371,7 +374,7 @@ function mouseParameterErrors(
       const value = args[field]
       if (typeof value === 'number' && (value < 0 || value > 1)) errors.push(`${field} 必须在 0 到 1 之间`)
     }
-    if (!hasTo && (args['delta_x'] ?? 0) === 0 && (args['delta_y'] ?? 0) === 0) errors.push('delta_x 或 delta_y 不能为 0')
+    if (!hasTo && (args['delta_x'] ?? 0) === 0 && (args['delta_y'] ?? 0) === 0) errors.push('delta_x 或 delta_y 不能为 0（示例：{"action":"drag","ref":"e1","to_ref":"e2"}）')
   }
   if (action === 'scroll') {
     for (const field of ['delta_x', 'delta_y']) {

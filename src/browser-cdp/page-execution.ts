@@ -8,7 +8,7 @@ import { noteDocumentChange, type KnownFrame, type SessionState } from './provid
 import type { PageNodes, NodeCommandBudget } from './page-nodes.ts'
 import type { PageNavigation } from './page-navigation.ts'
 import { assertExecuteRefScope, readExecuteEnvelope, type ExecuteFrameScope, type ExecuteRefScope } from './execute-result-refs.ts'
-import { assertFrameIdentity } from './frame-snapshot.ts'
+import { assertFrameIdentity, resolveFrameDocumentObjectId } from './frame-snapshot.ts'
 import { randomUUID } from 'node:crypto'
 
 export class PageExecution {
@@ -276,7 +276,17 @@ export class PageExecution {
     try {
       try {
         await assertFrameIdentity(session, { ref: known.frameId, ...frameScope }, signal)
-        objectId = await this.resolveFrameDocumentObjectId(session, known, signal, budget)
+        objectId = await resolveFrameDocumentObjectId(session, known, signal, () => {
+          const left = budget.remaining()
+          if (left <= 0) {
+            throw new BrowserError(
+              `CDP command did not complete within ${String(effectiveTimeoutMs)} ms`,
+              'BROWSER_CDP_COMMAND_TIMEOUT',
+              { timeoutMs: effectiveTimeoutMs, dispatchState: 'not_dispatched' },
+            )
+          }
+          return Math.min(left, this.config.commandTimeoutMs)
+        })
       } catch (error) {
         throw this.normalizeExecuteBudgetError(error, effectiveTimeoutMs, false)
       }
@@ -320,50 +330,6 @@ export class PageExecution {
       if (objectId !== undefined) this.nodes.releaseObject(session, objectId, undefined, known.cdpSessionId)
       if (dispatched) this.releaseEnvelope(session, objectGroup, known.cdpSessionId)
     }
-  }
-
-  private async resolveFrameDocumentObjectId(
-    session: SessionState,
-    known: KnownFrame,
-    signal: AbortSignal | undefined,
-    budget: NodeCommandBudget,
-  ): Promise<string | undefined> {
-    const send = <T>(method: string, params: Record<string, unknown>, sessionId?: string): Promise<T> => {
-      const remaining = budget.remaining()
-      if (remaining <= 0) {
-        throw new BrowserError(
-          `CDP command did not complete within ${String(budget.timeoutMs)} ms`,
-          'BROWSER_CDP_COMMAND_TIMEOUT',
-          { timeoutMs: budget.timeoutMs, dispatchState: 'not_dispatched' },
-        )
-      }
-      return session.connection.send<T>(method, params, {
-        signal,
-        timeoutMs: Math.max(1, Math.min(remaining, this.config.commandTimeoutMs)),
-        ...(sessionId ? { sessionId } : {}),
-      })
-    }
-    if (known.cdpSessionId !== undefined) {
-      const doc = await send<{ root?: { backendNodeId?: number } }>('DOM.getDocument', { depth: 0 }, known.cdpSessionId)
-      const backendNodeId = doc.root?.backendNodeId
-      if (typeof backendNodeId !== 'number') return undefined
-      const resolved = await send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId }, known.cdpSessionId)
-      return resolved.object?.objectId
-    }
-    let ownerBackendNodeId = known.ownerBackendNodeId
-    if (ownerBackendNodeId === undefined) {
-      const owner = await send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: known.frameId })
-      ownerBackendNodeId = owner.backendNodeId
-    }
-    if (typeof ownerBackendNodeId !== 'number') return undefined
-    const described = await send<{ node?: { contentDocument?: { backendNodeId?: number } } }>(
-      'DOM.describeNode',
-      { backendNodeId: ownerBackendNodeId, depth: 0 },
-    )
-    const contentDocId = described.node?.contentDocument?.backendNodeId
-    if (typeof contentDocId !== 'number') return undefined
-    const resolved = await send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: contentDocId })
-    return resolved.object?.objectId
   }
 
   private async completeEvaluate(

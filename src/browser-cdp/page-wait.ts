@@ -1,11 +1,12 @@
 /** 时间、文本、元素状态及稳定性等待；导航收尾复用 PageNavigation。 */
 
 import { type BrowserMutationRequest, type BrowserMutationResult, type BrowserTextBaseline, type BrowserWaitEvidence, BrowserError } from '../browser/types.ts'
-import type { SessionState, EvaluateResult } from './provider-session.ts'
+import type { KnownFrame, SessionState, EvaluateResult } from './provider-session.ts'
 import { MAX_WAIT_TIME_MS, STABLE_QUIET_WINDOWS, type ResolvedConfig } from './provider-config.ts'
 import { delay, pollUntil } from './polling.ts'
 import { PageNodes } from './page-nodes.ts'
 import { PageNavigation } from './page-navigation.ts'
+import { knownFrameFor, resolveFrameDocumentObjectId } from './frame-snapshot.ts'
 
 export class PageWait {
   constructor(
@@ -46,12 +47,20 @@ export class PageWait {
     // 「旧轮完成标记」在等待前就在页面上，命中它不能证明本轮回复完成 —— 必须在这里先量一次，
     // 不能只靠回执文案提醒模型。探测一律受本次等待期限约束，不能让短期限 wait 多阻塞两条命令。
     const evidenceDeadlineMs = Date.now() + (deadlineMs ?? request.timeMs ?? this.config.waitTimeoutMs)
+    const textFrame: KnownFrame | undefined = wantsText ? knownFrameFor(session, request.frameId, request.sourceRef) : undefined
+    if (wantsText && request.frameId !== undefined && textFrame === undefined) {
+      throw new BrowserError(
+        `Frame unavailable (frame_id="${request.frameId}"). Refresh webpage_snapshot to get a current frame_id.`,
+        'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+        { dispatchState: 'not_dispatched' },
+      )
+    }
     // click/press 的 wait_text 由上层在派发前采样并注入 preactionBaseline；
     // 否则（独立 wait）在等待开始前采样。两者都必须早于完成条件成立，避免把新文案误判为旧标记。
     const baseline: BrowserTextBaseline | undefined = wantsText && request.preactionBaseline !== undefined
       ? request.preactionBaseline
       : await this.readContentBaseline(
-        session, wantsText ? request.text as string : undefined, signal, evidenceDeadlineMs - Date.now(),
+        session, wantsText ? request.text as string : undefined, signal, evidenceDeadlineMs - Date.now(), textFrame,
       )
     let satisfied = true
     let signals: BrowserMutationResult['signals']
@@ -83,24 +92,62 @@ export class PageWait {
       )
     } else if (wantsText) {
       const text = request.text as string
-      satisfied = await pollUntil(
-        async remainingMs => {
-          const evaluated = await session.connection.send<EvaluateResult>(
-            'Runtime.evaluate',
-            { expression: `document.body !== null && document.body.innerText.includes(${JSON.stringify(text)})`, returnByValue: true },
-            { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
-          )
-          return evaluated.result?.value === true
-        },
-        // wait 的 probe 会真发命令：失败要当「还没等到」继续等，而不是让整个工具失败。
-        { timeoutMs: deadlineMs as number, signal, swallowErrors: true },
-      )
+      if (textFrame !== undefined) {
+        satisfied = await pollUntil(
+          async remainingMs => {
+            const stepDeadline = Date.now() + Math.min(this.config.commandTimeoutMs, remainingMs)
+            const frameDocId = await resolveFrameDocumentObjectId(session, textFrame, signal, () => stepDeadline - Date.now())
+            if (!frameDocId) return false
+            try {
+              const callTimeout = stepDeadline - Date.now()
+              if (callTimeout <= 0) return false
+              const evaluated = await session.connection.send<EvaluateResult>(
+                'Runtime.callFunctionOn',
+                {
+                  objectId: frameDocId,
+                  functionDeclaration: `function () { const b = this.body; return !!b && typeof b.innerText === 'string' && b.innerText.includes(${JSON.stringify(text)}); }`,
+                  returnByValue: true,
+                },
+                {
+                  signal,
+                  timeoutMs: callTimeout,
+                  ...(textFrame.cdpSessionId !== undefined ? { sessionId: textFrame.cdpSessionId } : {}),
+                },
+              )
+              return evaluated.result?.value === true
+            } finally {
+              this.nodes.releaseObject(session, frameDocId, undefined, textFrame.cdpSessionId)
+            }
+          },
+          { timeoutMs: deadlineMs as number, signal, swallowErrors: true },
+        )
+      } else {
+        satisfied = await pollUntil(
+          async remainingMs => {
+            const evaluated = await session.connection.send<EvaluateResult>(
+              'Runtime.evaluate',
+              { expression: `document.body !== null && document.body.innerText.includes(${JSON.stringify(text)})`, returnByValue: true },
+              { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
+            )
+            return evaluated.result?.value === true
+          },
+          // wait 的 probe 会真发命令：失败要当「还没等到」继续等，而不是让整个工具失败。
+          { timeoutMs: deadlineMs as number, signal, swallowErrors: true },
+        )
+      }
     } else {
       const ref = request.ref as string
       const predicate = refPredicate(request.refState)
+      let refCdpSessionId: string | undefined
+      try {
+        refCdpSessionId = session.refs.resolve(ref).cdpSessionId
+      } catch {
+        // 让下面的 resolveObjectId 统一抛出准确的 stale/snapshot 错误。
+      }
       // hidden 语义也吃 ref 纪元：旧 ref 在这里直接抛，不会傻等一个不存在的元素。
       // 但「元素已脱离文档」正是 removed 分支要等的结果，细门对它放行（allowDetached）。
       const objectId = await this.nodes.resolveObjectId(session, ref, signal, { allowDetached: true })
+      const sessionOpt = refCdpSessionId !== undefined ? { sessionId: refCdpSessionId } : {}
       try {
         satisfied = await pollUntil(
           async remainingMs => {
@@ -116,7 +163,7 @@ export class PageWait {
                 functionDeclaration: predicate,
                 returnByValue: true,
               },
-              { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
+              { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs), ...sessionOpt },
             )
             return evaluated.result?.value === true
           },
@@ -141,7 +188,7 @@ export class PageWait {
                   + ' return laidOut ? "visible" : "hidden"; }',
                 returnByValue: true,
               },
-              { signal, timeoutMs: this.config.commandTimeoutMs },
+              { signal, timeoutMs: this.config.commandTimeoutMs, ...sessionOpt },
             )
             const state = boxProbe.result?.value
             if (state === 'hidden' || state === 'visible' || state === 'removed') refState = state
@@ -153,12 +200,12 @@ export class PageWait {
           }
         }
       } finally {
-        this.nodes.releaseObject(session, objectId, signal)
+        this.nodes.releaseObject(session, objectId, undefined, refCdpSessionId)
       }
     }
     // 条件未成立时期限通常已耗尽，不再发第二条命令；newContent 如实报 unknown。
     const after = satisfied
-      ? await this.readContentBaseline(session, undefined, signal, evidenceDeadlineMs - Date.now())
+      ? await this.readContentBaseline(session, undefined, signal, evidenceDeadlineMs - Date.now(), textFrame)
       : undefined
     const newContent: BrowserWaitEvidence['newContent'] =
       baseline?.length === undefined || after?.length === undefined
@@ -210,20 +257,48 @@ export class PageWait {
     marker: string | undefined,
     signal: AbortSignal | undefined,
     remainingMs: number,
+    frame?: KnownFrame,
   ): Promise<{ length: number; textPresent: boolean } | undefined> {
     if (remainingMs <= 0) return undefined
     const includes = marker === undefined ? 'false' : `t.includes(${JSON.stringify(marker)})`
     try {
-      const evaluated = await session.connection.send<EvaluateResult>(
-        'Runtime.evaluate',
-        {
-          expression: `(() => { const el = document.body; const t = el && el.innerText !== undefined ? el.innerText : '';`
-            + ` return { length: t.length, textPresent: ${includes} }; })()`,
-          returnByValue: true,
-        },
-        { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
-      )
-      const value = evaluated.result?.value
+      let value: unknown
+      if (frame !== undefined) {
+        const stepDeadline = Date.now() + Math.min(this.config.commandTimeoutMs, remainingMs)
+        const frameDocId = await resolveFrameDocumentObjectId(session, frame, signal, () => stepDeadline - Date.now())
+        if (!frameDocId) return undefined
+        try {
+          const callTimeout = stepDeadline - Date.now()
+          if (callTimeout <= 0) return undefined
+          const evaluated = await session.connection.send<EvaluateResult>(
+            'Runtime.callFunctionOn',
+            {
+              objectId: frameDocId,
+              functionDeclaration: `function () { const el = this.body; const t = el && el.innerText !== undefined ? el.innerText : ''; return { length: t.length, textPresent: ${includes} }; }`,
+              returnByValue: true,
+            },
+            {
+              signal,
+              timeoutMs: callTimeout,
+              ...(frame.cdpSessionId !== undefined ? { sessionId: frame.cdpSessionId } : {}),
+            },
+          )
+          value = evaluated.result?.value
+        } finally {
+          this.nodes.releaseObject(session, frameDocId, undefined, frame.cdpSessionId)
+        }
+      } else {
+        const evaluated = await session.connection.send<EvaluateResult>(
+          'Runtime.evaluate',
+          {
+            expression: `(() => { const el = document.body; const t = el && el.innerText !== undefined ? el.innerText : '';`
+              + ` return { length: t.length, textPresent: ${includes} }; })()`,
+            returnByValue: true,
+          },
+          { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, remainingMs) },
+        )
+        value = evaluated.result?.value
+      }
       if (value === null || typeof value !== 'object') return undefined
       const record = value as Record<string, unknown>
       const length = record['length']
@@ -241,8 +316,10 @@ export class PageWait {
     session: SessionState,
     text: string,
     signal?: AbortSignal,
+    options?: { readonly ref?: string; readonly frameId?: string },
   ): Promise<BrowserTextBaseline | undefined> {
-    return this.readContentBaseline(session, text, signal, this.config.commandTimeoutMs)
+    const frame = knownFrameFor(session, options?.frameId, options?.ref)
+    return this.readContentBaseline(session, text, signal, this.config.commandTimeoutMs, frame)
   }
 
   /**

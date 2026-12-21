@@ -508,6 +508,95 @@ function insertUnder(
   }
 }
 
+/** 从 frame_id 或 ref 解析当前已知子 frame 身份（含纯只读 iframe 与 OOPIF）。 */
+export function knownFrameFor(
+  session: SessionState,
+  frameId?: string,
+  ref?: string,
+): KnownFrame | undefined {
+  if (frameId !== undefined && frameId !== '') {
+    const known = session.knownFrames?.get(frameId)
+    if (known !== undefined) return known
+    const target = session.refs.frameTarget(frameId)
+    if (target?.frameId !== undefined) {
+      return {
+        frameId: target.frameId,
+        frameLoaderId: target.frameLoaderId ?? '',
+        frameUrl: target.frameUrl ?? '',
+        ...(target.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: target.rootOwnerBackendNodeId } : {}),
+        ...(target.cdpSessionId !== undefined ? { cdpSessionId: target.cdpSessionId } : {}),
+      }
+    }
+    return undefined
+  }
+  if (ref !== undefined && ref !== '') {
+    try {
+      const target = session.refs.resolve(ref)
+      if (target.frameId === undefined) return undefined
+      const known = session.knownFrames?.get(target.frameId)
+      return {
+        frameId: target.frameId,
+        frameLoaderId: target.frameLoaderId ?? known?.frameLoaderId ?? '',
+        frameUrl: target.frameUrl ?? known?.frameUrl ?? '',
+        ...(known?.ownerBackendNodeId !== undefined ? { ownerBackendNodeId: known.ownerBackendNodeId } : {}),
+        ...(target.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: target.rootOwnerBackendNodeId } : known?.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: known.rootOwnerBackendNodeId } : {}),
+        ...(target.cdpSessionId !== undefined ? { cdpSessionId: target.cdpSessionId } : known?.cdpSessionId !== undefined ? { cdpSessionId: known.cdpSessionId } : {}),
+      }
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/**
+ * 解析子 frame 的主世界 Document 句柄：
+ * OOPIF 走子会话 DOM.getDocument → DOM.resolveNode，同进程走 DOM.describeNode.contentDocument → DOM.resolveNode。
+ */
+export async function resolveFrameDocumentObjectId(
+  session: SessionState,
+  known: KnownFrame,
+  signal: AbortSignal | undefined,
+  sendTimeoutMs: () => number,
+): Promise<string | undefined> {
+  const send = <T>(method: string, params: Record<string, unknown>, sessionId?: string): Promise<T> => {
+    const timeoutMs = sendTimeoutMs()
+    if (timeoutMs <= 0) {
+      throw new BrowserError(
+        'CDP command did not complete before deadline',
+        'BROWSER_CDP_COMMAND_TIMEOUT',
+        { timeoutMs: 0, dispatchState: 'not_dispatched' },
+      )
+    }
+    return session.connection.send<T>(method, params, {
+      signal,
+      timeoutMs: Math.max(1, timeoutMs),
+      ...(sessionId ? { sessionId } : {}),
+    })
+  }
+  if (known.cdpSessionId !== undefined) {
+    const doc = await send<{ root?: { backendNodeId?: number } }>('DOM.getDocument', { depth: 0 }, known.cdpSessionId)
+    const backendNodeId = doc.root?.backendNodeId
+    if (typeof backendNodeId !== 'number') return undefined
+    const resolved = await send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId }, known.cdpSessionId)
+    return resolved.object?.objectId
+  }
+  let ownerBackendNodeId = known.ownerBackendNodeId
+  if (ownerBackendNodeId === undefined) {
+    const owner = await send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: known.frameId })
+    ownerBackendNodeId = owner.backendNodeId
+  }
+  if (typeof ownerBackendNodeId !== 'number') return undefined
+  const described = await send<{ node?: { contentDocument?: { backendNodeId?: number } } }>(
+    'DOM.describeNode',
+    { backendNodeId: ownerBackendNodeId, depth: 0 },
+  )
+  const contentDocId = described.node?.contentDocument?.backendNodeId
+  if (typeof contentDocId !== 'number') return undefined
+  const resolved = await send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: contentDocId })
+  return resolved.object?.objectId
+}
+
 /** 全页或带 iframe 元素的区域快照调用。没有 iframe 时原样返回。 */
 export async function embedChildFrames(
   session: SessionState,

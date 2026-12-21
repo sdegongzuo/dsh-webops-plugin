@@ -60,6 +60,8 @@ export type BrowserErrorCode =
   | 'BROWSER_NAVIGATION_FAILED'
   /** CDP 返回了错误，或返回了不符合协议的消息。 */
   | 'BROWSER_PROTOCOL_ERROR'
+  /** 浏览器未保留或未消费该请求的响应体（如 no-store、未读取流、重定向或已淘汰）。 */
+  | 'BROWSER_NETWORK_BODY_UNAVAILABLE'
   /** CDP 本地定时器或 Electron host 超时；保留结构化预算，供 execute 转成页面等待超时。 */
   | 'BROWSER_CDP_COMMAND_TIMEOUT'
   | 'BROWSER_INVALID_PARAMS'
@@ -314,6 +316,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_ENDPOINT_UNREACHABLE: 'check that the browser is running and its debugging port is reachable.',
   BROWSER_NAVIGATION_FAILED: 'check the URL; if the page is slow, retry once or report the site as unreachable.',
   BROWSER_PROTOCOL_ERROR: 'the browser connection or protocol could not complete this command; inspect the current page and connection state, then retry only when the action is safe.',
+  BROWSER_NETWORK_BODY_UNAVAILABLE: 'the browser did not retain or consume this response body; do not retry network_body for this requestId — inspect status, response headers, console errors, or server logs instead.',
   BROWSER_CDP_COMMAND_TIMEOUT: 'the CDP command did not return within its wait budget; the result is unknown, so inspect state before repeating any potentially mutating action.',
   BROWSER_INVALID_PARAMS: 'fix the tool arguments exactly as described in the message — this is a malformed tool call, not a page problem; no snapshot, retry or page inspection can fix it.',
   BROWSER_CONNECTION_LOST: 'the connection dropped; re-open the page with webpage_navigate.',
@@ -906,6 +909,10 @@ export type BrowserMutationRequest =
     readonly timeMs?: number
     /** 等页面文本包含该串。 */
     readonly text?: string
+    /** 可选：在指定 iframe（含跨源 OOPIF）文档内等待 text。 */
+    readonly frameId?: string
+    /** 仅内部透传：click/press 动作目标 ref，使 followUpWait 的 text 基线与轮询跟随该 ref 所属 frame。 */
+    readonly sourceRef?: string
     /** 动作前采样的正文基线（仅 click/press 的 wait_text 内部跟随等待使用，不是工具入参）。 */
     readonly preactionBaseline?: BrowserTextBaseline
     /** 等该 ref 的元素从文档里消失（spinner 消失之类）。 */
@@ -1536,7 +1543,7 @@ export interface BrowserProvider {
   /** P1：按 ref 定位的页面操作。实现必须先过 ref 纪元再发任何页面命令。 */
   mutate(request: BrowserMutationRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserMutationResult>
   /** 在动作派发前只读采样正文长度与 wait_text 标记是否已存在；缺失时回退到等待开始前采样。 */
-  readWaitTextBaseline?(sessionId: string, text: string, signal?: AbortSignal): Promise<BrowserTextBaseline | undefined>
+  readWaitTextBaseline?(sessionId: string, text: string, signal?: AbortSignal, options?: { readonly ref?: string; readonly frameId?: string }): Promise<BrowserTextBaseline | undefined>
   /** P2：读取会话的 console 环形缓冲（读取前会补发 `Runtime.enable` / `Log.enable`）。 */
   console(request: BrowserConsoleRequest, signal?: AbortSignal): Promise<BrowserConsoleResult>
   /** P2：读取 / 取回网络请求（`requestId` 直接用，不做映射）。 */

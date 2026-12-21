@@ -445,8 +445,8 @@ function readString(source: Record<string, unknown>, key: string): string | unde
         const entry = this.requests.get(requestId)
         const statusNote = entry?.status !== undefined ? ` (status ${String(entry.status)})` : ''
         throw new BrowserError(
-          `Response body is unavailable for requestId="${requestId}"${statusNote}: the browser did not retain or consume this response body (common with Cache-Control: no-store, unconsumed fetch()/stream bodies, redirects, or evicted entries). Do not retry network_body for this requestId; inspect the status/headers/console errors or server logs instead.`,
-          'BROWSER_PROTOCOL_ERROR',
+          `Response body is unavailable for requestId="${requestId}"${statusNote}: the browser did not retain or consume this response body (common with Cache-Control: no-store, unconsumed fetch()/stream bodies, redirects, or evicted entries).`,
+          'BROWSER_NETWORK_BODY_UNAVAILABLE',
           { cause: error, retry: 'never' },
         )
       }

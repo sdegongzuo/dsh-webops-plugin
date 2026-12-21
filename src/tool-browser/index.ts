@@ -8,7 +8,7 @@ import type { Config } from './config.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
 import { registerNavigate, registerSnapshot, registerScreenshot } from './tools/observation.ts'
 import { registerTabs } from './tools/tabs.ts'
-import { registerMutations } from './tools/mutations.ts'
+import { clearStallCountsForOwner, registerMutations } from './tools/mutations.ts'
 import { registerDebug, registerExecute, type ExecuteOutput } from './tools/diagnostics.ts'
 import { ExecuteResultStore } from './tools/execute-result-store.ts'
 import { registerDialog } from './tools/dialog.ts'
@@ -100,6 +100,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (owner) {
       taught.delete(owner)
       noticeTracker.delete(owner)
+      clearStallCountsForOwner(owner)
     }
     ctx.browser.releaseCaller?.(callerOf({ agent: payload.agent }))
     return undefined

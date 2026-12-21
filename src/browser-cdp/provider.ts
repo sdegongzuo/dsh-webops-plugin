@@ -1005,9 +1005,14 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   /** 只读采样动作前正文基线；供 click/press 的 wait_text 区分「旧标记已存在」与动作后新出现。 */
-  async readWaitTextBaseline(sessionId: string, text: string, signal?: AbortSignal): Promise<BrowserTextBaseline | undefined> {
+  async readWaitTextBaseline(
+    sessionId: string,
+    text: string,
+    signal?: AbortSignal,
+    options?: { readonly ref?: string; readonly frameId?: string },
+  ): Promise<BrowserTextBaseline | undefined> {
     const session = this.require(sessionId)
-    return this.waiting.readBaseline(session, text, signal)
+    return this.waiting.readBaseline(session, text, signal, options)
   }
 
   /** mark 记下动作前水位；wait 只认这之后、本会话本文档里新开始的请求。 */

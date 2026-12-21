@@ -290,7 +290,23 @@ function registerMutationTool(
   }, cache, noticeTracker))
 }
 
+const MAX_STALL_KEYS = 512
 const stallCounts = new Map<string, number>()
+
+export function clearStallCountsForOwner(ownerId: string): void {
+  const prefix = `${ownerId}\t`
+  for (const key of stallCounts.keys()) {
+    if (key.startsWith(prefix)) stallCounts.delete(key)
+  }
+}
+
+function recordStall(key: string, note: { progressed: boolean; evidence: 'sufficient' }): string | undefined {
+  if (!note.progressed && !stallCounts.has(key) && stallCounts.size >= MAX_STALL_KEYS) {
+    const oldest = stallCounts.keys().next().value
+    if (oldest !== undefined) stallCounts.delete(oldest)
+  }
+  return noteStall(stallCounts, key, note)
+}
 
 function stallHintFor(owner: string, ref: string, result: BrowserMutationResult): string | undefined {
   const key = `${owner}\t${result.sessionId}\t${result.action}\t${ref}`
@@ -301,13 +317,13 @@ function stallHintFor(owner: string, ref: string, result: BrowserMutationResult)
     || (result.pageChanged?.takeoverWindow ?? 0) > 0
     || result.satisfied === true
     || result.completion?.newContent === 'observed'
-  if (changed) return noteStall(stallCounts, key, { progressed: true, evidence: 'sufficient' })
+  if (changed) return recordStall(key, { progressed: true, evidence: 'sufficient' })
   if (result.action === 'scroll') {
     if (result.scrollMoved === undefined) return undefined
-    return noteStall(stallCounts, key, { progressed: result.scrollMoved, evidence: 'sufficient' })
+    return recordStall(key, { progressed: result.scrollMoved, evidence: 'sufficient' })
   }
   if (result.action === 'wait' && result.satisfied === false && result.completion?.newContent === 'not_observed') {
-    return noteStall(stallCounts, key, { progressed: false, evidence: 'sufficient' })
+    return recordStall(key, { progressed: false, evidence: 'sufficient' })
   }
   return undefined
 }
@@ -457,17 +473,18 @@ export function registerMutations(
     name: 'webpage_wait',
     action: 'wait',
     description:
-      '等恰好一种条件：time_ms、text（本轮独有完成文本，一次等待可同时确认提交）、ref、url或until="stable"。默认timeout_ms=10000上限30000，超时satisfied=false。附观察，勿重复snapshot。'
+      '等恰好一种条件：time_ms/text(本轮独有完成文本,一次等待可同时确认提交)/ref/url/until="stable"；timeout_ms默认10s上限30s,超时satisfied=false。附观察。'
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      time_ms: { type: 'integer', description: '延时1–30000ms。' },
-      text: { type: 'string', description: '本轮独有完成文本。' },
-      ref: { type: 'string', description: '目标ref。' },
+      time_ms: { type: 'integer' },
+      text: { type: 'string' },
+      frame_id: { type: 'string', description: '配text:iframe内等' },
+      ref: { type: 'string' },
       ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
       url: { type: 'string' },
       until: { type: 'string', enum: ['stable'] },
-      timeout_ms: { type: 'integer', description: '1–30000ms(默认10000)；配time_ms时忽略。' },
+      timeout_ms: { type: 'integer' },
       region_ref: POST_ACTION_PARAMETERS.region_ref,
       region_tail: REGION_TAIL_PARAMETER,
     },
@@ -478,6 +495,7 @@ export function registerMutations(
       ...observationRegion(args),
       ...typeof args['time_ms'] === 'number' ? { timeMs: args['time_ms'] } : {},
       ...typeof args['text'] === 'string' && args['text'] !== '' ? { text: args['text'] } : {},
+      ...typeof args['frame_id'] === 'string' && args['frame_id'].trim() !== '' ? { frameId: args['frame_id'].trim() } : {},
       ...typeof args['ref'] === 'string' ? { ref: args['ref'] } : {},
       ...args['ref_state'] === 'hidden' || args['ref_state'] === 'visible' || args['ref_state'] === 'enabled' || args['ref_state'] === 'removed'
         ? { refState: args['ref_state'] }

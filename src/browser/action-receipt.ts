@@ -39,6 +39,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_ENDPOINT_UNREACHABLE: { actionSent: 'false', retry: 'retry' },
   BROWSER_NAVIGATION_FAILED: { actionSent: 'unknown', retry: 'reobserve' },
   BROWSER_PROTOCOL_ERROR: { actionSent: 'unknown', retry: 'reobserve' },
+  BROWSER_NETWORK_BODY_UNAVAILABLE: { actionSent: 'false', retry: 'never' },
   BROWSER_CDP_COMMAND_TIMEOUT: { actionSent: 'unknown', retry: 'reobserve' },
   BROWSER_INVALID_PARAMS: { actionSent: 'false', retry: 'never' },
   BROWSER_CONNECTION_LOST: { actionSent: 'unknown', retry: 'reobserve' },

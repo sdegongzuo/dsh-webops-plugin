@@ -932,7 +932,12 @@ export class BrowserRuntime extends Service {
       let preactionBaseline: BrowserTextBaseline | undefined
       if (isPointerPost(request) && request.waitText !== undefined && provider.readWaitTextBaseline !== undefined) {
         try {
-          preactionBaseline = await provider.readWaitTextBaseline(request.sessionId, request.waitText, signal)
+          preactionBaseline = await provider.readWaitTextBaseline(
+            request.sessionId,
+            request.waitText,
+            signal,
+            'ref' in request && typeof request.ref === 'string' ? { ref: request.ref } : undefined,
+          )
         } catch (error: unknown) {
           if (signal?.aborted === true) throw error
         }
@@ -945,6 +950,7 @@ export class BrowserRuntime extends Service {
         isPointerPost(request)
           ? request.waitText !== undefined
             ? { kind: 'wait', sessionId: request.sessionId, text: request.waitText,
+              ...('ref' in request && typeof request.ref === 'string' ? { sourceRef: request.ref } : {}),
               ...(preactionBaseline !== undefined ? { preactionBaseline } : {}),
               ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}) }
             : request.observe === true && request.timeoutMs !== undefined

@@ -530,7 +530,7 @@ describe('NetworkCollector', () => {
       response: { url: 'http://127.0.0.1:9798/api/health-check', status: 500, mimeType: 'application/json', headers: { 'Cache-Control': 'no-store' } },
     })
     await expect(collector.body('no-body-1', { timeoutMs: 100 })).rejects.toMatchObject({
-      code: 'BROWSER_PROTOCOL_ERROR',
+      code: 'BROWSER_NETWORK_BODY_UNAVAILABLE',
       retry: 'never',
       message: expect.stringMatching(/Response body is unavailable for requestId="no-body-1" \(status 500\).*no-store/i) as unknown as string,
     })
