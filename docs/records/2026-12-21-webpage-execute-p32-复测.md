@@ -311,4 +311,37 @@ workbuddy / deepseek-v4.1-flash High，9333 的 dsh-app://app/，每项三轮新
 | 导航快照总字符（单次任务合计） | `133.1K / 142.5K`（均 **137.8K**） | `125.0K / 125.2K`（均 **125.1K**） | **−12.7K（−9.2%）**（且 800 行预算容纳更多有效内容：Releases 命中 3 版→10 版） |
 | 端到端耗时（wall time） | `131.2s / 152.3s`（均 **141.8s**） | `134.2s / 64.2s`（均 **99.2s**） | **−42.5s（−30.0%**；`g1-2` 64.2s） |
 
-- **未验项**：本轮按用户要求仅做真实公网 GitHub G1 验收，未重跑 E2/E3/E4/E7A/E7B 合成夹具及 DeepSeek / `hy4flash-free` 模型臂；第 6 轮与第 7 轮全部改动保留在工作区未提交，待用户检查确认后决定是否提交。
+- **未验项**：本轮按用户要求仅做真实公网 GitHub G1 验收，未重跑 E2/E3/E4/E7A/E7B 合成夹具及 DeepSeek / `hy4flash-free` 模型臂；第 6 轮与第 7 轮全部改动已本地提交为 `5317d79`。
+
+
+## 13. 第 8 轮结构性瓶颈突破：通用只读正文读页 + 同轮并发大步与 GitHub G1 跃升验收（2026-12-21 13:55–14:17，Helium 8，构建 `2DFF067D` / `E5B6CEF3`）
+
+- **提交检查点与结构性改造**（先基于第 6–7 轮本地提交 `5317d79`，未推送；由 `Gemini Helium (High)` 子代理落地 **AC-27 ~ AC-29**，再经首测轨迹审计修补 4 处蒸馏细节后完成最终构建）：
+  1. **AC-27（通用只读正文提取器）**：新增 [page-content.ts](../../src/browser-cdp/page-content.ts) 与 [page-content.test.ts](../../src/browser-cdp/page-content.test.ts)（11 条用例），并在 [page-observation.ts](../../src/browser-cdp/page-observation.ts) 新增 `contentSnapshot()`、[provider.ts](../../src/browser-cdp/provider.ts) 路由 `view="content"`、[browser/index.ts](../../src/browser/index.ts) 与 [browser/types.ts](../../src/browser/types.ts) 接入 `observeView`/`observeSection`。100% 通用化（零域名特判），跳过 `Accessibility.getFullAXTree`、`DOMSnapshot.captureSnapshot`、`withRowContextHashes`，支持 `<main>`/`<article>` 主区收敛、`<time datetime>`/`<relative-time datetime>`（含 `shadowRoot`）时间保真、`#`..`######` 标题与 `headings` 清单、`<pre><code>` 与 `textarea[readonly]` 原样代码块（含重复虚拟化行去重）、紧凑 Markdown 表格与同源相对链接、`<details open/closed>`、`section` 章节筛选与 `24_000` 字符有界截断；严守 C-2（不动 `refs` 纪元、不清 `needsReobserve`、不重置 `dirty`、保留 `UNTRUSTED_PAGE_CONTENT_NOTICE`）。
+  2. **AC-28（契约接线与零预算抬升）**：在既有 `webpage_navigate` / `webpage_snapshot`（保持 `WEB_TOOL_COUNT=15`）增加可选 `view` 与 `section`（[observation.ts](../../src/tool-browser/tools/observation.ts)、[snapshot-output.ts](../../src/tool-browser/snapshot-output.ts)、[parameter-validation.ts](../../src/tool-browser/parameter-validation.ts)）；`section` 自动隐含 `view="content"`；`navigate` 传 `view="content"` 自动启用首屏稳定后内容观察；`snapshot(view="content")` 保留既有 `SnapshotCache` 与 `refs`；静态预算全部低于既有上限且优于基线：`promptLen=6,434`（≤6,500）、`initial=2,191`（≤2,500）、`base=7,197`（≤7,500）、`totalSchema=11,630`（≤12,000）、`grandTotal=18,064`（≤21,000）。
+  3. **AC-29（统一大步提示词同步）**：在 [system-prompt.ts](../../src/tool-browser/system-prompt.ts)（无 `run_code`/PTC 专属词）与 [help.ts](../../src/tool-browser/orchestrator/help.ts) `quickRef` 补齐 `view="content"`/`section` 与同轮串联/多标签（`new_tab=true`）并发读页说明。
+  4. **首测轨迹审计与 4 处修补**：首轮初测（`.probes/eval-results-p32-helium-h-github/`，因驱动 `--settle 8000` 偏短导致两会话并发重叠，仍已将轮次压至 `6 / 6`、总上下文压至 `213.9K / 248.3K`）暴露 4 处通用 DOM 蒸馏缺口并一并修复：① 自定义元素容器（`<react-app>`/`<turbo-frame>`/`<include-fragment>` 等，排除时间组件）与块级 `display` 元素纳入 `isBlockNode`，修复子树被 `renderInline` 拍平导致 `headings: []` 与表格/代码块丢失；② 过滤标题旁空文本 `#` `Permalink` 锚点噪声；③ `isBlockNode` 放行 `textareaAncestors` 防止内联包裹的只读编辑器被跳过；④ `renderInline` 为内嵌 `<button>`/块元素补空白分隔消除文字粘连。
+- **确定性验证与全量部署（全部 exit 0）**：
+  - `pnpm typecheck`：通过
+  - `pnpm check:tab-lease`：通过（`lease`: 69 states / 223 transitions / 0 faults；`browser`: 35 states / 64 transitions / 0 faults；`random`: 8 trials / 0 faults；8/8 mutations caught）
+  - `node --test scripts/execute-eval.test.mjs`：**12 pass / 0 fail**
+  - `pnpm exec vitest run --maxWorkers=2 --testTimeout=20000`：**1756 passed / 0 failed / 17 skipped**（较第 7 轮 1722 新增 34 条回归单测）
+  - `pnpm build`：通过；通过 CDP 9333 `Browser.close` 优雅关闭 `portable-test` 后全量同步 `lib\*` 至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin\lib\`（41 个 JS/CJS 文件，相对导入缺失数 `0`），SHA256 全匹配：`lib/browser-cdp/index.js` = `2DFF067D57D30089143D3F626476CB2D1E3501C4BA4C61D47762678948B0FE9A`、`lib/tool-browser/index.js` = `E5B6CEF3055E75B4A3DDB796DE2B044F15200A977DBD064037D20CF983446C9F`、`lib/browser/index.js` = `D5369035C098660661A33F0A88F32DF984E4179EE21C868AED7080C32EB8ED92`。
+- **真实公网 GitHub G1 × 2 最终串行隔离验收（`google / gemini-4-helium` High，同单行 prompt，证据 `.probes/eval-results-p32-helium-h2-github/`，日志 `.probes/p3-eval/helium-h2-github.log`）**：
+  - 产物文件：`github-dsh-report-r8b-1.json`（3,145B，`session-774f9203-b3fe-4259-a304-ad103bae33d8`）、`github-dsh-report-r8b-2.json`（2,956B，`session-897627ab-0b5e-4697-baea-a0623263dd6d`）；3 项核查事实准确率 **2/2（100%）**，零 CLI/API 绕过，零工具错误，多余标签页全部关闭（仅保留 1 个主标签，符合“关闭多余的浏览器标签页”要求）；测试实例 `portable-test` 保持运行供用户检查。
+
+| 指标 | 第 6 轮（基线 `996E81E1`）<br>`g1-1 / g1-2`（均值） | 第 7 轮（局部修补 `F4BEAF9C`）<br>`g1-1 / g1-2`（均值） | **第 8 轮（结构突破 `2DFF067D`）<br>`g1-1 / g1-2`（均值）** | 第 8 轮 vs 第 7 轮 | 第 8 轮 vs 第 6 轮 |
+|---|---|---|---|---|---|
+| 事实准确率 / 零绕过 / 工具错误数 | 2/2（100%）/ 0 / 有错 | 2/2（100%）/ 0 / 0 | **2/2（100%）/ 0 / 0** | 满分保持 | 满分保持 |
+| `<details><summary>` 首次点击展开率 | 0/2（0%） | 2/2（100%） | **2/2（100%）** | 100% 保持 | **0% → 100%** |
+| 总决策轮次（`root_turns`） | `14 / 13`（均 **13.5**） | `11 / 10`（均 **10.5**） | **`5 / 4`（均 4.5）** | **−6.0 轮（−57.1%）** | **−9.0 轮（−66.7%）** |
+| 运行态总上下文（`input + cacheRead`） | `451.8K / 414.2K`（均 **433.0K**） | `362.4K / 341.0K`（均 **351.7K**） | **`216.1K / 164.2K`（均 190.2K）** | **−161.5K（−45.9%）** | **−242.8K（−56.1%）** |
+| 新入 `input` Token | `58,475 / 56,415`（均 **57,445**） | `50,009 / 50,834`（均 **50,422**） | **`45,762 / 41,734`（均 43,748）** | **−6,674（−13.2%）** | **−13,697（−23.8%）** |
+| `cacheRead` Token | `393.4K / 357.7K`（均 **375.6K**） | `312.4K / 290.1K`（均 **301.3K**） | **`170.3K / 122.5K`（均 146.4K）** | **−154.9K（−51.4%）** | **−229.2K（−61.0%）** |
+| 模型输出 `output` Token | `10,427 / 10,045`（均 **10,236**） | `9,118 / 7,746`（均 **8,432**） | **`8,358 / 7,006`（均 7,682）** | **−750（−8.9%）** | **−2,554（−25.0%）** |
+| 底层网页调用总数（PTC dispatch） | `25 / 29`（均 **27.0**） | `19 / 19`（均 **19.0**） | **`15 / 16`（均 15.5）** | **−3.5 次（−18.4%）** | **−11.5 次（−42.6%）** |
+| `webpage_execute` 探查次数 | `12 / 10`（均 **11.0**） | `8 / 4`（均 **6.0**） | **`2 / 2`（均 2.0）** | **−4.0 次（−66.7%）** | **−9.0 次（−81.8%）** |
+| 端到端耗时（wall time） | `131.2s / 152.3s`（均 **141.8s**） | `134.2s / 64.2s`（均 **99.2s**） | **`61.7s / 62.1s`（均 61.9s）** | **−37.3s（−37.6%）** | **−79.9s（−56.3%）** |
+
+- **能力自然采用率**：`view="content"` 在 `navigate` 与 `snapshot` 均达 **2/2（100%）**、`new_tab=true` 并发多标签 **2/2（100%）**、`section="运行"` 在 `g1-2` 自然触发并助其 **4 轮 / 164.2K 上下文**逼近真实浏览器物理极限。
+- **未验项**：本轮为控制 API 成本仅跑真实公网 GitHub G1 × 2，未重跑 E2/E3/E4/E7A/E7B 合成夹具及 DeepSeek / `hy4flash-free` 模型臂；第 8 轮改动保留在工作区未提交，待用户检查确认后再决定是否提交。

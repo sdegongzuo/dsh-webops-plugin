@@ -117,6 +117,8 @@ class FakeChrome {
   baselineUnavailable = false
   /** `readScrollTop` 的返回值；undefined = 读不到（探测失败按「省略」处理）。 */
   scrollTopValue: number | undefined = undefined
+  /** 模拟 AC-27 `buildContentDistillExpression` 的返回值。 */
+  contentDistillResult: unknown = undefined
   /** `until: 'stable'`：每次读 DOM 探针返回的增量（0 = 本窗口安静）。 */
   domMutationDelta = 0
   /**
@@ -297,6 +299,9 @@ class FakeChrome {
         return {}
       case 'Runtime.evaluate': {
         const expression = String(params['expression'])
+        if (this.contentDistillResult !== undefined && expression.includes('minTextareaChars')) {
+          return { result: { value: this.contentDistillResult } }
+        }
         if (expression.includes('requestAnimationFrame')) return { result: { value: this.inputFrameReady } }
         // L2：页面级可见性。只在夹具显式挂上时才应答 —— 缺省走兜底对象，
         // provider 的 readVisibilityState 对非字符串返回 undefined（不做无证据拒绝）。
@@ -5175,5 +5180,79 @@ describe('本轮回复完成证据：只有本轮独有文本标记才 verified'
     })
     const baselines = chrome.calls.filter(call => String(call.params['expression']).includes('textPresent'))
     expect(baselines).toHaveLength(1)
+  })
+})
+
+describe('AC-27 view=content 只读正文提取安全不变式', () => {
+  it('跳过 Accessibility.getFullAXTree/DOMSnapshot/withRowContextHashes，不改 epoch/refs、不清 needsReobserve、不重置 dirty', async () => {
+    const chrome = new FakeChrome()
+    chrome.axeNodes = [
+      {
+        nodeId: '1',
+        backendDOMNodeId: 101,
+        role: { value: 'RootWebArea' },
+        childIds: ['2'],
+      },
+      {
+        nodeId: '2',
+        backendDOMNodeId: 102,
+        role: { value: 'button' },
+        name: { value: '打开' },
+        parentId: '1',
+      },
+    ]
+    chrome.contentDistillResult = {
+      text: '# 文档\n\n正文 5 days ago [2026-12-17T11:51:53Z]',
+      headings: ['# 文档'],
+      totalChars: 42,
+      truncated: false,
+      sectionMatched: true,
+    }
+    const provider = new CdpBrowserProvider({}, chrome.transport())
+    await provider.open({ url: 'https://example.com/' })
+    const socket = chrome.sockets[0]
+    if (socket === undefined) throw new Error('expected socket')
+    // 消费掉 open() 自己记的赊账，与真实浏览器的 Page.frameNavigated 一致。
+    emitCdp(socket, 'Page.frameNavigated', { frame: { id: 'frame-1', loaderId: 'loader-1', url: 'https://example.com/' } })
+    const initial = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+    if (initial.kind !== 'snapshot') throw new Error('expected snapshot')
+    const initialEpoch = initial.epoch
+    const firstRef = initial.refs.find(r => r.role === 'button')?.ref
+    expect(firstRef).toBeDefined()
+
+    // 模拟人工接管后交还（needsReobserve=true），并记录一次外部同文档变化使 dirty 非空。
+    const internal = (provider as unknown as { sessions: Map<string, { needsReobserve: boolean; dirty: { report: () => unknown } }> }).sessions.get('tab-1')!
+    internal.needsReobserve = true
+    emitCdp(socket, 'Page.navigatedWithinDocument', { frameId: 'frame-1', url: 'https://example.com/#section' })
+    expect(provider.needsReobserve('tab-1')).toBe(true)
+
+    chrome.calls.length = 0
+    const content = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', view: 'content', section: '文档' })
+    expect(content.kind).toBe('snapshot')
+    if (content.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(content.view).toBe('content')
+    expect(content.scope).toBe('content:文档')
+    expect(content.epoch).toBe(initialEpoch)
+    expect(content.refs).toEqual([])
+    expect(content.headings).toEqual(['# 文档'])
+    expect(content.totalChars).toBe(42)
+    expect(content.section).toBe('文档')
+    expect(content.sectionMatched).toBe(true)
+    expect(content.pageChanged?.withinDocument).toBe(1)
+
+    // 关键：完全跳过重型 AX/DOMSnapshot 与 rowContextHashes 调用。
+    const methods = chrome.calls.map(c => c.method)
+    expect(methods).not.toContain('Accessibility.getFullAXTree')
+    expect(methods).not.toContain('DOMSnapshot.captureSnapshot')
+    expect(methods).not.toContain('Runtime.callFunctionOn')
+
+    // 关键：交还后的 needsReobserve 仍为 true；dirty 未被 reset；原有 refs 未被作废。
+    expect(provider.needsReobserve('tab-1')).toBe(true)
+    expect(internal.dirty.report()).toMatchObject({ withinDocument: 1 })
+    const secondContent = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', view: 'content' })
+    if (secondContent.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(secondContent.pageChanged?.withinDocument).toBe(1)
+    expect(secondContent.epoch).toBe(initialEpoch)
+    expect(provider.lookupBackend('tab-1', 102)?.ref).toBe(firstRef)
   })
 })

@@ -2,10 +2,10 @@
 # Sharp-Wish Spec: 网页工具大步化与低摩擦收敛（P3.2）
 
 - **目标路径**：`.sharp-wish/webpage-execute-p32-big-step-unification.md`
-- **基线**：`93da953`（第 5 轮阶段性提交，含 P3.2 P0 `9a7ba4c` 与 AC-18；SDK 保持 `v2.2`）
+- **基线**：`5317d79`（第 6-7 轮本地已提交，未推送；含 AC-20/21/23/24/25；SDK 保持 `v2.2`）
 - **最终目标**：**让模型以尽可能少的决策、尽可能少的上下文、尽可能低的错误概率，完成真实网页任务。**
 - **架构原则**：普通调用与 PTC（宿主脚本编排）共用同一套网页工具契约与执行实现；宿主负责通用编程与文件交付，插件专注降低网页**探测、组合、消歧与恢复**成本。
-- **当前状态**：`working`（本地已提交 `93da953`，未推送；工作区含第 6 轮 AC-20/AC-21 + 第 7 轮 AC-23/AC-24/AC-25 改动，待用户检查与提交授权）。截至 2026-12-21 13:37（第 7 轮收官实测完结）：**AC-23 ~ AC-26 全部通过**，确定性回归 `vitest` **1722/1722**；同模型（`google / gemini-4-helium High`）真实公网 GitHub G1 × 2 实测对比第 6 轮全面改善——`<details><summary>` 首次点击展开率 **0/2 → 2/2（100%）**、`webpage_find("Assets")` 归属上下文由 `text "Assets"` 修复为 `region "v0.3.0-rc.4"`、总轮次 **13.5 → 10.5（−22.2%）**、底层调用 **27.0 → 19.0（−29.6%）**、总上下文 **433.0K → 351.7K（−18.8%）**、均耗时 **141.8s → 99.2s（−30.0%，`g1-2` 64.2s）**，事实准确率保持 **2/2（100%）** 零绕过；测试实例 `portable-test` 按要求保持运行供用户检查。
+- **当前状态**：`working`（`5317d79` 已本地提交，未推送；第 8 轮 **AC-27 ~ AC-30 全部通过**，工作区改动待用户检查与提交授权）。截至 2026-12-21 14:17（第 8 轮最终串行复测完结）：确定性回归全绿（`typecheck`、`check:tab-lease` 0 faults & 8/8 mutations、`execute-eval.test.mjs` 12/12、`vitest` **1756/1756**、静态预算全部低于原上限）；同模型（`google / gemini-4-helium High`）真实公网 GitHub G1 × 2 实测实现**结构性跃升**——总轮次 **13.5 → 10.5 → 4.5（较 R7 −57.1%、较 R6 −66.7%，`g1-2` 仅 4 轮）**、总上下文 **433.0K → 351.7K → 190.2K（较 R7 −45.9%、较 R6 −56.1%，`g1-2` 164.2K）**、端到端耗时 **141.8s → 99.2s → 61.9s（较 R7 −37.6%、较 R6 −56.3%）**、`webpage_execute` 盲探 **11.0 → 6.0 → 2.0（较 R6 −81.8%）**，事实准确率保持 **2/2（100%）** 零错误零绕过；测试实例 `portable-test` 保持运行供检查。
 
 ---
 
@@ -114,6 +114,31 @@
   - `pnpm typecheck`、`node --test scripts/execute-eval.test.mjs`、`pnpm exec vitest run --maxWorkers=2 --testTimeout=20000`、`pnpm build` 全部通过（如改 `src/browser/` 则追加 `pnpm check:tab-lease`）；
   - 全量同步 `lib\*` 至 `D:\dsh-build\portable-test`（相对导入缺失 0，SHA256 核对一致），启动测试实例并在验收完成后**保持测试实例运行供用户检查**；
   - 仅执行真实公网验收 **GitHub G1 × 2**（同模型 `google / gemini-4-helium High`、同单行 prompt，结果落盘 `.probes/eval-results-p32-helium-g-github/`），重点核验：`Assets` 首次点击展开成功率（0/2 → 目标 2/2）、总轮次与耗时下降、快照体积与 `input+cacheRead` 下降、`webpage_find` 归属清晰度提升、事实准确率 2/2 零绕过，并归档至复测记录第 12 节。
+
+### 第 8 轮结构性瓶颈突破验收项（已完成，构建 `2DFF067D` / `E5B6CEF3`）
+
+第 7 轮逐轮轨迹诊断表明：在 10–11 轮任务中约 **65% 总上下文**（`~220K / 341K`）耗在每轮重发 19.9K 基础提示词上；导致轮次居高不下的两处**结构性瓶颈**为：① AX 大纲面向交互点击，剥离 `<time datetime>` / `<relative-time datetime>`、割裂 `<pre><code>` 与只读代码编辑器（`<textarea readonly>`）、并把正文埋在大量导航栏之后，迫使模型反复用 `webpage_execute` 盲猜 CSS 选择器（多耗 3–4 轮）；② 模型习惯一页一轮串行跳转、单开一轮查 `tabs`/`find`，未把「导航→定位→点击→读正文」及互不依赖的子页并入同轮或并发多标签。本轮 100% 通用化解决，零站点特判：
+
+- **AC-27（通用只读正文提取器 `src/browser-cdp/page-content.ts` 与 `PageObservation.contentSnapshot`）**：
+  - 在页面内执行通用只读 DOM 蒸馏脚本（跳过重型 `Accessibility.getFullAXTree`、`DOMSnapshot.captureSnapshot` 与 `withRowContextHashes`）：
+    - 主区收敛：优先 `<main>` / `[role="main"]` / 独立 `<article>`（回退 `<body>`），跳过隐藏节点与全局 `<nav>`/`<footer>`/`<aside>`/`<script>`/`<style>`/`<svg>`/`<template>`；
+    - 语义时间保留：`<time datetime>` 与带 `datetime` 属性的时间元素（含 `<relative-time datetime>` 等自定义元素及其 `shadowRoot` 文本）输出 `可见文本 [datetime]`；
+    - 标题与目录：输出 `#`..`######` Markdown 标题（过滤空/纯图标锚点链接）并返回 `headings: string[]` 目录清单；
+    - 代码与原文文件保真：原样保留 `<pre>`/`<pre><code>` 换行与缩进为围栏代码块；识别只读代码/文件编辑器（`textarea[readonly]` / `textarea[aria-readonly="true"]` 有实质内容）输出原样围栏代码块并抑制相邻重复的虚拟化行容器，免除手写选择器猜探；
+    - 表格与折叠块：`<table>`/`[role="table"]`/`[role="grid"]` 渲染为紧凑 Markdown 行（保留同源相对链接并去重相邻重复列）；`<details>` 标出 `open`/`closed` 与 `<summary>`，展开态完整输出内部列表与链接；
+    - 章节筛选与有界截断：支持 `section`（大小写不敏感标题子串匹配，提取该标题至下一同级/更高级标题的完整章节；未命中时标 `section_matched=false` 并列出全部 `headings`）；默认 `maxChars=24_000` 并如实回报 `total_chars` 与 `truncated`。
+  - **安全不变式（C-2）**：`view="content"` 为纯只读内容视图，**不**推进/作废现有 `session.refs` 纪元，**不**清除交还后的 `needsReobserve` 写前重观察要求，**不**重置 `session.dirty`，且回执必须保留 `UNTRUSTED_PAGE_CONTENT_NOTICE` 与挑战探针。
+- **AC-28（契约接线：`webpage_navigate` 与 `webpage_snapshot` 支持 `view="outline"|"content"` 与 `section`）**：
+  - 不新增顶层工具（严格保持 `WEB_TOOL_COUNT=15`）；在 `webpage_navigate` 与 `webpage_snapshot` 接入 `view?: 'outline' | 'content'` 与 `section?: string`：
+    - `webpage_navigate`：传入 `view="content"` 或 `section` 时自动启用首屏观察（若显式 `observe:false` 则 `BROWSER_INVALID_PARAMS` 拒绝）；经 `wait(until:"stable", observeView:"content", observeSection?)` 等首屏稳定后直接采正文快照（跳过 AX 树），结果放入 `snapshot`（`view="content"`、正文放 `outline` 字段防重复与兼容既有读取习惯、附 `headings`/`total_chars`/`section_matched`，且跳过 `SnapshotCache` 覆盖与无关的 “0 actionable controls” 警告）；
+    - `webpage_snapshot`：`view="content"`（或省略 `view` 传 `section` 隐含 `view="content"`）调用内容提取，**保留既有 `SnapshotCache` 与 `refs`** 供后续点击继续使用；与 `region_*`/`incremental`/`full`/`max_lines` 互斥校验清晰；`view="outline"` 时传 `section` 显式拒绝；
+  - 严格遵守 `index.test.ts` 既有全部静态预算上限（`WEB_TOOL_COUNT=15`、`prompt <= 6_500`、`initial <= 2_500`、`base <= 7_500`、`totalSchema <= 12_000`、`grandTotal <= 21_000`，不得放宽测试上限）。
+- **AC-29（统一大步提示词同步——`system-prompt.ts` 与 `help.ts` 最小必要更新）**：
+  - 在 `src/tool-browser/system-prompt.ts`（`≤ 6_500` 字符，不含 `run_code`/PTC 专属措辞，满足 C-1）与 `quickRef` 中补充最小必要说明：纯读文档/代码/表格/日期用 `navigate`/`snapshot` 的 `view="content"`（可配 `section`），需点击交互用默认 `outline`；多步读页可同轮串联 `navigate → find → click → snapshot(view="content")` 或多标签（`new_tab=true`）并发读子页并一并关闭，勿为单次查表/单页导航单独切轮。
+- **AC-30（确定性全量回归 + 真实公网 GitHub G1 × 2 显著跃升验收）**：
+  - `pnpm typecheck`、`pnpm check:tab-lease`（因触及 `src/browser/`）、`node --test scripts/execute-eval.test.mjs`、全量 `vitest`（含新增内容提取/契约/互斥/安全单测）、`pnpm build` 全绿；
+  - 全量同步 `lib\*` 至 `D:\dsh-build\portable-test`（相对导入缺失 0，SHA256 核对一致），重启测试实例并执行 **GitHub G1 × 2**（同模型 `google / gemini-4-helium High`、同单行 prompt，证据落盘 `.probes/eval-results-p32-helium-h-github/`）；
+  - **显著跃升目标**：对比第 7 轮（均 10.5 轮 / 351.7K / 99.2s / 6.0 execute），均轮次降至 **≤ 6.0 轮（理想 4–5 轮）**、总上下文降至 **≤ 220K**、均耗时降至 **≤ 55s**、`webpage_execute` 盲探大幅下降、事实准确率保持 **2/2（100%）** 零绕过、标签全清，归档至复测记录第 13 节。
 
 ---
 

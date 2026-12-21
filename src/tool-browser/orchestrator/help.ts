@@ -1,6 +1,6 @@
 export const SDK_VERSION = '2.2'
 export const quickRef = `SDK ${SDK_VERSION} · 单页即使很多行也省略 mode，直接 return DOM 数据，result_id+code 过滤，{session_id,result_id,code:"data",export_as:"json"} 导出。
-先用导航 observe:true 的快照和 network_requests，已有请求用 webpage_debug 的 network_body 读取。直接组合工具，在一个循环内翻页或逐项打开、读取、关闭详情并汇总。文件交付遵循宿主要求。
+先用导航 observe:true 的快照和 network_requests，纯读文档/代码/表格/日期优先用 navigate/snapshot 的 view="content"（可配 section），已有请求用 webpage_debug 的 network_body 读取。直接组合工具，在一个循环内翻页或逐项打开、读取、关闭详情并汇总。文件交付遵循宿主要求。
 中断后核对当前状态与已完成项，跳过已处理编号；不确定是否已派发的写操作不可直接重放。需要断点续跑时查 help="script"。`
 
 export const help = {

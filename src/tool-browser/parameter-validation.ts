@@ -107,9 +107,15 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
 
   switch (toolName) {
     case 'webpage_navigate':
-      nonEmpty('session_id', 'url')
+      nonEmpty('session_id', 'url', 'section')
       httpUrl('url')
       onlyOne(['url', 'history'])
+      if (args.view === 'outline' && args.section !== undefined) {
+        errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
+      }
+      if (args.observe === false && (args.view === 'content' || args.section !== undefined)) {
+        errors.push('view="content" 或 section 需要首屏观察，不能与 observe=false 同用')
+      }
       if (args.session_id === undefined) {
         if (args.history !== undefined) errors.push('history 必须提供 session_id')
       } else {
@@ -119,9 +125,19 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         }
       }
       break
-    case 'webpage_snapshot':
-      nonEmpty('session_id', 'region_ref')
+    case 'webpage_snapshot': {
+      nonEmpty('session_id', 'region_ref', 'section')
       range('max_lines', 1, MAX_SNAPSHOT_LINES)
+      if (args.view === 'outline' && args.section !== undefined) {
+        errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
+      }
+      if (args.view === 'content' || args.section !== undefined) {
+        const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'max_lines']
+          .filter(field => args[field] !== undefined)
+        if (conflicts.length > 0) {
+          errors.push(`view="content" / section 不能与 ${conflicts.join(', ')} 同用`)
+        }
+      }
       if ([args.region_ref !== undefined, args.region_viewport === true, args.region_tail === true, args.region_box !== undefined].filter(Boolean).length > 1) {
         errors.push('region_ref、region_viewport=true、region_tail=true、region_box 互斥；只能提供其中一个')
       }
@@ -138,6 +154,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         }
       }
       break
+    }
     case 'webpage_screenshot':
       nonEmpty('session_id', 'ref')
       if (args.ref !== undefined && args.full_page === true) errors.push('ref 与 full_page=true 互斥')

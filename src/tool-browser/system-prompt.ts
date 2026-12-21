@@ -114,7 +114,8 @@ export function registerSystemPrompt(
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
           ? ['webpage_navigate without session_id opens or reuses a held tab (new_tab=true keeps others), returns session_id; pass it for navigation/history. Open an unknown page with observe:true for a first-screen outline/refs and recent API requests in the same receipt. At maxOwnedTabs, close or reuse first. webpage_tools: pass tools only, without session_id.'
-            , '大步工作流：先一次探全页面结构、翻页控件、弹窗和接口，优先复用导航返回的 network_requests。直接组合工具，把翻页或逐项打开、读取、关闭及汇总写进同一个循环，避免逐项拆轮试探。中断后按业务编号核对进度，跳过已完成项，未确认的写操作不可重放。']
+            , '大步工作流：先一次探全页面结构、翻页控件、弹窗和接口，优先复用导航返回的 network_requests。直接组合工具，把翻页或逐项打开、读取、关闭及汇总写进同一个循环，避免逐项拆轮试探。中断后按业务编号核对进度，跳过已完成项，未确认的写操作不可重放。'
+            , '纯读文档/代码/表格/日期(<time datetime>)优先用 navigate/snapshot 的 view="content"（可配 section 筛章节），免写选择器盲探；需点击/填表再用默认 outline。多步读页同轮串联 navigate→find→click→snapshot(view="content")，或用 new_tab=true 并发读子页并一并关标签，勿单步切轮。']
           : [],
         ...visible('webpage_snapshot')
           ? ['webpage_snapshot gives a compact accessibility outline and refs such as [ref=e12]. Navigation and full snapshots invalidate refs; regional snapshots (region_ref / region_viewport / region_box) preserve other refs.',

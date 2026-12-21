@@ -205,3 +205,39 @@ describe('region_tail 参数契约（会话 07e69431）', () => {
     expect(h.dispatched).toHaveLength(1)
   })
 })
+
+describe('AC-28 view/section 参数契约', () => {
+  it.each([
+    ['webpage_navigate', { url: 'https://example.com', view: 'outline', section: '运行' }, 'view="outline"'],
+    ['webpage_navigate', { url: 'https://example.com', view: 'content', observe: false }, 'observe=false'],
+    ['webpage_navigate', { url: 'https://example.com', section: '运行', observe: false }, 'observe=false'],
+    ['webpage_navigate', { url: 'https://example.com', section: '   ' }, '非空'],
+    ['webpage_snapshot', { session_id: 's1', view: 'outline', section: '运行' }, 'view="outline"'],
+    ['webpage_snapshot', { session_id: 's1', section: '  ' }, '非空'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region_ref: 'e1' }, 'region_ref'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region_viewport: true }, 'region_viewport'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region_tail: true }, 'region_tail'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region_box: { x: 0, y: 0, width: 10, height: 10 } }, 'region_box'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', incremental: true }, 'incremental'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', full: true }, 'full'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', max_lines: 200 }, 'max_lines'],
+    ['webpage_snapshot', { session_id: 's1', section: '运行', max_lines: 200 }, 'max_lines'],
+  ] as const)('%s 拒绝非法 view/section 组合 %s', async (name, args, hint) => {
+    const h = mount()
+    await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
+    await expect(h.execute(name, args)).rejects.toThrow(hint)
+    expect(h.dispatched).toEqual([])
+  })
+
+  it.each([
+    ['webpage_navigate', { url: 'https://example.com', view: 'content' }],
+    ['webpage_navigate', { url: 'https://example.com', section: '运行' }],
+    ['webpage_snapshot', { session_id: 's1', view: 'content' }],
+    ['webpage_snapshot', { session_id: 's1', section: '运行' }],
+    ['webpage_snapshot', { session_id: 's1', view: 'outline' }],
+  ] as const)('%s 合法 view/section 参数放行', async (name, args) => {
+    const h = mount()
+    await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
+    expect(h.dispatched).toHaveLength(1)
+  })
+})

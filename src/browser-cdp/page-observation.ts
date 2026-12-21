@@ -61,6 +61,7 @@ import {
 } from './screenshot-marks.ts'
 import type { ResolvedConfig } from './provider-config.ts'
 import { embedChildFrames } from './frame-snapshot.ts'
+import { buildContentDistillExpression, parseContentDistillResult } from './page-content.ts'
 
 export class PageObservation {
   constructor(
@@ -504,6 +505,66 @@ export class PageObservation {
       // D-5：本次区域快照把哪几个号的指针换到了别的节点上（只报不作废）。只有 `adopt()`
       // 那条路会产生它 —— 全页 `publish()` 一律发新号，恒为空。
       ...publication.rebound.length > 0 ? { reboundRefs: publication.rebound } : {},
+    }
+  }
+
+  /**
+   * 通用只读正文提取（AC-27）：跳过 AX 全树、DOMSnapshot 与行上下文哈希。
+   * 严格保持只读：不修改 ref 纪元、不重置 dirty、不清 needsReobserve。
+   */
+  async contentSnapshot(
+    session: SessionState,
+    signal?: AbortSignal,
+    section?: string,
+    maxChars?: number,
+  ): Promise<BrowserSnapshot> {
+    const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+    const expression = buildContentDistillExpression({
+      ...(section !== undefined ? { section } : {}),
+      ...(maxChars !== undefined ? { maxChars } : {}),
+    })
+    const evaluated = await session.connection.send<EvaluateResult>(
+      'Runtime.evaluate',
+      { expression, returnByValue: true },
+      options,
+    )
+    signal?.throwIfAborted()
+    const distilled = parseContentDistillResult(evaluated.result?.value, section)
+    const meta = await this.navigation.readPageMeta(session.connection, signal)
+    if (meta !== undefined) {
+      session.url = meta.url
+      session.title = meta.title
+    }
+    signal?.throwIfAborted()
+    const challenge = await this.readChallenge(session, signal)
+    // 只读视图仅报告 dirty 计数，绝不 reset()，也不修改/作废 refs 纪元或区域状态。
+    const changed = session.dirty.report()
+    const outlineLines = distilled.text.length === 0 ? 0 : distilled.text.split('\n').length
+    return {
+      kind: 'snapshot',
+      view: 'content',
+      scope: section !== undefined ? `content:${section}` : 'content',
+      sessionId: session.targetId,
+      epoch: session.refs.currentEpoch,
+      url: session.url,
+      title: session.title,
+      outline: distilled.text,
+      refs: [],
+      truncated: distilled.truncated,
+      outlineLines,
+      headings: distilled.headings,
+      totalChars: distilled.totalChars,
+      ...(section !== undefined ? { section, sectionMatched: distilled.sectionMatched ?? false } : {}),
+      ...(session.takeover ? { takeover: true } : {}),
+      ...(challenge.state === 'absent' ? {} : {
+        challenge: {
+          state: challenge.state,
+          resolved: challenge.resolved,
+          kinds: challenge.kinds,
+          hint: challenge.hint,
+        },
+      }),
+      ...(changed !== undefined ? { pageChanged: changed } : {}),
     }
   }
 

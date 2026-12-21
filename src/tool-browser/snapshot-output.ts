@@ -40,6 +40,16 @@ export interface SnapshotOutput extends SessionOutput {
   page_changed?: PageChangedOutput
   /** D-5：本次**区域快照**把哪几个号的指针换到了别的节点上（只报不作废）。 */
   rebound_refs?: { ref: string; role: string; name: string }[]
+  /** 视图模式：默认 `'outline'`；`'content'` 为只读正文提取。 */
+  view?: 'outline' | 'content'
+  /** `view='content'` 独有：主区标题清单（最多 80 条）。 */
+  headings?: string[]
+  /** `view='content'` 独有：截断前总字符数。 */
+  total_chars?: number
+  /** `view='content'` 独有：请求的章节筛选词。 */
+  section?: string
+  /** `view='content'` 独有：章节筛选是否命中。 */
+  section_matched?: boolean
   /** 请求了增量时才有。`diff` 的 outline 只含变化行。schema 侧是普通字符串。 */
   incremental_mode?: string
   incremental_reason?: string
@@ -51,6 +61,43 @@ export interface SnapshotOutput extends SessionOutput {
 
 /** 大纲的文本渲染。 */
 export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapshotAttached = false): string {
+  if (snapshot.view === 'content') {
+    const totalChars = snapshot.total_chars ?? snapshot.outline.length
+    const headings = snapshot.headings ?? []
+    const headerLines = [
+      `${snapshot.url}`,
+      snapshot.title.length > 0
+        ? `title: ${snapshot.title}`
+        : 'title: (empty — the document sets no <title>, or it is still loading)',
+      `session_id=${snapshot.session_id} (view=content, ref epoch ${snapshot.epoch}, total_chars=${String(totalChars)}${snapshot.truncated ? ', truncated=true' : ''})`,
+      ...(snapshot.scope !== undefined ? [`scope=${snapshot.scope}`] : []),
+      ...(snapshot.section !== undefined ? [`section=${snapshot.section} (matched=${String(snapshot.section_matched ?? false)})`] : []),
+      ...(headings.length > 0
+        ? [`headings (${String(headings.length)}): ${headings.slice(0, 20).join(' | ')}${headings.length > 20 ? ` | ... (+${String(headings.length - 20)} more)` : ''}`]
+        : []),
+    ]
+    const warnings = [
+      snapshot.challenge === undefined ? '' : snapshot.challenge.hint,
+      snapshot.page_changed === undefined ? '' : formatPageChanged(snapshot.page_changed, currentFullSnapshotAttached),
+    ].filter(entry => entry !== '')
+    const body = snapshot.outline.length > 0 ? snapshot.outline : '(no readable content extracted from the main region)'
+    const notes = [
+      'Read-only content view (view="content"): existing refs were NOT modified or invalidated. Use default view="outline" when you need [ref=eN] controls to click or fill.',
+      UNTRUSTED_PAGE_CONTENT_NOTICE,
+    ]
+    if (snapshot.truncated) {
+      notes.unshift(
+        `Content was truncated (showing ${String(snapshot.outline.length)} of ${String(totalChars)} chars). `
+        + 'Pass section="<heading>" to read a specific section without truncation.',
+      )
+    }
+    if (snapshot.takeover === true) {
+      notes.unshift('NOTE: a human has DevTools open on this page; content may change at any moment.')
+    }
+    const header = headerLines.join('\n')
+    const head = warnings.length === 0 ? header : `${header}\n\n${warnings.join('\n\n')}`
+    return `${head}\n\n${body}\n\n${notes.join('\n')}`
+  }
   const controls = snapshot.refs.filter(entry => entry.anchor !== true).length
   const anchors = snapshot.refs.length - controls
   const header = [
@@ -195,6 +242,11 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
     incremental_mode: { type: 'string' }, incremental_reason: { type: 'string' },
     unchanged_lines: { type: 'integer' }, changed_lines: { type: 'integer' }, dropped_lines: { type: 'integer' },
     dropped_refs: { type: 'array', items: { type: 'string' } },
+    view: { type: 'string', enum: ['outline', 'content'] },
+    headings: { type: 'array', items: { type: 'string' } },
+    total_chars: { type: 'integer' },
+    section: { type: 'string' },
+    section_matched: { type: 'boolean' },
   },
 } as const
 
@@ -203,7 +255,13 @@ export function toSnapshotOutput(observation: BrowserSnapshot): SnapshotOutput {
   return {
     session_id: observation.sessionId, url: observation.url, title: observation.title, epoch: observation.epoch,
     outline: observation.outline, truncated: observation.truncated, outline_lines: observation.outlineLines,
+    ...observation.scope !== undefined ? { scope: observation.scope } : {},
     ...observation.scopeReason !== undefined ? { scope_reason: observation.scopeReason } : {},
+    ...observation.view !== undefined ? { view: observation.view } : {},
+    ...observation.headings !== undefined ? { headings: [...observation.headings] } : {},
+    ...observation.totalChars !== undefined ? { total_chars: observation.totalChars } : {},
+    ...observation.section !== undefined ? { section: observation.section } : {},
+    ...observation.sectionMatched !== undefined ? { section_matched: observation.sectionMatched } : {},
     ...observation.droppedElements !== undefined ? { dropped_elements: observation.droppedElements } : {},
     ...observation.foldedRepeats !== undefined ? { folded_repeats: observation.foldedRepeats } : {},
     ...observation.dedupedLines !== undefined ? { deduped_lines: observation.dedupedLines } : {},

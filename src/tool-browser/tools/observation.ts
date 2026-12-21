@@ -18,7 +18,7 @@ import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
-import { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot } from '../snapshot-output.ts'
+import { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot, toSnapshotOutput } from '../snapshot-output.ts'
 export { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
 /** observe=true 导航后等首屏安静的预算；超时仍由 provider 附观察，不把慢页谎报成稳定。 */
@@ -252,6 +252,8 @@ async function observeFirstScreen(
   sessionId: string,
   exec: NavigateExecContext,
   networkSummary: boolean,
+  observeView?: 'outline' | 'content',
+  observeSection?: string,
 ): Promise<NavigateObservation> {
   try {
     const waited = await ctx.browser.mutate({
@@ -259,11 +261,16 @@ async function observeFirstScreen(
       sessionId,
       until: 'stable',
       timeoutMs: NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS,
+      ...(observeView === 'content' ? { observeView: 'content' } : {}),
+      ...(observeSection !== undefined ? { observeSection } : {}),
     }, callerOf(exec), exec.signal)
     if (waited.snapshot === undefined || waited.snapshot.kind !== 'snapshot') {
       throw new BrowserError('webpage_navigate observe finished without a snapshot', 'BROWSER_PROTOCOL_ERROR')
     }
-    const snapshot = rememberBrowserSnapshot(cache, waited.snapshot)
+    // view='content' 是纯只读正文提取，不写入 SnapshotCache 以免伪造空的 find 缓存。
+    const snapshot = observeView === 'content'
+      ? toSnapshotOutput(waited.snapshot)
+      : rememberBrowserSnapshot(cache, waited.snapshot)
     if (!networkSummary) return { snapshot }
     let networkRequests: NavigateObservation['network_requests']
     try {
@@ -399,27 +406,35 @@ export function registerNavigate(
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
     description:
-      'Open/reuse tab (omit session_id; new_tab=true keeps held tabs; omit url=blank) or navigate with session_id and exactly one of url/history. '
-      + 'Unavailable history fails BROWSER_NAVIGATION_FAILED. '
-      + 'Invalidates refs: full snapshot before ref use or BROWSER_STALE_REF. observe=true adds first-screen snapshot + API requests.',
+      'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id + url|history. '
+      + 'BROWSER_NAVIGATION_FAILED if unavailable. observe=true adds snapshot+APIs; view="content" reads main content.',
     parameters: {
       session_id: {
         type: 'string',
-        description: 'Omit to open/reuse a tab; required for history.',
+        description: 'Omit to open/reuse.',
       },
-      url: { type: 'string', description: 'Absolute http(s) URL; exclusive with history.' },
+      url: { type: 'string', description: 'http(s) URL; excl. history.' },
       history: {
         type: 'string',
         enum: ['back', 'forward', 'reload'],
-        description: 'Exclusive with url.',
+        description: 'Excl. url.',
       },
       new_tab: {
         type: 'boolean',
-        description: '省略 session_id 时强制新开。',
+        description: 'Force new tab.',
       },
       observe: {
         type: 'boolean',
-        description: '默认 false；true 时导航后附首屏快照（outline、refs）。',
+        description: 'Add first-screen snapshot.',
+      },
+      view: {
+        type: 'string',
+        enum: ['outline', 'content'],
+        description: 'outline|content.',
+      },
+      section: {
+        type: 'string',
+        description: 'Heading filter.',
       },
     },
     output: {
@@ -432,7 +447,12 @@ export function registerNavigate(
       const url = args.url === undefined ? undefined : String(args.url)
       const history = args.history === undefined ? undefined : String(args.history)
       const newTab = args.new_tab === true
-      const observe = args.observe === true
+      const section = args.section === undefined ? undefined : String(args.section)
+      const effectiveView: 'outline' | 'content' | undefined =
+        args.view === 'content' || (args.view === undefined && section !== undefined)
+          ? 'content'
+          : args.view === 'outline' ? 'outline' : undefined
+      const observe = args.observe === true || effectiveView === 'content'
       if (sessionId === undefined) {
         if (!enabled.open) {
           throw new BrowserError(
@@ -454,7 +474,7 @@ export function registerNavigate(
         const card = teach?.(callerOf(exec)?.ownerId)
         const base = { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
         if (!observe) return base
-        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true))
+        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, effectiveView, section))
       }
       if (!enabled.navigate) {
         throw new BrowserError(
@@ -472,7 +492,7 @@ export function registerNavigate(
       cache.delete(session.id)
       const base = toSessionOutput(session, unlocked)
       if (!observe) return base
-      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true)
+      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, effectiveView, section)
       return withObservedSession(base, observed)
     },
     presentCall: args => {
@@ -501,7 +521,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      '全页使旧 ref 失效；regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find。truncated=true 调高 max_lines。',
+      'Full resets refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find; truncated=true raise max_lines. view="content" reads text.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {
@@ -533,6 +553,8 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
       },
       incremental: { type: 'boolean', description: 'Changed lines only.' },
       full: { type: 'boolean', description: 'Full outline.' },
+      view: { type: 'string', enum: ['outline', 'content'], description: 'outline|content.' },
+      section: { type: 'string', description: 'Heading filter.' },
     },
     output: {
       schema: SNAPSHOT_OUTPUT_SCHEMA,
@@ -540,6 +562,24 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
+      const section = args.section === undefined ? undefined : String(args.section)
+      const effectiveView: 'outline' | 'content' | undefined =
+        args.view === 'content' || (args.view === undefined && section !== undefined)
+          ? 'content'
+          : args.view === 'outline' ? 'outline' : undefined
+      if (effectiveView === 'content') {
+        const observation = await ctx.browser.observe({
+          kind: 'snapshot',
+          sessionId: args.session_id,
+          view: 'content',
+          ...(section !== undefined ? { section } : {}),
+        }, callerOf(exec), exec.signal)
+        if (observation.kind !== 'snapshot') {
+          throw new Error(`webpage_snapshot received a "${observation.kind}" observation`)
+        }
+        // 只读正文视图不覆盖现有 SnapshotCache，保留既有大纲与 refs 供 find/点击继续使用。
+        return toSnapshotOutput(observation)
+      }
       const region = snapshotRegionFromArgs(args)
       const observation = await ctx.browser.observe({
         kind: 'snapshot',

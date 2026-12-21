@@ -659,6 +659,10 @@ export class CdpBrowserProvider implements BrowserProvider {
   async observe(request: BrowserObserveRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserObservation> {
     const session = this.require(request.sessionId)
     if (request.kind === 'snapshot') {
+      // view='content' 为纯只读正文提取：不推进/作废 refs，绝不清除交还后 needsReobserve。
+      if (request.view === 'content') {
+        return this.observation.contentSnapshot(session, signal, request.section, request.maxChars)
+      }
       const controlGeneration = session.controlGeneration
       const shouldClearReobserve = session.needsReobserve && session.holder === 'agent'
       const result = await this.observation.snapshot(

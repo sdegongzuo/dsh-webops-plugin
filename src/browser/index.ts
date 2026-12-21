@@ -1007,6 +1007,18 @@ export class BrowserRuntime extends Service {
         return withCompletion(filtered)
       }
       try {
+        if (request.kind === 'wait' && request.observeView === 'content') {
+          const snapshot = await provider.observe({
+            kind: 'snapshot',
+            sessionId: request.sessionId,
+            view: 'content',
+            ...(request.observeSection !== undefined ? { section: request.observeSection } : {}),
+          }, signal, owner.executionBatch)
+          if (snapshot.kind !== 'snapshot') {
+            throw new BrowserError(`mutation received a "${snapshot.kind}" observation`, 'BROWSER_PROTOCOL_ERROR')
+          }
+          return withCompletion({ ...filtered, epoch: snapshot.epoch, url: snapshot.url, title: snapshot.title, snapshot })
+        }
         const observeRef = request.kind === 'wait' || isPointerPost(request) ? request.observeRef : undefined
         const observeRegion = request.kind === 'wait' || isPointerPost(request) ? request.observeRegion : undefined
         const requiresFull = filtered.navigated || (filtered.pageChanged?.navigated ?? 0) > 0

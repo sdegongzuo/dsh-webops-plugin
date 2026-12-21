@@ -344,8 +344,7 @@ export function registerMutations(
     action: 'click',
     networkSummary: enabled.networkSummary === true,
     description:
-      'Pointer tool (action required): click (left/right, click_count 2), hover, drag (to_ref or delta_x/y), scroll (wheel; ref optional). '
-      + 'Observe/wait not for scroll. opened_tabs lists new tabs. '
+      'click/hover/drag/scroll (action required; no observe on scroll). opened_tabs lists new tabs. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -421,8 +420,7 @@ export function registerMutations(
     action: 'fill',
     networkSummary: enabled.networkSummary === true,
     description:
-      'Typing tool (action required): fill (replaces value; "" clears; supports contenteditable), select (dropdown value/label), press (named key or 1 ASCII char; fill for CJK). '
-      + 'Observe/wait: press only (observe=true may bump epoch; use new refs next). '
+      'fill/select/press (action required). fill replaces ("" clears, contenteditable); press: named key/ASCII (observe/wait press only). '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -457,18 +455,17 @@ export function registerMutations(
     name: 'webpage_wait',
     action: 'wait',
     description:
-      '等恰好一种条件：time_ms、text（优先本轮独有完成文本，一次等待可同时确认提交）、ref、url或until="stable"（安静≠完成）。默认timeout_ms=10000，上限30000，超时satisfied=false。'
-      + '例：{session_id,text:"...",timeout_ms:15000} 或 {session_id,time_ms:2000}（文本用text非wait_text，延时用time_ms非duration_ms）。始终附观察，够用勿再snapshot。'
+      '等恰好一种条件：time_ms、text（本轮独有完成文本，一次等待可同时确认提交）、ref、url或until="stable"。默认timeout_ms=10000上限30000，超时satisfied=false。附观察，勿重复snapshot。'
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      time_ms: { type: 'integer', description: '固定延时1–30000ms（非duration_ms，不配timeout_ms）。' },
-      text: { type: 'string', description: '本轮独有完成文本（非wait_text）。' },
+      time_ms: { type: 'integer', description: '延时1–30000ms。' },
+      text: { type: 'string', description: '本轮独有完成文本。' },
       ref: { type: 'string', description: '目标ref。' },
       ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
       url: { type: 'string' },
       until: { type: 'string', enum: ['stable'] },
-      timeout_ms: { type: 'integer', description: '条件等待超时1–30000ms（默认10000；延时请用time_ms）。' },
+      timeout_ms: { type: 'integer', description: '超时1–30000ms(默认10000)。' },
       region_ref: POST_ACTION_PARAMETERS.region_ref,
       region_tail: REGION_TAIL_PARAMETER,
     },

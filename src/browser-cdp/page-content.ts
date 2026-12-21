@@ -1,0 +1,694 @@
+/**
+ * 通用只读正文提取器（AC-27）：在页面内执行轻量 DOM 蒸馏脚本，跳过 AX 全树与布局快照。
+ *
+ * 100% 通用化，不包含任何站点域名特判。
+ * 保持纯只读：不修改 DOM、不触碰 ref 纪元、不清除交还后 needsReobserve、不重置 dirty。
+ */
+
+import { BrowserError } from '../browser/types.ts'
+
+export const DEFAULT_CONTENT_MAX_CHARS = 24_000
+export const MAX_CONTENT_MAX_CHARS = 60_000
+export const MAX_CONTENT_HEADINGS = 80
+const MIN_CONTENT_MAX_CHARS = 200
+const MIN_READONLY_TEXTAREA_CHARS = 20
+
+export interface ContentDistillOptions {
+  /** 大小写不敏感的章节标题子串筛选。 */
+  readonly section?: string
+  /** 正文字符预算（默认 24_000，硬上限 60_000）。 */
+  readonly maxChars?: number
+}
+
+export interface ContentDistillResult {
+  readonly text: string
+  readonly headings: readonly string[]
+  readonly totalChars: number
+  readonly truncated: boolean
+  readonly section?: string
+  readonly sectionMatched?: boolean
+}
+
+/** 将调用方给出的字符上限夹紧到安全范围。 */
+export function resolveContentMaxChars(maxChars?: number): number {
+  if (typeof maxChars !== 'number' || !Number.isFinite(maxChars)) return DEFAULT_CONTENT_MAX_CHARS
+  return Math.max(MIN_CONTENT_MAX_CHARS, Math.min(Math.floor(maxChars), MAX_CONTENT_MAX_CHARS))
+}
+
+/**
+ * 构建可在 `Runtime.evaluate(..., { returnByValue: true })` 中直接执行的只读 DOM 蒸馏表达式。
+ * 以纯字符串模板保存，避免打包器向函数体注入 `__name` 等宿主辅助函数。
+ */
+export function buildContentDistillExpression(options?: ContentDistillOptions): string {
+  const payload = {
+    section: options?.section !== undefined && options.section.trim().length > 0 ? options.section.trim() : null,
+    maxChars: resolveContentMaxChars(options?.maxChars),
+    maxHeadings: MAX_CONTENT_HEADINGS,
+    minTextareaChars: MIN_READONLY_TEXTAREA_CHARS,
+  }
+  return `((opts) => {
+  const SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, SVG: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1 };
+  const NOISE_TAGS = { NAV: 1, FOOTER: 1, ASIDE: 1 };
+  const BLOCK_TAGS = {
+    DIV: 1, SECTION: 1, ARTICLE: 1, MAIN: 1, HEADER: 1, FORM: 1, FIELDSET: 1,
+    P: 1, BLOCKQUOTE: 1, UL: 1, OL: 1, LI: 1, DL: 1, DT: 1, DD: 1,
+    H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
+    PRE: 1, TABLE: 1, THEAD: 1, TBODY: 1, TFOOT: 1, TR: 1,
+    DETAILS: 1, SUMMARY: 1, FIGURE: 1, FIGCAPTION: 1, HR: 1, ADDRESS: 1,
+  };
+  const CELL_TAGS = { TD: 1, TH: 1 };
+  const CELL_ROLES = { cell: 1, gridcell: 1, columnheader: 1, rowheader: 1 };
+  const TABLE_ROLES = { table: 1, grid: 1 };
+  const ROW_ROLES = { row: 1 };
+  const doc = typeof document !== 'undefined' ? document : null;
+  if (!doc) {
+    return { text: '', headings: [], totalChars: 0, truncated: false, sectionMatched: opts.section ? false : undefined };
+  }
+  const baseHref = (typeof location !== 'undefined' && typeof location.href === 'string') ? location.href : '';
+  let baseOrigin = '';
+  try {
+    if (baseHref) baseOrigin = new URL(baseHref).origin;
+  } catch {}
+
+  const tagOf = (el) => (el && el.tagName ? String(el.tagName).toUpperCase() : '');
+  const attrOf = (el, name) => (el && typeof el.getAttribute === 'function' ? el.getAttribute(name) : null);
+  const hasAttrOf = (el, name) => {
+    if (!el) return false;
+    if (typeof el.hasAttribute === 'function') return Boolean(el.hasAttribute(name));
+    return attrOf(el, name) !== null;
+  };
+  const roleOf = (el) => {
+    const r = attrOf(el, 'role');
+    return r ? String(r).trim().toLowerCase() : '';
+  };
+  const childNodesOf = (el) => {
+    if (!el) return [];
+    if (el.childNodes && el.childNodes.length !== undefined) return Array.from(el.childNodes);
+    if (el.children && el.children.length !== undefined) return Array.from(el.children);
+    return [];
+  };
+  const childrenOf = (el) => {
+    if (!el) return [];
+    if (el.children && el.children.length !== undefined) return Array.from(el.children);
+    return childNodesOf(el).filter((n) => n && n.nodeType === 1);
+  };
+  const normWs = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+
+  const styleHidden = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (hasAttrOf(el, 'hidden')) return true;
+    try {
+      if (typeof getComputedStyle === 'function') {
+        const st = getComputedStyle(el);
+        if (st && (st.display === 'none' || st.visibility === 'hidden')) return true;
+      }
+    } catch {}
+    if (el.style) {
+      const d = String(el.style.display || '').toLowerCase();
+      const v = String(el.style.visibility || '').toLowerCase();
+      if (d === 'none' || v === 'hidden') return true;
+    }
+    return false;
+  };
+
+  const isHiddenElement = (el, ignoreAriaHidden) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (styleHidden(el)) return true;
+    if (!ignoreAriaHidden && String(attrOf(el, 'aria-hidden') || '').toLowerCase() === 'true') return true;
+    return false;
+  };
+
+  const isHiddenByAncestor = (el, ignoreAriaHidden) => {
+    let cur = el;
+    let guard = 0;
+    while (cur && cur.nodeType === 1 && guard < 128) {
+      if (isHiddenElement(cur, ignoreAriaHidden)) return true;
+      cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null);
+      guard += 1;
+    }
+    return false;
+  };
+
+  const isReadonlyTextarea = (el) => {
+    if (tagOf(el) !== 'TEXTAREA') return false;
+    const ro = Boolean(el.readOnly) || hasAttrOf(el, 'readonly') || String(attrOf(el, 'aria-readonly') || '').toLowerCase() === 'true';
+    if (!ro) return false;
+    const val = typeof el.value === 'string' ? el.value : '';
+    if (val.trim().length < opts.minTextareaChars) return false;
+    return !isHiddenByAncestor(el, true);
+  };
+
+  const isEmptyOrIconAnchor = (el) => {
+    if (tagOf(el) !== 'A') return false;
+    const t = normWs(el.textContent || '');
+    if (t.length === 0) return true;
+    if (/^[#¶§·•\\u200b-\\u200f\\uFEFF]+$/.test(t)) return true;
+    const label = String(attrOf(el, 'aria-label') || '').toLowerCase();
+    if (/permalink|anchor/.test(label) && t.length <= 2) return true;
+    return false;
+  };
+
+  const resolveHref = (rawHref) => {
+    if (!rawHref) return null;
+    const trimmed = String(rawHref).trim();
+    if (!trimmed || trimmed.startsWith('#') || /^javascript:/i.test(trimmed)) return null;
+    if (trimmed.startsWith('/')) return trimmed;
+    try {
+      const parsed = baseHref ? new URL(trimmed, baseHref) : new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (baseOrigin && parsed.origin === baseOrigin) {
+        return parsed.pathname + parsed.search + parsed.hash;
+      }
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  };
+
+  const headingLevelOf = (el) => {
+    const tag = tagOf(el);
+    if (tag.length === 2 && tag[0] === 'H' && tag[1] >= '1' && tag[1] <= '6') {
+      return Number(tag[1]);
+    }
+    if (roleOf(el) === 'heading') {
+      const lv = Number(attrOf(el, 'aria-level'));
+      if (Number.isFinite(lv) && lv >= 1) return Math.min(6, Math.floor(lv));
+      return 2;
+    }
+    return 0;
+  };
+
+  const isTimeElement = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (tagOf(el) === 'TIME') return true;
+    const dt = attrOf(el, 'datetime');
+    return typeof dt === 'string' && dt.trim().length > 0;
+  };
+
+  const formatTimeElement = (el) => {
+    const dtRaw = attrOf(el, 'datetime');
+    const dt = typeof dtRaw === 'string' ? dtRaw.trim() : '';
+    let vis = normWs(el.textContent || '');
+    if (!vis && el.shadowRoot) {
+      vis = normWs(el.shadowRoot.textContent || '');
+    }
+    if (dt) {
+      if (!vis) return '[' + dt + ']';
+      if (!vis.includes(dt)) return vis + ' [' + dt + ']';
+    }
+    return vis;
+  };
+
+  const fenceFor = (code) => {
+    return code.includes('\`\`\`') ? '\`\`\`\`' : '\`\`\`';
+  };
+
+  const formatFencedCode = (raw) => {
+    const normalized = String(raw || '').replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n').replace(/\\n+$/, '');
+    const fence = fenceFor(normalized);
+    return fence + '\\n' + normalized + '\\n' + fence;
+  };
+
+  const extractPreText = (el) => {
+    const walkPre = (node) => {
+      if (!node) return '';
+      if (node.nodeType === 3) return String(node.nodeValue || '');
+      if (node.nodeType !== 1) return '';
+      const t = tagOf(node);
+      if (SKIP_TAGS[t]) return '';
+      if (t === 'BR') return '\\n';
+      const inner = childNodesOf(node).map(walkPre).join('');
+      if (t === 'DIV' || t === 'P' || t === 'LI' || t === 'TR') {
+        return inner.endsWith('\\n') ? inner : inner + '\\n';
+      }
+      return inner;
+    };
+    return walkPre(el);
+  };
+
+  const findAll = (root, pred, out, stopAt) => {
+    if (!root || root.nodeType !== 1) return out;
+    if (stopAt && stopAt(root)) return out;
+    if (pred(root)) out.push(root);
+    for (const child of childrenOf(root)) {
+      findAll(child, pred, out, stopAt);
+    }
+    return out;
+  };
+
+  const pickRoot = () => {
+    const body = doc.body || doc.documentElement;
+    if (!body) return null;
+    const isVisibleRoot = (el) => !isHiddenElement(el, false) && normWs(el.textContent || '').length > 0;
+    const mains = findAll(body, (el) => tagOf(el) === 'MAIN' || roleOf(el) === 'main', []);
+    for (const m of mains) {
+      if (isVisibleRoot(m)) return m;
+    }
+    const articles = findAll(body, (el) => tagOf(el) === 'ARTICLE', []);
+    const topArticles = articles.filter((a) => {
+      if (!isVisibleRoot(a)) return false;
+      let p = a.parentElement || (a.parentNode && a.parentNode.nodeType === 1 ? a.parentNode : null);
+      while (p) {
+        if (tagOf(p) === 'ARTICLE') return false;
+        p = p.parentElement || (p.parentNode && p.parentNode.nodeType === 1 ? p.parentNode : null);
+      }
+      return true;
+    });
+    if (topArticles.length === 1) return topArticles[0];
+    return body;
+  };
+
+  const root = pickRoot();
+  if (!root) {
+    return { text: '', headings: [], totalChars: 0, truncated: false, sectionMatched: opts.section ? false : undefined };
+  }
+
+  // 预扫描主区内的只读代码/文件编辑器（textarea[readonly] / [aria-readonly="true"]），
+  // 用于后续对同内容虚拟化/语法高亮行容器做通用去重。
+  const readonlyTextareas = [];
+  const textareaAncestors = new Set();
+  const textareaFingerprints = [];
+  const collectTextareas = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    if (styleHidden(el)) return;
+    const t = tagOf(el);
+    if (SKIP_TAGS[t] || NOISE_TAGS[t]) return;
+    if (isReadonlyTextarea(el)) {
+      const val = String(el.value || '').replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n');
+      const nonWs = val.replace(/\\s+/g, '');
+      const first40 = nonWs.slice(0, 40);
+      const lineSet = new Set();
+      const lines = val.split('\\n');
+      for (const ln of lines) {
+        const key = ln.replace(/\\s+/g, '');
+        if (key.length >= 10) lineSet.add(key);
+      }
+      readonlyTextareas.push(el);
+      textareaFingerprints.push({ el, first40, lineSet, nonWsLen: nonWs.length });
+      let cur = el.parentElement || (el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null);
+      let g = 0;
+      while (cur && g < 128) {
+        textareaAncestors.add(cur);
+        cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null);
+        g += 1;
+      }
+      return;
+    }
+    for (const c of childrenOf(el)) collectTextareas(c);
+  };
+  collectTextareas(root);
+
+  const isDuplicateCodeContainer = (el) => {
+    if (textareaFingerprints.length === 0) return false;
+    if (!el || el.nodeType !== 1) return false;
+    if (textareaAncestors.has(el) || readonlyTextareas.includes(el)) return false;
+    const t = tagOf(el);
+    if (t === 'H1' || t === 'H2' || t === 'H3' || t === 'H4' || t === 'H5' || t === 'H6') return false;
+    const raw = String(el.textContent || '');
+    if (raw.trim().length < 20) return false;
+    const nonWs = raw.replace(/\\s+/g, '');
+    if (nonWs.length < 20) return false;
+    for (const fp of textareaFingerprints) {
+      if (fp.first40.length >= 20 && nonWs.startsWith(fp.first40)) {
+        return true;
+      }
+      if (fp.first40.length >= 30 && nonWs.length <= fp.nonWsLen * 2.5 + 200 && nonWs.includes(fp.first40)) {
+        return true;
+      }
+      if (fp.lineSet.size >= 2) {
+        const elLines = raw.split(/\\r?\\n/).map((ln) => ln.replace(/\\s+/g, '')).filter((k) => k.length >= 10 && !/^\\d+$/.test(k));
+        if (elLines.length >= 2) {
+          let hits = 0;
+          for (const k of elLines) {
+            if (fp.lineSet.has(k)) hits += 1;
+          }
+          if (hits >= 2 && hits / elLines.length >= 0.7) return true;
+        } else if (fp.lineSet.size >= 3 && nonWs.length <= fp.nonWsLen * 2.5 + 400) {
+          let sampled = 0;
+          let hits = 0;
+          for (const k of fp.lineSet) {
+            sampled += 1;
+            if (nonWs.includes(k)) hits += 1;
+            if (sampled >= 12) break;
+          }
+          if (hits >= 3 && hits / sampled >= 0.7) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // 分段收集，保留标题层级供 section 筛选。
+  const segments = [{ level: 0, headingLine: null, headingText: null, lines: [] }];
+  const headings = [];
+  const seenHeadings = new Set();
+  const currentSeg = () => segments[segments.length - 1];
+  const pushLine = (line) => {
+    const s = String(line || '');
+    if (s.trim().length === 0) return;
+    currentSeg().lines.push(s);
+  };
+  const pushHeading = (level, text) => {
+    const clean = normWs(text);
+    if (!clean) return;
+    const line = '#'.repeat(level) + ' ' + clean;
+    if (!seenHeadings.has(line) && headings.length < opts.maxHeadings) {
+      seenHeadings.add(line);
+      headings.push(line);
+    }
+    segments.push({ level, headingLine: line, headingText: clean, lines: [line] });
+  };
+
+  const renderInline = (node, inHeading, inLink) => {
+    if (!node) return '';
+    if (node.nodeType === 3) return String(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    const t = tagOf(node);
+    if (SKIP_TAGS[t] || NOISE_TAGS[t]) return '';
+    if (isHiddenElement(node, false)) return '';
+    if (t === 'BR') return '\\n';
+    if (isTimeElement(node)) {
+      const ts = formatTimeElement(node);
+      return ts ? ' ' + ts + ' ' : '';
+    }
+    if (t === 'CODE') {
+      const c = normWs(node.textContent || '');
+      if (!c) return '';
+      return c.includes('\`') ? '\`\`' + c + '\`\`' : '\`' + c + '\`';
+    }
+    if (t === 'IMG') {
+      const alt = normWs(attrOf(node, 'alt') || '');
+      return alt;
+    }
+    if (t === 'A') {
+      if (inHeading && isEmptyOrIconAnchor(node)) return '';
+      const text = normWs(childNodesOf(node).map((c) => renderInline(c, inHeading, true)).join(''));
+      if (!text) {
+        const altLabel = normWs(attrOf(node, 'aria-label') || '');
+        if (inHeading || !altLabel || /permalink|anchor/i.test(altLabel)) return '';
+        const h = resolveHref(attrOf(node, 'href'));
+        return h ? '[' + altLabel + '](' + h + ')' : '';
+      }
+      if (inHeading) return text;
+      if (inLink) return text;
+      const href = resolveHref(attrOf(node, 'href'));
+      return href ? '[' + text + '](' + href + ')' : text;
+    }
+    const inner = childNodesOf(node).map((c) => renderInline(c, inHeading, inLink)).join('');
+    if (BLOCK_TAGS[t] || t === 'BUTTON') {
+      return inner ? ' ' + inner + ' ' : '';
+    }
+    return inner;
+  };
+
+  const isDirectChildOfTable = (el, tableEl) => {
+    let p = el.parentElement || (el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null);
+    let g = 0;
+    while (p && p !== tableEl && g < 32) {
+      const pt = tagOf(p);
+      const pr = roleOf(p);
+      if (pt === 'TABLE' || TABLE_ROLES[pr]) return false;
+      p = p.parentElement || (p.parentNode && p.parentNode.nodeType === 1 ? p.parentNode : null);
+      g += 1;
+    }
+    return p === tableEl;
+  };
+
+  const renderTable = (tableEl) => {
+    const rows = [];
+    const collectRows = (el) => {
+      for (const c of childrenOf(el)) {
+        if (c.nodeType !== 1) continue;
+        const ct = tagOf(c);
+        const cr = roleOf(c);
+        if (SKIP_TAGS[ct] || NOISE_TAGS[ct] || isHiddenElement(c, false)) continue;
+        if (ct === 'TR' || ROW_ROLES[cr]) {
+          if (isDirectChildOfTable(c, tableEl)) rows.push(c);
+          continue;
+        }
+        if (ct === 'TABLE' || TABLE_ROLES[cr]) continue;
+        collectRows(c);
+      }
+    };
+    collectRows(tableEl);
+    for (const row of rows) {
+      const cells = [];
+      const collectCells = (el) => {
+        for (const c of childrenOf(el)) {
+          if (c.nodeType !== 1) continue;
+          const ct = tagOf(c);
+          const cr = roleOf(c);
+          if (SKIP_TAGS[ct] || NOISE_TAGS[ct] || isHiddenElement(c, false)) continue;
+          if (CELL_TAGS[ct] || CELL_ROLES[cr]) {
+            const text = normWs(renderInline(c, false, false)).replace(/\\|/g, '\\\\|');
+            if (text.length > 0 && cells[cells.length - 1] !== text) {
+              cells.push(text);
+            }
+            continue;
+          }
+          if (ct === 'TABLE' || TABLE_ROLES[cr]) continue;
+          collectCells(c);
+        }
+      };
+      collectCells(row);
+      if (cells.length > 0) {
+        pushLine('| ' + cells.join(' | ') + ' |');
+      }
+    }
+  };
+
+  const BLOCK_DISPLAYS = {
+    block: 1, flex: 1, grid: 1, table: 1, 'list-item': 1, 'flow-root': 1, contents: 1,
+  };
+  const INLINE_ONLY_TAGS = {
+    A: 1, SPAN: 1, STRONG: 1, EM: 1, B: 1, I: 1, U: 1, S: 1, SMALL: 1, SUB: 1, SUP: 1,
+    CODE: 1, KBD: 1, SAMP: 1, MARK: 1, ABBR: 1, CITE: 1, Q: 1, TIME: 1, IMG: 1, BR: 1,
+  };
+  const isBlockNode = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    if (textareaAncestors.has(node)) return true;
+    const t = tagOf(node);
+    if (BLOCK_TAGS[t] || t === 'TEXTAREA') return true;
+    const r = roleOf(node);
+    if (TABLE_ROLES[r] || r === 'heading') return true;
+    // 自定义元素容器（如 <react-app>、<turbo-frame>、<include-fragment>、<ytd-app> 等）
+    // 除带 datetime 的时间组件外一律按块级容器向下遍历，避免整棵子树掉进 renderInline。
+    if (t.includes('-') && !isTimeElement(node)) return true;
+    if (!INLINE_ONLY_TAGS[t] && !isTimeElement(node)) {
+      try {
+        if (typeof getComputedStyle === 'function') {
+          const d = String(getComputedStyle(node).display || '').toLowerCase();
+          if (BLOCK_DISPLAYS[d]) return true;
+        }
+      } catch {}
+    }
+    return false;
+  };
+
+  const walkBlock = (el) => {
+    if (!el || el.nodeType !== 1) return;
+    const t = tagOf(el);
+    if (SKIP_TAGS[t] || NOISE_TAGS[t]) return;
+    const holdsTextarea = textareaAncestors.has(el);
+    if (isHiddenElement(el, holdsTextarea || isReadonlyTextarea(el))) return;
+    if (isDuplicateCodeContainer(el)) return;
+
+    if (isReadonlyTextarea(el)) {
+      pushLine(formatFencedCode(el.value));
+      return;
+    }
+
+    const hLevel = headingLevelOf(el);
+    if (hLevel > 0) {
+      const hText = renderInline(el, true, false);
+      pushHeading(hLevel, hText);
+      return;
+    }
+
+    if (t === 'PRE') {
+      const preText = extractPreText(el);
+      if (preText.trim().length > 0) pushLine(formatFencedCode(preText));
+      return;
+    }
+
+    if (t === 'TABLE' || TABLE_ROLES[roleOf(el)]) {
+      renderTable(el);
+      return;
+    }
+
+    if (t === 'DETAILS') {
+      const kids = childrenOf(el);
+      const summary = kids.find((k) => tagOf(k) === 'SUMMARY');
+      const summaryText = summary ? normWs(renderInline(summary, false, false)) : '';
+      const isOpen = Boolean(el.open) || hasAttrOf(el, 'open');
+      pushLine((isOpen ? '▾ [open] ' : '▸ [closed] ') + summaryText);
+      if (isOpen) {
+        for (const k of kids) {
+          if (k === summary) continue;
+          walkBlock(k);
+        }
+      }
+      return;
+    }
+
+    if (t === 'HR') {
+      return;
+    }
+
+    if (t === 'LI') {
+      const inlineBuf = [];
+      const flushInline = () => {
+        const txt = normWs(inlineBuf.join(''));
+        inlineBuf.length = 0;
+        if (txt) pushLine('- ' + txt);
+      };
+      for (const child of childNodesOf(el)) {
+        if (isBlockNode(child)) {
+          flushInline();
+          walkBlock(child);
+        } else {
+          inlineBuf.push(renderInline(child, false, false));
+        }
+      }
+      flushInline();
+      return;
+    }
+
+    if (t === 'P' || t === 'BLOCKQUOTE' || t === 'FIGCAPTION' || t === 'DT' || t === 'DD' || t === 'SUMMARY') {
+      const raw = renderInline(el, false, false);
+      const lines = raw.split('\\n').map(normWs).filter(Boolean);
+      for (const ln of lines) {
+        pushLine(t === 'BLOCKQUOTE' ? '> ' + ln : ln);
+      }
+      return;
+    }
+
+    if (isTimeElement(el)) {
+      const ts = formatTimeElement(el);
+      if (ts) pushLine(ts);
+      return;
+    }
+
+    // 通用容器（div / section / article / main / ul / ol 等）：合并连续内联片段，遇块级元素递归。
+    const inlineBuf = [];
+    const flushInline = () => {
+      const joined = inlineBuf.join('');
+      inlineBuf.length = 0;
+      const lines = joined.split('\\n').map(normWs).filter(Boolean);
+      for (const ln of lines) pushLine(ln);
+    };
+    for (const child of childNodesOf(el)) {
+      if (isBlockNode(child)) {
+        flushInline();
+        walkBlock(child);
+      } else {
+        inlineBuf.push(renderInline(child, false, false));
+      }
+    }
+    flushInline();
+  };
+
+  walkBlock(root);
+
+  let outputText = '';
+  let sectionMatched = undefined;
+  if (opts.section) {
+    const needle = String(opts.section).toLowerCase();
+    const matchedIndices = [];
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i];
+      if (seg.level <= 0) continue;
+      if ((seg.headingText && seg.headingText.toLowerCase().includes(needle))
+        || (seg.headingLine && seg.headingLine.toLowerCase().includes(needle))) {
+        matchedIndices.push(i);
+      }
+    }
+    if (matchedIndices.length === 0) {
+      sectionMatched = false;
+      const headingList = headings.length > 0
+        ? headings.map((h) => '- ' + h).join('\\n')
+        : '(no headings found on this page)';
+      outputText = 'Section "' + opts.section + '" did not match any heading.\\n\\nAvailable headings (' + headings.length + '):\\n' + headingList;
+    } else {
+      sectionMatched = true;
+      const selected = new Set();
+      for (const idx of matchedIndices) {
+        const baseLevel = segments[idx].level;
+        selected.add(idx);
+        for (let j = idx + 1; j < segments.length; j += 1) {
+          if (segments[j].level > 0 && segments[j].level <= baseLevel) break;
+          selected.add(j);
+        }
+      }
+      const blocks = [];
+      for (let i = 0; i < segments.length; i += 1) {
+        if (!selected.has(i)) continue;
+        if (segments[i].lines.length > 0) blocks.push(segments[i].lines.join('\\n'));
+      }
+      outputText = blocks.join('\\n\\n');
+    }
+  } else {
+    const blocks = [];
+    for (const seg of segments) {
+      if (seg.lines.length > 0) blocks.push(seg.lines.join('\\n'));
+    }
+    outputText = blocks.join('\\n\\n');
+  }
+
+  outputText = outputText.replace(/\\n{3,}/g, '\\n\\n').trim();
+  const totalChars = outputText.length;
+  const maxChars = opts.maxChars;
+  let truncated = false;
+  if (totalChars > maxChars) {
+    truncated = true;
+    const noticeReserve = maxChars >= 300 ? 120 : 0;
+    const budget = Math.max(1, maxChars - noticeReserve);
+    let cut = budget;
+    const lastNl = outputText.lastIndexOf('\\n', budget);
+    if (lastNl > Math.floor(budget * 0.5)) {
+      cut = lastNl;
+    }
+    const slice = outputText.slice(0, cut).trimEnd();
+    const notice = '\\n\\n...[truncated: ' + slice.length + '/' + totalChars + ' chars; pass section="..." to filter]';
+    outputText = slice.length + notice.length <= maxChars ? slice + notice : outputText.slice(0, maxChars);
+  }
+
+  const res = {
+    text: outputText,
+    headings,
+    totalChars,
+    truncated,
+  };
+  if (opts.section) {
+    res.sectionMatched = sectionMatched;
+  }
+  return res;
+})(${JSON.stringify(payload)})`
+}
+
+/** 校验并收窄页面蒸馏脚本返回值。 */
+export function parseContentDistillResult(value: unknown, section?: string): ContentDistillResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new BrowserError('page content extractor returned an invalid payload', 'BROWSER_PROTOCOL_ERROR')
+  }
+  const record = value as Record<string, unknown>
+  const text = typeof record['text'] === 'string' ? record['text'] : undefined
+  const totalChars = typeof record['totalChars'] === 'number' && Number.isFinite(record['totalChars'])
+    ? Math.max(0, Math.floor(record['totalChars']))
+    : undefined
+  const truncated = typeof record['truncated'] === 'boolean' ? record['truncated'] : undefined
+  const rawHeadings = record['headings']
+  const headings = Array.isArray(rawHeadings)
+    ? rawHeadings.filter((item): item is string => typeof item === 'string').slice(0, MAX_CONTENT_HEADINGS)
+    : []
+  if (text === undefined || totalChars === undefined || truncated === undefined) {
+    throw new BrowserError('page content extractor payload is missing required fields', 'BROWSER_PROTOCOL_ERROR')
+  }
+  return {
+    text,
+    headings,
+    totalChars,
+    truncated,
+    ...(section !== undefined ? { section, sectionMatched: record['sectionMatched'] === true } : {}),
+  }
+}

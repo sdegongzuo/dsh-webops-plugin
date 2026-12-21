@@ -647,6 +647,16 @@ export interface BrowserSnapshot {
    * 增量回执。缺省表示这次没有请求增量，大纲仍是完整的。
    * `diff` 的 `outline` / `refs` 只含变化；`searchRefs` 不进模型回执，只给 find 缓存。
    */
+  /** 视图模式：默认 `'outline'`（AX 大纲）；`'content'` 为只读正文提取，不改动 ref 纪元。 */
+  readonly view?: 'outline' | 'content'
+  /** `view='content'` 独有：主区全部去重有序 Markdown 标题清单（最多 80 条）。 */
+  readonly headings?: readonly string[]
+  /** `view='content'` 独有：截断前的正文总字符数。 */
+  readonly totalChars?: number
+  /** `view='content'` 独有：请求的章节筛选词。 */
+  readonly section?: string
+  /** `view='content'` 独有：章节筛选是否命中至少一个标题。 */
+  readonly sectionMatched?: boolean
   readonly incrementalMode?: 'diff' | 'full'
   readonly incrementalReason?: string
   readonly unchangedLines?: number
@@ -688,6 +698,12 @@ export type BrowserObserveRequest =
     /** 动作后局部观察检查新浮层，必要时回退全页。显式区域读取默认不启用。 */
     readonly guardGlobal?: boolean
     readonly sessionId: string
+    /** 观察视图：默认 `'outline'`；`'content'` 提取只读正文，不动 ref 纪元/needsReobserve/dirty。 */
+    readonly view?: 'outline' | 'content'
+    /** `view='content'` 独有：大小写不敏感子串筛选章节标题。 */
+    readonly section?: string
+    /** `view='content'` 独有：正文字符上限（默认 24_000，硬上限 60_000）。 */
+    readonly maxChars?: number
     /**
      * 大纲的行数上限（1-{@link MAX_SNAPSHOT_LINES}）。省略 = provider 默认（800）。
      * 长文页默认会被截断，调大它可以多看几屏 —— 代价是上下文预算。
@@ -877,6 +893,10 @@ export type BrowserMutationRequest =
     readonly observeRef?: string
     /** 非 ref 区域策略（tail / viewport），与 observeRef 互斥。 */
     readonly observeRegion?: BrowserObserveRegion
+    /** 仅内部透传（如 navigate observe+view='content'）：wait 结束后采正文快照，不暴露到 webpage_wait 参数。 */
+    readonly observeView?: 'outline' | 'content'
+    /** 仅内部透传：配合 `observeView='content'` 筛选章节。 */
+    readonly observeSection?: string
     /** 纯等待。 */
     readonly timeMs?: number
     /** 等页面文本包含该串。 */
