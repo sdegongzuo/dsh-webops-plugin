@@ -79,6 +79,13 @@ export interface Config {
    * 模型会先试便宜的那个，绕开标签归属与不可信内容边界。置 false 可保留宿主原行为。
    */
   hideHostWebFetch?: boolean
+  /**
+   * 是否在插件内按阶段逐步披露网页工具（initial → base → 按需加载）。默认 true。
+   * 当由外层 `dsh-lazy-tools` 统一按 `browser` 能力折叠/激活时置 false：
+   * 本插件不再对 `webpage_*` 装 `restrict` 掩码，避免双层掩码冲突与动态替换 `tool:browser`，
+   * 但 `hideHostWebFetch` 仍独立生效。
+   */
+  progressiveDisclosure?: boolean
 }
 
 export const Config: z<Config> = z.object({
@@ -107,6 +114,7 @@ export const Config: z<Config> = z.object({
   upload: z.boolean().default(true),
   download: z.boolean().default(true),
   hideHostWebFetch: z.boolean().default(true),
+  progressiveDisclosure: z.boolean().default(true),
 })
 
 /**

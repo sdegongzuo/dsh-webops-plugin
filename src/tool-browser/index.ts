@@ -113,7 +113,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   const hideHostTools = registeredTools.length > 0 && config.hideHostWebFetch !== false
     ? HOST_WEB_FETCH_TOOLS
     : []
-  const disclosure = mountToolDisclosure(ctx, registeredTools, { hideHostTools })
+  const disclosure = mountToolDisclosure(ctx, registeredTools, {
+    hideHostTools,
+    progressive: config.progressiveDisclosure !== false,
+  })
 
   registerSystemPrompt(ctx, disclosure, { webFetchHidden: hideHostTools.includes('web_fetch') })
 

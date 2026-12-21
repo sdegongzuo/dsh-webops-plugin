@@ -122,6 +122,8 @@ export function rejectedLoadNames(
 export interface ToolDisclosure {
   /** 本插件本次实际注册的网页工具名（受配置影响）。 */
   readonly registered: readonly string[]
+  /** 是否启用插件内的分阶段逐步披露（false 时由外层如 `dsh-lazy-tools` 统一管理）。 */
+  readonly progressive: boolean
   /** 该对话是否由程序化编排宿主（只暴露 `run_code` 根）驱动；仅用于可见性判定。 */
   programmatic(agent: unknown): boolean
   /** 该对话当前可见的工具名集合。 */
@@ -155,8 +157,9 @@ export interface ToolDisclosure {
 export function mountToolDisclosure(
   ctx: Context,
   registered: readonly string[],
-  options: { readonly hideHostTools?: readonly string[] } = {},
+  options: { readonly hideHostTools?: readonly string[]; readonly progressive?: boolean } = {},
 ): ToolDisclosure {
+  const progressive = options.progressive !== false
   const states = new Map<object, AgentState>()
   /** 当前生效的屏蔽 disposer；变更时先释放旧的，再装新的。 */
   const masks = new Map<object, () => void>()
@@ -204,9 +207,9 @@ export function mountToolDisclosure(
     agent !== null && typeof agent === 'object' ? agent as DisclosureAgent : undefined
 
   /**
-   * 程序化编排根只向模型暴露 `run_code`；程序内绑定若按轮次屏蔽，首轮脚本拿到的是冻结的
-   * 可见集合，导航后新解锁的工具在同一次编排里调不到。因此该宿主直接放行全部已注册网页
-   * 工具；普通调用维持渐进式披露与 L0 预算。这只是可见性适配，不是第二套执行实现或指导。
+   * 程序化编排根只向模型暴露 `run_code`；本轮新解锁的工具要到下一次模型步才进入冻结的
+   * 声明与 SDK 绑定，不可能在同一次编排里调用。这里仍按阶段屏蔽，并在系统提示中如实
+   * 说明「下一个 run_code 才可调用」；否则首轮会把全部网页工具文案与签名一次性带进上下文。
    */
   const isPtcAgent = (agent: object): boolean => {
     try {
@@ -216,16 +219,16 @@ export function mountToolDisclosure(
     }
   }
 
-  /** 该对话实际可见的网页工具：PTC 根下是全部已注册项，否则按阶段状态计算。 */
+  /** 该对话实际可见的网页工具：关闭逐步披露时全部已注册项可见，否则按阶段状态计算。 */
   const visibleFor = (agent: object): Set<string> =>
-    isPtcAgent(agent) ? new Set(registered) : visibleToolNames(registered, stateOf(agent))
+    progressive ? visibleToolNames(registered, stateOf(agent)) : new Set(registered)
 
   /** 重新计算并安装该对话的屏蔽；空 deny 只释放不安装（restrict({}) 是错误用法）。 */
   const applyMask = (agent: object): void => {
     const previous = masks.get(agent)
     masks.delete(agent)
     previous?.()
-    if (isPtcAgent(agent)) return
+    if (!progressive) return
     const deny = deniedToolNames(registered, visibleFor(agent))
     if (deny.length === 0) return
     const scopeCtx = (agent as DisclosureAgent).ctx
@@ -291,6 +294,7 @@ export function mountToolDisclosure(
 
   return {
     registered,
+    progressive,
     programmatic(agent: unknown): boolean {
       const target = agentOf(agent)
       if (target !== undefined) return isPtcAgent(target)
@@ -307,6 +311,7 @@ export function mountToolDisclosure(
       return visibleFor(target)
     },
     markOpened(agent: unknown): readonly string[] {
+      if (!progressive) return []
       const target = agentOf(agent)
       if (target === undefined) return []
       const state = stateOf(target)
@@ -320,6 +325,9 @@ export function mountToolDisclosure(
     load(agent: unknown, names: readonly string[]): LoadResult {
       const target = agentOf(agent)
       if (target === undefined) return { added: [], already: [] }
+      if (!progressive) {
+        return { added: [], already: names.filter(name => registered.includes(name)) }
+      }
       const state = stateOf(target)
       const before = visibleFor(target)
       const added: string[] = []

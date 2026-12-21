@@ -57,7 +57,7 @@ function visibleResolver(
   warnUnavailable: (error: unknown, scope: unknown) => void,
   disclosure?: ToolDisclosure,
   webFetchHidden = false,
-): (name: string) => boolean {
+): { visible: (name: string) => boolean; programmatic: boolean } {
   const isProgrammatic = (): boolean => {
     if (disclosure !== undefined) return disclosure.programmatic(scope)
     try {
@@ -69,11 +69,11 @@ function visibleResolver(
     }
   }
   const programmatic = isProgrammatic()
-  return (name: string): boolean => {
+  const visible = (name: string): boolean => {
     if (programmatic) {
       if (name === 'web_fetch') return !webFetchHidden
-      // 与 disclosure 同一判定：程序化宿主一次解析全部已注册网页工具。
-      return disclosure?.registered.includes(name) ?? false
+      // 程序化根下 ctx.tools.get() 只解析 run_code，网页工具可见性以披露控制器为准。
+      return disclosure?.visible(scope).has(name) ?? false
     }
     try {
       return ctx.tools.get(name, scope) !== undefined
@@ -82,6 +82,7 @@ function visibleResolver(
       return false
     }
   }
+  return { visible, programmatic }
 }
 
 export function registerSystemPrompt(
@@ -94,7 +95,8 @@ export function registerSystemPrompt(
     name: 'tool:browser',
     order: TOOL_BROWSER_SECTION_ORDER,
     text: ({ scope }) => {
-      const visible = visibleResolver(ctx, scope, warnUnavailable, disclosure, options.webFetchHidden === true)
+      const { visible, programmatic } = visibleResolver(ctx, scope, warnUnavailable, disclosure, options.webFetchHidden === true)
+      const progressive = disclosure?.progressive ?? true
       const ownerId = (scope as { readonly id?: unknown } | undefined)?.id
       const handbackTabs = typeof ownerId === 'string' ? ctx.browser.reobserveRequired(ownerId) : []
       return [
@@ -105,6 +107,10 @@ export function registerSystemPrompt(
         // 屏蔽没装上时这句话也不该出现，否则模型会对着一个还能用的工具被要求别用。
         ...!visible('web_fetch') && visible('webpage_navigate')
           ? ['web_fetch is unavailable here: to read a page, use webpage_navigate and then webpage_snapshot.']
+          : [],
+        // PTC 的绑定按模型步冻结：本次 run_code 内才解锁的工具，下一步才出现在 SDK 与可见集里。
+        ...progressive && programmatic && (visible('webpage_navigate') || visible('webpage_tools'))
+          ? ['In run_code, tools unlocked by a call (after a successful webpage_navigate/claim or webpage_tools) become callable in the next run_code, not inside the same program.']
           : [],
         // 初始阶段：模型还没拿到基础组，必须知道下一步怎么拿到，而不是只看到四项就去猜工具名。
         ...visible('webpage_snapshot')
