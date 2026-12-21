@@ -100,7 +100,7 @@ const POST_ACTION_PARAMETERS = {
 /** 仅 wait 与 webpage_snapshot 暴露：文档尾部有界读取，不绑在被操作元素所在区块上。 */
 const REGION_TAIL_PARAMETER = {
   type: 'boolean',
-  description: '读文档末尾（200行）。',
+  description: '传 true 读文档末尾（200行）；省略即可，勿传 false。',
 } as const
 
 /** 非 ref 区域参数只映射一次；互斥与类型在统一参数边界验证。 */

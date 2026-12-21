@@ -65,6 +65,8 @@ export interface SessionState {
   readonly dirty: SessionDirtyTracker
   url: string
   title: string
+  /** 最近一次全页观察落地时的 URL，供后续区域/wait 识别 SPA pushState 与查询串变化。 */
+  lastFullObservationUrl?: string
   /**
    * P3 人工接管状态位（方案 4.1.1）：有人正开着 DevTools 操作这个页面。
    * **幂等状态位，不是计数器** —— agent 自己 toggle DevTools 时也会被置位，无需去重。

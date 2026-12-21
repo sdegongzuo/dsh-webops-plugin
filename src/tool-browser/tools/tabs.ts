@@ -1,7 +1,7 @@
 /** 标签列表、占用、移交与关闭：回执和关联缓存失效。 */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools } from '../common-output.ts'
+import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
@@ -85,7 +85,7 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
   const header = ((): string => {
     switch (value.action) {
       case 'list':
-        return `${String(value.tabs.length)} controlled tab(s) HELD BY THIS CONVERSATION (tabs held by other conversations are not listed; user tabs are never listed or touched):`
+        return `${String(value.tabs.length)} controlled tab(s) HELD BY THIS CONVERSATION:`
       case 'activate':
         return `Activated session_id=${value.session_id ?? ''}. Your held tab(s) now:`
       case 'close':
@@ -147,8 +147,10 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
   }
   const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
   if (unlocked.length > 0) notes.push(unlocked)
-  // close / release / handoff 不返回页面正文或标题，不再重复附整段不可信提示。
-  if (value.action !== 'close' && value.action !== 'release' && value.action !== 'handoff') {
+  // close / release / handoff 不返回页面正文或标题；list 只含标签元信息，用短声明省重复噪声。
+  if (value.action === 'list') {
+    notes.push(SHORT_UNTRUSTED_NOTICE)
+  } else if (value.action !== 'close' && value.action !== 'release' && value.action !== 'handoff') {
     notes.push(UNTRUSTED_PAGE_CONTENT_NOTICE)
   }
   return [header, ...rows, '', ...notes].join('\n')

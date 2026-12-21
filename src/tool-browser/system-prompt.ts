@@ -120,7 +120,7 @@ export function registerSystemPrompt(
             + 'After a successful webpage_navigate (or claiming an idle tab) the basic operation tools — snapshot, mouse, input, wait, execute — appear automatically. '
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
-          ? ['webpage_navigate without session_id opens/reuses tab (new_tab=true keeps others), returns session_id. Read-only pages with NO clicking: use view="content" (section matches headings & <dt>; omit on short docs). Any page needing click/expand/fill/filter: start with observe:true (default outline has [ISO] & [ref]; do NOT start with view="content" or re-verify with execute). At maxOwnedTabs, close/reuse first. webpage_tools: tools only.'
+          ? ['webpage_navigate without session_id opens/reuses tab (new_tab=true keeps others), returns session_id. Read-only pages with NO clicking: use view="content" (section matches headings & <dt>; omit on short docs). Any page needing click/expand/fill/filter: start with observe:true (default outline has [ISO] & [ref]; do NOT start with view="content" or re-verify with execute/content snapshot). Check repo default branch before guessing main/master. At maxOwnedTabs, close/reuse first. webpage_tools: tools only.'
             , '大步工作流：先一次探全页面结构，直接组合工具把翻页或逐项开/读/关写进同个循环，勿拆轮试探；优先复用 network_requests。中断后按业务编号核对进度，未确认写操作不可重放。']
           : [],
         ...visible('webpage_snapshot')

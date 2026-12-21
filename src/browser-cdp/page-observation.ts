@@ -47,7 +47,7 @@ import {
   classifyHiddenEditableNodes,
   findEditableCandidateIds,
 } from './editable-visibility.ts'
-import { OVERLAY_PROBE_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
+import { OVERLAY_PROBE_EXPRESSION, OVERLAY_CONTAINER_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
 import { classifyChallenge, failedChallenge, parseChallengeFacts, type ChallengeMemory, type ChallengeReport } from './challenge-probe.ts'
 import { pngDimensions, viewportBoxFromMetrics } from './provider-helpers.ts'
 import {
@@ -128,6 +128,19 @@ export class PageObservation {
         ...ids !== undefined ? { hiddenEditableIds: ids } : {},
         ...pageUrl !== undefined ? { pageUrl } : {},
         ...datetimes !== undefined && datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
+      }
+    }
+    if (region?.enclosing !== undefined || region?.previous === true) {
+      // SPA 路由或查询串（history.pushState / replaceState / ?q=...）相对上次全页观察变化时，
+      // 不再锁死在旧输入框区块（enclosing）或默认文档尾部（tail），改从主内容顶部重拍全页。
+      const baselineUrl = session.lastFullObservationUrl ?? session.url
+      if (baselineUrl.length > 0) {
+        const liveMeta = await this.navigation.readPageMeta(session.connection, signal)
+        if (liveMeta !== undefined && liveMeta.url.length > 0 && liveMeta.url !== baselineUrl) {
+          region = undefined
+          regional = false
+          scopeReason = undefined
+        }
       }
     }
     if (region?.previous === true) {
@@ -365,12 +378,36 @@ export class PageObservation {
       limits = resolveSnapshotLimits(this.config.snapshotLimits, maxLines)
       scopeReason = 'global_overlay'
     }
-    const built = prebuiltOutline ?? buildOutline(nodes, limits, outlineOptions)
-    const outline = region?.tail === true
-      ? built
-      : await embedChildFrames(session, nodes, built, limits, signal)
     // 全页快照才查浮层：区域快照本来就是「只看这一块」，中心被别的块盖住不算异常。
     const overlay = regional ? undefined : guardedOverlay ?? await this.detectOverlay(session, signal)
+    let overlayOutline: SnapshotOutline | undefined
+    let overlayNodes: readonly AxNode[] | undefined
+    let overlayHiddenRows: number | undefined
+    if (!regional && overlay !== undefined) {
+      try {
+        const overlayRoot = await this.overlaySubtreeRoot(session, signal)
+        if (overlayRoot !== undefined) {
+          const keep = await this.backendIdsInSubtree(session, overlayRoot, signal)
+          const filtered = keep === undefined ? [] : filterAxTreeByBackendIds(nodes, keep)
+          if (filtered.length > 0) {
+            const builtOverlay = buildOutline(filtered, limits, outlineOptions)
+            const hiddenOutside = Math.max(0, countReferenceableRows(nodes, limits, outlineOptions) - builtOverlay.rows.length)
+            if (builtOverlay.lines.length > 0 && builtOverlay.rows.length > 0 && hiddenOutside > 0) {
+              overlayOutline = builtOverlay
+              overlayNodes = filtered
+              overlayHiddenRows = hiddenOutside
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+        if (signal?.aborted === true) throw error
+      }
+    }
+    const built = overlayOutline ?? prebuiltOutline ?? buildOutline(nodes, limits, outlineOptions)
+    const outline = region?.tail === true && overlayOutline === undefined
+      ? built
+      : await embedChildFrames(session, overlayNodes ?? nodes, built, limits, signal)
     // 地址与 `loaderId` 必须**随这一份 ref 表一起落地**、不能延后再读（粗门比的就是「发布那一刻的地址」，
     // 晚一步会把人工之间的导航记成快照状态，方案 §5.1.1）。「一起」不是「同一瞬间」：粗门是启发式不是事务。
     const meta = await this.navigation.readPageMeta(session.connection, signal)
@@ -421,7 +458,11 @@ export class PageObservation {
     }
     // 全页快照落地 = 锚点前移。**区域快照不清**：`adopt()` 不换表、旧 ref 继续有效，
     // 「页面在模型之外变过」这件事不会因为拍了一个角落就消失 —— D-5 那条静默改绑链正源于此。
-    if (!regional) session.dirty.reset()
+    if (!regional) {
+      session.dirty.reset()
+      if (meta?.url !== undefined && meta.url.length > 0) session.lastFullObservationUrl = meta.url
+      else if (session.url.length > 0) session.lastFullObservationUrl = session.url
+    }
     if (meta !== undefined) {
       session.url = meta.url
       session.title = meta.title
@@ -436,7 +477,7 @@ export class PageObservation {
       : region?.tail === true ? 'tail'
       : region?.viewport === true ? 'viewport'
         : `box:${region!.box!.x},${region!.box!.y},${region!.box!.width},${region!.box!.height}`
-    const overlayNotice = overlay === undefined ? undefined : renderOverlayNotice(overlay)
+    const overlayNotice = overlay === undefined ? undefined : renderOverlayNotice(overlay, overlayHiddenRows)
     const rendered = overlayNotice === undefined
       ? renderOutline(outline, publication.refs)
       : `${overlayNotice}\n${renderOutline(outline, publication.refs)}`
@@ -654,6 +695,35 @@ export class PageObservation {
       const hint = typeof value.hint === 'string' ? value.hint : ''
       if (role.length === 0 && name.length === 0 && hint.length === 0) return undefined
       return { role, name, hint }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 定位居中浮层/对话框容器节点的 `backendNodeId`，用于聚焦弹窗子树、避免重刷背景全页。
+   * 任一步失败或无可用节点一律返回 `undefined`，安全回退到原有全页提示行为。
+   */
+  private async overlaySubtreeRoot(session: SessionState, signal?: AbortSignal): Promise<number | undefined> {
+    try {
+      const evaluated = await session.connection.send<CallFunctionResult>(
+        'Runtime.evaluate',
+        { expression: OVERLAY_CONTAINER_EXPRESSION, returnByValue: false },
+        { signal, timeoutMs: this.config.commandTimeoutMs },
+      )
+      const objectId = evaluated.result?.objectId
+      if (objectId === undefined) return undefined
+      try {
+        const described = await session.connection.send<DescribeNodeResult>(
+          'DOM.describeNode',
+          { objectId },
+          { signal, timeoutMs: this.config.commandTimeoutMs },
+        )
+        const backendNodeId = described.node?.backendNodeId
+        return typeof backendNodeId === 'number' ? backendNodeId : undefined
+      } finally {
+        this.nodes.releaseObject(session, objectId, signal)
+      }
     } catch {
       return undefined
     }

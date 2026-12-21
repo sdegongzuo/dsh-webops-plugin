@@ -197,31 +197,55 @@ function formatNetworkWindow(value: NetworkOutput): string {
   return lines.join('\n')
 }
 
-/** network list 的文本渲染：紧凑表格，仅在出现 partial 请求时附带解释。 */
+/** network list 的文本渲染：紧凑表格，缩短超长查询串并约束渲染总字符数。 */
+function compactNetworkUrl(raw: string): string {
+  const q = raw.indexOf('?')
+  if (q < 0) return raw.length > 180 ? `${raw.slice(0, 177)}…` : raw
+  const query = raw.slice(q + 1)
+  if (query.length <= 80) return raw
+  return `${raw.slice(0, q + 1)}${query.slice(0, 60)}…`
+}
+
+const NETWORK_LIST_RENDER_MAX_CHARS = 12_000
+
 function formatNetworkList(value: NetworkOutput): string {
+  const allRows = value.requests.map((request) => {
+    const method = request.method ?? '?'
+    const status = request.status === undefined ? '-' : String(request.status)
+    const type = request.mime_type ?? '-'
+    const flags = [
+      request.from_disk_cache === true ? 'from-disk-cache' : undefined,
+      request.partial === true ? `partial:${request.reason ?? 'unknown'}` : undefined,
+      request.error_text !== undefined ? `failed:${request.error_text}` : undefined,
+      request.has_post_data === true ? 'has-post-data' : undefined,
+    ].filter(bit => bit !== undefined)
+    return `${request.request_id} ${method} ${status} ${type} ${compactNetworkUrl(request.url)}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`
+  })
+  const keptRows: string[] = []
+  let renderedChars = 0
+  let cutByRenderBudget = false
+  for (const row of allRows) {
+    if (keptRows.length > 0 && renderedChars + row.length + 1 > NETWORK_LIST_RENDER_MAX_CHARS) {
+      cutByRenderBudget = true
+      break
+    }
+    keptRows.push(row)
+    renderedChars += row.length + 1
+  }
   const rows = value.requests.length === 0
     ? ['(no network requests recorded for the current document — Network events are never replayed, '
       + 'so requests that finished while the debugger was detached are gone)']
-    : [
-      'id method status type url',
-      ...value.requests.map((request) => {
-        const method = request.method ?? '?'
-        const status = request.status === undefined ? '-' : String(request.status)
-        const type = request.mime_type ?? '-'
-        const flags = [
-          request.from_disk_cache === true ? 'from-disk-cache' : undefined,
-          request.partial === true ? `partial:${request.reason ?? 'unknown'}` : undefined,
-          request.error_text !== undefined ? `failed:${request.error_text}` : undefined,
-          request.has_post_data === true ? 'has-post-data' : undefined,
-        ].filter(bit => bit !== undefined)
-        return `${request.request_id} ${method} ${status} ${type} ${request.url}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`
-      }),
-    ]
+    : ['id method status type url', ...keptRows]
   const notes: string[] = []
   if (value.requests.some(request => request.partial === true)) {
     notes.push(
       'A request marked partial has no requestWillBeSent event (it started while the debugger was detached), '
       + 'so its method and headers are unknown.',
+    )
+  }
+  if (cutByRenderBudget) {
+    notes.unshift(
+      `Showing ${String(keptRows.length)}/${String(allRows.length)} row(s) (render cap ${String(NETWORK_LIST_RENDER_MAX_CHARS)} chars); narrow with url="..." for specific requests.`,
     )
   }
   if (value.truncated_by_budget === true) {

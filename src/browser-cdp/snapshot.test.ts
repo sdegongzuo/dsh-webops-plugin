@@ -1402,4 +1402,29 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
       'link "Commit" url=/vitejs/vite/commit/1fe551f…',
     ])
   })
+
+  it('折叠 main 之前超过 15 行的 banner/navigation 并保留搜索控件与 find 底稿', () => {
+    const navLinks: AxNode[] = Array.from({ length: 26 }, (_, i) =>
+      node({ nodeId: `nav-${String(i)}`, role: { value: 'link' }, name: { value: `Nav ${String(i)}` }, backendDOMNodeId: 100 + i }),
+    )
+    const searchBtn = node({ nodeId: 'search', role: { value: 'button' }, name: { value: 'Search' }, backendDOMNodeId: 90 })
+    const banner = node({ nodeId: 'banner', role: { value: 'banner' }, childIds: ['search', ...navLinks.map(n => n.nodeId)] })
+    const main = node({ nodeId: 'main', role: { value: 'main' }, childIds: ['h1'] })
+    const bodyHeading = node({ nodeId: 'h1', role: { value: 'heading' }, name: { value: 'Main Title' }, backendDOMNodeId: 4 })
+    const nodes: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['banner', 'main'] }),
+      banner,
+      searchBtn,
+      ...navLinks,
+      main,
+      bodyHeading,
+    ]
+    const outline = buildOutline(nodes)
+    const printed = outline.lines.map(l => l.text)
+    expect(printed.some(t => t.startsWith('(folded) header/nav ×26 — use webpage_find'))).toBe(true)
+    expect(printed).toContain('button "Search"')
+    expect(printed).toContain('heading "Main Title"')
+    expect(printed.some(t => t.includes('link "Nav 5"'))).toBe(false)
+    expect(outline.unfoldedLines.some(l => l.text.includes('link "Nav 5"'))).toBe(true)
+  })
 })

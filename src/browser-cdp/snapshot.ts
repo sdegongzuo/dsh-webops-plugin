@@ -1060,6 +1060,45 @@ export function buildOutline(
     }
   }
 
+  // ---- 顶部全局 Header/Nav 折叠：当页面含 main 地标且其前面（不含 main 祖先）非搜索行 ≥15 时折叠 ----
+  // 折叠后的节点仍全部留在 unfoldedLines 中，webpage_find 照常命中所有导航链接与 ref。
+  let leadingChromeMarker: string | undefined
+  const mainCandidateIndex = candidates.findIndex(c => c.role === 'main')
+  if (mainCandidateIndex > 0) {
+    const isSearchControl = (d: number): boolean => {
+      const c = candidates[d]
+      if (c === undefined) return false
+      if (c.role === 'searchbox') return true
+      if (c.role === 'button' || c.role === 'link' || c.role === 'combobox') {
+        return /search|搜索|find/i.test(c.name)
+      }
+      return false
+    }
+    const isAncestorOfMain = new Set<number>()
+    let anc = parentOf[mainCandidateIndex]
+    while (anc !== undefined) {
+      isAncestorOfMain.add(anc)
+      anc = parentOf[anc]
+    }
+    const leadingFoldable: number[] = []
+    for (let i = 0; i < mainCandidateIndex; i += 1) {
+      if (isAncestorOfMain.has(i)) continue
+      const c = candidates[i]
+      if (c === undefined) continue
+      if (c.role === 'statictext' && c.name.length === 0) continue
+      if (hiddenRows.has(i) || redundantRows.has(i)) continue
+      if (isSearchControl(i)) continue
+      leadingFoldable.push(i)
+    }
+    if (leadingFoldable.length >= 15) {
+      leadingChromeMarker = `(folded) header/nav ×${String(leadingFoldable.length)} — use webpage_find`
+      for (const i of leadingFoldable) {
+        foldedInstances.add(i)
+        hiddenRows.add(i)
+      }
+    }
+  }
+
   // ---- 第二遍：按折叠 / 去重后的集合结算预算 ----
   const lines: OutlineLine[] = []
   const unfoldedLines: OutlineLine[] = []
@@ -1097,6 +1136,10 @@ export function buildOutline(
     return block.length > self.raw.length ? capTextRead(block) : undefined
   }
 
+  if (leadingChromeMarker !== undefined && lines.length < limits.maxLines && chars < limits.maxOutlineChars) {
+    lines.push({ depth: 0, text: leadingChromeMarker })
+    chars += leadingChromeMarker.length + 3
+  }
   for (const [index, candidate] of candidates.entries()) {
     // 纯空白 StaticText 已在上方 staticByParent 中保留原始空白供代码块还原，
     // 输出阶段直接跳过空 `- text` 行，不计入 droppedElements 或 dedupedLines。
@@ -1237,12 +1280,15 @@ export function renderOutline(
  *
  * 只提示、不处置：自动关弹窗会误关对话框（方案 §5）。
  */
-export function renderOverlayNotice(overlay: { role: string; name: string; hint: string }): string {
+export function renderOverlayNotice(overlay: { role: string; name: string; hint: string }, hiddenBackgroundRows?: number): string {
   const who = [
     overlay.role.length > 0 ? overlay.role : 'element',
     overlay.name.length > 0 ? `"${overlay.name}"` : '',
     overlay.hint.length > 0 ? overlay.hint : '',
   ].filter(part => part.length > 0).join(' ')
+  if (hiddenBackgroundRows !== undefined && hiddenBackgroundRows > 0) {
+    return `OVERLAY focused: ${who} — background hidden (${String(hiddenBackgroundRows)} control(s) outside); close overlay to inspect page.`
+  }
   return `OVERLAY at viewport center: ${who} — this covers the page; actionable controls may be at the end `
     + 'of the outline. Raise max_lines if truncated.'
 }

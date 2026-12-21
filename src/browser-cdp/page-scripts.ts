@@ -195,6 +195,40 @@ export const OVERLAY_PROBE_EXPRESSION = '(() => {'
   + ' })()'
 
 /**
+ * 与 {@link OVERLAY_PROBE_EXPRESSION} 同源的浮层容器定位脚本：
+ * 命中居中遮罩/模态时返回 DOM 节点本身（`returnByValue: false`），供观察层仅渲染弹窗子树；
+ * 若无遮挡或命中的是 `main`/`body`，返回 `null`（不裁剪）。
+ */
+export const OVERLAY_CONTAINER_EXPRESSION = '(() => {'
+  + ' const vw = window.innerWidth, vh = window.innerHeight;'
+  + ' if (!vw || !vh) return null;'
+  + ' const top = document.elementFromPoint(Math.round(vw / 2), Math.round(vh / 2));'
+  + ' if (!top) return null;'
+  + ' const visible = (el) => { const r = el.getBoundingClientRect();'
+  + '   const w = Math.min(r.right, vw) - Math.max(r.left, 0);'
+  + '   const h = Math.min(r.bottom, vh) - Math.max(r.top, 0);'
+  + '   return w > 0 && h > 0 ? w * h : 0; };'
+  + ' let node = top;'
+  + ' while (node && node.nodeType === 1 && node !== document.body) {'
+  + '   const style = getComputedStyle(node);'
+  + '   const layered = style.position === "fixed" || (style.position === "absolute" && style.zIndex !== "auto");'
+  + '   if (layered && visible(node) >= 0.6 * vw * vh) break;'
+  + '   node = node.parentElement;'
+  + ' }'
+  + ' if (!node || node.nodeType !== 1 || node === document.body || node === document.documentElement) return null;'
+  + ' const tagName = String(node.tagName || "").toLowerCase();'
+  + ' const mainRole = (node.getAttribute("role") || "").toLowerCase();'
+  + ' if (tagName === "main" || mainRole === "main") return null;'
+  + ' const dialog = node.closest(\'[role="dialog"], [aria-modal="true"], dialog\');'
+  + ' const target = dialog || node;'
+  + ' if (!target || target === document.body || target === document.documentElement) return null;'
+  + ' const tTag = String(target.tagName || "").toLowerCase();'
+  + ' const tRole = (target.getAttribute("role") || "").toLowerCase();'
+  + ' if (tTag === "main" || tRole === "main") return null;'
+  + ' return target;'
+  + ' })()'
+
+/**
  * `webpage_fill` 在页面里执行的填值函数；返回值告诉调用方走了哪条分支。
  *
  * - `'value'`：可写的 `input` / `textarea` —— 原生 setter + `input`/`change`。

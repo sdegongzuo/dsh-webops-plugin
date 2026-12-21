@@ -509,4 +509,38 @@ describe('page-content 通用只读正文提取', () => {
     expect(missed.sectionMatched).toBe(false)
     expect(missed.text).toContain('Tip: omit section to read full content')
   })
+
+  it('剥离代码块 Copy/复制 按钮并将前置语言标识或 class 合并进围栏', () => {
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('div', {}, [
+          el('span', {}, ['js']),
+          el('button', {}, ['复制']),
+          el('pre', {}, [el('code', {}, ['Promise.all(iterable)'])])]),
+        el('div', {}, [
+          el('button', { 'aria-label': 'Copy code' }, ['Copy']),
+          el('pre', {}, [el('code', { class: 'language-http' }, ['Cache-Control: no-cache'])])]),
+      ]),
+    ])
+    const result = runDistill(body)
+    expect(result.text).toContain('```js\nPromise.all(iterable)\n```')
+    expect(result.text).toContain('```http\nCache-Control: no-cache\n```')
+    expect(result.text).not.toMatch(/^复制$/m)
+    expect(result.text).not.toMatch(/^Copy$/m)
+  })
+
+  it('剥离代码块前置 Shadow DOM / 独立 Copy 行并合并前置语言标签', () => {
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('div', {}, [
+          el('span', {}, ['http']),
+          el('div', {}, ['Copy']),
+          el('pre', {}, ['Cache-Control: no-store']),
+        ]),
+      ]),
+    ])
+    const result = runDistill(body)
+    expect(result.text).toContain('```http\nCache-Control: no-store\n```')
+    expect(result.text).not.toMatch(/^Copy$/m)
+  })
 })

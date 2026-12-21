@@ -239,10 +239,50 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return code.includes('\`\`\`') ? '\`\`\`\`' : '\`\`\`';
   };
 
-  const formatFencedCode = (raw) => {
+  const formatFencedCode = (raw, lang) => {
     const normalized = String(raw || '').replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n').replace(/\\n+$/, '');
     const fence = fenceFor(normalized);
-    return fence + '\\n' + normalized + '\\n' + fence;
+    const tag = lang ? String(lang).trim() : '';
+    return fence + tag + '\\n' + normalized + '\\n' + fence;
+  };
+
+  const CODE_LANG_RE = /^(?:js|javascript|ts|typescript|jsx|tsx|mjs|cjs|json|jsonc|html|css|scss|sass|less|http|bash|sh|shell|zsh|powershell|pwsh|ps1|cmd|bat|python|py|go|rust|rs|java|kotlin|kt|swift|c|cpp|cc|cxx|h|hpp|csharp|cs|php|ruby|rb|sql|yaml|yml|toml|xml|svg|md|markdown|graphql|gql|diff|text|plaintext|txt|console|ini|dotenv|env|dockerfile|makefile|vue|svelte|astro|wasm|latex|tex)$/i;
+  const COPY_BTN_TEXT_RE = /^(?:copy|copied|copied!|copy code|copy to clipboard|复制|已复制|复制代码)$/i;
+
+  const isCopyButton = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = tagOf(el);
+    const r = roleOf(el);
+    if (t !== 'BUTTON' && r !== 'button') return false;
+    let text = normWs(el.textContent || '');
+    if (!text && el.shadowRoot) {
+      text = normWs(el.shadowRoot.textContent || '');
+    }
+    if (text.length > 0 && COPY_BTN_TEXT_RE.test(text)) return true;
+    const aria = normWs(attrOf(el, 'aria-label') || '');
+    if (text.length <= 16 && /^(?:copy|copied|复制)/i.test(aria)) return true;
+    return false;
+  };
+
+  const detectPreLang = (el) => {
+    const tryEl = (n) => {
+      if (!n || n.nodeType !== 1) return '';
+      const dl = attrOf(n, 'data-language') || attrOf(n, 'data-lang') || '';
+      if (dl && CODE_LANG_RE.test(dl.trim())) return dl.trim().toLowerCase();
+      const cls = String(attrOf(n, 'class') || '');
+      const m = cls.match(/(?:^|\\s)(?:language|lang)-([a-zA-Z0-9_+#-]+)/);
+      if (m && m[1] && CODE_LANG_RE.test(m[1])) return m[1].toLowerCase();
+      return '';
+    };
+    const direct = tryEl(el);
+    if (direct) return direct;
+    for (const c of effectiveChildren(el)) {
+      if (tagOf(c) === 'CODE') {
+        const fromCode = tryEl(c);
+        if (fromCode) return fromCode;
+      }
+    }
+    return '';
   };
 
   const extractPreText = (el) => {
@@ -424,6 +464,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     const t = tagOf(node);
     if (SKIP_TAGS[t] || NOISE_TAGS[t]) return '';
     if (isHiddenElement(node, false)) return '';
+    if (isCopyButton(node)) return '';
     if (t === 'BR') return '\\n';
     if (isTimeElement(node)) {
       const ts = formatTimeElement(node);
@@ -554,6 +595,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     fctx.visited.add(el);
     const t = tagOf(el);
     if (SKIP_TAGS[t] || NOISE_TAGS[t]) return;
+    if (isCopyButton(el)) return;
     const holdsTextarea = fctx.textareaAncestors.has(el);
     if (isHiddenElement(el, holdsTextarea || isReadonlyTextarea(el))) return;
     if (isDuplicateCodeContainer(el, fctx)) return;
@@ -629,7 +671,27 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
 
     if (t === 'PRE') {
       const preText = extractPreText(el);
-      if (preText.trim().length > 0) pushLine(formatFencedCode(preText));
+      if (preText.trim().length > 0) {
+        const seg = currentSeg();
+        // 剥离紧邻代码块之前的独立 Copy / 复制 文本行（兼容 Shadow DOM/自定义元素工具栏）。
+        while (seg.lines.length > 0) {
+          const prev = seg.lines[seg.lines.length - 1];
+          if (typeof prev === 'string' && COPY_BTN_TEXT_RE.test(prev.trim())) {
+            seg.lines.pop();
+            continue;
+          }
+          break;
+        }
+        let lang = detectPreLang(el);
+        if (!lang && seg.lines.length > 0) {
+          const prev = seg.lines[seg.lines.length - 1];
+          if (typeof prev === 'string' && CODE_LANG_RE.test(prev.trim())) {
+            lang = prev.trim().toLowerCase();
+            seg.lines.pop();
+          }
+        }
+        pushLine(formatFencedCode(preText, lang));
+      }
       return;
     }
 

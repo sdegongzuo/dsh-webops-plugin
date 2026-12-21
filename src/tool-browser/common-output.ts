@@ -168,13 +168,12 @@ export function formatCompletionOutput(value: CompletionOutput): string {
     `${verdict} — condition=${value.condition}, condition_met=${String(value.condition_met)}, `
       + `basis=${value.basis}, new_content=${value.new_content}.`,
     `Evidence: ${basis[value.basis] ?? 'insufficient evidence'}.`,
-    `Observation: scope=${value.scope}, outline_complete=${String(value.outline_complete)} (only within that scope, `
-      + 'NOT the whole page), '
+    `Observation: scope=${value.scope}, outline_complete=${String(value.outline_complete)}, `
       + `truncated=${String(value.truncated)}, text_complete=${String(value.text_complete)}.`,
   ]
   lines.push(value.completion === 'verified'
-    ? 'The outline is a bounded preview, not verbatim text; use webpage_find(full_text=true) when exact content is required.'
-    : 'Do NOT infer a complete answer from a truncated outline. Read the CURRENT reply with region_tail=true or the result area region_ref, verify its tail, and report completion as unverified until an exclusive this-round marker is observed. The outline is a bounded preview; webpage_find(full_text=true) returns verbatim text.')
+    ? 'Outline is a bounded preview, not verbatim text; use webpage_find(full_text=true) for exact text.'
+    : 'Do NOT infer a complete answer from a truncated outline. Check with region_tail=true or region_ref; webpage_find(full_text=true) returns verbatim text.')
   return lines.join(' ')
 }
 
