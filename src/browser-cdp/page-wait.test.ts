@@ -143,4 +143,20 @@ describe('PageWait OOPIF & frame support', () => {
     expect(advice).toContain('do not retry network_body')
     expect(advice).not.toContain('retry only when')
   })
+
+  it('主文档 text 等待超时且存在已知子 frame 时附带 frameHint', async () => {
+    const { session } = createSession(async (method) => {
+      if (method === 'Runtime.evaluate') return { result: { value: false } }
+      return {}
+    })
+    const waiter = new PageWait(
+      { commandTimeoutMs: 5_000, waitTimeoutMs: 30, stableQuietWindowMs: 20, stableNetworkGraceMs: 20 },
+      { releaseObject: vi.fn() } as never,
+      { settleMutation: vi.fn(async () => ({ kind: 'mutation', sessionId: 't1', action: 'wait', epoch: 1, url: session.url, title: session.title, navigated: false })) } as never,
+    )
+    const res = await waiter.wait(session, { kind: 'wait', sessionId: 't1', text: 'MISSING_TEXT', timeoutMs: 20 })
+    expect(res.satisfied).toBe(false)
+    expect(res.frameHint).toContain('frame_id')
+    expect(res.frameHint).toContain('oopif-f1')
+  })
 })

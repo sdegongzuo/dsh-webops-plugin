@@ -159,33 +159,59 @@ export interface NoticeTracker {
 
 export function createNoticeTracker(): NoticeTracker {
   const seen = new Set<string>()
+  const seenShort = new Set<string>()
+  const remember = (set: Set<string>, ownerId: string): void => {
+    if (!set.has(ownerId) && set.size >= MAX_NOTICE_OWNERS) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+    set.add(ownerId)
+  }
   return {
     shortenBlocks(ownerId, blocks) {
       if (!ownerId) return undefined
-      let found = false
+      let hasLong = false
+      let hasShort = false
       for (const block of blocks) {
-        if (block.type === 'text' && typeof block.text === 'string' && block.text.includes(UNTRUSTED_PAGE_CONTENT_NOTICE)) {
-          found = true
-          break
+        if (block.type === 'text' && typeof block.text === 'string') {
+          if (block.text.includes(UNTRUSTED_PAGE_CONTENT_NOTICE)) hasLong = true
+          else if (block.text.includes(SHORT_UNTRUSTED_NOTICE)) hasShort = true
         }
       }
-      if (!found) return undefined
-      if (!seen.has(ownerId)) {
-        if (seen.size >= MAX_NOTICE_OWNERS) {
-          const oldest = seen.values().next().value
-          if (oldest !== undefined) seen.delete(oldest)
+      if (!hasLong && !hasShort) return undefined
+      if (hasLong) {
+        if (!seen.has(ownerId)) {
+          remember(seen, ownerId)
+          return undefined
         }
-        seen.add(ownerId)
+        const dropShort = seenShort.has(ownerId)
+        if (!dropShort) remember(seenShort, ownerId)
+        const next = blocks.map(block => {
+          if (block.type !== 'text' || typeof block.text !== 'string' || !block.text.includes(UNTRUSTED_PAGE_CONTENT_NOTICE)) return block
+          const text = dropShort
+            ? block.text.replaceAll(`\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`, '').replaceAll(`\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`, '').replaceAll(UNTRUSTED_PAGE_CONTENT_NOTICE, '').trimEnd()
+            : block.text.replaceAll(UNTRUSTED_PAGE_CONTENT_NOTICE, SHORT_UNTRUSTED_NOTICE)
+          return { ...block, text }
+        })
+        const compacted = next.filter(block => !(block.type === 'text' && block.text === ''))
+        return compacted.length > 0 ? compacted : next
+      }
+      // 纯短声明回执：每个 owner 仅保留首次，后续非错误回执去掉重复尾注。
+      if (!seenShort.has(ownerId)) {
+        remember(seenShort, ownerId)
         return undefined
       }
-      return blocks.map(block => (
-        block.type === 'text' && typeof block.text === 'string' && block.text.includes(UNTRUSTED_PAGE_CONTENT_NOTICE)
-          ? { ...block, text: block.text.replaceAll(UNTRUSTED_PAGE_CONTENT_NOTICE, SHORT_UNTRUSTED_NOTICE) }
-          : block
-      ))
+      const next = blocks.map(block => {
+        if (block.type !== 'text' || typeof block.text !== 'string' || !block.text.includes(SHORT_UNTRUSTED_NOTICE)) return block
+        const text = block.text.replaceAll(`\n\n${SHORT_UNTRUSTED_NOTICE}`, '').replaceAll(`\n${SHORT_UNTRUSTED_NOTICE}`, '').replaceAll(SHORT_UNTRUSTED_NOTICE, '').trimEnd()
+        return { ...block, text }
+      })
+      const compacted = next.filter(block => !(block.type === 'text' && block.text === ''))
+      return compacted.length > 0 ? compacted : next
     },
     delete(ownerId) {
       seen.delete(ownerId)
+      seenShort.delete(ownerId)
     },
   }
 }
@@ -286,6 +312,8 @@ export interface MutationOutput {
   scroll_height?: number
   /** 同一目标连续没有进展。只是提示，不拦截下一次调用。 */
   stall_hint?: string
+  /** wait(text) 在主文档超时但存在已知子 frame 时的提示。 */
+  frame_hint?: string
   /** 等待后的本轮回复完成证据（wait / click·press 的 wait_text 与 stable 等待）。 */
   completion?: CompletionOutput
 }
@@ -506,6 +534,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
       ? '\nInput dispatched to contenteditable (does not confirm framework sync or page counters); verify visible text/counters.'
       : ''
   const stall = value.stall_hint === undefined ? '' : `\n${value.stall_hint}`
+  const frameHint = value.frame_hint === undefined ? '' : `\n${value.frame_hint}`
   const scroll = value.scroll_top === undefined
     ? ''
     : `\nscroll_top=${String(value.scroll_top)} scroll_height=${String(value.scroll_height ?? '')}`
@@ -525,6 +554,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
     fillFeedback,
     scroll,
     stall,
+    frameHint,
     title,
     wait,
     observationError,

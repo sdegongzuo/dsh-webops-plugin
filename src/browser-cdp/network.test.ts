@@ -527,12 +527,34 @@ describe('NetworkCollector', () => {
     })
     customSocket.emit('Network.responseReceived', {
       requestId: 'no-body-1',
-      response: { url: 'http://127.0.0.1:9798/api/health-check', status: 500, mimeType: 'application/json', headers: { 'Cache-Control': 'no-store' } },
+      response: { url: 'http://127.0.0.1:9798/api/health-check', status: 500, mimeType: 'application/json', headers: { 'Cache-Control': 'no-store', 'X-Audit-Code': 'NOSTORE-9815' } },
     })
     await expect(collector.body('no-body-1', { timeoutMs: 100 })).rejects.toMatchObject({
       code: 'BROWSER_NETWORK_BODY_UNAVAILABLE',
       retry: 'never',
-      message: expect.stringMatching(/Response body is unavailable for requestId="no-body-1" \(status 500\).*no-store/i) as unknown as string,
+      message: expect.stringMatching(/Response body is unavailable for requestId="no-body-1" \(status 500\).*no-store.*X-Audit-Code: NOSTORE-9815/i) as unknown as string,
+    })
+  })
+
+  it('将 CDP No resource with given identifier found 也翻译为 BROWSER_NETWORK_BODY_UNAVAILABLE', async () => {
+    const customSocket = new class extends EventSocket {
+      override send(data: string): void {
+        const request = JSON.parse(data) as { id: number; method: string }
+        queueMicrotask(() => {
+          if (request.method === 'Network.getResponseBody') {
+            this['dispatch']('message', {
+              data: JSON.stringify({ id: request.id, error: { code: -32000, message: 'No resource with given identifier found' } }),
+            })
+            return
+          }
+          this['dispatch']('message', { data: JSON.stringify({ id: request.id, result: {} }) })
+        })
+      }
+    }()
+    const collector = new NetworkCollector(new CdpConnection(customSocket))
+    await expect(collector.body('gone-1', { timeoutMs: 100 })).rejects.toMatchObject({
+      code: 'BROWSER_NETWORK_BODY_UNAVAILABLE',
+      retry: 'never',
     })
   })
 })

@@ -243,10 +243,14 @@ function registerMutationTool(
         scope: result.completion.scope,
         truncated: result.completion.truncated,
       }
-      const stallHint = stallHintFor(callerOf(exec)?.ownerId ?? '', typeof args['ref'] === 'string' ? args['ref'] : '', result)
+      const ownerId = callerOf(exec)?.ownerId ?? ''
+      const stallHint = stallHintFor(ownerId, typeof args['ref'] === 'string' ? args['ref'] : '', result)
+      const budgetHint = sessionLoopHintFor(ownerId, result)
+      const combinedHint = [stallHint, budgetHint].filter((x): x is string => x !== undefined).join('\n') || undefined
+      const displayAction = spec.name === 'webpage_input' && args['action'] === 'select' ? 'select' : result.action
       return {
         session_id: result.sessionId,
-        action: result.action,
+        action: displayAction,
         epoch: result.snapshot?.epoch ?? result.epoch,
         url: result.snapshot?.url ?? result.url,
         title: result.snapshot?.title ?? result.title,
@@ -279,7 +283,8 @@ function registerMutationTool(
         ...result.scrollTop !== undefined ? { scroll_top: Math.round(result.scrollTop) } : {},
         ...result.scrollHeight !== undefined ? { scroll_height: Math.round(result.scrollHeight) } : {},
         ...completion !== undefined ? { completion } : {},
-        ...stallHint !== undefined ? { stall_hint: stallHint } : {},
+        ...combinedHint !== undefined ? { stall_hint: combinedHint } : {},
+        ...result.frameHint !== undefined ? { frame_hint: result.frameHint } : {},
       } as never
     },
     presentCall: rawArgs => observeCall(
@@ -292,12 +297,35 @@ function registerMutationTool(
 
 const MAX_STALL_KEYS = 512
 const stallCounts = new Map<string, number>()
+const sessionMutationCounts = new Map<string, number>()
 
 export function clearStallCountsForOwner(ownerId: string): void {
   const prefix = `${ownerId}\t`
   for (const key of stallCounts.keys()) {
     if (key.startsWith(prefix)) stallCounts.delete(key)
   }
+  for (const key of sessionMutationCounts.keys()) {
+    if (key.startsWith(prefix)) sessionMutationCounts.delete(key)
+  }
+}
+
+function sessionLoopHintFor(owner: string, result: BrowserMutationResult): string | undefined {
+  if (!owner) return undefined
+  const key = `${owner}\t${result.sessionId}`
+  if (result.navigated) {
+    sessionMutationCounts.delete(key)
+    return undefined
+  }
+  if (!sessionMutationCounts.has(key) && sessionMutationCounts.size >= MAX_STALL_KEYS) {
+    const oldest = sessionMutationCounts.keys().next().value
+    if (oldest !== undefined) sessionMutationCounts.delete(oldest)
+  }
+  const next = (sessionMutationCounts.get(key) ?? 0) + 1
+  sessionMutationCounts.set(key, next)
+  if (next === 40 || next === 80) {
+    return `budget hint: ${String(next)} consecutive page actions on session_id=${result.sessionId} without navigation. Re-check whether the task goal is already satisfied and finalize instead of continuing exhaustive probing.`
+  }
+  return undefined
 }
 
 function recordStall(key: string, note: { progressed: boolean; evidence: 'sufficient' }): string | undefined {

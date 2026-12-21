@@ -210,6 +210,14 @@ export class PageNavigation {
         { signal, timeoutMs: this.config.commandTimeoutMs },
       )
       if (result.errorText !== undefined && result.errorText.length > 0) {
+        const deterministicUnreachable = /ERR_(?:CONNECTION_REFUSED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|CONNECTION_RESET)/i.test(result.errorText)
+        if (deterministicUnreachable) {
+          throw new BrowserError(
+            `navigation to ${url} failed: ${result.errorText} (host refused or unreachable; do not loop retrying this URL)`,
+            'BROWSER_NAVIGATION_FAILED',
+            { actionSent: 'false', retry: 'never' },
+          )
+        }
         throw new BrowserError(`navigation to ${url} failed: ${result.errorText}`, 'BROWSER_NAVIGATION_FAILED')
       }
       return this.waitForNavigation(connection, previousUrl, signal, this.config.navigationTimeoutMs,

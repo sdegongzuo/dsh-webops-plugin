@@ -236,6 +236,19 @@ function formatNetworkList(value: NetworkOutput): string {
     ? ['(no network requests recorded for the current document — Network events are never replayed, '
       + 'so requests that finished while the debugger was detached are gone)']
     : ['id method status type url', ...keptRows]
+  const headerCap = 2_000
+  for (const request of value.requests) {
+    const rh = (request as { response_headers?: Record<string, string> }).response_headers
+    const qh = (request as { request_headers?: Record<string, string> }).request_headers
+    if (rh !== undefined && Object.keys(rh).length > 0) {
+      const text = JSON.stringify(rh)
+      rows.push(`  response_headers(${request.request_id}): ${text.length > headerCap ? `${text.slice(0, headerCap)}…[truncated]` : text}`)
+    }
+    if (qh !== undefined && Object.keys(qh).length > 0) {
+      const text = JSON.stringify(qh)
+      rows.push(`  request_headers(${request.request_id}): ${text.length > headerCap ? `${text.slice(0, headerCap)}…[truncated]` : text}`)
+    }
+  }
   const notes: string[] = []
   if (value.requests.some(request => request.partial === true)) {
     notes.push(
@@ -540,7 +553,7 @@ const EXECUTE_OUTPUT_SCHEMA = {
 /**
  * 把 provider 侧的网络条目投影成工具输出（snake_case）。
  */
-function toNetworkRequestOutput(entry: BrowserNetworkEntry): NetworkOutput['requests'][number] {
+function toNetworkRequestOutput(entry: BrowserNetworkEntry, includeHeaders = false): NetworkOutput['requests'][number] {
   return {
     request_id: entry.requestId,
     ...entry.method !== undefined ? { method: entry.method } : {},
@@ -552,6 +565,8 @@ function toNetworkRequestOutput(entry: BrowserNetworkEntry): NetworkOutput['requ
     ...entry.reason !== undefined ? { reason: entry.reason } : {},
     ...entry.errorText !== undefined ? { error_text: entry.errorText } : {},
     ...entry.hasPostData === true ? { has_post_data: true } : {},
+    ...includeHeaders && entry.requestHeaders !== undefined ? { request_headers: { ...entry.requestHeaders } } : {},
+    ...includeHeaders && entry.responseHeaders !== undefined ? { response_headers: { ...entry.responseHeaders } } : {},
   }
 }
 
@@ -594,7 +609,7 @@ export function registerDebug(
       },
       level: { type: 'string', description: 'console level.' },
       text: { type: 'string', description: 'console substring.' },
-      request_id: { type: 'string', description: 'network_body only.' },
+      request_id: { type: 'string', description: 'network_body or network_list.' },
       url: { type: 'string', description: 'network_list/wait URL substring.' },
       all_documents: { type: 'boolean', description: 'Include pre-navigation history (default false).' },
       method: { type: 'string', description: 'network_wait method.' },
@@ -806,21 +821,28 @@ export function registerDebug(
         }
         return output as never
       }
+      const filterRequestId = typeof args.request_id === 'string' && args.request_id !== '' ? args.request_id : undefined
       const result = await ctx.browser.network({
         kind: 'list',
         sessionId: args.session_id,
-        ...args.limit !== undefined ? { limit: args.limit } : {},
-        ...args.url !== undefined ? { url: args.url } : {},
-        ...args.all_documents !== undefined ? { allDocuments: args.all_documents } : {},
+        ...filterRequestId !== undefined ? { limit: MAX_P2_LIMIT, allDocuments: true } : {
+          ...args.limit !== undefined ? { limit: args.limit } : {},
+          ...args.url !== undefined ? { url: args.url } : {},
+          ...args.all_documents !== undefined ? { allDocuments: args.all_documents } : {},
+        },
       }, callerOf(exec), exec.signal)
+      const requests = filterRequestId !== undefined
+        ? result.requests.filter(entry => entry.requestId === filterRequestId)
+        : result.requests
+      const showScanFlags = filterRequestId === undefined || requests.length === 0
       return {
         session_id: result.sessionId,
         action: 'network_list',
-        requests: result.requests.map(toNetworkRequestOutput),
+        requests: requests.map(entry => toNetworkRequestOutput(entry, filterRequestId !== undefined)),
         ...result.document !== undefined ? { document: result.document } : {},
-        ...result.earlierDocuments !== undefined ? { earlier_documents: result.earlierDocuments } : {},
-        ...result.truncated !== undefined ? { truncated: result.truncated } : {},
-        ...result.truncatedByBudget !== undefined ? { truncated_by_budget: result.truncatedByBudget } : {},
+        ...showScanFlags && result.earlierDocuments !== undefined ? { earlier_documents: result.earlierDocuments } : {},
+        ...showScanFlags && result.truncated !== undefined ? { truncated: result.truncated } : {},
+        ...showScanFlags && result.truncatedByBudget !== undefined ? { truncated_by_budget: result.truncatedByBudget } : {},
       } as never
     },
     presentCall: args => observeCall(

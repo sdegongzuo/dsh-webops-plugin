@@ -235,6 +235,12 @@ export class PageWait {
     const waitEvidence: BrowserWaitEvidence = {
       condition, conditionMet: satisfied, completion, basis, newContent,
     }
+    const frameIds = wantsText && !satisfied && textFrame === undefined && session.knownFrames !== undefined && session.knownFrames.size > 0
+      ? [...session.knownFrames.keys()].slice(0, 3)
+      : []
+    const frameHint = frameIds.length > 0
+      ? `Target text was not found in the main document; if it lives inside an iframe, retry webpage_wait with frame_id (${frameIds.join(', ')}).`
+      : undefined
     const result = await this.navigation.settleMutation(session, 'wait', beforeUrl, false, signal)
     return {
       ...result,
@@ -242,6 +248,7 @@ export class PageWait {
       waitEvidence,
       ...signals !== undefined ? { signals } : {},
       ...refState !== undefined ? { refState } : {},
+      ...frameHint !== undefined ? { frameHint } : {},
     }
   }
 

@@ -132,6 +132,29 @@ function redactJsonValue(value: unknown, depth = 0): unknown {
 }
 
 /** 脱敏并有界裁剪 HTTP 头映射；非对象或空映射返回 undefined。 */
+export function formatResponseHeadersSummary(headers: Readonly<Record<string, string>> | undefined, maxChars = 600): string {
+  if (headers === undefined) return ''
+  const entries = Object.entries(headers)
+  if (entries.length === 0) return ''
+  const priority = (k: string): number => {
+    const lk = k.toLowerCase()
+    if (lk === 'content-type' || lk === 'cache-control' || lk === 'location' || lk === 'retry-after') return 0
+    if (lk.startsWith('x-')) return 1
+    return 2
+  }
+  const sorted = [...entries].sort((a, b) => priority(a[0]) - priority(b[0]) || a[0].localeCompare(b[0]))
+  const parts: string[] = []
+  let used = 0
+  for (const [k, v] of sorted) {
+    const piece = `${k}: ${v}`
+    const nextLen = used + (parts.length > 0 ? 2 : 0) + piece.length
+    if (parts.length > 0 && nextLen > maxChars) break
+    parts.push(piece.slice(0, maxChars))
+    used = nextLen
+  }
+  return parts.length > 0 ? ` Response headers: {${parts.join('; ')}}.` : ''
+}
+
 export function redactHeaders(raw: unknown): Readonly<Record<string, string>> | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const out: Record<string, string> = {}
@@ -441,11 +464,12 @@ function readString(source: Record<string, unknown>, key: string): string | unde
         options,
       )
     } catch (error: unknown) {
-      if (error instanceof BrowserError && /No data found for resource with given identifier/i.test(error.message)) {
+      if (error instanceof BrowserError && /No (?:data found for resource|resource) with given identifier/i.test(error.message)) {
         const entry = this.requests.get(requestId)
         const statusNote = entry?.status !== undefined ? ` (status ${String(entry.status)})` : ''
+        const headersNote = formatResponseHeadersSummary(entry?.responseHeaders)
         throw new BrowserError(
-          `Response body is unavailable for requestId="${requestId}"${statusNote}: the browser did not retain or consume this response body (common with Cache-Control: no-store, unconsumed fetch()/stream bodies, redirects, or evicted entries).`,
+          `Response body is unavailable for requestId="${requestId}"${statusNote}: the browser did not retain or consume this response body (common with Cache-Control: no-store, unconsumed fetch()/stream bodies, redirects, or evicted entries).${headersNote}`,
           'BROWSER_NETWORK_BODY_UNAVAILABLE',
           { cause: error, retry: 'never' },
         )

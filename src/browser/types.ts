@@ -314,7 +314,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_OBSERVATION_CHANGED: 'discard the old read cursor and find the target in the current cached scope; do not re-snapshot only to resume old text.',
   BROWSER_URL_BLOCKED: 'use an http(s) URL without embedded credentials.',
   BROWSER_ENDPOINT_UNREACHABLE: 'check that the browser is running and its debugging port is reachable.',
-  BROWSER_NAVIGATION_FAILED: 'check the URL; if the page is slow, retry once or report the site as unreachable.',
+  BROWSER_NAVIGATION_FAILED: 'check the URL and whether the server is reachable before retrying (do not loop retrying connection refused or DNS failures).',
   BROWSER_PROTOCOL_ERROR: 'the browser connection or protocol could not complete this command; inspect the current page and connection state, then retry only when the action is safe.',
   BROWSER_NETWORK_BODY_UNAVAILABLE: 'the browser did not retain or consume this response body; do not retry network_body for this requestId — inspect status, response headers, console errors, or server logs instead.',
   BROWSER_CDP_COMMAND_TIMEOUT: 'the CDP command did not return within its wait budget; the result is unknown, so inspect state before repeating any potentially mutating action.',
@@ -1034,6 +1034,8 @@ export interface BrowserMutationResult {
     readonly dom: 'quiet' | 'busy'
     readonly network: 'quiet' | 'busy'
   }
+  /** wait(text) 在主文档超时但存在已知子 frame 时附带的 frame_id 提示。 */
+  readonly frameHint?: string
   /**
    * 本次操作**新接管**的标签页：页面自己开了新窗口（`target=_blank` 链接、`window.open`），
    * 宿主把它收编成了同窗口里的新受控会话。
@@ -1275,6 +1277,10 @@ export interface BrowserNetworkEntry {
   readonly errorText?: string
   /** 请求是否带有 postData（`network_list` 仅在为 true 时透出）。 */
   readonly hasPostData?: boolean
+  /** 脱敏后的请求头（仅按 request_id 查单条详情时透出）。 */
+  readonly requestHeaders?: Readonly<Record<string, string>>
+  /** 脱敏后的响应头（仅按 request_id 查单条详情时透出）。 */
+  readonly responseHeaders?: Readonly<Record<string, string>>
 }
 
 /** `webpage_network` 的结果。 */

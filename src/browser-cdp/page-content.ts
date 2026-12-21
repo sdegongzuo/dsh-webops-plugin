@@ -7,7 +7,7 @@
 
 import { BrowserError } from '../browser/types.ts'
 
-export const DEFAULT_CONTENT_MAX_CHARS = 24_000
+export const DEFAULT_CONTENT_MAX_CHARS = 16_000
 export const MAX_CONTENT_MAX_CHARS = 60_000
 export const MAX_CONTENT_HEADINGS = 80
 const MIN_CONTENT_MAX_CHARS = 200

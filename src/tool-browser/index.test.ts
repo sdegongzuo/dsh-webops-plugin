@@ -1353,8 +1353,8 @@ describe('webpage_screenshot', () => {
     expect(validateJsonSchemaValue(definition.output.schema, value)).toEqual([])
 
     const blocks = definition.output.render({ session_id: 's1' }, value as never)
-    // 末尾多出的 text 块是 duration_ms（项 7，经 execute 才有）。
-    expect(blocks.map(block => block.type)).toEqual(['text', 'image', 'text'])
+    // 快调用（<100ms）不再附加单独的 duration_ms 文本块。
+    expect(blocks.map(block => block.type)).toEqual(['text', 'image'])
     expect(blocks[1]).toMatchObject({ type: 'image', attachment: { attachmentId: 'att-1' } })
     // 消息里只留引用：字节不进工具结果。
     expect(JSON.stringify(blocks)).not.toContain('data')
@@ -2222,7 +2222,7 @@ describe('webpage_find / webpage_element (P3)', () => {
 
   it('#7 (2026-10-07) 回执附带单调时钟实测的 duration_ms，标注只代表本次工具调用', async () => {
     // 约 80ms 的真实等待：duration_ms 要量到它（≥60），又不许虚报到配置 timeout 量级。
-    harness.locateDelay = 80
+    harness.locateDelay = 120
     const definition = tool(harness, 'webpage_element')
     const value = await definition.execute({ session_id: 's1', ref: 'e1' }, exec())
 
@@ -2231,7 +2231,7 @@ describe('webpage_find / webpage_element (P3)', () => {
     const match = text.match(/duration_ms=(\d+)/)
     expect(match).not.toBeNull()
     const duration = Number(match![1])
-    expect(duration).toBeGreaterThanOrEqual(60)
+    expect(duration).toBeGreaterThanOrEqual(100)
     expect(duration).toBeLessThan(2000)
     expect(text).toContain(`duration_ms=${String(duration)} (this tool call)`)
     // 完整口径已上移到系统提示声明一次（不含模型思考，含调用内等待），回执不再逐条重复 150 字说明。
@@ -2255,7 +2255,7 @@ describe('webpage_find / webpage_element (P3)', () => {
     // 打包态真实链路（2026-10-07 实测踩坑）：harness createSuccessResult 对 execute 的返回值
     // 做 snapshotToolValue（JSON 快照）+ schema 校验 + deepFreeze，render 收到的是**克隆**。
     // 早期 WeakMap<value> 方案在单测（同对象）里绿、在打包态必丢 —— 这里复刻真实边界。
-    harness.locateDelay = 30
+    harness.locateDelay = 120
     const definition = tool(harness, 'webpage_element')
     const value = await definition.execute({ session_id: 's1', ref: 'e1' }, exec())
 
@@ -3925,5 +3925,24 @@ describe('AC-28 view=content 契约与输出', () => {
       .rejects.toThrow(/"to_ref":"e2"/)
     await expect(dialogTool.execute({ session_id: 's1', action: 'dismiss' }, exec()))
       .rejects.toThrow(/status 返回的 generation/)
+    await expect(waitTool.execute({ session_id: 's1', time_ms: 100, observe: true }, exec()))
+      .rejects.toThrow(/默认返回观察/)
+    const debugTool = tool(harness, 'webpage_debug')
+    await expect(debugTool.execute({ session_id: 's1', action: 'network_list', request_id: 'r1' }, exec())).resolves.toBeTruthy()
+  })
+
+  it('webpage_input select 回执显示 select done 且 NoticeTracker 按 owner 去重短声明', async () => {
+    const harness = mount()
+    const text = renderText(harness, 'webpage_input', { session_id: 's1', action: 'select' }, {
+      session_id: 's1', action: 'select', epoch: 2,
+      url: 'https://example.com/', title: 'T', navigated: false,
+    })
+    expect(text).toContain('select done on session_id=s1')
+    const { createNoticeTracker, SHORT_UNTRUSTED_NOTICE } = await import('./common-output.ts')
+    const tracker = createNoticeTracker()
+    const first = tracker.shortenBlocks('o1', [{ type: 'text', text: `ok\n${SHORT_UNTRUSTED_NOTICE}` }])
+    const second = tracker.shortenBlocks('o1', [{ type: 'text', text: `ok2\n${SHORT_UNTRUSTED_NOTICE}` }])
+    expect(first).toBeUndefined()
+    expect(second?.[0]?.text).toBe('ok2')
   })
 })

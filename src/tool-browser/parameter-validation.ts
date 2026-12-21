@@ -50,7 +50,9 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
       const example = toolName === 'webpage_execute'
         ? ' 示例：{"session_id":"t1","code":"return { title: document.title };","timeout_ms":5000}；传 ref 时函数体可用 element 形参。'
         : toolName === 'webpage_wait'
-          ? ' 示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。'
+          ? (unknown.includes('observe')
+            ? ' webpage_wait 默认返回观察，请去掉 observe；若要等动作后的页面安静请改用 click/press/select 的 observe=true。'
+            : ' 示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。')
           : ''
       // 会话 07e69431 的 fill 被传 observe:"true" 后只拿到「允许字段」列表，模型下一步仍不知道
       // 该把观察放在哪个工具上；这里给出可直接照做的纠正路径（不改 schema、不隐式修正参数）。
@@ -224,8 +226,8 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       if (action === 'network_body' && (args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
         errors.push('action=network_body 仅接受 request_id，不接受 limit、url 或 all_documents')
       }
-      if (action === 'network_list' && (args.request_id !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
-        errors.push('request_id 仅用于 action=network_body')
+      if (action === 'network_list' && (args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
+        errors.push('method、timeout_ms、action_ref 仅用于 action=network_wait')
       }
       if (action === 'network_mark' && (args.request_id !== undefined || args.limit !== undefined || args.url !== undefined || args.all_documents !== undefined || args.method !== undefined || args.timeout_ms !== undefined || args.action_ref !== undefined)) {
         errors.push('action=network_mark 只接受 session_id')

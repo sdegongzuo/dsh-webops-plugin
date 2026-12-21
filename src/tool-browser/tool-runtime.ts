@@ -154,7 +154,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
         const duration = value !== null && typeof value === 'object'
           ? (value as Record<string, unknown>)[DURATION_KEY]
           : undefined
-        if (typeof duration !== 'number') return blocks
+        if (typeof duration !== 'number' || duration < 100) return blocks
         return [...blocks, {
           type: 'text',
           // 完整口径（单调时钟、不含模型思考、含调用内等待）已上移到系统提示声明一次；
