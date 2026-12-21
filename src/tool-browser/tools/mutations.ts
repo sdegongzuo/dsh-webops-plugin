@@ -109,6 +109,7 @@ const MUTATION_OUTPUT_SCHEMA = {
       },
     },
     snapshot: SNAPSHOT_OUTPUT_SCHEMA,
+    opened_tab_snapshot: SNAPSHOT_OUTPUT_SCHEMA,
     // click / press 的 observe=true 或 wait_text 且观察成功时复用导航的近期 API 请求摘要结构。
     network_requests: NETWORK_REQUESTS_SCHEMA,
     action_dispatched: { type: 'boolean' },
@@ -200,7 +201,11 @@ function registerMutationTool(
     output: {
       schema: spec.action === 'wait' ? WAIT_OUTPUT_SCHEMA : MUTATION_OUTPUT_SCHEMA,
       render: (_args, value) => {
-        const mutation = value as MutationOutput & { snapshot?: SnapshotOutput; network_requests?: NetworkRequestSummary[] }
+        const mutation = value as MutationOutput & {
+          snapshot?: SnapshotOutput
+          opened_tab_snapshot?: SnapshotOutput
+          network_requests?: NetworkRequestSummary[]
+        }
         const hasSnapshot = mutation.snapshot !== undefined
         const full = hasSnapshot && (mutation.snapshot?.scope === undefined || mutation.snapshot.scope === 'full')
         const text = formatMutationOutput(mutation, hasSnapshot, full)
@@ -209,9 +214,12 @@ function registerMutationTool(
         const network = hasSnapshot && mutation.observation_error === undefined
           ? formatNetworkRequests(mutation.network_requests, 'action')
           : ''
+        const openedTabBlock = mutation.opened_tab_snapshot === undefined
+          ? ''
+          : `\n\nObservation of newly opened tab (session_id=${mutation.opened_tab_snapshot.session_id}):\n${formatSnapshotOutput(mutation.opened_tab_snapshot, true)}`
         return [{ type: 'text', text: mutation.snapshot === undefined
-          ? `${completion}${text}`
-          : `${completion}${text}${network}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}` }]
+          ? `${completion}${text}${openedTabBlock}`
+          : `${completion}${text}${network}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}${openedTabBlock}` }]
       },
     },
     timeoutMs: spec.timeoutMs,
@@ -231,6 +239,9 @@ function registerMutationTool(
       // 导航过的会话，其 ref 与 find 缓存里的旧大纲一起作废（理由同 registerExecute）。
       if (result.navigated) cache.delete(result.sessionId)
       const snapshot = result.snapshot === undefined ? undefined : rememberBrowserSnapshot(cache, result.snapshot)
+      const openedTabSnapshot = result.openedTabSnapshot === undefined
+        ? undefined
+        : rememberBrowserSnapshot(cache, result.openedTabSnapshot)
       if (spec.action === 'wait' && snapshot === undefined) {
         throw new Error('webpage_wait completed without its required full snapshot')
       }
@@ -267,6 +278,7 @@ function registerMutationTool(
         ...result.refState !== undefined ? { ref_state: result.refState } : {},
         ...result.signals !== undefined ? { signals: result.signals } : {},
         ...snapshot !== undefined ? { snapshot } : {},
+        ...openedTabSnapshot !== undefined ? { opened_tab_snapshot: openedTabSnapshot } : {},
         ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
         ...result.openedTabs !== undefined ? { opened_tabs: result.openedTabs.map(toTabOutput) } : {},
         ...result.target !== undefined ? { target: result.target } : {},

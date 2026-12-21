@@ -2,10 +2,10 @@
 # Sharp-Wish Spec: 网页工具大步化与低摩擦收敛（P3.2）
 
 - **目标路径**：`.sharp-wish/webpage-execute-p32-big-step-unification.md`
-- **基线**：`9a7ba4c`（P3.2 P0 里程碑，含 Helium 1–4 改动与 `AGENTS.md` 最终目标；SDK 保持 `v2.2`）
+- **基线**：`93da953`（第 5 轮阶段性提交，含 P3.2 P0 `9a7ba4c` 与 AC-18；SDK 保持 `v2.2`）
 - **最终目标**：**让模型以尽可能少的决策、尽可能少的上下文、尽可能低的错误概率，完成真实网页任务。**
 - **架构原则**：普通调用与 PTC（宿主脚本编排）共用同一套网页工具契约与执行实现；宿主负责通用编程与文件交付，插件专注降低网页**探测、组合、消歧与恢复**成本。
-- **当前状态**：`working`（已于 `9a7ba4c` 提交 P0 阶段版本，未推送；工作区含第 5 轮 P1 改动待按实测结果收口）。截至 2026-12-21 12:37（第 5 轮 P1 固定实例实测完结）：**AC-18 显著生效**（E4 均轮次 **8.00 → 6.00 / −25%**、耗时 **33.8s → 23.7s / −30%**、总上下文 **−27.2%**、`find=0`、`execute=0`），**AC-14 首次在真实模型自然触发验证**（E3 `wait_text` + `network_list=0`）；**AC-17 在 PTC 场景下证伪**（强行在 8K 省略 `network_body` 正文导致 E3 均轮次 **8.33 → 14.67**、总上下文 **+48%**），按 C-4 止损条款待回退 AC-17 并清理零净收益的 `result_ids` 入口。
+- **当前状态**：`working`（本地已提交 `93da953`，未推送；工作区含第 6 轮 AC-20/AC-21 + 第 7 轮 AC-23/AC-24/AC-25 改动，待用户检查与提交授权）。截至 2026-12-21 13:37（第 7 轮收官实测完结）：**AC-23 ~ AC-26 全部通过**，确定性回归 `vitest` **1722/1722**；同模型（`google / gemini-4-helium High`）真实公网 GitHub G1 × 2 实测对比第 6 轮全面改善——`<details><summary>` 首次点击展开率 **0/2 → 2/2（100%）**、`webpage_find("Assets")` 归属上下文由 `text "Assets"` 修复为 `region "v0.3.0-rc.4"`、总轮次 **13.5 → 10.5（−22.2%）**、底层调用 **27.0 → 19.0（−29.6%）**、总上下文 **433.0K → 351.7K（−18.8%）**、均耗时 **141.8s → 99.2s（−30.0%，`g1-2` 64.2s）**，事实准确率保持 **2/2（100%）** 零绕过；测试实例 `portable-test` 按要求保持运行供用户检查。
 
 ---
 
@@ -90,11 +90,30 @@
   - `src/browser-cdp/snapshot.ts` 小表（`≤ 12` 个不同 `row`）同名控件首屏免折叠后，E4 均轮次 **8.00 → 6.00（−25%）**、耗时 **33.8s → 23.7s（−30%）**、总上下文 `input+cacheRead` **187.5K → 136.5K（−27.2%）**、`webpage_find` **3 → 0**、`execute(page)` 盲探 **4 → 0**；`e4-1`（5 轮 / 17.7s）与 `e4-2`（6 轮 / 26.7s）全过。
 - **AC-19（验证闭环）**：冻结 `system-prompt.ts` 与 `help.ts` 未改；`typecheck`、`execute-eval.test.mjs` 12/12、`vitest` **1712 passed / 17 skipped**、`build` 全绿；固定实例 `E3 × 3` + `E4 × 3` 已归档至第 10 节（证据 `.probes/eval-results-p32-helium-e-ds/`）。
 
-### 下一轮（第 6 轮）优先级
+### 第 6 轮验收结果（AC-20 ~ AC-22，已完成，构建 `996E81E1`）
 
-1. **P1 收口止损（清理 AC-17 与 `result_ids`，保留 AC-18 与富 `summarize()`）**：恢复 `network_body` 在 PTC 下的直读性能并精简 `webpage_execute` 无用公开参数 `result_ids`，同步回归 E3 确认恢复至 `≤ 8` 轮且无冗余探测。
-2. **消除 E4 弹窗开局两处摩擦（冲击 4 轮 & 100% 零重开）**：第 5 轮轨迹显示 E4 三场全部在 T2 `click(observe:true)` 打开弹窗后，还要单独花 T3 `snapshot(新标签)`、T4 `close(新标签)`（且 `e4-1`/`e4-3` 因 `observe:true` 局部快照误判主表 ref 失效而重拍主表，导致 `e4-3` 重开 `E4-001`）。可评估：**当 `click` 触发新开标签页且主标签未导航时，明确提示主标签既有 ref 仍有效（或附带新标签首屏摘要），避免无谓重拍主表与额外 T3 探测轮**。
-3. **E7A 口径解耦与下限臂复验**：将“确定性旧 ref 拦截（测护栏）”与“真实模型动态行任务零错点完成（测防错）”分列门禁，复测 `hy4flash-free`（含 E2/E7A）与 Layer 1 双 provider 回归。
+- **AC-20（已通过）**：回退 `NETWORK_BODY_SUMMARY_CHARS` 与 `network_body` 省略正文，彻底移除零净收益的 `result_ids` 公开参数与校验（保留同作用域静默缓存、`AC-18` 小表免折叠与增强 `summarize()`），冻结 `system-prompt.ts` 与 `help.ts` 未改。DeepSeek 耗尽前 `e3-1/e3-2` 已立即恢复至 `8/7` 轮全过；`google / gemini-4-helium (High)` 下 E3 **3/3 全过（4/5/4，均 4.33 轮，33.2s）**。
+- **AC-21（已通过）**：`click/press(observe:true)` 弹出单个受控新标签且主标签未导航时跳过冗余主表快照、释放主标签租约后独立 `this.observe()` 附带 `opened_tab_snapshot` 并写入 `SnapshotCache`，且 `opened_tabs` 非空时抑制 `The click did NOT navigate`。`pnpm check:tab-lease`（0 faults，8/8 mutations caught）与全部新增单测全绿；`google / gemini-4-helium (High)` 下 E4 **3/3 全过且全部 2 轮收工（`batch_density=11`，0 重开、0 漏关）**。
+- **AC-22（已通过，含真实公网 GitHub G1 实测）**：`typecheck`、`check:tab-lease`、`execute-eval.test.mjs` 12/12、`vitest` **1716 passed / 17 skipped**、`build` 全绿；全量同步 `lib\*`（相对导入缺失 0）；GitHub G1 × 2（`https://github.com/deepseek-ai/deepseek-harness`）事实准确率 **2/2（100%）**、零绕过、标签全清，归档至第 11 节（证据 `.probes/eval-results-p32-helium-f-g4h/`、`.probes/eval-results-p32-helium-f-github/`）。
+
+### 第 7 轮收官验收项（已完成，构建 `F4BEAF9C` / `8A7081DF`）
+
+已通过实测复现定位并修复真实公网 GitHub G1 的 3 项高杠杆根因（2026-12-21，详见复测记录第 12 节）：
+
+- **AC-23（修复 CSS `scroll-behavior: smooth` 下点击偏靶根因——覆盖 `<details><summary>` 与所有平滑滚动站点）**：
+  - **已实证根因**：`src/browser-cdp/page-nodes.ts:641`（及 `:972` `frameClickPoint`）调用 `this.scrollIntoView({ block: "center", inline: "center" })` 未传 `behavior: "instant"`。GitHub（及大量现代站点）设置 `html { scroll-behavior: smooth }`；当目标元素已在视口边缘（如 `<summary>Assets 3</summary>` 在 `y=815`）时，`scrollIntoView` 启动异步平滑滚动，`getBoundingClientRect()` 同步量到滚前坐标 `cy=830`，`boxIntersectsViewport` 立即放行，随后 150ms CDP 往返期间元素上移 315px，`Input.dispatchMouseEvent` 实际点在目标下方空气处导致 2/2 展开失败。实测加上 `behavior: "instant"` 后滚后坐标同步就位（`cy=450` 零漂移），首次点击即展开（`open: true`）。
+  - **改动与判据**：在 `page-nodes.ts` 的两处 `scrollIntoView` 调用补齐 `behavior: "instant"`（保留现有有界重测循环作防御兜底与 mock 测试兼容）；补充单测验证两处调用均显式传入 `behavior: "instant"`。
+- **AC-24（无损压缩真实网页快照噪声——降大页上下文约 8%–16% 且零信息丢失）**：
+  - **已实证冗余**：GitHub 首页 44.6K / Releases 40.2K 存在 4 类纯噪声：① `describeProperties()` 仅跳过了 boolean `false`，未过滤 Chromium AXTree 以字符串 `'false'` 发送的默认 `invalid=false`；② 同源链接每条重复完整 `https://github.com` 前缀（首页 215/221 条）；③ 空白 `StaticText` 打印出大量无名称空 `- text` 行（首页 26 行）；④ 命名可操作控件/标题下的冗余子 `- text` 行（如 `button "Assets 3" > text "Assets" + text "3"`、`link "apps, (Directory)" > text "apps"`，以及 `region "X" > heading "X" + link "X"` 多锚点链导致子 `text "X"` 逃逸去重）。
+  - **改动与判据**：在 `src/browser-cdp/snapshot.ts` 与 `src/browser-cdp/page-observation.ts` 落地上述 4 项无损压缩（`invalid="false"` 过滤；`pageUrl` / `RootWebArea.url` 同源链接输出相对路径 `url=/...` 且保留跨源完整 URL 与无页源时的兼容行为；空白 `StaticText` 仍参与 `staticByParent` 代码块原文还原但不打印空 `- text` 行；命名交互控件/标题下未截断且文本已包含于父名称的叶子 `statictext` 归入冗余折叠，并同步兼容 `mirrorRowsOf`）；补充针对性单测并保持既有契约测试全绿。
+- **AC-25（`webpage_find` 命名区块/标题上下文回溯修复）**：
+  - **已实证根因**：`src/tool-browser/snapshot-cache.ts` 的 `outlineContexts` 存在两处缺口：① 后向扫描会把控件自身子孙缩进层的 `text` 误认成同级后续文本（导致 `button "Assets 3"` 拿到 `context: text "Assets"`）；② 无名 `group`（如 `<details>`）向上继承时直接取了 `contexts[group.anchor]`（随机前一条杂项文本如 `text "koalazf99"`），跳过了直接父命名区块 `region "v0.3.0-rc.4"` 或最近前置 `heading`。
+  - **改动与判据**：① 后向扫描仅接受**非控件子孙**的同层/浅层文本作为后续上下文（不破坏 TodoMVC 同层 `checkbox` + `text` 语义）；② 无名非条目作用域（如 `group`）向上继承时，若父作用域为非条目作用域（`!parent.isItem`），优先取父作用域 `label`（如 `region "v0.3.0-rc.4"`）或父作用域在 `scope.anchor` 之前的最近 `heading`，无命名区块且无前置标题时再回退 `contexts[scope.anchor]`；严格保持 `listitem`/`row` 条目隔离与既有测试全绿；补充 GitHub Releases 形状单测（`region "v0.3.0-rc.4" > heading ... text "koalazf99" + group > button "Assets 3"` 与无 `region` 仅 `heading` 两种结构）。
+- **AC-26（最终确定性回归 + 真实公网 GitHub G1 × 2 同模型前后对比验收）**：
+  - 冻结 `src/tool-browser/system-prompt.ts` 与 `src/tool-browser/orchestrator/help.ts` 字节不变；
+  - `pnpm typecheck`、`node --test scripts/execute-eval.test.mjs`、`pnpm exec vitest run --maxWorkers=2 --testTimeout=20000`、`pnpm build` 全部通过（如改 `src/browser/` 则追加 `pnpm check:tab-lease`）；
+  - 全量同步 `lib\*` 至 `D:\dsh-build\portable-test`（相对导入缺失 0，SHA256 核对一致），启动测试实例并在验收完成后**保持测试实例运行供用户检查**；
+  - 仅执行真实公网验收 **GitHub G1 × 2**（同模型 `google / gemini-4-helium High`、同单行 prompt，结果落盘 `.probes/eval-results-p32-helium-g-github/`），重点核验：`Assets` 首次点击展开成功率（0/2 → 目标 2/2）、总轮次与耗时下降、快照体积与 `input+cacheRead` 下降、`webpage_find` 归属清晰度提升、事实准确率 2/2 零绕过，并归档至复测记录第 12 节。
 
 ---
 

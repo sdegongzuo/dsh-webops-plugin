@@ -909,7 +909,8 @@ export class BrowserRuntime extends Service {
         throw new BrowserError('timeout_ms must be an integer from 1 to 30000', 'BROWSER_INVALID_PARAMS')
       }
     }
-    return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+    let observeOpenedTab: BrowserTabInfo | undefined
+    const mutated = await this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
       // 在已有标签队列内截取基线，防止排队前别的动作打开的子页进入本次差集。
       // 等待阶段不占用队列；同页竞争输入在派发前失败，其他标签与只读调用照常。
       if (request.kind !== 'wait') {
@@ -990,6 +991,21 @@ export class BrowserRuntime extends Service {
       const shouldSnapshot = request.kind === 'wait'
         || (isPointerPost(request) && (request.observe === true || request.waitText !== undefined))
       if (!shouldSnapshot) return filtered
+      // 点击/按键(observe=true) 未触发导航且打开恰好 1 个归属本调用方的新标签时，
+      // 跳过对未变主标签的冗余快照，改为退出主标签租约队列后独立观察新标签首屏。
+      const singleOpenedTab = isPointerPost(request)
+        && request.observe === true
+        && request.waitText === undefined
+        && request.observeRef === undefined
+        && request.observeRegion === undefined
+        && !filtered.navigated
+        && filtered.openedTabs?.length === 1
+        ? filtered.openedTabs[0]
+        : undefined
+      if (singleOpenedTab !== undefined) {
+        observeOpenedTab = singleOpenedTab
+        return withCompletion(filtered)
+      }
       try {
         const observeRef = request.kind === 'wait' || isPointerPost(request) ? request.observeRef : undefined
         const observeRegion = request.kind === 'wait' || isPointerPost(request) ? request.observeRegion : undefined
@@ -1021,6 +1037,28 @@ export class BrowserRuntime extends Service {
         throw error
       }
     }, signal, true)
+    if (observeOpenedTab === undefined) return mutated
+    try {
+      const popupObservation = await this.observe({ kind: 'snapshot', sessionId: observeOpenedTab.sessionId }, caller, signal)
+      if (popupObservation.kind !== 'snapshot') return mutated
+      const tab = mutated.openedTabs?.[0]
+      const fillUrl = tab !== undefined && (tab.url === undefined || tab.url.length === 0) && popupObservation.url.length > 0
+      const fillTitle = tab !== undefined && (tab.title === undefined || tab.title.length === 0) && popupObservation.title.length > 0
+      const updatedOpenedTabs = (fillUrl || fillTitle) && tab !== undefined
+        ? [{
+          ...tab,
+          ...fillUrl ? { url: popupObservation.url } : {},
+          ...fillTitle ? { title: popupObservation.title } : {},
+        }]
+        : undefined
+      return {
+        ...mutated,
+        openedTabSnapshot: popupObservation,
+        ...(updatedOpenedTabs !== undefined ? { openedTabs: updatedOpenedTabs } : {}),
+      }
+    } catch {
+      return mutated
+    }
   }
 
   /**

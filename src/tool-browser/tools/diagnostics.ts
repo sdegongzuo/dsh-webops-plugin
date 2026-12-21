@@ -36,14 +36,12 @@ import { ExecuteArtifacts } from './execute-artifacts.ts'
 import { queryResult, summarize, tooLarge } from './execute-query.ts'
 import {
   ExecuteResultStore,
-  EXECUTE_RESULT_MAX_STORED_CHARS,
   type ExecuteResultPage,
 } from './execute-result-store.ts'
 import {
   EXECUTE_RESULT_INLINE_CHARS,
   EXECUTE_RESULT_MAX_CHARS,
   EXECUTE_RESULT_PAGE_MAX_CHARS,
-  NETWORK_BODY_SUMMARY_CHARS,
 } from '../../browser/execute-limits.ts'
 
 /**
@@ -102,10 +100,6 @@ interface NetworkOutput {
   result_id?: string
   /** true 表示本次读取命中缓存，未派发下层读取。 */
   cached?: boolean
-  /** 大 JSON 省略内联正文时的原始字符总数。 */
-  total_chars?: number
-  /** 大 JSON 省略内联正文时的紧凑结构摘要。 */
-  schema_summary?: SerializableJson
 }
 
 /** `webpage_execute` trace 中的一步，与 run.ts 的 Step 对齐。 */
@@ -283,30 +277,12 @@ function formatNetworkBody(value: NetworkOutput): string {
       + 'tool.',
     )
   }
-  if (value.schema_summary !== undefined) {
-    return [
-      `session_id=${value.session_id} — response body for request_id=${value.request_id ?? ''}`
-      + `${value.cached === true ? ' (cached)' : ''}`
-      + `${value.result_id !== undefined ? `, result_id=${value.result_id}` : ''}`
-      + `${value.total_chars !== undefined ? `, total_chars=${String(value.total_chars)}` : ''}`
-      + ' (large JSON cached; raw body omitted):',
-      '',
-      JSON.stringify(value.schema_summary),
-      '',
-      'Query/aggregate: webpage_execute({session_id, result_id, code:"..."})',
-      'Merge/export: webpage_execute({session_id, result_ids:[...], code:"...", export_as:"json"}) (data is the array in result_ids order)',
-      'Raw slice: webpage_execute({session_id, result_id, offset:0})',
-      ...notes,
-      UNTRUSTED_PAGE_CONTENT_NOTICE,
-    ].join('\n')
-  }
   return [
     `session_id=${value.session_id} — response body for request_id=${value.request_id ?? ''}`
     + `${value.cached === true ? ' (cached)' : ''}`
     + `${value.result_id !== undefined ? `, result_id=${value.result_id}` : ''}`
     + `${value.base64_encoded === true ? ' (base64 encoded)' : ''}${value.truncated === true ? ', truncated' : ''}:`,
     '',
-    ...(value.result_id ? ['Reuse JSON without rereading: webpage_execute({session_id, result_ids:[...], code:"data", export_as:"json"}). data is the array in ID order. For one body use result_id + code.'] : []),
     value.body ?? '',
     '',
     ...notes,
@@ -334,7 +310,7 @@ function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
 }
 
 /** execute 结果的文本渲染。 */
-function formatExecuteOutput(value: ExecuteOutput, batchCount?: number): string {
+function formatExecuteOutput(value: ExecuteOutput): string {
   const payload = value.has_value ? value.value : undefined
   const pretty = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
   const rendered = pretty !== undefined && pretty.length > EXECUTE_RESULT_INLINE_CHARS && typeof payload !== 'string'
@@ -358,14 +334,10 @@ function formatExecuteOutput(value: ExecuteOutput, batchCount?: number): string 
       : value.trace.some(step => step.op.startsWith('network.'))
         ? 'Tip: put the whole network loop (click, waitForResponse, getBody, saveArtifact) in one script.'
         : 'Tip: batch multi-step loops in one script; use mode="page" or dedicated tools for single steps.' : ''
-  const batchNote = batchCount !== undefined
-    ? [`Reused ${String(batchCount)} cached result(s) as data[]; no browser code or refetch ran.`]
-    : []
   return [
-    value.method === 'network_body' || value.method === 'result_batch'
+    value.method === 'network_body'
       ? `${value.method} cached JSON on session_id=${value.session_id}`
       : `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
-    ...batchNote,
     changed,
     ...(value.schema_summary !== undefined
       ? [
@@ -442,8 +414,6 @@ interface DebugOutput {
   note?: string
   result_id?: string
   cached?: boolean
-  total_chars?: number
-  schema_summary?: SerializableJson
 }
 
 /** `webpage_debug` 的输出契约。 */
@@ -470,8 +440,6 @@ const DEBUG_OUTPUT_SCHEMA = {
     note: { type: 'string' },
     result_id: { type: 'string' },
     cached: { type: 'boolean' },
-    total_chars: { type: 'integer' },
-    schema_summary: { type: 'json' },
   },
 } as const
 
@@ -614,8 +582,6 @@ export function registerDebug(
           ...debug.note !== undefined ? { note: debug.note } : {},
           ...debug.result_id !== undefined ? { result_id: debug.result_id } : {},
           ...debug.cached !== undefined ? { cached: debug.cached } : {},
-          ...debug.total_chars !== undefined ? { total_chars: debug.total_chars } : {},
-          ...debug.schema_summary !== undefined ? { schema_summary: debug.schema_summary } : {},
         }
         const text = netAction === 'body'
           ? formatNetworkBody(network)
@@ -698,23 +664,6 @@ export function registerDebug(
             cacheKey,
           )
           if (cached !== undefined) {
-            const parsed = cached.text.length > NETWORK_BODY_SUMMARY_CHARS
-              ? parseCompleteJsonBody(cached.text, false, false)
-              : undefined
-            if (parsed !== undefined) {
-              return {
-                session_id: cached.metadata.session_id,
-                action: 'network_body',
-                requests: [],
-                request_id: requestId,
-                base64_encoded: false,
-                truncated: false,
-                result_id: cached.result_id,
-                cached: true,
-                total_chars: cached.text.length,
-                schema_summary: summarize(parsed) as SerializableJson,
-              }
-            }
             return {
               session_id: cached.metadata.session_id,
               action: 'network_body',
@@ -768,12 +717,6 @@ export function registerDebug(
                 )
                 output.result_id = stored.result_id
                 output.cached = false
-                if (result.body.length > NETWORK_BODY_SUMMARY_CHARS) {
-                  // 大 JSON 缓存成功后省略内联正文，改为输出紧凑结构摘要与查询/导出指引。
-                  delete output.body
-                  output.total_chars = result.body.length
-                  output.schema_summary = summarize(parsed) as SerializableJson
-                }
               }
             } catch (error) {
               if (!(error instanceof BrowserError)) throw error
@@ -841,10 +784,6 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       code: { type: 'string' },
       export_as: { type: 'string', enum: ['json', 'csv', 'text', 'binary'] },
       result_id: { type: 'string' },
-      result_ids: {
-        type: 'array',
-        items: { type: 'string' },
-      },
       offset: { type: 'integer' },
       limit: { type: 'integer' },
       ref: { type: 'string' },
@@ -852,12 +791,9 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
     },
     output: {
       schema: EXECUTE_OUTPUT_SCHEMA,
-      render: (args, value) => [{
+      render: (_args, value) => [{
         type: 'text',
-        text: formatExecuteOutput(
-          value as ExecuteOutput,
-          args.help === undefined && Array.isArray(args.result_ids) ? args.result_ids.length : undefined,
-        ),
+        text: formatExecuteOutput(value as ExecuteOutput),
       }],
     },
     timeoutMs: Math.max(BROWSER_NAVIGATION_TIMEOUT_MS, 125000),
@@ -900,34 +836,20 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           const { result_id, total_chars } = results.put(scope, run.text, metadata)
           return { ...base, result_id, total_chars, schema_summary: summarize(value) as SerializableJson }
         }
-        if (args.result_id !== undefined || args.result_ids !== undefined) {
+        if (args.result_id !== undefined) {
           try {
             if (caller === undefined) throw new BrowserError('execute result continuation requires caller identity', 'BROWSER_CALLER_REQUIRED')
             const leaseGeneration = ctx.browser.assertHeld(sessionId, caller)
             const scope = { sessionId, ownerId: caller.ownerId, leaseGeneration }
             if (args.code === undefined) {
-              return results.read(scope, args.result_id!, args.offset ?? 0, args.limit ?? EXECUTE_RESULT_PAGE_MAX_CHARS)
+              return results.read(scope, args.result_id, args.offset ?? 0, args.limit ?? EXECUTE_RESULT_PAGE_MAX_CHARS)
             }
-            const ids = args.result_ids ?? [args.result_id!]
-            // 逐个校验作用域与过期状态；任一 ID 失效即整体拒绝，避免泄露或导出部分数据。
-            const entries = ids.map(id => results.lookup(scope, id))
-            const totalInputChars = 2 + entries.reduce((sum, entry, index) => sum + entry.text.length + (index > 0 ? 1 : 0), 0)
-            if (totalInputChars > EXECUTE_RESULT_MAX_STORED_CHARS) {
-              throw new BrowserError(
-                'execute_state=not_started. Combined cached results exceed the size limit; query fewer result_ids at a time. No page code was dispatched.',
-                'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
-              )
-            }
-            // 按 result_ids 顺序拼接为 JSON 数组，复用现有隔离 queryResult 执行筛选与合并。
-            const combined = args.result_ids === undefined ? entries[0]!.text : `[${entries.map(entry => entry.text).join(',')}]`
-            const text = await queryResult(combined, args.code, exec.signal, args.export_as !== undefined)
+            const entry = results.lookup(scope, args.result_id)
+            const text = await queryResult(entry.text, args.code, exec.signal, args.export_as !== undefined)
             const current = ctx.browser.assertHeld(sessionId, caller)
-            for (const id of ids) results.lookup({ ...scope, leaseGeneration: current }, id)
+            results.lookup({ ...scope, leaseGeneration: current }, args.result_id)
             const value = JSON.parse(text) as SerializableJson
-            const base: ExecuteOutput = args.result_ids === undefined ? entries[0]!.metadata : {
-              session_id: sessionId, method: 'result_batch', has_value: true,
-              epoch: 0, url: '', navigated: false, truncated: false,
-            }
+            const base = entry.metadata
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value }

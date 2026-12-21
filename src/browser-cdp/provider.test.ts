@@ -13,6 +13,7 @@ import { CdpConnection } from './protocol.ts'
 import type { CdpSocket, CdpTarget, CdpTransport, CdpVersion, CdpWindowInputRevoked, CdpWindowTicket } from './protocol.ts'
 import type { AxNode } from './snapshot.ts'
 import type { PageObservation } from './page-observation.ts'
+import { PageNodes } from './page-nodes.ts'
 
 /** 造一个尺寸正确的极小 PNG（只填签名 + IHDR，够 `pngDimensions` 读宽高）。 */
 function pngBytes(width: number, height: number): Uint8Array {
@@ -3395,7 +3396,41 @@ describe('P3: locate', () => {
     const rectCall = chrome.calls.filter(call =>
       call.method === 'Runtime.callFunctionOn'
       && String(call.params['functionDeclaration']).includes('getBoundingClientRect')).at(-1)
-    expect(String(rectCall?.params['functionDeclaration'])).toContain('scrollIntoView')
+    expect(String(rectCall?.params['functionDeclaration'])).toContain('scrollIntoView({ block: "center", inline: "center", behavior: "instant" })')
+  })
+
+  it('frameClickPoint 滚动外层 iframe 时同样显式传入 behavior: "instant"（AC-23）', async () => {
+    const calls: { method: string; params: Record<string, unknown> }[] = []
+    const session = {
+      connection: {
+        send: async (method: string, params: Record<string, unknown> = {}) => {
+          calls.push({ method, params })
+          if (method === 'DOM.resolveNode') return { object: { objectId: 'owner-obj-1' } }
+          if (method === 'Runtime.callFunctionOn') return { result: { value: undefined } }
+          if (method === 'DOM.getBoxModel') return { model: { border: [10, 20, 110, 20, 110, 60, 10, 60] } }
+          if (method === 'Page.getLayoutMetrics') {
+            return { cssLayoutViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 720 } }
+          }
+          if (method === 'DOM.releaseObject') return {}
+          return {}
+        },
+      },
+    } as unknown as Parameters<PageNodes['frameClickPoint']>[0]
+    const nodes = new PageNodes({ commandTimeoutMs: 5_000 }, new StaleRefMetrics())
+    const point = await nodes.frameClickPoint(session, {
+      ref: 'e1',
+      role: 'button',
+      name: '展开',
+      backendNodeId: 2,
+      semanticKey: 'button:展开',
+      frameId: 'frame-1',
+      rootOwnerBackendNodeId: 99,
+    }, 'inner-obj-1')
+    expect(point).toEqual({ x: 10, y: 20, width: 100, height: 40 })
+    const scrollCall = calls.find(call => call.method === 'Runtime.callFunctionOn')
+    expect(String(scrollCall?.params['functionDeclaration'])).toContain(
+      'scrollIntoView({ block: "center", inline: "center", behavior: "instant" })',
+    )
   })
 
   it('reports scrollRequested=false without echo semantics when scroll is not requested', async () => {

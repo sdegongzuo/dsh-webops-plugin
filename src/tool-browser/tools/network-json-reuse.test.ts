@@ -6,7 +6,8 @@ import { expect, it } from 'vitest'
 import { apply } from '../index.ts'
 import { ExecuteResultStore, EXECUTE_RESULT_TTL_MS } from './execute-result-store.ts'
 import { summarize } from './execute-query.ts'
-import { NETWORK_BODY_SUMMARY_CHARS } from '../../browser/execute-limits.ts'
+import * as executeLimits from '../../browser/execute-limits.ts'
+import { validateToolArguments } from '../parameter-validation.ts'
 
 function mount(execute = true, customBodies: Record<string, string> = {}) {
   const tools = new Map<string, ToolDefinition>()
@@ -42,12 +43,13 @@ function mount(execute = true, customBodies: Record<string, string> = {}) {
   return {
     body: (request_id: string) => invoke('webpage_debug', { action: 'network_body', request_id }),
     query: (args: Record<string, unknown>, owner?: string) => invoke('webpage_execute', args, owner),
+    executeTool: () => tools.get('webpage_execute')!,
     rotateLease: () => { generation += 'x' },
     reads: () => reads, end: () => release?.('s'),
   }
 }
 
-it('9 个请求读取 14 次仅派发 9 次，单条查询和倒序导出共用缓存', async () => {
+it('9 个请求读取 14 次仅派发 9 次，单条查询和缓存命中共用缓存且无 result_ids', async () => {
   const h = mount()
   try {
     const ids = Array.from({ length: 9 }, (_, i) => String(i))
@@ -58,25 +60,22 @@ it('9 个请求读取 14 次仅派发 9 次，单条查询和倒序导出共用�
       const hit = await h.body(id)
       expect(hit).toMatchObject({ cached: true, result_id, body: JSON.stringify({ rows: [id] }) })
       expect(hit.text).toContain('request_id=' + id + ' (cached), result_id=' + result_id)
+      expect(hit.text).not.toContain('Reuse JSON without rereading')
+      expect(hit.text).not.toContain('result_ids')
     }
     expect(await h.query({ result_id: initial[0]!.result_id, code: 'data.rows' })).toMatchObject({ value: ['0'] })
-    const result_ids = initial.map(r => r.result_id).reverse()
-    const out = await h.query({ result_ids, code: 'data.flatMap(p=>p.rows)', export_as: 'json' })
-    expect(JSON.parse(readFileSync(out.artifact!.path, 'utf8'))).toEqual(ids.reverse())
-    expect(out.text).toContain('Reused 9 cached result(s) as data[]; no browser code or refetch ran.')
     expect(h.reads()).toBe(9)
   } finally { h.end() }
 })
 
-it('并发完成保留原 ID，跨持有者、会话、租约和失效批次均拒绝', async () => {
+it('并发完成保留原 ID，跨持有者、会话和租约均拒绝', async () => {
   const h = mount()
   const [a, b] = await Promise.all([h.body('x'), h.body('x')])
   expect(a.result_id).toBeTruthy()
   expect(a.result_id).toBe(b.result_id)
-  const q = { result_ids: [a.result_id], code: 'data' }
+  const q = { result_id: a.result_id, code: 'data' }
   await expect(h.query(q, 'b')).rejects.toThrow(/unavailable/)
   await expect(h.query({ ...q, session_id: 'other' })).rejects.toThrow(/unavailable/)
-  await expect(h.query({ ...q, result_ids: [a.result_id, 'missing'], export_as: 'json' })).rejects.toThrow(/unavailable/)
   expect(await h.body('rotate')).not.toHaveProperty('result_id')
   await expect(h.query(q)).rejects.toThrow(/unavailable/)
   const c = await h.body('x')
@@ -109,12 +108,16 @@ it('复用不延长有效期，淘汰的条目不能再按键取回', () => {
   expect(store.find(scope, 'k')).toBeUndefined()
 })
 
-it('批量查询遇到无效列表或冲突参数时在派发前拒绝', async () => {
+it('webpage_execute schema 已移除 result_ids 且传 result_ids 被参数校验拒绝', () => {
+  expect('NETWORK_BODY_SUMMARY_CHARS' in executeLimits).toBe(false)
   const h = mount()
-  for (const params of [{ result_ids: [] }, { result_ids: [' '] }, { result_ids: Array(17).fill('a') },
-    { result_id: 'a' }, { code: undefined }, { offset: 1 }, { mode: 'page' }]) {
-    await expect(h.query({ result_ids: ['a'], code: 'data', ...params })).rejects.toThrow()
-  }
+  const schema = h.executeTool().parameters as Record<string, unknown>
+  expect(schema).not.toHaveProperty('result_ids')
+  expect(() => validateToolArguments(
+    'webpage_execute',
+    { type: 'object', properties: schema, additionalProperties: false },
+    { session_id: 's', result_ids: ['a'], code: 'data' },
+  )).toThrow(/result_ids/)
   expect(h.reads()).toBe(0)
 })
 
@@ -181,7 +184,7 @@ it('summarize 增强对象 preview、数组样本长字段裁切与总大小守�
   expect(summarize('abcdef')).toEqual({ root_type: 'string', length: 6, head: 'abcdef', tail: 'abcdef' })
 })
 
-it('network_body 大 JSON 首次与缓存命中均默认摘要化，可查询/导出/切片，小 JSON 与禁用 execute 仍内联', async () => {
+it('network_body 大 JSON (>8K) 恢复完整 body 直出并静默缓存去重，单条 result_id 查询与隔离仍生效', async () => {
   const makeLarge = (tag: string) => JSON.stringify({
     code: 0,
     tag,
@@ -192,53 +195,46 @@ it('network_body 大 JSON 首次与缓存命中均默认摘要化，可查询/�
     })),
   })
   const largeA = makeLarge('A')
-  const largeB = makeLarge('B')
-  expect(largeA.length).toBeGreaterThan(NETWORK_BODY_SUMMARY_CHARS)
+  expect(largeA.length).toBeGreaterThan(8_000)
   const small = JSON.stringify({ ok: true, padding: 'x'.repeat(100) })
-  expect(small.length).toBeLessThanOrEqual(NETWORK_BODY_SUMMARY_CHARS)
 
-  const h = mount(true, { largeA, largeB, small })
+  const h = mount(true, { largeA, small })
   try {
     const first = await h.body('largeA')
-    expect(first).not.toHaveProperty('body')
+    expect(first.body).toBe(largeA)
     expect(first.result_id).toBeTruthy()
     expect(first.cached).toBe(false)
-    expect(first.total_chars).toBe(largeA.length)
-    expect(first.schema_summary).toMatchObject({
-      root_type: 'object',
-      preview: { code: 0, tag: 'A', items: { length: 60, item_keys: ['id', 'title', 'status'] } },
-    })
+    expect(first).not.toHaveProperty('schema_summary')
+    expect(first).not.toHaveProperty('total_chars')
     expect(first.text).toContain(`result_id=${String(first.result_id)}`)
-    expect(first.text).toContain(`total_chars=${String(largeA.length)}`)
-    expect(first.text).toContain('(large JSON cached; raw body omitted)')
-    expect(first.text).toContain('webpage_execute({session_id, result_id, code:"..."})')
-    expect(first.text).toContain('webpage_execute({session_id, result_ids:[...], code:"...", export_as:"json"})')
-    expect(first.text).toContain('webpage_execute({session_id, result_id, offset:0})')
-    expect(first.text).not.toContain('条目 59')
+    expect(first.text).toContain('条目 59')
+    expect(first.text).not.toContain('(large JSON cached; raw body omitted)')
+    expect(first.text).not.toContain('Reuse JSON without rereading')
+    expect(first.text).not.toContain('result_ids')
 
     const hit = await h.body('largeA')
-    expect(hit).not.toHaveProperty('body')
+    expect(hit.body).toBe(largeA)
     expect(hit.cached).toBe(true)
     expect(hit.result_id).toBe(first.result_id)
-    expect(hit.total_chars).toBe(largeA.length)
-    expect(hit.schema_summary).toEqual(first.schema_summary)
+    expect(hit).not.toHaveProperty('schema_summary')
+    expect(hit).not.toHaveProperty('total_chars')
     expect(hit.text).toContain('(cached)')
-    expect(hit.text).toContain('(large JSON cached; raw body omitted)')
+    expect(hit.text).toContain('条目 59')
+    expect(hit.text).not.toContain('Reuse JSON without rereading')
+    expect(h.reads()).toBe(1)
 
-    const second = await h.body('largeB')
-    expect(second.result_id).toBeTruthy()
-    expect(h.reads()).toBe(2)
-
-    // 合并导出与原始切片读取均可直接工作。
+    // 单条 result_id + code 查询与导出、切片读取均可直接工作。
+    const queried = await h.query({
+      result_id: first.result_id,
+      code: '({ tag: data.tag, count: data.items.length })',
+    })
+    expect(queried).toMatchObject({ value: { tag: 'A', count: 60 } })
     const exported = await h.query({
-      result_ids: [first.result_id, second.result_id],
-      code: 'data.map(d => ({ tag: d.tag, count: d.items.length }))',
+      result_id: first.result_id,
+      code: '({ tag: data.tag, count: data.items.length })',
       export_as: 'json',
     })
-    expect(JSON.parse(readFileSync(exported.artifact!.path, 'utf8'))).toEqual([
-      { tag: 'A', count: 60 },
-      { tag: 'B', count: 60 },
-    ])
+    expect(JSON.parse(readFileSync(exported.artifact!.path, 'utf8'))).toEqual({ tag: 'A', count: 60 })
     const slice = await h.query({ result_id: first.result_id, offset: 0, limit: 120 })
     expect(slice.chunk).toBe(largeA.slice(0, 120))
 

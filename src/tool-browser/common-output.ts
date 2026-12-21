@@ -3,6 +3,7 @@
 import { UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
 import { CROSS_LAYER_RECEIPT_TAG } from './cross-layer.ts'
 import type { BrowserSession, BrowserPageChanged, BrowserTabInfo } from '../browser/index.ts'
+import type { SnapshotOutput } from './snapshot-output.ts'
 
 /**
  * 工具返回给会话的会话摘要（`webpage_open` / `webpage_navigate` 的 `output.schema`）。
@@ -227,6 +228,8 @@ export interface MutationOutput {
   signals?: { readyState: string; dom: string; network: string }
   /** 本次操作新接管的标签页（页面自己弹的窗）；空则省略。 */
   opened_tabs?: TabOutput[]
+  /** 单个受控新标签页免主表冗余快照时附带的独立全页快照。 */
+  opened_tab_snapshot?: SnapshotOutput
   /** 被点击目标的身份（click 才有）：未导航回执要靠它说「点的是什么」。 */
   target?: { role: string; name: string; href?: string }
   /** fill 实际走的写入路径：普通值、select 或 contenteditable。 */
@@ -371,6 +374,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
   // 点弹窗链接后**必须**明确点名新标签页：真机报告里模型点开 t2 之后 6 分钟毫不知情，
   // 一直对着旧页面做判断，最后在窗口最小化时发 activate → 撞出整窗空白。
   // 放在最前面（紧跟标题行）是因为它是本次调用里唯一「模型不查就永远不知道」的事实。
+  const hasOpenedTabSnapshot = value.opened_tab_snapshot !== undefined
   const opened = value.opened_tabs === undefined || value.opened_tabs.length === 0
     ? ''
     : [
@@ -379,11 +383,17 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
       `\nNEW TAB(S) OPENED by this ${value.action}: ${value.opened_tabs.length}. The page handed a popup / new-window target to this browser and it is now a controlled tab in the SAME window — session_id=${value.session_id} is still open${value.navigated ? '.' : ', and its refs are unaffected.'}`,
       ...value.opened_tabs.map(tab =>
         `- session_id=${tab.session_id}${tab.active === true ? ' [foreground]' : ''} — ${tab.url ?? ''}${tab.title !== undefined && tab.title.length > 0 ? ` (${tab.title})` : ' (title not read yet — the page may still be loading)'}`),
-      `Act on it with the new session_id (webpage_snapshot on it, webpage_tabs(action=activate, session_id=...) to bring it forward, webpage_tabs(action=close, ...) to discard it). If what you were looking for ended up in one of these tabs, switch to it — do NOT re-navigate the old tab hunting for it.`,
+      hasOpenedTabSnapshot
+        ? `A snapshot of the newly opened tab (session_id=${value.opened_tab_snapshot!.session_id}) is attached below — read it directly or close it with webpage_tabs(action=close, session_id=${value.opened_tab_snapshot!.session_id}); existing refs on session_id=${value.session_id} remain valid, no need to re-snapshot it.`
+        : `Act on it with the new session_id (webpage_snapshot on it, webpage_tabs(action=activate, session_id=...) to bring it forward, webpage_tabs(action=close, ...) to discard it). If what you were looking for ended up in one of these tabs, switch to it — do NOT re-navigate the old tab hunting for it.`,
     ].join('\n')
   // 点完没跳转是最容易被误解的回执：模型拿不到任何「为什么」，于是去翻 console / network
   // 猜（方案 §6 禁止清单）。按顺序把**真实原因与下一步**摆出来，省掉那一圈瞎猜。
-  const noNavigation = snapshotAttached || value.observation_error !== undefined || value.navigated || value.action !== 'click'
+  const noNavigation = snapshotAttached
+    || value.observation_error !== undefined
+    || value.navigated
+    || (value.opened_tabs !== undefined && value.opened_tabs.length > 0)
+    || value.action !== 'click'
     ? ''
     : formatNoNavigation(value)
   // 「下一步是 snapshot，不是 find」必须写死在这句话里：导航把 find 的缓存大纲一起作废了，

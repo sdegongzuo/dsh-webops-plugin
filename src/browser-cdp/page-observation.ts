@@ -18,6 +18,7 @@ import {
   DEFAULT_TAIL_LINES,
   MAX_TAIL_LINES,
   MAX_SNAPSHOT_LINES,
+  type SnapshotBuildOptions,
   type SnapshotLimits,
   type SnapshotOutline,
   type BoxRect,
@@ -113,7 +114,15 @@ export class PageObservation {
     let tailBudget: number | undefined
     let scrollTop: number | undefined
     let hiddenEditableIds: ReadonlySet<number> | undefined
-    let outlineOptions: { readonly hiddenEditableIds?: ReadonlySet<number> } | undefined
+    let outlineOptions: SnapshotBuildOptions | undefined
+    const makeOutlineOptions = (ids: ReadonlySet<number> | undefined): SnapshotBuildOptions | undefined => {
+      const pageUrl = session.url.length > 0 ? session.url : undefined
+      if (ids === undefined && pageUrl === undefined) return undefined
+      return {
+        ...ids !== undefined ? { hiddenEditableIds: ids } : {},
+        ...pageUrl !== undefined ? { pageUrl } : {},
+      }
+    }
     if (region?.previous === true) {
       const previous = session.lastObservationRegion
       const valid = previous !== undefined
@@ -194,7 +203,7 @@ export class PageObservation {
         globalNodes = undefined
         nodes = full.nodes ?? []
         hiddenEditableIds = await this.resolveHiddenEditableIds(session, nodes, signal)
-        outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+        outlineOptions = makeOutlineOptions(hiddenEditableIds)
       } else {
         nodes = filtered
         const cached = session.lastHiddenEditable
@@ -205,7 +214,7 @@ export class PageObservation {
         } else {
           hiddenEditableIds = await this.resolveHiddenEditableIds(session, full.nodes ?? [], signal)
         }
-        outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+        outlineOptions = makeOutlineOptions(hiddenEditableIds)
         const partOutline = buildOutline(nodes, limits, outlineOptions)
         outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
         prebuiltOutline = partOutline
@@ -243,7 +252,7 @@ export class PageObservation {
       }
       globalNodes = fullNodes
       hiddenEditableIds = await this.resolveHiddenEditableIds(session, fullNodes, signal, reusedCapture)
-      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+      outlineOptions = makeOutlineOptions(hiddenEditableIds)
       const partOutline = buildOutline(nodes, limits, outlineOptions)
       outsideRegion = Math.max(0, countReferenceableRows(fullNodes, limits, outlineOptions) - partOutline.rows.length)
       // 区域解析成功但里面没有可呈现内容：不能把空大纲当成「继承成功」发给模型。
@@ -264,7 +273,7 @@ export class PageObservation {
       globalNodes = full.nodes ?? []
       nodes = filterAxTreeByBackendIds(full.nodes ?? [], regionResult.keep)
       hiddenEditableIds = await this.resolveHiddenEditableIds(session, globalNodes, signal, regionResult.capture)
-      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+      outlineOptions = makeOutlineOptions(hiddenEditableIds)
       const partOutline = buildOutline(nodes, limits, outlineOptions)
       outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
       if (partOutline.lines.length === 0) {
@@ -290,7 +299,7 @@ export class PageObservation {
       const fullNodes = full.nodes ?? []
       globalNodes = fullNodes
       hiddenEditableIds = await this.resolveHiddenEditableIds(session, fullNodes, signal)
-      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+      outlineOptions = makeOutlineOptions(hiddenEditableIds)
       tailBudget = Math.max(1, Math.min(Math.floor(region.tailLines ?? DEFAULT_TAIL_LINES), MAX_TAIL_LINES))
       const source = buildOutline(fullNodes, {
         ...limits,
@@ -321,7 +330,7 @@ export class PageObservation {
       const tree = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
       nodes = tree.nodes ?? []
       hiddenEditableIds = await this.resolveHiddenEditableIds(session, nodes, signal)
-      outlineOptions = hiddenEditableIds === undefined ? undefined : { hiddenEditableIds }
+      outlineOptions = makeOutlineOptions(hiddenEditableIds)
     }
     const guardedOverlay = regional && guardGlobal ? await this.detectOverlay(session, signal) : undefined
     if (regional && guardGlobal && (guardedOverlay !== undefined || globalNodes?.some(node => ['dialog', 'alertdialog', 'alert'].includes(String(node.role?.value).toLowerCase())))) {

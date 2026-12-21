@@ -214,7 +214,7 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
     anchor: number
     isItem: boolean
     label?: string
-    lines: { index: number; text?: string }[]
+    lines: { index: number; depth: number; text?: string; isHeading?: boolean }[]
   }
   const scopes: Scope[] = [{ anchor: -1, isItem: false, lines: [] }]
   const stack: { depth: number; scope: number }[] = []
@@ -226,9 +226,15 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
     const parentScope = stack[stack.length - 1]?.scope ?? 0
     const body = OUTLINE_LINE.exec(line)?.[2] ?? ''
     const clean = body.replace(/\s*\[(?:ref|anchor)=e\d+\]$/u, '')
+    const isHeading = /^heading\b/u.test(body)
     const text = /^(?:heading|text|cell|rowheader|columnheader|caption)\b/u.test(body)
       && /"[^"\n]+"/u.test(body) ? clean : undefined
-    scopes[parentScope]!.lines.push({ index, ...text !== undefined ? { text } : {} })
+    scopes[parentScope]!.lines.push({
+      index,
+      depth,
+      ...text !== undefined ? { text } : {},
+      ...isHeading ? { isHeading: true } : {},
+    })
     scopeOf[index] = parentScope
     let scope = parentScope
     if (/^(?:listitem|row|group|region|article|form|dialog|alertdialog|navigation|main)\b/u.test(body)) {
@@ -238,7 +244,15 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
     }
     stack.push({ depth, scope })
   }
-  // 两遍线性扫描，只考虑同一区块的文字；后文不会跨进相邻条目。
+  const nearestHeadingBefore = (scope: Scope, anchorIndex: number): string | undefined => {
+    for (let i = scope.lines.length - 1; i >= 0; i -= 1) {
+      const row = scope.lines[i]!
+      if (row.index >= anchorIndex) continue
+      if (row.isHeading === true && row.text !== undefined) return row.text
+    }
+    return undefined
+  }
+  // 两遍线性扫描，只考虑同一区块的文字；后文不会跨进相邻条目，也不借用控件自身子树（缩进更深）的文本。
   for (const scope of scopes) {
     if (scope.isItem) {
       const seenParts: string[] = []
@@ -259,11 +273,16 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
         if (row.text !== undefined) previous = row.text
       }
     }
-    let next: string | undefined
+    const nextStack: { depth: number; text: string }[] = []
     for (let index = scope.lines.length - 1; index >= 0; index -= 1) {
       const row = scope.lines[index]!
-      if (scope !== scopes[0] && row.text === undefined) contexts[row.index] ??= next
-      if (row.text !== undefined) next = row.text
+      while (nextStack.length > 0 && nextStack[nextStack.length - 1]!.depth > row.depth) {
+        nextStack.pop()
+      }
+      if (scope !== scopes[0] && row.text === undefined && nextStack.length > 0) {
+        contexts[row.index] ??= nextStack[nextStack.length - 1]!.text
+      }
+      if (row.text !== undefined) nextStack.push({ depth: row.depth, text: row.text })
     }
   }
   for (const [index, scopeId] of scopeOf.entries()) {
@@ -271,9 +290,24 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
     let current = scopeId
     while (current !== 0) {
       const scope = scopes[current]!
-      const inherited = scope.label ?? (scope.parent !== 0 ? contexts[scope.anchor] : undefined)
-      if (inherited !== undefined) { contexts[index] = inherited; break }
-      current = scope.parent ?? 0
+      if (scope.label !== undefined) {
+        contexts[index] = scope.label
+        break
+      }
+      if (scope.isItem) {
+        // 无标签的独立条目不向外部非条目作用域借用无关上下文。
+        break
+      }
+      const parentId = scope.parent ?? 0
+      const parentScope = scopes[parentId]!
+      const inherited = parentScope.isItem
+        ? contexts[scope.anchor]
+        : (parentScope.label ?? nearestHeadingBefore(parentScope, scope.anchor) ?? (parentId !== 0 ? contexts[scope.anchor] : undefined))
+      if (inherited !== undefined) {
+        contexts[index] = inherited
+        break
+      }
+      current = parentId
     }
   }
   return contexts

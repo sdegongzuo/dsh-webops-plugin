@@ -1117,3 +1117,209 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
     expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, { hiddenEditableIds })).toBe(outline.rows.length)
   })
 })
+
+describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
+  it('过滤 Chromium AX 的字符串 invalid="false"，保留非默认 invalid 及字符串布尔状态属性', () => {
+    const outline = buildOutline([
+      node({
+        nodeId: '1',
+        role: { value: 'textbox' },
+        name: { value: '普通输入' },
+        properties: [
+          { name: 'invalid', value: { value: 'false' } },
+          { name: 'expanded', value: { value: 'false' } },
+          { name: 'checked', value: { value: 'false' } },
+          { name: 'pressed', value: { value: 'false' } },
+        ],
+        backendDOMNodeId: 1,
+      }),
+      node({
+        nodeId: '2',
+        role: { value: 'textbox' },
+        name: { value: '错误输入' },
+        properties: [{ name: 'invalid', value: { value: 'true' } }],
+        backendDOMNodeId: 2,
+      }),
+      node({
+        nodeId: '3',
+        role: { value: 'textbox' },
+        name: { value: '语法错误' },
+        properties: [{ name: 'invalid', value: { value: 'grammar' } }],
+        backendDOMNodeId: 3,
+      }),
+      node({
+        nodeId: '4',
+        role: { value: 'textbox' },
+        name: { value: '拼写错误' },
+        properties: [{ name: 'invalid', value: { value: 'spelling' } }],
+        backendDOMNodeId: 4,
+      }),
+    ])
+    const texts = outline.lines.map(line => line.text)
+    expect(texts[0]).toBe('textbox "普通输入" checked=false expanded=false pressed=false')
+    expect(texts[1]).toBe('textbox "错误输入" invalid=true')
+    expect(texts[2]).toBe('textbox "语法错误" invalid=grammar')
+    expect(texts[3]).toBe('textbox "拼写错误" invalid=spelling')
+  })
+
+  it('同源链接剥离 origin 为相对路径（先剥离再裁切），保留跨源与非 HTTP(S) 链接；无页源时保持兼容', () => {
+    const longSuffix = `/org/repo/releases/tag/${'v'.repeat(30)}`
+    const nodes: AxNode[] = [
+      node({ nodeId: 'a', role: { value: 'link' }, name: { value: 'Home' }, properties: [{ name: 'url', value: { value: 'https://github.com' } }], backendDOMNodeId: 1 }),
+      node({ nodeId: 'b', role: { value: 'link' }, name: { value: 'Repo' }, properties: [{ name: 'url', value: { value: 'https://github.com/deepseek-ai/deepseek-harness' } }], backendDOMNodeId: 2 }),
+      node({ nodeId: 'c', role: { value: 'link' }, name: { value: 'Query' }, properties: [{ name: 'url', value: { value: 'https://github.com?tab=stars' } }], backendDOMNodeId: 3 }),
+      node({ nodeId: 'd', role: { value: 'link' }, name: { value: 'Hash' }, properties: [{ name: 'url', value: { value: 'https://github.com#readme' } }], backendDOMNodeId: 4 }),
+      node({ nodeId: 'e', role: { value: 'link' }, name: { value: 'Long' }, properties: [{ name: 'url', value: { value: `https://github.com${longSuffix}` } }], backendDOMNodeId: 5 }),
+      node({ nodeId: 'f', role: { value: 'link' }, name: { value: 'Avatar' }, properties: [{ name: 'url', value: { value: 'https://avatars.githubusercontent.com/u/1' } }], backendDOMNodeId: 6 }),
+      node({ nodeId: 'g', role: { value: 'link' }, name: { value: 'Lookalike' }, properties: [{ name: 'url', value: { value: 'https://github.com.evil.test/x' } }], backendDOMNodeId: 7 }),
+      node({ nodeId: 'h', role: { value: 'link' }, name: { value: 'Mail' }, properties: [{ name: 'url', value: { value: 'mailto:a@b.com' } }], backendDOMNodeId: 8 }),
+    ]
+    const limits = { ...DEFAULT_SNAPSHOT_LIMITS, maxTextLength: 48 }
+    const withPageUrl = buildOutline(nodes, limits, { pageUrl: 'https://github.com/deepseek-ai/deepseek-harness' })
+    expect(withPageUrl.lines.map(line => line.text)).toEqual([
+      'link "Home" url=/',
+      'link "Repo" url=/deepseek-ai/deepseek-harness',
+      'link "Query" url=?tab=stars',
+      'link "Hash" url=#readme',
+      `link "Long" url=${longSuffix.slice(0, 47)}…`,
+      'link "Avatar" url=https://avatars.githubusercontent.com/u/1',
+      'link "Lookalike" url=https://github.com.evil.test/x',
+      'link "Mail" url=mailto:a@b.com',
+    ])
+
+    // 未传 pageUrl 时从 RootWebArea.url 回退解析
+    const withRootUrl = buildOutline([
+      node({
+        nodeId: 'root',
+        role: { value: 'RootWebArea' },
+        properties: [{ name: 'url', value: { value: 'https://github.com/foo' } }],
+        childIds: ['b', 'f'],
+      }),
+      nodes[1]!,
+      nodes[5]!,
+    ])
+    expect(withRootUrl.lines.map(line => line.text)).toEqual([
+      'link "Repo" url=/deepseek-ai/deepseek-harness',
+      'link "Avatar" url=https://avatars.githubusercontent.com/u/1',
+    ])
+
+    // 两者均无时保持完整 URL
+    const withoutOrigin = buildOutline([nodes[1]!])
+    expect(withoutOrigin.lines[0]?.text).toBe('link "Repo" url=https://github.com/deepseek-ai/deepseek-harness')
+  })
+
+  it('跳过纯空白 StaticText 的空 text 行且不计入丢弃/去重，同时保留代码块原始空白拼接', () => {
+    const tree: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['blank', 'code'] }),
+      node({ nodeId: 'blank', role: { value: 'StaticText' }, name: { value: '   \n\t  ' } }),
+      node({ nodeId: 'code', role: { value: 'code' }, childIds: ['t1', 't2', 't3'] }),
+      node({ nodeId: 't1', role: { value: 'StaticText' }, name: { value: 'const' } }),
+      node({ nodeId: 't2', role: { value: 'StaticText' }, name: { value: '  ' } }),
+      node({ nodeId: 't3', role: { value: 'StaticText' }, name: { value: 'x = 1;' } }),
+    ]
+    const outline = buildOutline(tree)
+    expect(outline.lines.map(line => line.text)).toEqual(['text "const"', 'text "x = 1;"'])
+    expect(outline.unfoldedLines.map(line => line.text)).toEqual(['text "const"', 'text "x = 1;"'])
+    expect(outline.droppedElements).toBe(0)
+    expect(outline.dedupedLines).toBe(0)
+    const block = outline.unfoldedLines.find(line => line.block !== undefined)?.block
+    expect(block).toBe('const  x = 1;')
+  })
+
+  it('折叠命名交互控件/标题下冗余叶子 text，保留超长被裁切子文本与多 span 重复按钮折叠', () => {
+    const longChild = `prefix ${'x'.repeat(140)} END_MARKER`
+    const tree: AxNode[] = [
+      node({
+        nodeId: 'root',
+        role: { value: 'RootWebArea' },
+        properties: [{ name: 'url', value: { value: 'https://github.com/deepseek-ai/deepseek-harness/releases' } }],
+        childIds: ['reg', 'dir', 'assets', 'clipped-link', 'dup-list'],
+      }),
+      // 多锚点链：region > heading[anchor] > text + link[ref] > text
+      node({
+        nodeId: 'reg',
+        role: { value: 'region' },
+        name: { value: 'v0.3.0-rc.3' },
+        childIds: ['h', 'l'],
+      }),
+      node({
+        nodeId: 'h',
+        role: { value: 'heading' },
+        name: { value: 'v0.3.0-rc.3' },
+        properties: [{ name: 'level', value: { value: 2 } }],
+        childIds: ['h-t'],
+        backendDOMNodeId: 10,
+      }),
+      node({ nodeId: 'h-t', role: { value: 'StaticText' }, name: { value: 'v0.3.0-rc.3' } }),
+      node({
+        nodeId: 'l',
+        role: { value: 'link' },
+        name: { value: 'v0.3.0-rc.3' },
+        properties: [
+          { name: 'url', value: { value: 'https://github.com/deepseek-ai/deepseek-harness/releases/tag/v0.3.0-rc.3' } },
+          { name: 'invalid', value: { value: 'false' } },
+        ],
+        childIds: ['l-t'],
+        backendDOMNodeId: 11,
+      }),
+      node({ nodeId: 'l-t', role: { value: 'StaticText' }, name: { value: 'v0.3.0-rc.3' } }),
+      // 目录链接
+      node({
+        nodeId: 'dir',
+        role: { value: 'link' },
+        name: { value: 'apps, (Directory)' },
+        properties: [{ name: 'url', value: { value: 'https://github.com/deepseek-ai/deepseek-harness/tree/main/apps' } }],
+        childIds: ['dir-t'],
+        backendDOMNodeId: 12,
+      }),
+      node({ nodeId: 'dir-t', role: { value: 'StaticText' }, name: { value: 'apps' } }),
+      // Assets 3 按钮：多 span 子文本 + 空白
+      node({
+        nodeId: 'assets',
+        role: { value: 'button' },
+        name: { value: 'Assets 3' },
+        properties: [{ name: 'invalid', value: { value: 'false' } }],
+        childIds: ['a-t1', 'a-ws', 'a-t2'],
+        backendDOMNodeId: 13,
+      }),
+      node({ nodeId: 'a-t1', role: { value: 'StaticText' }, name: { value: 'Assets' } }),
+      node({ nodeId: 'a-ws', role: { value: 'StaticText' }, name: { value: ' ' } }),
+      node({ nodeId: 'a-t2', role: { value: 'StaticText' }, name: { value: '3' } }),
+      // 子文本被裁切时不得折叠，以免丢失 fullText 缓存
+      node({
+        nodeId: 'clipped-link',
+        role: { value: 'link' },
+        name: { value: longChild },
+        childIds: ['clipped-t'],
+        backendDOMNodeId: 14,
+      }),
+      node({ nodeId: 'clipped-t', role: { value: 'StaticText' }, name: { value: longChild } }),
+      // 4 个多 span 重复按钮，mirrorRowsOf 应能完整折叠且不留残余标签行
+      node({ nodeId: 'dup-list', role: { value: 'list' }, childIds: ['db0', 'db1', 'db2', 'db3'] }),
+      ...[0, 1, 2, 3].flatMap(i => [
+        node({ nodeId: `db${i}`, role: { value: 'button' }, name: { value: 'Assets 3' }, childIds: [`db${i}-a`, `db${i}-s`, `db${i}-n`], backendDOMNodeId: 100 + i }),
+        node({ nodeId: `db${i}-a`, role: { value: 'StaticText' }, name: { value: 'Assets' } }),
+        node({ nodeId: `db${i}-s`, role: { value: 'StaticText' }, name: { value: ' ' } }),
+        node({ nodeId: `db${i}-n`, role: { value: 'StaticText' }, name: { value: '3' } }),
+      ]),
+    ]
+    const outline = buildOutline(tree)
+    const rendered = outline.lines.map(line => `${'  '.repeat(line.depth)}${line.text}`).join('\n')
+    expect(rendered).not.toContain('invalid=false')
+    expect(rendered).not.toContain('https://github.com')
+    expect(rendered).not.toContain('text "v0.3.0-rc.3"')
+    expect(rendered).not.toContain('text "apps"')
+    expect(rendered).not.toContain('text "Assets"')
+    expect(rendered).not.toContain('text "3"')
+    expect(rendered).toContain('url=/deepseek-ai/deepseek-harness/releases/tag/v0.3.0-rc.3')
+    expect(rendered).toContain('url=/deepseek-ai/deepseek-harness/tree/main/apps')
+    expect(rendered).toContain('(folded) button "Assets 3" ×5')
+    // 锚点与链接 ref 都完整保留
+    expect(outline.rows.filter(row => row.backendNodeId === 10 && row.anchor === true)).toHaveLength(1)
+    expect(outline.rows.filter(row => row.backendNodeId === 11 && row.anchor !== true)).toHaveLength(1)
+    // 被裁切的子文本及其 full 原文完整保留
+    expect(outline.unfoldedLines.some(line => line.full === longChild)).toBe(true)
+    // 无空 `- text` 行
+    expect(outline.lines.some(line => line.text === 'text')).toBe(false)
+  })
+})

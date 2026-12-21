@@ -74,6 +74,8 @@ interface Harness {
   snapshotResponse: BrowserSnapshot
   /** 设置后 `mutate` 结果带上 `openedTabs`（模拟点击弹出了新标签页）。 */
   openedTabs: BrowserTabInfo[] | undefined
+  /** 设置后 `mutate` 结果带上 `openedTabSnapshot` 并省略主表 `snapshot`（模拟 AC-21）。 */
+  openedTabSnapshot: BrowserSnapshot | undefined
   /**
    * 设置后 `tabs` 回执带上 `affectedSessionIds`（模拟「迁移波及了整个弹窗家族」）。
    * 用来验证工具层按这张清单**逐个**丢本地大纲，而不是只丢请求目标那一个。
@@ -165,6 +167,7 @@ function mount(): Harness {
     failOpen: undefined,
     snapshotResponse: SNAPSHOT,
     openedTabs: undefined,
+    openedTabSnapshot: undefined,
     affectedTabs: undefined,
     mutateNavigated: false,
     mutateSatisfied: true,
@@ -303,7 +306,10 @@ function mount(): Harness {
           ...(args.kind === 'wait' || ((args.kind === 'click' || args.kind === 'press') && args.waitText !== undefined))
             ? { satisfied: harness.mutateSatisfied } : {},
           ...(args.kind === 'wait' || ((args.kind === 'click' || args.kind === 'press') && (args.observe === true || args.waitText !== undefined)))
-            ? { snapshot: harness.snapshotResponse } : {},
+            ? (harness.openedTabSnapshot !== undefined
+              ? { openedTabSnapshot: harness.openedTabSnapshot }
+              : { snapshot: harness.snapshotResponse })
+            : {},
           ...harness.mutateCompletion !== undefined ? { completion: harness.mutateCompletion } : {},
           ...harness.pageChanged !== undefined ? { pageChanged: harness.pageChanged } : {},
           ...harness.openedTabs !== undefined ? { openedTabs: harness.openedTabs } : {},
@@ -1136,6 +1142,53 @@ describe('webpage_tabs and the P1 mutation tools', () => {
     })
     // required 之外的字段一旦出现，必须能被工具输出契约接受。
     expect(validateJsonSchemaValue(tool(harness, 'webpage_mouse').output.schema, value)).toEqual([])
+    // 无 observe=true 但弹出新标签时，渲染不得误报 The click did NOT navigate。
+    const rendered = String((tool(harness, 'webpage_mouse').output.render({ session_id: 's1' }, value as never)[0] as { text: string }).text)
+    expect(rendered).toContain('NEW TAB(S) OPENED')
+    expect(rendered).not.toContain('The click did NOT navigate')
+  })
+
+  it('AC-21: caches opened_tab_snapshot for webpage_find and renders popup observation without misleading hints', async () => {
+    harness.openedTabs = [{ sessionId: 't2', url: 'https://example.com/detail', title: '详情页' }]
+    harness.openedTabSnapshot = {
+      kind: 'snapshot',
+      sessionId: 't2',
+      epoch: 1,
+      url: 'https://example.com/detail',
+      title: '详情页',
+      outline: 'button "独特详情按钮" [ref=e7]',
+      refs: [{ ref: 'e7', role: 'button', name: '独特详情按钮' }],
+      truncated: false,
+      outlineLines: 1,
+    }
+    const mouse = tool(harness, 'webpage_mouse')
+    const value = await mouse.execute({ session_id: 's1', action: 'click', ref: 'e1', observe: true }, exec()) as Record<string, unknown>
+
+    expect(validateJsonSchemaValue(mouse.output.schema, value)).toEqual([])
+    expect(value).toMatchObject({
+      session_id: 's1',
+      url: SESSION.url,
+      epoch: 4,
+      navigated: false,
+      opened_tabs: [{ session_id: 't2', url: 'https://example.com/detail', title: '详情页' }],
+      opened_tab_snapshot: { session_id: 't2', url: 'https://example.com/detail', epoch: 1 },
+    })
+    expect(value).not.toHaveProperty('snapshot')
+
+    const rendered = String((mouse.output.render({ session_id: 's1' }, value as never)[0] as { text: string }).text)
+    expect(rendered).toContain('NEW TAB(S) OPENED')
+    expect(rendered).toContain('session_id=s1 is still open')
+    expect(rendered).toContain('refs are unaffected')
+    expect(rendered).toContain('Observation of newly opened tab (session_id=t2):')
+    expect(rendered).toContain('独特详情按钮')
+    expect(rendered).not.toContain('The click did NOT navigate')
+    expect(rendered).not.toContain('Use refs from the attached regional snapshot')
+
+    // 新标签快照已写入 SnapshotCache，后续对新标签的 webpage_find 立即可查。
+    const found = await tool(harness, 'webpage_find').execute({ session_id: 't2', query: '独特详情按钮' }, exec()) as {
+      matches: Array<{ ref: string }>
+    }
+    expect(found.matches.map(item => item.ref)).toEqual(['e7'])
   })
 
   it('returns a schema-valid dispatched-action receipt when post-action observation fails', () => {

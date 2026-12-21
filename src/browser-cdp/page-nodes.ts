@@ -638,7 +638,7 @@ export class PageNodes {
       {
         objectId,
         functionDeclaration: scroll
-          ? `function () { this.scrollIntoView({ block: "center", inline: "center" });${measure}`
+          ? `function () { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });${measure}`
           : `function () {${measure}`,
         returnByValue: true,
       },
@@ -969,7 +969,7 @@ export class PageNodes {
         try {
           await session.connection.send('Runtime.callFunctionOn', {
             objectId: ownerId,
-            functionDeclaration: 'function () { this.scrollIntoView({ block: "center", inline: "center" }); }',
+            functionDeclaration: 'function () { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); }',
           }, this.nodeOptions(signal))
         } catch {
           // 外层滚不到不在这里失败；下面的视口检查会拒绝打到屏幕外。

@@ -225,6 +225,8 @@ const NON_HOST_TEXT_ROLES = new Set(['statictext', 'inlinetextbox', 'linebreak',
 export interface SnapshotBuildOptions {
   /** 被判定为隐藏/辅助代理的可编辑节点 `backendDOMNodeId`（整棵子树跳过）。 */
   readonly hiddenEditableIds?: ReadonlySet<number>
+  /** 当前页面 URL（用于同源链接压缩为相对路径 `/...`；缺省时回退尝试 `RootWebArea.url`）。 */
+  readonly pageUrl?: string
 }
 
 /** 大纲里的一行。`targetRow` 指向同一次构建产出的 `rows` 下标。 */
@@ -375,17 +377,42 @@ function propertyValue(node: AxNode, name: string): unknown {
   return undefined
 }
 
+/** 解析 HTTP(S) 源站 origin（用于同源链接相对路径压缩）；非 HTTP(S) 或非法 URL 返回 undefined。 */
+function httpOriginOf(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.length === 0) return undefined
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 对同源链接剥离 origin 前缀，保留跨源链接与非 HTTP(S) 协议原样。 */
+function compactLinkUrl(raw: string, pageOrigin: string | undefined): string {
+  if (pageOrigin === undefined || !raw.startsWith(pageOrigin)) return raw
+  if (raw.length === pageOrigin.length) return '/'
+  const next = raw[pageOrigin.length]
+  if (next === '/' || next === '?' || next === '#') return raw.slice(pageOrigin.length)
+  return raw
+}
+
 /** 把 `properties` 压成 `k=v` 片段；没有任何可报告属性时返回空数组。 */
-function describeProperties(node: AxNode, maxLength: number): string[] {
+function describeProperties(node: AxNode, maxLength: number, pageOrigin?: string): string[] {
   const parts: string[] = []
   for (const name of REPORTED_PROPERTIES) {
     const value = propertyValue(node, name)
     if (value === undefined || value === false) continue
+    // Chromium AXTree 对 invalid 发送 token 字符串 "false"，并非 boolean false。
+    if (name === 'invalid' && typeof value === 'string' && value.toLowerCase() === 'false') continue
     if (value === true) {
       parts.push(name)
       continue
     }
-    parts.push(`${name}=${clip(String(value), maxLength)}`)
+    const rawText = name === 'url' && typeof value === 'string'
+      ? compactLinkUrl(value, pageOrigin)
+      : String(value)
+    parts.push(`${name}=${clip(rawText, maxLength)}`)
   }
   return parts
 }
@@ -421,6 +448,7 @@ function renderLine(
   maxLength: number,
   actionable: boolean,
   implicitEditableKind?: 'richtext' | 'plaintext',
+  pageOrigin?: string,
 ): string | undefined {
   const rawValue = stringValue(node.value)
   const clippedValue = rawValue !== undefined ? clip(rawValue, maxLength) : ''
@@ -435,7 +463,7 @@ function renderLine(
   if (name.length > 0) parts.push(`"${name}"`)
   if (!isStaticText && hasValue) parts.push(`value="${clippedValue}"`)
   if (implicitEditableKind !== undefined) parts.push(`editable=${implicitEditableKind}`)
-  if (!isStaticText) parts.push(...describeProperties(node, maxLength))
+  if (!isStaticText) parts.push(...describeProperties(node, maxLength, pageOrigin))
   return parts.join(' ')
 }
 
@@ -563,6 +591,17 @@ export function buildOutline(
 
   const threshold = limits.foldRepeatThreshold ?? DEFAULT_FOLD_REPEAT_THRESHOLD
   const hiddenEditableIds = options?.hiddenEditableIds
+  let pageOrigin = httpOriginOf(options?.pageUrl)
+  if (pageOrigin === undefined) {
+    for (const root of roots) {
+      if (roleOf(root) !== 'rootwebarea') continue
+      const rootUrl = propertyValue(root, 'url')
+      if (typeof rootUrl === 'string') {
+        pageOrigin = httpOriginOf(rootUrl)
+        if (pageOrigin !== undefined) break
+      }
+    }
+  }
 
   // ---- 第一遍：全量走树，产出候选行（不结算预算）----
   const candidates: { depth: number; text: string; role: string; name: string; raw: string; backendNodeId?: number; parentAxId?: string | undefined; targetRow?: number; foldKey?: string }[] = []
@@ -633,6 +672,7 @@ export function buildOutline(
       limits.maxTextLength,
       actionable,
       implicitEditable ? editableKind : undefined,
+      pageOrigin,
     )
     if (text !== undefined) {
       const targetRow = (actionable || anchorRow) && typeof node.backendDOMNodeId === 'number'
@@ -796,6 +836,22 @@ export function buildOutline(
     }
   }
 
+  // 命名交互控件/标题下的冗余叶子文本（如 `button "Assets 3" > text "Assets" + text "3"`、
+  // `link ".github, (Directory)" > text ".github"`、多锚点链下逃逸同名链去重的 `text "X"`）。
+  // 跳过被裁切的文本（`normalizeText(raw) !== name`），避免丢失 `fullText` 缓存。
+  for (const [index, candidate] of candidates.entries()) {
+    if (redundantRows.has(index)) continue
+    if (candidate.role !== 'statictext' || candidate.targetRow !== undefined) continue
+    if ((childrenOf.get(index)?.length ?? 0) !== 0) continue
+    if (candidate.name.length === 0 || normalizeText(candidate.raw) !== candidate.name) continue
+    const parentIndex = parentOf[index]
+    if (parentIndex === undefined) continue
+    const parent = candidates[parentIndex]
+    if (parent === undefined) continue
+    if (!ACTIONABLE_ROLES.has(parent.role) && parent.role !== 'heading') continue
+    if (parent.name.length > 0 && parent.name.includes(candidate.name)) redundantRows.add(index)
+  }
+
   // ---- 折叠决策：同 (role, name) 的**可折叠**实例数 ≥ 阈值即折，只留首个 ----
   //
   // 折叠单元是「实例行 + 它下面与它同名的标签行」。这一条是**真机实测**逼出来的：Chrome 的
@@ -811,8 +867,13 @@ export function buildOutline(
     const descendants = descendantsOf(index)
     const labels: number[] = []
     for (const descendant of descendants) {
-      const child = candidates[descendant] as { role: string; name: string }
-      if (child.role !== 'statictext' || child.name !== self.name) return undefined
+      const child = candidates[descendant] as { role: string; name: string; raw: string }
+      if (child.role !== 'statictext') return undefined
+      const isWhitespace = child.name.length === 0
+      const isSubstringLabel = child.name.length > 0
+        && normalizeText(child.raw) === child.name
+        && self.name.includes(child.name)
+      if (!isWhitespace && !isSubstringLabel) return undefined
       labels.push(descendant)
     }
     return labels
@@ -913,6 +974,9 @@ export function buildOutline(
   }
 
   for (const [index, candidate] of candidates.entries()) {
+    // 纯空白 StaticText 已在上方 staticByParent 中保留原始空白供代码块还原，
+    // 输出阶段直接跳过空 `- text` 行，不计入 droppedElements 或 dedupedLines。
+    if (candidate.role === 'statictext' && candidate.name.length === 0) continue
     const full = candidate.raw.length > 0 && candidate.raw !== candidate.name
       ? capTextRead(candidate.raw)
       : undefined

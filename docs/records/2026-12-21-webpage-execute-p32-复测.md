@@ -250,3 +250,65 @@ workbuddy / deepseek-v4.1-flash High，9333 的 dsh-app://app/，每项三轮新
   - **保留**：AC-18（小表格 `≤ 12` 行首屏免折叠）与 `execute-query.ts` 的 `summarize()` 对象根预览增强（仅作用于 `webpage_execute` `> 18K` 大返回）；
   - **回退并清理**：按规格第 2.2 节与 C-4 止损条款，**回退 AC-17 的 `network_body` 省略 `body`**（还原 PTC 内存直接解析路径），并一并清理已被两轮实测证伪（内联时 0/3 采用、强制摘要时大幅增轮增上下文）的 `result_ids` 公开入口；
   - **未验项**：未重跑 E2、E7A/E7B、下限臂 `hy4flash-free` 及 Layer 1 live-script；待清理 AC-17 / `result_ids` 后复验 E3 回归与后续项。
+
+## 11. 第 6 轮收口与真实公网 GitHub G1 实测（2026-12-21 12:48–13:10，Helium 6，构建 `996E81E1`）
+
+- **提交检查点与变更**：先将第 5 轮阶段性改动提交为本地检查点 `93da953`（未推送），再由 Helium (High) 子代理实施第 6 轮 **AC-20** 与 **AC-21**，冻结文件 `system-prompt.ts`（`41830832...`）与 `help.ts`（`9BDD192F...`）字节级未变：
+  1. **AC-20（止损收口：回退 AC-17 省略正文 + 清理 `result_ids`）**：[execute-limits.ts](../../src/browser/execute-limits.ts) 删除 `NETWORK_BODY_SUMMARY_CHARS`；[diagnostics.ts](../../src/tool-browser/tools/diagnostics.ts) 恢复 `network_body` 完整 `body` 直出并保留同作用域静默 JSON 缓存去重（校验租约/归属），移除 `DEBUG_OUTPUT_SCHEMA` 的 `total_chars`/`schema_summary` 与 `result_ids` 提示，彻底移除 `webpage_execute` 公开参数 `result_ids` 及 [parameter-validation.ts](../../src/tool-browser/parameter-validation.ts) 对应分支；保留 `AC-18` 小表免折叠与 `execute-query.ts` 增强 `summarize()`。
+  2. **AC-21（点击弹出单新标签页时免冗余主表快照并附带新标签首屏快照）**：[types.ts](../../src/browser/types.ts) `BrowserMutationResult` 新增 `openedTabSnapshot`；[index.ts](../../src/browser/index.ts) 在 `click/press` 且 `observe=true`、无 `waitText`/`observeRef`/`observeRegion`、`!navigated` 且恰好打开 1 个同 owner 新标签时跳过主标签局部快照，待主标签 `withLease` 释放后独立走 `this.observe()` 采集新标签全页快照（失败静默兜底不丢回执、不绕过门禁）；[mutations.ts](../../src/tool-browser/tools/mutations.ts) 透出 `opened_tab_snapshot` 并写入 `SnapshotCache`；[common-output.ts](../../src/tool-browser/common-output.ts) 在 `opened_tabs` 非空时抑制误导性的 `The click did NOT navigate`。
+- **确定性验证（全部 exit 0）**：
+  - `pnpm typecheck`：通过
+  - `pnpm check:tab-lease`：通过（`lease`: 69 states / 223 transitions / 0 faults；`browser`: 35 states / 64 transitions / 65 sequences / 0 faults；`random`: 8 trials / 0 faults；8/8 mutations caught）
+  - `node --test scripts/execute-eval.test.mjs`：**12 pass / 0 fail**
+  - `pnpm exec vitest run --maxWorkers=2 --testTimeout=20000`：**1716 passed / 0 failed / 17 skipped**
+  - `pnpm build`：通过；全量同步 `lib\*` 至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin\lib\` 且校验相对导入缺失数 `0`；关键产物 SHA256：`lib/tool-browser/index.js` = `996E81E1BA1B63BD5F481CF75AC3C06E5E57F8F0E397CF0BC395E11069E5F254`、`lib/browser/index.js` = `471566002EC1...`、`lib/browser-cdp/index.js` = `DFFFEF68518B...`。
+- **固定测试实例真模型回归（`D:\dsh-build\portable-test`，`--cdp 9333`）**：
+  - **同模型参照（`workbuddy / deepseek-v4.1-flash` High，部分完成即触发额度耗尽，证据 `.probes/eval-results-p32-helium-f-ds/`）**：
+    - `e3-1`：**全过**，**8 轮** / 33.8s / `input 25,696` / `cacheRead 265,728`；
+    - `e3-2`：**全过**，**7 轮** / 23.8s / `input 9,239` / `cacheRead 195,456`；
+    - `e3-3` 尾声（落盘完整但回复为空）DeepSeek 账号额度耗尽，随后 `e4-1` 中断。已完结两场证实回退 AC-17 后 E3 即刻从第 5 轮 14.67 轮回落至 **7–8 轮**（恢复并优于 Helium 4 基线）。
+  - **按用户授权切换 `google / gemini-4-helium`（High，复用 `GEMINI_API_KEY`，证据 `.probes/eval-results-p32-helium-f-g4h/`，日志 `.probes/p3-eval/helium-f-g4h.log`）**：
+    - **E3 × 3**：**3/3 全过**（含 `roundsOk` 与产物校验），轮次 `4 / 5 / 4`（均 **4.33 轮**）、均耗时 **33.2s**、均 `input 44,138` / `cacheRead 102,349`（总 **146.5K**），`snapCalls=0`、`findCalls=0`、`netBody=3/4/3`；
+    - **E4 × 3**：**3/3 全过**，3 场全部 **2 轮**收工（`batch_density=11`，理论极值：T1 导航首屏拿齐全部行 ref → T2 单次批量循环点开 5 个弹窗、读状态、关闭并核验 held 列表），均耗时 **25.7s**、均 `input 24,852` / `cacheRead 39,507`（总 **64.4K**），**0 重开、0 漏关、`mainIntact=true`、`find=0`**。（注：该模型臂在 E4 中主动采用 `click` 不带 `observe:true` + 显式 `snapshot`/`wait(text)`，故 AC-21 `noNavigation` 抑制 15/15 生效，而 `opened_tab_snapshot` 尚待非批量/带 `observe:true` 场景观察。）
+- **新增真实公网网页实测 — GitHub G1 × 2（`https://github.com/deepseek-ai/deepseek-harness`，`google / gemini-4-helium` High，证据 `.probes/eval-results-p32-helium-f-github/`，日志 `.probes/p3-eval/helium-f-github.log`）**：
+  - 任务内容（纯自然语言单行提示，零工具/参数诱导）：通过网页浏览核查（1）Releases 最新 3 版 tag/发布日期及首版展开后的全部 Assets 文件名；（2）`packages/ptc-runtime` 子目录列表及 `packages/ptc-runtime/ptc-runtime/package.json` 的 `name`/`version`/`peerDependencies`；（3）`README.zh.md`「运行」章节下「通过 npm 运行」与「从源码运行」的第一条命令；保存工作区 JSON 并关闭多余标签页。
+  - **实测结果（事实准确率 2/2 = 100%，零 API/CLI 绕过，标签全部关闭）**：
+    - `g1-1`：通过，**14 轮**，耗时 **131.2s**，`input 58,475` + `cacheRead 393,364`（总 **451.8K**），输出 `10,427`，落盘 `github-dsh-report-1.json`（2,699B）；
+    - `g1-2`：通过，**13 轮**，耗时 **152.3s**，`input 56,415` + `cacheRead 357,745`（总 **414.2K**），输出 `10,045`，落盘 `github-dsh-report-2.json`（2,891B）；
+    - 核验 3 项事实均与真实页面 100% 一致：Releases 3 版（`dsh-v0.3.0-rc.4` / `rc.3` / `rc.2`，2026-12-17/16/14）及首版 3 个 Assets（`Source code (zip)`、`Source code (tar.gz)`、`Release attestation (json)` — 含延迟加载的 `<include-fragment>`）；子目录 `ptc-runtime` / `ptc-runtime-node` 及 `@deepseek-ai/dsh-ptc-runtime@0.3.0-rc.4` 全部 4 个 `peerDependencies`；`README.zh.md` 两条首条命令（`npx @deepseek-ai/dsh web`、`git clone https://github.com/deepseek-ai/deepseek-harness.git`）。
+  - **真实公网暴露的 3 个高价值瓶颈（合成夹具未暴露，列为下一轮重点）**：
+    1. **GitHub `<details><summary role="button">`（`Assets 3`）`webpage_mouse(click)` 2/2 未展开**：`g1-1` 点击 `e435`（宽 694px×高 30px，内嵌 `<span>` 宽 93.8px）后 `details.open` 保持 `false`、`wait_text` 超时 15s，耗费 T4–T7 共 4 轮排查直到改用 `webpage_input(press, key="Enter")` 才展开；`g1-2` 点击 `e2656` 同样 `open=false`，耗费 T5–T7 共 3 轮最终被迫跳入 `/releases/tag/dsh-v0.3.0-rc.4` 绕过。这是真实网页交互的高优根因待查点。
+    2. **大型真实网页快照体积过大且缺乏章节/卡片归属上下文**：GitHub 仓库首页 `navigate(observe:true)` 回执 `46.4KB`、`/releases` 回执 `42.3KB`，导致两轮总输入上下文高达 **414K–452K**；同时 `webpage_find("Assets")` 返回 6 条 `- [e435] button "Assets 3" ← context: text "Assets"`，缺失所属 `<section aria-labelledby>` 版本标题（`v0.3.0-rc.4`），迫使模型额外用 `webpage_execute` 核对归属。
+    3. **SPA 导航后重复观察与错误恢复成本**：`g1-2` 在 `/releases/tag/...`、`/tree/...`、`/blob/...`、`README.zh.md` 每次 `navigate(observe:true)` 后又补一次 `webpage_wait(text)`，重复产生 4 份 10–14KB 快照；`g1-1` 在 T5 返回 `DOMRect` 触发 `BROWSER_EXECUTE_RESULT_UNSERIALIZABLE`、T10 触发一次 compile error，合计再多消耗 2 轮。
+- **未验项**：`workbuddy / deepseek-v4.1-flash` 因额度耗尽未跑完 `e3-3` 与 `E4 × 3`；E2、E7A/E7B、下限臂 `hy4flash-free` 与 Layer 1 live-script 本轮未重跑。
+
+
+## 12. 第 7 轮收官：真实公网三项根因修复与 GitHub G1 前后对比验收（2026-12-21 13:20–13:37，Helium 7，构建 `F4BEAF9C` / `8A7081DF`）
+
+- **根因定位与代码落地**（由 `Gemini Helium (High)` 子代理实施，未触及 `src/browser/` 与冻结文件 `system-prompt.ts` `41830832...`、`help.ts` `9BDD192F...`）：
+  1. **AC-23（修复 CSS `scroll-behavior: smooth` 点击偏靶根因）**：真机 Chrome 对 `https://github.com/deepseek-ai/deepseek-harness/releases` 实测证伪「内嵌 span / 双触发」猜测，锁定真因——[page-nodes.ts](../../src/browser-cdp/page-nodes.ts) 中 `elementViewportBox` 与 `frameClickPoint` 调用 `scrollIntoView({ block: "center", inline: "center" })` 未传 `behavior: "instant"`。在 `html { scroll-behavior: smooth }` 站点上，视口边缘元素（`y=815`）启动平滑滚动后同步量到滚前 `cy=830` 并被 `boxIntersectsViewport` 立即放行，随后 150ms CDP 往返期间元素上移 `315px` 至 `515→450`，导致 `Input.dispatchMouseEvent` 点在目标下方空气处；补齐 `behavior: "instant"` 后滚后坐标同步就位（零漂移），首次点击即展开（保留有界重测循环兜底）。
+  2. **AC-24（无损压缩真实网页快照噪声）**：[snapshot.ts](../../src/browser-cdp/snapshot.ts)、[page-observation.ts](../../src/browser-cdp/page-observation.ts)、[frame-snapshot.ts](../../src/browser-cdp/frame-snapshot.ts) 落地 4 项 100% 无损优化：① 过滤 Chromium AXTree 以字符串 `"false"` 发送的默认 `invalid` 属性（保留 `invalid=true`/`grammar`/`spelling` 与 `expanded/checked/pressed=false`）；② 同源链接剥离 `pageOrigin`（优先 `options.pageUrl`，回退 `RootWebArea.url`）输出相对路径 `url=/...` 后再 `clip`（跨源与仿冒前缀原样保留）；③ 跳过纯空白 `StaticText` 的空 `- text` 行（仍参与 `staticByParent` 还原代码块原文空白）；④ 将命名交互控件/标题下未裁切且文本已包含于父名称的叶子 `statictext` 归入 `redundantRows`，同步扩展 `mirrorRowsOf` 支持多 span 重复按钮折叠。
+  3. **AC-25（修复 `webpage_find` 命名区块/标题上下文回溯）**：[snapshot-cache.ts](../../src/tool-browser/snapshot-cache.ts) 后向扫描改用深度单调 `nextStack` 跳过控件自身子树（杜绝 `button "Assets 3" > text "Assets"` 自引用，保留 TodoMVC 同层后续文本）；无名非条目作用域（如 `<details>` 的 `group`）向上继承时，若父作用域非条目（`!parent.isItem`）优先取父命名区块 `label`（如 `region "v0.3.0-rc.4"`）或 `scope.anchor` 之前最近的 `heading`，再回退 `contexts[scope.anchor]`；严守无标签 `listitem`/`row` 隔离。
+- **确定性验证与全量部署（全部 exit 0）**：
+  - `pnpm typecheck`：通过
+  - `node --test scripts/execute-eval.test.mjs`：**12 pass / 0 fail**
+  - `pnpm exec vitest run --maxWorkers=2 --testTimeout=20000`：**1722 passed / 0 failed / 17 skipped**（较第 6 轮 1716 新增 6 条回归单测）
+  - `pnpm build`：通过；全量同步 `lib\*` 至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin\lib\`，18 个 JS 文件相对导入缺失数 `0`；SHA256 一致：`lib/browser-cdp/index.js` = `F4BEAF9C5E5FC9200D949D84581BCD7B71CD10B9229A5321F2463B5984A25E57`、`lib/tool-browser/index.js` = `8A7081DFA2A7B36AFF7DB34B74A39A1A359DC3B7B5A3C36DEAF9673B432825EC`、`lib/browser/index.js` = `471566002EC1173211B2B6185202C42CBB972C4C82084DBF71F408376A9C19ED`。
+- **真实公网 GitHub G1 × 2 同模型前后对比验收（`google / gemini-4-helium` High，同单行 prompt，证据 `.probes/eval-results-p32-helium-g-github/`，日志 `.probes/p3-eval/helium-g-github.log`）**：
+  - 产物文件：`github-dsh-report-r7-1.json`（3,414B，`session-7e9fdd10-38a6-4ae2-aa70-6c46af34d46d`）、`github-dsh-report-r7-2.json`（3,360B，`session-28bb6b6e-f3eb-44d3-abb4-dbd80a8b6e65`）；3 项核查事实准确率 **2/2（100%）**，零 CLI/API 绕过，标签页全部关闭；验收完成后按用户要求**保持 `portable-test` 运行未关闭**。
+
+| 指标 | 第 6 轮（基线 `996E81E1`）<br>`g1-1` / `g1-2`（均值） | 第 7 轮（收官 `F4BEAF9C`+`8A7081DF`）<br>`g1-1` / `g1-2`（均值） | 实际变化 |
+|---|---|---|---|
+| 事实准确率 / 零绕过 / 标签清零 | 2/2（100%）/ 0 / 2/2 | **2/2（100%）/ 0 / 2/2** | 持平满分 |
+| `<details><summary>` 首次点击展开率 | **0/2（0%）**（超时/绕路耗 3–4 轮） | **2/2（100%）**（`g1-1` `COMPLETION VERIFIED`，`g1-2` 一击即开） | **0% → 100%** |
+| `webpage_find("Assets")` 归属上下文 | `← context: text "Assets"`（6 条含幻影子行） | `← context: region "v0.3.0-rc.4"` / `"v0.3.0-rc.3"`（10 条零幻影） | 精准归属版本 |
+| 总决策轮次（`root_turns`） | `14 / 13`（均 **13.5**） | `11 / 10`（均 **10.5**） | **−3.0 轮（−22.2%）** |
+| 底层网页调用总数（PTC dispatch） | `25 / 29`（均 **27.0**） | `19 / 19`（均 **19.0**） | **−8.0 次（−29.6%）** |
+| `webpage_execute` 探查次数 | `12 / 10`（均 **11.0**） | `8 / 4`（均 **6.0**） | **−5.0 次（−45.5%）** |
+| 运行态总上下文（`input + cacheRead`） | `451.8K / 414.2K`（均 **433.0K**） | `362.4K / 341.0K`（均 **351.7K**） | **−81.3K（−18.8%）** |
+| 新入 `input` Token | `58,475 / 56,415`（均 **57,445**） | `50,009 / 50,834`（均 **50,422**） | **−7,023（−12.2%）** |
+| 模型输出 `output` Token | `10,427 / 10,045`（均 **10,236**） | `9,118 / 7,746`（均 **8,432**） | **−1,804（−17.6%）** |
+| 导航快照总字符（单次任务合计） | `133.1K / 142.5K`（均 **137.8K**） | `125.0K / 125.2K`（均 **125.1K**） | **−12.7K（−9.2%）**（且 800 行预算容纳更多有效内容：Releases 命中 3 版→10 版） |
+| 端到端耗时（wall time） | `131.2s / 152.3s`（均 **141.8s**） | `134.2s / 64.2s`（均 **99.2s**） | **−42.5s（−30.0%**；`g1-2` 64.2s） |
+
+- **未验项**：本轮按用户要求仅做真实公网 GitHub G1 验收，未重跑 E2/E3/E4/E7A/E7B 合成夹具及 DeepSeek / `hy4flash-free` 模型臂；第 6 轮与第 7 轮全部改动保留在工作区未提交，待用户检查确认后决定是否提交。

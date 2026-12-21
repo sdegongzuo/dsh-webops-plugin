@@ -1013,6 +1013,8 @@ export interface BrowserMutationResult {
    * 模型点完弹窗链接会一直以为只有一个标签，整条弯路都从这儿开始。
    */
   readonly openedTabs?: readonly BrowserTabInfo[]
+  /** 本次操作新打开且归属本调用方的单个受控标签页的独立全页快照（免冗余主表快照时附带）。 */
+  readonly openedTabSnapshot?: BrowserSnapshot
   /** 被点击目标的身份（指针动作填）：未导航回执要用它报「点的是什么」。 */
   readonly target?: BrowserMutationTarget
   /** fill 实际走的写入路径：普通表单值、原生 select 或富文本 contenteditable。 */

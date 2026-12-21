@@ -1001,6 +1001,178 @@ describe('BrowserRuntime tab ownership', () => {
     expect(result.openedTabs?.map(tab => tab.sessionId)).toEqual(['popup'])
   })
 
+  it('AC-21: click(observe=true) opening a single owned tab skips main observe and attaches popup snapshot', async () => {
+    const { browser, provider, adopt } = await mountWithAdoptingProvider()
+    const alice = await browser.open({}, ALICE)
+    provider.sessions.set('popup', { sessionId: 'popup', url: 'https://pop.example/detail', title: '详情页' })
+    adopt('popup', alice.id)
+    const observeCalls: Array<{ sessionId: string; region: unknown }> = []
+    provider.mutate = async () => ({
+      kind: 'mutation',
+      sessionId: alice.id,
+      action: 'click',
+      epoch: 4,
+      url: 'https://main.example/list',
+      title: '列表页',
+      navigated: false,
+      openedTabs: [{ sessionId: 'popup', url: '', title: '' }],
+    })
+    provider.observe = async request => {
+      observeCalls.push({ sessionId: request.sessionId, region: request.kind === 'snapshot' ? request.region : undefined })
+      return {
+        kind: 'snapshot',
+        sessionId: request.sessionId,
+        epoch: 1,
+        url: 'https://pop.example/detail',
+        title: '详情页标题',
+        outline: 'button "关闭" [ref=e1]',
+        refs: [{ ref: 'e1', role: 'button', name: '关闭' }],
+        truncated: false,
+        outlineLines: 1,
+      }
+    }
+
+    const result = await browser.mutate({ kind: 'click', sessionId: alice.id, ref: 'e1', observe: true }, ALICE)
+    expect(observeCalls).toEqual([{ sessionId: 'popup', region: undefined }])
+    expect(result.snapshot).toBeUndefined()
+    // 主标签元数据必须严格保持原值，绝不被新标签覆盖。
+    expect(result.sessionId).toBe(alice.id)
+    expect(result.epoch).toBe(4)
+    expect(result.url).toBe('https://main.example/list')
+    expect(result.title).toBe('列表页')
+    expect(result.navigated).toBe(false)
+    // 新标签空 url/title 由快照补齐。
+    expect(result.openedTabs).toEqual([{ sessionId: 'popup', url: 'https://pop.example/detail', title: '详情页标题' }])
+    expect(result.openedTabSnapshot).toMatchObject({
+      kind: 'snapshot',
+      sessionId: 'popup',
+      epoch: 1,
+      url: 'https://pop.example/detail',
+      title: '详情页标题',
+    })
+    await browser.dispose()
+  })
+
+  it('AC-21: boundary cases keep original main-tab observe without openedTabSnapshot', async () => {
+    const cases: Array<{
+      name: string
+      request: Partial<{ observe: boolean; waitText: string; observeRef: string; observeRegion: { viewport: true } }>
+      navigated: boolean
+      openedCount: number
+    }> = [
+      { name: '2+ opened tabs', request: { observe: true }, navigated: false, openedCount: 2 },
+      { name: 'navigated=true', request: { observe: true }, navigated: true, openedCount: 1 },
+      { name: 'explicit observeRef', request: { observe: true, observeRef: 'e2' }, navigated: false, openedCount: 1 },
+      { name: 'explicit observeRegion', request: { observe: true, observeRegion: { viewport: true } }, navigated: false, openedCount: 1 },
+      { name: 'waitText', request: { observe: true, waitText: 'Done' }, navigated: false, openedCount: 1 },
+    ]
+    for (const item of cases) {
+      const { browser, provider, adopt } = await mountWithAdoptingProvider()
+      const alice = await browser.open({}, ALICE)
+      const openedTabs = Array.from({ length: item.openedCount }, (_, i) => {
+        const id = `popup-${i}`
+        provider.sessions.set(id, { sessionId: id, url: `https://pop.example/${i}`, title: `弹窗${i}` })
+        adopt(id, alice.id)
+        return { sessionId: id, url: `https://pop.example/${i}`, title: `弹窗${i}` }
+      })
+      const observedIds: string[] = []
+      provider.mutate = async req => ({
+        kind: 'mutation',
+        sessionId: alice.id,
+        action: req.kind === 'wait' ? 'wait' : 'click',
+        epoch: 4,
+        url: 'https://main.example/list',
+        title: '列表页',
+        navigated: item.navigated,
+        openedTabs,
+      })
+      provider.observe = async req => {
+        observedIds.push(req.sessionId)
+        return {
+          kind: 'snapshot',
+          sessionId: req.sessionId,
+          epoch: 5,
+          url: 'https://main.example/list',
+          title: '列表页',
+          outline: 'main',
+          refs: [],
+          truncated: false,
+          outlineLines: 1,
+        }
+      }
+
+      const result = await browser.mutate({ kind: 'click', sessionId: alice.id, ref: 'e1', ...item.request }, ALICE)
+      expect(observedIds, item.name).toEqual([alice.id])
+      expect(result.snapshot, item.name).toBeDefined()
+      expect(result.openedTabSnapshot, item.name).toBeUndefined()
+      await browser.dispose()
+    }
+  })
+
+  it('AC-21: popup observe failure falls back silently without dropping receipt or leaking cross-owner popups', async () => {
+    for (const code of ['BROWSER_TARGET_NOT_FOUND', 'BROWSER_CDP_COMMAND_TIMEOUT', 'BROWSER_HUMAN_HOLDING'] as const) {
+      const { browser, provider, adopt } = await mountWithAdoptingProvider()
+      const alice = await browser.open({}, ALICE)
+      provider.sessions.set('popup', { sessionId: 'popup', url: 'https://pop.example/', title: '弹窗' })
+      adopt('popup', alice.id)
+      provider.mutate = async () => ({
+        kind: 'mutation',
+        sessionId: alice.id,
+        action: 'click',
+        epoch: 4,
+        url: 'https://main.example/list',
+        title: '列表页',
+        navigated: false,
+        openedTabs: [{ sessionId: 'popup', url: 'https://pop.example/', title: '弹窗' }],
+      })
+      provider.observe = async () => {
+        throw new BrowserError(`failed: ${code}`, code)
+      }
+
+      const result = await browser.mutate({ kind: 'click', sessionId: alice.id, ref: 'e1', observe: true }, ALICE)
+      expect(result.openedTabSnapshot).toBeUndefined()
+      expect(result.observationError).toBeUndefined()
+      expect(result.openedTabs?.map(tab => tab.sessionId)).toEqual(['popup'])
+      expect(result.sessionId).toBe(alice.id)
+      await browser.dispose()
+    }
+
+    // 跨 owner 的弹窗绝不被观察或泄露。
+    const { browser, provider } = await mountWithProvider()
+    const alice = await browser.open({}, ALICE)
+    const bob = await browser.open({}, BOB)
+    const observedIds: string[] = []
+    provider.mutate = async () => ({
+      kind: 'mutation',
+      sessionId: alice.id,
+      action: 'click',
+      epoch: 4,
+      url: 'https://main.example/list',
+      title: '列表页',
+      navigated: false,
+      openedTabs: [{ sessionId: bob.id, url: 'https://bob.example/secret', title: 'B 机密' }],
+    })
+    provider.observe = async req => {
+      observedIds.push(req.sessionId)
+      return {
+        kind: 'snapshot',
+        sessionId: req.sessionId,
+        epoch: 5,
+        url: 'https://main.example/list',
+        title: '列表页',
+        outline: 'main',
+        refs: [],
+        truncated: false,
+        outlineLines: 1,
+      }
+    }
+    const result = await browser.mutate({ kind: 'click', sessionId: alice.id, ref: 'e1', observe: true }, ALICE)
+    expect(observedIds).toEqual([alice.id])
+    expect(result.openedTabs).toBeUndefined()
+    expect(result.openedTabSnapshot).toBeUndefined()
+    await browser.dispose()
+  })
+
   it('invalidates every migrated tab, not just the requested one (§3.2)', async () => {
     const { browser, provider, adopt } = await mountWithAdoptingProvider()
     const parent = await browser.open({}, ALICE)

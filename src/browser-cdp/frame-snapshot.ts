@@ -419,7 +419,7 @@ export function graftFrames(
       ? noticeOutline('（独立进程 iframe，这次没有读到内部。可以重新观察；若仍然读不到，这是当前能力边界）', 0)
       : frame.error !== undefined || frame.nodes.length === 0
         ? noticeOutline('（这个 iframe 暂时没有读到内容）', 0)
-        : buildOutline(frame.nodes, limitsForFrame)
+        : buildOutline(frame.nodes, limitsForFrame, frame.url.length > 0 ? { pageUrl: frame.url } : undefined)
     let grafted = decorate(base, frame)
     if (!frame.error && frame.nodes.length) {
       const label = { depth: 0, text: 'iframe frame_id=' + frame.id + ' ' + frame.url.slice(0,300).replace(/[\r\n]/g,' ') }
