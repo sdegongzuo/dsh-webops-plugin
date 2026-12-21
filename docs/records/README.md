@@ -12,6 +12,7 @@
 
 | 日期 | 主题 | 记录位置 |
 |---|---|---|
+| 2026-12-22 | IME 逐段组合、候选提交与取消保留原文：CDP 信任边界实测、compose steps/cancel/candidate_steps 回执、单测/构建/真实 Chrome 5/5；未更新固定实例、未跑真实模型复测 | [IME 逐段组合与取消](2026-12-22-ime-composition-controls.md) |
 | 2026-12-21 | 网页能力补齐：可信触摸/按住/IME、瞬态浮层回退、脚本 SDK 2.3、快照几何、截图 10s 超时；单测/构建/真实 Chrome 自测 16/16/固定实例真实模型复测通过 | [能力补齐实现与验收](2026-12-21-capabilities-completion.md) |
 | 2026-12-21 | webpage_execute P3.2 大步化统一实现、续做模式收敛与 E4/E7A 校准：确定性回归通过，真实模型 AC-4 仍 No-Go（E4 业务 3/3、E7B 3/3，但 E3/E4 轮次与下限 E7A 未达） | [P3.2 大步化复测](2026-12-21-webpage-execute-p32-复测.md) |
 | 2026-12-20 | webpage_execute P3.2 小样本，E7B 两路真实中断，E4 未采用脚本，正式组未启动 | [P3.2 小样本](2026-12-20-webpage-execute-p32-小样本.md) |

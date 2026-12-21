@@ -347,6 +347,8 @@ describe('脚本原子交互 ops 与快照几何', () => {
       await ops.longPress('e1', { durationMs: 700 })
       await ops.swipe('e1', { deltaX: 50, durationMs: 100, waitText: '完成' })
       await ops.compose('e1', '你好', { regionRef: 'r1' })
+      await ops.compose('e1', '你好', { steps: ['ni', 'nihao'], cancel: true })
+      await ops.compose('e1', '', { steps: ['ni'], cancel: true })
     `, { mutate: async request => { requests.push(request as unknown as Record<string, unknown>); return mutationResult({ action: request.kind === 'touch' ? 'touch' : request.kind === 'hold' ? 'hold' : request.kind === 'compose' ? 'compose' : request.kind === 'drag' ? 'drag' : 'hover' }) } })
     expect(requests).toMatchObject([
       { kind: 'hover', ref: 'e1', observe: true },
@@ -356,7 +358,21 @@ describe('脚本原子交互 ops 与快照几何', () => {
       { kind: 'touch', action: 'long_press', ref: 'e1', durationMs: 700 },
       { kind: 'touch', action: 'swipe', ref: 'e1', deltaX: 50, durationMs: 100, waitText: '完成' },
       { kind: 'compose', ref: 'e1', value: '你好', observeRef: 'r1' },
+      { kind: 'compose', ref: 'e1', value: '你好', steps: ['ni', 'nihao'], cancel: true },
+      { kind: 'compose', ref: 'e1', value: 'ni', steps: ['ni'], cancel: true },
     ])
+  })
+
+  it('compose 非法 steps/cancel 在调用浏览器前拒绝', async () => {
+    let called = false
+    const browser = { mutate: async () => { called = true; return mutationResult() } }
+    await expect(executeScript("await ops.compose('e1', '你好', { steps: [] })", browser))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    await expect(executeScript("await ops.compose('e1', '你好', { cancel: 'yes' })", browser))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    await expect(executeScript("await ops.compose('e1', '你好', { steps: Array(32).fill('a') })", browser))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    expect(called).toBe(false)
   })
 
   it('非法 durationMs 在调用浏览器前拒绝', async () => {

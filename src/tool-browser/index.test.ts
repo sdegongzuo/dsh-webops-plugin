@@ -61,6 +61,7 @@ interface Harness {
   mutateNavigated: boolean
   mutateSatisfied: boolean
   mutateCompletion: unknown
+  mutateComposition?: { candidateSteps: number; outcome: 'committed' | 'cancelled' }
   pageChanged: BrowserPageChanged | undefined
   reboundRefs: { ref: string; role: string; name: string }[] | undefined
   mutateSessionId: string
@@ -251,6 +252,8 @@ function mount(): Harness {
               : { snapshot: harness.snapshotResponse })
             : {},
           ...harness.mutateCompletion !== undefined ? { completion: harness.mutateCompletion } : {},
+          ...harness.mutateComposition !== undefined
+            ? { inputKind: 'compose', composition: harness.mutateComposition } : {},
           ...harness.pageChanged !== undefined ? { pageChanged: harness.pageChanged } : {},
           ...harness.openedTabs !== undefined ? { openedTabs: harness.openedTabs } : {},
         })
@@ -2879,6 +2882,16 @@ describe('新增输入与几何能力（工具层）', () => {
     const compose = await tool(harness, 'webpage_input').execute({ session_id: 's1', action: 'compose', ref: 'e1', value: '你好' }, exec())
     expect(harness.browserCalls).toContainEqual({ method: 'mutate', args: expect.objectContaining({ kind: 'compose', ref: 'e1', value: '你好' }) })
     expect(compose).toMatchObject({ action: 'compose' })
+    harness.mutateComposition = { candidateSteps: 2, outcome: 'cancelled' }
+    const composed = await tool(harness, 'webpage_input').execute({
+      session_id: 's1', action: 'compose', ref: 'e1', steps: ['ni', 'nihao'], cancel: true,
+    }, exec())
+    expect(harness.browserCalls).toContainEqual({ method: 'mutate', args: expect.objectContaining({
+      kind: 'compose', ref: 'e1', value: 'nihao', steps: ['ni', 'nihao'], cancel: true,
+    }) })
+    expect(composed).toMatchObject({ action: 'compose', input_kind: 'compose', composition: { candidate_steps: 2, outcome: 'cancelled' } })
+    expect(renderText(harness, 'webpage_input', { session_id: 's1', action: 'compose', ref: 'e1' }, composed))
+      .toContain('cancelled after 2 candidate step(s)')
     await expect(tool(harness, 'webpage_input').execute({ session_id: 's1', action: 'compose', ref: 'e1' }, exec()))
       .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
   })

@@ -135,9 +135,9 @@ describe('FILL_FUNCTION 可疑目标诊断（inspect=true）', () => {
 })
 
 describe('COMPOSE_PREP_FUNCTION', () => {
-  function prep(element: object, value: string, windowObj: unknown = {}, documentObj: unknown = {}) {
-    const script = new Function('window', 'document', `return ${COMPOSE_PREP_FUNCTION}`) as (w: unknown, d: unknown) => (this: object, value: string) => string
-    return script(windowObj, documentObj).call(element, value)
+  function prep(element: object, value: string, windowObj: unknown = {}, documentObj: unknown = {}, mode?: string) {
+    const script = new Function('window', 'document', `return ${COMPOSE_PREP_FUNCTION}`) as (w: unknown, d: unknown) => (this: object, value: string, mode?: string) => string
+    return script(windowObj, documentObj).call(element, value, mode)
   }
 
   it('普通输入框聚焦、全选并返回 value', () => {
@@ -149,6 +149,38 @@ describe('COMPOSE_PREP_FUNCTION', () => {
     expect(prep(input, '新值')).toBe('value')
     expect(focused).toBe(1)
     expect(selected).toBe(1)
+  })
+
+  it('取消模式把光标折叠到末尾，避免清空已有文本', () => {
+    let focused = 0, selected = 0
+    const ranges: [number, number][] = []
+    const input = {
+      tagName: 'TEXTAREA', maxLength: -1, value: '原文',
+      focus: () => { focused += 1 }, select: () => { selected += 1 },
+      setSelectionRange: (start: number, end: number) => { ranges.push([start, end]) },
+    }
+    expect(prep(input, '新值', {}, {}, 'cancel')).toBe('value')
+    expect(focused).toBe(1)
+    expect(selected).toBe(0)
+    expect(ranges).toEqual([[2, 2]])
+  })
+
+  it('取消模式跳过 maxLength 预检，不支持光标定位时明确拒绝', () => {
+    let selected = 0
+    const input = {
+      tagName: 'TEXTAREA', maxLength: 1, value: '原文',
+      focus: () => undefined, select: () => { selected += 1 },
+      setSelectionRange: () => undefined,
+    }
+    expect(prep(input, '很长文本', {}, {}, 'cancel')).toBe('value')
+    expect(prep(input, '很长文本')).toBe('maxlength')
+    expect(selected).toBe(0)
+    const bad = {
+      tagName: 'INPUT', type: 'number', maxLength: -1, value: '12',
+      focus: () => undefined, select: () => undefined,
+      setSelectionRange: () => { throw new Error('InvalidStateError') },
+    }
+    expect(prep(bad, '你好', {}, {}, 'cancel')).toBe('cancel-unsupported')
   })
 
   it('拒绝禁用、只读、超长和非文本类型且不聚焦', () => {
@@ -178,6 +210,21 @@ describe('COMPOSE_PREP_FUNCTION', () => {
     const documentObj = { createRange: () => range }
     expect(prep(editable, '你好', windowObj, documentObj)).toBe('editable')
     expect(calls).toEqual(['focus', 'selectNode:true', 'remove', 'add:true'])
+  })
+
+  it('contenteditable 取消模式折叠选区到末尾', () => {
+    const calls: string[] = []
+    const range = {
+      selectNodeContents: (node: unknown) => { calls.push('selectNode:' + String(node === editable)) },
+      collapse: (toEnd: boolean) => { calls.push('collapse:' + String(toEnd)) },
+    }
+    const selection = {
+      removeAllRanges: () => { calls.push('remove') },
+      addRange: (value: unknown) => { calls.push('add:' + String(value === range)) },
+    }
+    const editable = { tagName: 'DIV', isContentEditable: true, focus: () => { calls.push('focus') }, getAttribute: () => null }
+    expect(prep(editable, '你好', { getSelection: () => selection }, { createRange: () => range }, 'cancel')).toBe('editable')
+    expect(calls).toEqual(['focus', 'selectNode:true', 'collapse:false', 'remove', 'add:true'])
   })
 })
 

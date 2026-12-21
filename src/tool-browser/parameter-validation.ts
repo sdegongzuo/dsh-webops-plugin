@@ -1,5 +1,6 @@
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { BrowserError } from '../browser/index.ts'
+import { MAX_COMPOSE_STEPS, planComposition } from '../browser/compose.ts'
 import { MAX_P2_LIMIT, MAX_WAIT_TIME_MS } from '../browser-cdp/provider-config.ts'
 import { MAX_SNAPSHOT_LINES, MAX_TAIL_LINES } from '../browser-cdp/snapshot.ts'
 import { MAX_FIND_LIMIT } from './snapshot-cache.ts'
@@ -444,6 +445,10 @@ function inputParameterErrors(
   else if (observeOn) {
     errors.push('action=fill 不接受观察或等待参数。请改用 action=press / action=compose / action=select（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
   }
+  if (action !== 'compose') {
+    if (args.steps !== undefined) errors.push('steps 仅在 action=compose 时允许')
+    if (args.cancel !== undefined) errors.push('cancel 仅在 action=compose 时允许')
+  }
   if (action === 'press') {
     if (args.value !== undefined) errors.push('press 不能提供 value')
     errors.push(...keyErrors(args.key))
@@ -468,10 +473,41 @@ function inputParameterErrors(
   } else {
     if (args.key !== undefined) errors.push(`${String(action)} 不能提供 key`)
     if (args.modifiers !== undefined) errors.push(`modifiers 仅在 action=press 时允许`)
-    if (typeof args.value !== 'string') {
-      errors.push(action === 'compose' ? 'compose 必须提供非空字符串 value' : `${String(action)} 必须提供 value；清空请传 value:""`)
-    } else if (action === 'compose' && args.value.length === 0) {
-      errors.push('compose 必须提供非空字符串 value')
+    if (action === 'compose') {
+      const steps = args.steps
+      const cancel = args.cancel === true
+      if (args.cancel !== undefined && typeof args.cancel !== 'boolean') errors.push('compose cancel 必须是布尔值')
+      if (steps !== undefined) {
+        if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_COMPOSE_STEPS) {
+          errors.push(`compose steps 必须是 1 到 ${String(MAX_COMPOSE_STEPS)} 个非空字符串的数组`)
+        } else if (steps.some(step => typeof step !== 'string' || step.length === 0)) {
+          errors.push('compose steps 每项必须是非空字符串')
+        }
+      }
+      const validSteps = Array.isArray(steps) && steps.length > 0 && steps.length <= MAX_COMPOSE_STEPS
+        && steps.every(step => typeof step === 'string' && step.length > 0)
+      const optionalValue = cancel && validSteps
+      const valueOk = typeof args.value === 'string' && args.value.length > 0
+      if (!optionalValue && !valueOk) {
+        errors.push('compose 必须提供非空字符串 value')
+      } else if (optionalValue && args.value !== undefined && typeof args.value !== 'string') {
+        errors.push('compose 必须提供非空字符串 value')
+      }
+      const stepsShapeOk = steps === undefined || validSteps
+      if (stepsShapeOk && (valueOk || optionalValue)) {
+        const effectiveValue = valueOk ? args.value as string : String((steps as unknown[])[(steps as unknown[]).length - 1])
+        const plan = planComposition(effectiveValue, {
+          ...(steps !== undefined ? { steps: steps as readonly string[] } : {}),
+          ...(cancel ? { cancel: true } : {}),
+        })
+        if (!plan.ok) {
+          errors.push(plan.error === 'invalid-steps'
+            ? `compose steps 必须是 1 到 ${String(MAX_COMPOSE_STEPS)} 个非空字符串的数组`
+            : `compose steps 与最终 value 合计最多 ${String(MAX_COMPOSE_STEPS)} 个候选`)
+        }
+      }
+    } else if (typeof args.value !== 'string') {
+      errors.push(`${String(action)} 必须提供 value；清空请传 value:""`)
     }
   }
   return errors

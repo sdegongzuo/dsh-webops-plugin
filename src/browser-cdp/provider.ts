@@ -41,6 +41,7 @@ import {
   type BrowserTextBaseline,
   type BrowserKeyModifier,
 } from '../browser/types.ts'
+import { planComposition, type ComposeOptions } from '../browser/compose.ts'
 import { RefAllocator, RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { scriptInput } from '../browser/script-input.ts'
@@ -658,7 +659,10 @@ export class CdpBrowserProvider implements BrowserProvider {
       case 'fill':
         return this.fill(session, request.ref, request.value, signal, executionBatch)
       case 'compose':
-        return this.compose(session, request.ref, request.value, signal, executionBatch)
+        return this.compose(session, request.ref, request.value, {
+          ...request.steps !== undefined ? { steps: request.steps } : {},
+          ...request.cancel === true ? { cancel: true } : {},
+        }, signal, executionBatch)
       case 'press':
         return this.press(session, request.ref, request.key, request.modifiers, signal, executionBatch)
       case 'scroll':
@@ -1249,6 +1253,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     session: SessionState,
     ref: string,
     value: string,
+    options: ComposeOptions,
     signal?: AbortSignal,
     executionBatch?: symbol,
   ): Promise<BrowserMutationResult> {
@@ -1261,6 +1266,20 @@ export class CdpBrowserProvider implements BrowserProvider {
         { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
       )
     }
+    const plan = planComposition(value, options)
+    if (!plan.ok) {
+      const detail = plan.error === 'invalid-steps'
+        ? 'steps must contain 1 to 32 non-empty strings'
+        : 'steps plus the final value must contain at most 32 candidates'
+      throw new BrowserError(
+        `webpage_input action=compose ${detail}; nothing was focused or typed.`,
+        'BROWSER_PROTOCOL_ERROR',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+      )
+    }
+    const cancel = plan.outcome === 'cancelled'
+    const candidates = plan.candidates
+    let updates = 0
     let objectId: string | undefined
     try {
       const lease = await this.acquireWindowInput(session.targetId, signal)
@@ -1277,7 +1296,12 @@ export class CdpBrowserProvider implements BrowserProvider {
         }
         const preparedOutcome = await session.connection.send<EvaluateResult>(
           'Runtime.callFunctionOn',
-          { objectId, functionDeclaration: COMPOSE_PREP_FUNCTION, arguments: [{ value }], returnByValue: true },
+          {
+            objectId,
+            functionDeclaration: COMPOSE_PREP_FUNCTION,
+            arguments: [{ value }, { value: cancel ? 'cancel' : 'commit' }],
+            returnByValue: true,
+          },
           frameOptions,
         )
         const prepared = preparedOutcome.result?.value
@@ -1288,7 +1312,9 @@ export class CdpBrowserProvider implements BrowserProvider {
               ? 'the control is read-only'
               : prepared === 'maxlength'
                 ? 'the text is longer than the control maxlength (UTF-16 code units)'
-                : 'the target does not accept text'
+                : prepared === 'cancel-unsupported'
+                  ? 'the control does not support caret placement for cancel'
+                  : 'the target does not accept text'
           throw new BrowserError(
             `webpage_input action=compose was not dispatched: ${reason}. The current value was left unchanged, and no composition or input event was sent.`,
             'BROWSER_FILL_REJECTED',
@@ -1296,16 +1322,43 @@ export class CdpBrowserProvider implements BrowserProvider {
           )
         }
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
-        this.assertWritable(session, false, true, executionBatch)
-        this.assertInputNotRevoked(lease)
-        await session.connection.send(
-          'Input.imeSetComposition',
-          { text: value, selectionStart: value.length, selectionEnd: value.length },
-          frameOptions,
-        )
-        this.assertWritable(session, false, true, executionBatch)
-        this.assertInputNotRevoked(lease)
-        await session.connection.send('Input.insertText', { text: value }, frameOptions)
+        let composing = false
+        try {
+          for (const candidate of candidates) {
+            this.assertWritable(session, false, true, executionBatch)
+            this.assertInputNotRevoked(lease)
+            composing = true
+            await session.connection.send(
+              'Input.imeSetComposition',
+              { text: candidate, selectionStart: candidate.length, selectionEnd: candidate.length },
+              frameOptions,
+            )
+            updates += 1
+          }
+          this.assertWritable(session, false, true, executionBatch)
+          this.assertInputNotRevoked(lease)
+          if (cancel) {
+            await session.connection.send(
+              'Input.imeSetComposition',
+              { text: '', selectionStart: 0, selectionEnd: 0 },
+              frameOptions,
+            )
+          } else {
+            await session.connection.send('Input.insertText', { text: value }, frameOptions)
+          }
+          composing = false
+        } catch (error) {
+          if (composing) {
+            try {
+              await session.connection.send(
+                'Input.imeSetComposition',
+                { text: '', selectionStart: 0, selectionEnd: 0 },
+                frameOptions,
+              )
+            } catch {}
+          }
+          throw error
+        }
       } finally {
         if (lease !== undefined) {
           session.connection.setWindowTicket(undefined)
@@ -1316,7 +1369,11 @@ export class CdpBrowserProvider implements BrowserProvider {
       if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
     }
     const settled = await this.navigation.settleMutation(session, 'compose', beforeUrl, false, signal)
-    return { ...settled, inputKind: 'compose' }
+    return {
+      ...settled,
+      inputKind: 'compose',
+      composition: { candidateSteps: updates, outcome: plan.outcome },
+    }
   }
 
   private async press(

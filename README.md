@@ -26,7 +26,7 @@
 | webpage_snapshot / webpage_find / webpage_element | 读取页面大纲和检索缓存、可选 geometry=true 视口坐标框；区域参数 region_ref、region_viewport、region_box 互斥；实时检查单个 ref 坐标/状态 |
 | webpage_mouse | click / hover / drag / hold / scroll；hold 一次完成按下-保持-抬起，可附 observe/wait_text |
 | webpage_touch | tap / long_press / swipe，经真实触摸输入产生 pointerType=touch 可信事件，可附观察 |
-| webpage_input | fill / select / press / compose；compose 使用可信 IME 组合输入并注明 compositionend isTrusted=false 边界 |
+| webpage_input | fill / select / press / compose；compose 支持 steps 逐段候选（总候选 ≤32）、cancel 取消保留原文（可省 value），并注明 compositionend isTrusted=false 与无候选窗边界 |
 | webpage_wait | 等文本、元素消失、页面稳定或指定时间；生成回复优先等待当前回复的完成标记 |
 | webpage_screenshot / webpage_debug | 截图（10 秒独立超时，超时改用 snapshot）与 console/network 调试采集 |
 | webpage_dialog / webpage_upload / webpage_download | 弹框 status→accept(prompt_text)/dismiss、文件上传与下载管理 |

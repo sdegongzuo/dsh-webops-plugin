@@ -74,6 +74,9 @@ class FakeChrome {
   fillSelectMiss = false
   fillOutcome: string | undefined = undefined
   composeOutcome: string | undefined = undefined
+  failInsertText = false
+  failImeOnce = false
+  failImeAlways = false
   hangScreenshot = false
   wheelAcks = true
   hangEvaluate = false
@@ -458,8 +461,11 @@ class FakeChrome {
         }
         return {}
       case 'Input.insertText':
+        if (this.failInsertText) throw new Error('insert failed for test')
         return {}
       case 'Input.imeSetComposition':
+        if (this.failImeAlways) throw new Error('ime failed for test')
+        if (this.failImeOnce) { this.failImeOnce = false; throw new Error('ime failed for test') }
         return {}
       case 'Input.dispatchTouchEvent':
         return {}
@@ -2344,6 +2350,9 @@ describe('CdpBrowserProvider 新增按住、触摸、IME、几何与截图超时
     chrome.composeOutcome = 'readonly'
     await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好' }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_FILL_REJECTED' }))
+    chrome.composeOutcome = 'cancel-unsupported'
+    await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好', cancel: true }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_FILL_REJECTED' }))
     expect(methods()).not.toContain('Input.imeSetComposition')
     expect(methods()).not.toContain('Input.insertText')
 
@@ -2357,6 +2366,72 @@ describe('CdpBrowserProvider 新增按住、触摸、IME、几何与截图超时
     expect(insertIndex).toBeGreaterThan(imeIndex)
     expect(chrome.calls[imeIndex]?.params).toMatchObject({ text: '你好', selectionStart: 2, selectionEnd: 2 })
     expect(chrome.calls[insertIndex]?.params).toMatchObject({ text: '你好' })
+    expect(result).toMatchObject({ composition: { candidateSteps: 1, outcome: 'committed' } })
+  })
+
+  it('compose steps 逐段组合并选择候选，cancel 取消且保留原文，非法 steps 不派发', async () => {
+    const ref = await firstRef()
+    for (const bad of [
+      { steps: [] }, { steps: ['ni', ''] }, { steps: Array(33).fill('a') },
+      { steps: ['ni', 1 as unknown as string] }, { steps: Array(32).fill('a'), value: '你好' },
+    ]) {
+      chrome.calls.length = 0
+      await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: bad.value ?? '你好', steps: bad.steps }))
+        .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }))
+      expect(methods()).not.toContain('Input.imeSetComposition')
+      expect(methods()).not.toContain('Input.insertText')
+    }
+
+    chrome.calls.length = 0
+    const committed = await provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好', steps: ['ni', 'nihao'] })
+    expect(committed).toMatchObject({ action: 'compose', inputKind: 'compose', composition: { candidateSteps: 3, outcome: 'committed' } })
+    expect(chrome.calls.filter(call => call.method === 'Input.imeSetComposition').map(call => call.params['text']))
+      .toEqual(['ni', 'nihao', '你好'])
+    expect(methods()).toContain('Input.insertText')
+
+    chrome.calls.length = 0
+    const finalOnly = await provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好', steps: ['ni', '你好'] })
+    expect(finalOnly).toMatchObject({ composition: { candidateSteps: 2, outcome: 'committed' } })
+    expect(chrome.calls.filter(call => call.method === 'Input.imeSetComposition').map(call => call.params['text']))
+      .toEqual(['ni', '你好'])
+
+    chrome.calls.length = 0
+    const cancelled = await provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好', steps: ['ni', 'nihao'], cancel: true })
+    expect(cancelled).toMatchObject({ action: 'compose', inputKind: 'compose', composition: { candidateSteps: 2, outcome: 'cancelled' } })
+    expect(chrome.calls.filter(call => call.method === 'Input.imeSetComposition').map(call => call.params['text']))
+      .toEqual(['ni', 'nihao', ''])
+    expect(methods()).not.toContain('Input.insertText')
+    const prep = chrome.calls.find(call => call.method === 'Runtime.callFunctionOn'
+      && String(call.params['functionDeclaration']).includes('const cancel = mode ==='))
+    expect(prep?.params['arguments']).toEqual([{ value: '你好' }, { value: 'cancel' }])
+  })
+
+  it('compose 中途 insertText 或 imeSetComposition 失败时补发空组合取消', async () => {
+    const ref = await firstRef()
+    chrome.calls.length = 0
+    chrome.failInsertText = true
+    await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好', steps: ['ni'] }))
+      .rejects.toThrow()
+    expect(methods()).toContain('Input.insertText')
+    expect(chrome.calls.filter(call => call.method === 'Input.imeSetComposition').map(call => call.params['text']))
+      .toEqual(['ni', '你好', ''])
+    chrome.failInsertText = false
+
+    chrome.calls.length = 0
+    chrome.failImeOnce = true
+    await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好', steps: ['ni'] }))
+      .rejects.toThrow()
+    expect(methods()).not.toContain('Input.insertText')
+    expect(chrome.calls.filter(call => call.method === 'Input.imeSetComposition').map(call => call.params['text']))
+      .toEqual(['ni', ''])
+
+    chrome.calls.length = 0
+    chrome.failImeAlways = true
+    await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好' })).rejects.toThrow()
+    expect(methods()).not.toContain('Input.insertText')
+    expect(chrome.calls.filter(call => call.method === 'Input.imeSetComposition').map(call => call.params['text']))
+      .toEqual(['你好', ''])
+    chrome.failImeAlways = false
   })
 
   it('geometry=true 返回视口坐标框；未开启时不附加 geometry', async () => {

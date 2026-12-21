@@ -329,3 +329,14 @@ provider 的 `commandTimeoutMs`（30s，`provider.ts:1010` → `BrowserError('BR
 - 独立进程 iframe 内元素的 `getBoundingClientRect`/`DOM.getBoxModel` 是框内局部坐标；计算主视口几何时，先在框内测量，再加父文档中该 iframe 的 content 四边形原点（`locateInMainViewport`）。实测无头 Chrome 跨端口 iframe 中 `Frame Confirm` 局部 `(16,16)`，加 iframe 偏移后与主视口 DOM 坐标一致（自测时 `(80,559)` 附近，视口随滚动变化）。
 - 动作后局部观察的瞬态浮层探测在无头 Chrome 自测命中 `role=menu` 的 body 末尾 portal，返回 `scope=full`、`scope_reason=global_overlay` 且大纲/refs 含 `Confirm Action`；显式区域快照（无 guardGlobal）保持 `scope=ref:...` 且不含 portal 项。探测同时覆盖 alert/dialog/tooltip/listbox、`dialog[open]`、`aria-modal`、`:popover-open`，以及仅当 z-index ≥ 1000000 且含交互控件时的 body 顶层 fixed/absolute portal。
 - 截图正常路径返回 PNG，`marks=true` 返回编号 marks；CDP 命令独立 10 秒超时由单测注入 25ms 验证，超时错误提示改用 `webpage_snapshot`。固定测试实例模型轮记录：触摸长按 800ms、按住约 356ms、IME 文本“你好世界”、滑块 85、跨源 iframe 点击计数 1；服务端遥测 16 条事件仅 `compositionend` 为 `isTrusted=false`。证据见 `docs/records/2026-12-21-capabilities-completion.md`。
+
+## 11. IME 提交/取消与候选序列补充事实（2026-12-22，Chrome 159.0.8154.110）
+
+用无头 Chrome 159 直接发送 CDP `Input.*` 命令，页面记录 `isTrusted`、`composition*`、`beforeinput`、`input`、`key*` 与最终 value：
+
+- 协议 `/json/protocol` 的 `Input` 命令列表没有 `imeCommitComposition`（描述文本仍提到它）；实际发送该方法返回 `Method not found`。
+- `Input.insertText` 提交：`compositionstart`、`compositionupdate`、`beforeinput`、`input` 为 `isTrusted=true`，`compositionend` 为 `isTrusted=false`。失焦/切到另一输入框/Tab 结束组合时 `compositionend` 同样为 `isTrusted=false`。
+- `Input.imeSetComposition({text:""})` 取消组合：触发空 `compositionupdate`/`input` 并清空当前选区文本，`compositionend` 为 `isTrusted=false`。若在开始组合前把光标折叠到原文本末尾（不 select all），取消后 textarea 与 contenteditable 都保留原文本；提交模式仍用全选替换旧文本。
+- 组合期间发送 `Enter`、空格、普通 char 或 VK=229 `Process` 键只产生普通可信 key/input 事件（Enter/空格会追加换行或空格），不会结束组合；`Escape` 产生可信 keydown/keyup，但组合仍保持激活且 value 不变。按键事件不会驱动 CDP 没有暴露的输入法候选控制器。
+- 逐段 `imeSetComposition`（如 `ni` → `nihao` → `你好`）再 `insertText("你好")` 会为每段产生可信 `compositionupdate`/`input` 并最终写入“你好”；最后仍有一个 `isTrusted=false` 的 `compositionend`。因此工具用 `steps` + 最终 `value` 表达逐段组合与候选选择，用空 `imeSetComposition` 表达取消，不宣称可信提交事件或候选窗。
+- 工具端 `compose` 在取消模式跳过 maxLength 预检（最终不写入），并用光标折叠到末尾保留原文本；需要 `setSelectionRange` 的输入类型若无法定位光标，会在派发前返回 `cancel-unsupported`（例如模拟抛错的输入控件；未对所有 input 类型逐一实测）。取消的空 `compositionupdate` 不计入回执 `candidate_steps`。

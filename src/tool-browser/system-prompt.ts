@@ -118,7 +118,7 @@ export function registerSystemPrompt(
             '收到 BROWSER_HUMAN_HOLDING 时立即停止所有浏览器操作并回报已完成进度，严禁新建标签页或重试绕过。']
           : [],
         ...visible('webpage_input')
-          ? ['Search boxes with autocomplete: webpage_input action=fill, then action=press key Enter on the SAME ref. A click can let the suggestion list overwrite the value you just filled. webpage_input action=compose uses trusted IME (CDP compositionend is isTrusted=false) for non-empty text.']
+          ? ['Search boxes with autocomplete: webpage_input action=fill, then action=press key Enter on the SAME ref. A click can let the suggestion list overwrite the value you just filled. webpage_input action=compose types non-empty IME text (CDP compositionend is isTrusted=false); optional steps[] drives progressive candidates (<=32 total), cancel:true aborts and keeps existing text (value optional with steps); no candidate window/key-level IME.']
           : [],
         ...visible('webpage_find') || visible('webpage_snapshot')
           ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find searches cached full text too; full_text=true returns original code/paragraphs; keep whitespace/tail unchanged. Continue without another regional read or execute when sufficient; raise max_lines only when truncated=true.']

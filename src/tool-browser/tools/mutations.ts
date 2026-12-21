@@ -52,6 +52,7 @@ const MUTATION_OUTPUT_SCHEMA = {
     network_requests: OPEN_ARRAY_SCHEMA,
     page_errors: OPEN_ARRAY_SCHEMA,
     failed_requests: OPEN_ARRAY_SCHEMA,
+    composition: OPEN_OBJECT_SCHEMA,
   },
 } as const
 
@@ -253,6 +254,9 @@ function registerMutationTool(
         ...result.openedTabs !== undefined ? { opened_tabs: result.openedTabs.map(toTabOutput) } : {},
         ...result.target !== undefined ? { target: result.target } : {},
         ...result.inputKind !== undefined ? { input_kind: result.inputKind } : {},
+        ...result.composition !== undefined
+          ? { composition: { candidate_steps: result.composition.candidateSteps, outcome: result.composition.outcome } }
+          : {},
         ...result.targetWarning !== undefined ? { target_warning: result.targetWarning } : {},
         ...result.unconfirmed === true ? { unconfirmed: true } : {},
         ...result.pointer !== undefined ? {
@@ -504,13 +508,15 @@ export function registerMutations(
     networkSummary: enabled.networkSummary === true,
     consoleSummary: enabled.consoleSummary === true,
     description:
-      'fill/select/compose/press (action required). fill replaces ("" clears, contenteditable); compose types non-empty via trusted IME (compositionend is isTrusted=false); press named key/ASCII. '
+      'fill/select/compose/press (action required). fill replaces ("" clears, contenteditable); compose types non-empty via IME (compositionend is isTrusted=false; steps[] progressive candidates <=32 total, cancel:true keeps text, value optional with steps); press named key/ASCII. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['fill', 'compose', 'press', 'select'] },
       ref: { type: 'string', required: true, description: 'Target ref.' },
-      value: { type: 'string', description: 'fill/select/compose text (compose non-empty).' },
+      value: { type: 'string', description: 'fill/select/compose text (compose commit non-empty; cancel with steps may omit).' },
+      steps: { type: 'array', items: { type: 'string' }, description: 'compose 逐段组合候选（1–32 段非空字符串）。' },
+      cancel: { type: 'boolean', description: 'compose 取消组合并保留原文本。' },
       key: { type: 'string', description: 'press key or 1 ASCII char.' },
       modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] }, description: 'press modifiers.' },
       ...POST_ACTION_PARAMETERS,
@@ -522,14 +528,28 @@ export function registerMutations(
       if (action === 'compose' && !enabled.compose) refuseDisabled('webpage_input', 'compose')
       if (action === 'press' && !enabled.press) refuseDisabled('webpage_input', 'press')
       if (action === 'compose') {
-        if (typeof args['value'] !== 'string') {
+        const steps = Array.isArray(args['steps']) ? args['steps'] as string[] : undefined
+        const cancel = args['cancel'] === true
+        if (typeof args['value'] !== 'string' && !(cancel && steps !== undefined && steps.length > 0)) {
           throw new BrowserError(
             'webpage_input action=compose requires a string value; nothing was focused or typed.',
             'BROWSER_INVALID_PARAMS',
             { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
           )
         }
-        return { kind: 'compose', sessionId, ref: args['ref'] as string, value: args['value'], ...postActionOptions(args) }
+        const fallback = cancel && steps !== undefined && steps.length > 0
+          ? steps[steps.length - 1] ?? ''
+          : typeof args['value'] === 'string' ? args['value'] : ''
+        const value = typeof args['value'] === 'string' && args['value'].length > 0 ? args['value'] : fallback
+        return {
+          kind: 'compose',
+          sessionId,
+          ref: args['ref'] as string,
+          value,
+          ...steps !== undefined ? { steps } : {},
+          ...cancel ? { cancel: true } : {},
+          ...postActionOptions(args),
+        }
       }
       if (action === 'press') {
         const modifiers = Array.isArray(args['modifiers']) && args['modifiers'].length > 0

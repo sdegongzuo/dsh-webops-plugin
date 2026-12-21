@@ -7,7 +7,7 @@ export const help = {
   script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. max_ops 60 (max 100). Resume from verified progress only. await ops methods. log(...args), checkpoint(data), signal.
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
 snapshot({regionRef?, geometry?}?) => {refs,text,epoch,geometry?}
-click(ref,{waitText?}?), hover(ref,{observe?,waitText?,timeoutMs?,regionRef?}?), drag(ref,{toRef?,deltaX?,deltaY?,fromX?,fromY?,toX?,toY?,observe?,regionRef?}?), hold(ref,{durationMs?,observe?}?), fill(ref,text), compose(ref,text,{observe?,regionRef?}?), press(key,{ref?,waitText?}?)
+click(ref,{waitText?}?), hover(ref,{observe?,waitText?,timeoutMs?,regionRef?}?), drag(ref,{toRef?,deltaX?,deltaY?,fromX?,fromY?,toX?,toY?,observe?,regionRef?}?), hold(ref,{durationMs?,observe?}?), fill(ref,text), compose(ref,text,{steps?,cancel?,observe?,regionRef?}?), press(key,{ref?,waitText?}?)
 tap(ref,{observe?}?), longPress(ref,{durationMs?,observe?}?), swipe(ref,{toRef?,deltaX?,deltaY?,durationMs?,observe?}?), scroll({direction?,amount?,ref?}), wait({ms?,text?,goneRef?,stableMs?,timeoutMs?})
 state.get(key), state.set(key,value), state.delete(key), saveArtifact(name,data,format?)
 type Filter={urlIncludes?:string,method?:string,status?:number,resourceType?:string,sinceTs?:number}

@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { parse } from 'acorn'
 import type { PopupTrigger } from '../../browser/index.ts'
 import { BrowserError, type BrowserCaller, type BrowserKeyModifier, type BrowserMutationRequest } from '../../browser/types.ts'
+import { MAX_COMPOSE_STEPS, planComposition } from '../../browser/compose.ts'
 import { rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import type { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
@@ -408,7 +409,31 @@ function mutation(sessionId: string, op: string, [a,b,c]: unknown[]): BrowserMut
   switch (op) {
     case 'click': return { kind: 'click', sessionId, ref: string(a), ...waitText }
     case 'fill': return { kind: 'fill', sessionId, ref: string(a), value: string(b) }
-    case 'compose': return { kind: 'compose', sessionId, ref: string(a), value: string(b), ...scriptPostOptions(c) }
+    case 'compose': {
+      const o = record(c)
+      const steps = o['steps']
+      const cancel = o['cancel']
+      if (cancel !== undefined && typeof cancel !== 'boolean') return invalid('Invalid compose cancel')
+      const validSteps = steps === undefined || (Array.isArray(steps) && steps.length > 0 && steps.length <= MAX_COMPOSE_STEPS
+        && steps.every(step => typeof step === 'string' && step.length > 0))
+      if (!validSteps) return invalid('Invalid compose steps')
+      const hasSteps = Array.isArray(steps) && steps.length > 0
+      const value = cancel === true && hasSteps && (b === undefined || b === '')
+        ? ((steps as string[])[(steps as string[]).length - 1] ?? '')
+        : string(b)
+      if (value.length === 0) return invalid('compose needs a non-empty value')
+      const plan = planComposition(value, {
+        ...(steps !== undefined ? { steps: steps as readonly string[] } : {}),
+        ...(cancel === true ? { cancel: true } : {}),
+      })
+      if (!plan.ok) return invalid(plan.error === 'invalid-steps' ? 'Invalid compose steps' : 'compose steps plus final value exceed 32 candidates')
+      return {
+        kind: 'compose', sessionId, ref: string(a), value,
+        ...(steps !== undefined ? { steps: steps as string[] } : {}),
+        ...(cancel === true ? { cancel: true } : {}),
+        ...scriptPostOptions(c),
+      }
+    }
     case 'hover': return { kind: 'hover', sessionId, ref: string(a), ...scriptPostOptions(b) }
     case 'drag': {
       const o = record(b)

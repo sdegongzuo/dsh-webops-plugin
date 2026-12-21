@@ -91,6 +91,12 @@ describe('网页工具统一参数边界', () => {
     ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1', delta_x: 0, delta_y: 0 }, '不能为 0'],
     ['webpage_touch', { session_id: 's1', action: 'tap', ref: 'e1', delta_x: 10 }, '仅在 action=swipe 时允许'],
     ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '' }, '非空'],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: [] }, '1 到 32'],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: ['ni', ''] }, '每项必须是非空字符串'],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: Array(33).fill('a') }, '1 到 32'],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: Array(32).fill('a') }, '合计最多 32'],
+    ['webpage_input', { session_id: 's1', action: 'fill', ref: 'e1', value: '你好', steps: ['ni'] }, 'steps 仅在 action=compose'],
+    ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: 'Enter', cancel: true }, 'cancel 仅在 action=compose'],
   ] as const)('%s 拒绝非法契约并指出字段 %s', async (name, args, hint) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
@@ -126,6 +132,10 @@ describe('网页工具统一参数边界', () => {
     ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1', to_ref: 'e2', duration_ms: 200, wait_text: '完成' }],
     ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1', delta_x: 120, delta_y: 0 }],
     ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', observe: true }],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: ['ni', 'nihao'], observe: true }],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: ['ni', 'nihao'], cancel: true }],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', steps: ['ni', 'nihao'], cancel: true }],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', steps: ['ni'], cancel: true, value: '' }],
     ['webpage_snapshot', { session_id: 's1', geometry: true }],
   ] as const)('%s 合法边界保持可派发，服务异常不改写为参数错误', async (name, args) => {
     const h = mount()

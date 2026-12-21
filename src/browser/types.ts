@@ -440,6 +440,8 @@ export type BrowserMutationRequest =
     readonly sessionId: string
     readonly ref: string
     readonly value: string
+    readonly steps?: readonly string[]
+    readonly cancel?: boolean
     readonly observe?: boolean
     readonly observeRef?: string
     readonly observeRegion?: BrowserObserveRegion
@@ -539,6 +541,13 @@ export interface BrowserPointerFact {
   readonly touchState?: 'up' | 'unknown'
 }
 
+export type BrowserCompositionOutcome = 'committed' | 'cancelled'
+
+export interface BrowserCompositionResult {
+  readonly candidateSteps: number
+  readonly outcome: BrowserCompositionOutcome
+}
+
 export interface BrowserMutationResult {
   readonly kind: 'mutation'
   readonly sessionId: string
@@ -565,6 +574,7 @@ export interface BrowserMutationResult {
   readonly openedTabSnapshot?: BrowserSnapshot
   readonly target?: BrowserMutationTarget
   readonly inputKind?: 'value' | 'select' | 'contenteditable' | 'compose'
+  readonly composition?: BrowserCompositionResult
   readonly targetWarning?: string
   readonly pointer?: BrowserPointerFact
   readonly occluded_by?: BrowserOcclusion
