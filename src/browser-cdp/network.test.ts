@@ -504,4 +504,35 @@ describe('NetworkCollector', () => {
     expect(b3.body).toBe('{"error":"invalid"}')
     expect(b3.postData).toBeUndefined()
   })
+
+  it('将 CDP No data found for resource 错误翻译为自解释的响应体不可用提示', async () => {
+    const customSocket = new class extends EventSocket {
+      override send(data: string): void {
+        const request = JSON.parse(data) as { id: number; method: string }
+        queueMicrotask(() => {
+          if (request.method === 'Network.getResponseBody') {
+            this['dispatch']('message', {
+              data: JSON.stringify({ id: request.id, error: { code: -32000, message: 'No data found for resource with given identifier' } }),
+            })
+            return
+          }
+          this['dispatch']('message', { data: JSON.stringify({ id: request.id, result: {} }) })
+        })
+      }
+    }()
+    const collector = new NetworkCollector(new CdpConnection(customSocket))
+    customSocket.emit('Network.requestWillBeSent', {
+      requestId: 'no-body-1',
+      request: { method: 'GET', url: 'http://127.0.0.1:9798/api/health-check' },
+    })
+    customSocket.emit('Network.responseReceived', {
+      requestId: 'no-body-1',
+      response: { url: 'http://127.0.0.1:9798/api/health-check', status: 500, mimeType: 'application/json', headers: { 'Cache-Control': 'no-store' } },
+    })
+    await expect(collector.body('no-body-1', { timeoutMs: 100 })).rejects.toMatchObject({
+      code: 'BROWSER_PROTOCOL_ERROR',
+      retry: 'never',
+      message: expect.stringMatching(/Response body is unavailable for requestId="no-body-1" \(status 500\).*no-store/i) as unknown as string,
+    })
+  })
 })

@@ -1,7 +1,7 @@
-<!-- sharp-wish: working -->
-# Sharp-Wish: webpage_execute P3.1–P3.2 校准与缺陷修复
+<!-- sharp-wish: archived -->
+# Sharp-Wish: webpage_execute P3.1–P3.2 校准与缺陷修复（已归档）
 
-当前状态 working。继续 P3.2 小样本迭代，先验证首次导航速查提示，未达标不跑正式组。详见 docs/records/2026-12-20-webpage-execute-p32-小样本.md。下方 P3.1 状态为历史记录。
+当前状态 **archived**（2026-12-21 结项归档）。P3.1 校准修复（2.1–2.6）已合入基线；AC-6 正式门禁 No-Go 结论作为历史记录保留；后续路线已由 P3.2（`webpage-execute-p32-big-step-unification.md`）与 G1–G4 端到端实测（含 `725fb59` 及本轮 schema/notice 精简）取代并闭环。下方为历史记录。
 
 - **来源规格**：`C:/Users/yemaf/Downloads/webpage_execute_p31_calibration.md`（逐项契约以其为准）
 - **基线**：`0034666` / `ead3331`（SDK v2.2）；P3 报告 `docs/records/2026-12-20-webpage-execute-p3-综合评测.md`

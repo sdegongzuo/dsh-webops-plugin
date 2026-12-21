@@ -4,10 +4,11 @@ import { EXECUTE_ENVELOPE_MAX_CHARS, EXECUTE_EXPORT_MAX_CHARS } from '../browser
 import { assertExecuteAllowed, translateEvaluateError, extractEvaluateException, extractEvaluateValue } from './execute.ts'
 import { NAVIGATION_COMMANDS, type ResolvedConfig } from './provider-config.ts'
 import { capResult } from './provider-helpers.ts'
-import { noteDocumentChange, type SessionState } from './provider-session.ts'
+import { noteDocumentChange, type KnownFrame, type SessionState } from './provider-session.ts'
 import type { PageNodes, NodeCommandBudget } from './page-nodes.ts'
 import type { PageNavigation } from './page-navigation.ts'
-import { assertExecuteRefScope, readExecuteEnvelope, type ExecuteRefScope } from './execute-result-refs.ts'
+import { assertExecuteRefScope, readExecuteEnvelope, type ExecuteFrameScope, type ExecuteRefScope } from './execute-result-refs.ts'
+import { assertFrameIdentity } from './frame-snapshot.ts'
 import { randomUUID } from 'node:crypto'
 
 export class PageExecution {
@@ -32,12 +33,27 @@ export class PageExecution {
     this.assertWritable(session, request.webpageEnvelope === true, true, executionBatch)
     assertExecuteAllowed(request.method)
     if (request.webpageFrameId !== undefined && request.ref === undefined) {
-      const target = session.refs.frameTarget(request.webpageFrameId)
       const expression = request.params?.['expression']
-      if (!target || !request.webpageEnvelope || request.method !== 'Runtime.evaluate' || typeof expression !== 'string')
-        throw new BrowserError('Frame unavailable. Refresh the snapshot or open the frame URL separately.',
-          'BROWSER_EXECUTE_TARGET_UNSUPPORTED', { dispatchState: 'not_dispatched' })
-      return this.executeOnElement(session, request, target.ref, 'function(){return ' + expression + '\n}', signal, executionBatch)
+      if (!request.webpageEnvelope || request.method !== 'Runtime.evaluate' || typeof expression !== 'string') {
+        throw new BrowserError(
+          'webpage_execute(frame_id) requires Runtime.evaluate with a string expression.',
+          'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+          { dispatchState: 'not_dispatched' },
+        )
+      }
+      const target = session.refs.frameTarget(request.webpageFrameId)
+      if (target) {
+        return this.executeOnElement(session, request, target.ref, 'function(){return ' + expression + '\n}', signal, executionBatch)
+      }
+      const known = session.knownFrames?.get(request.webpageFrameId)
+      if (known) {
+        return this.executeInFrame(session, request, known, 'function(){return ' + expression + '\n}', signal, executionBatch)
+      }
+      throw new BrowserError(
+        `Frame unavailable (frame_id="${request.webpageFrameId}"). Refresh webpage_snapshot to get a current frame_id, or open the frame URL in a tab.`,
+        'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+        { dispatchState: 'not_dispatched' },
+      )
     }
     if (request.ref !== undefined || request.elementFunction !== undefined) {
       if (request.method !== 'Runtime.evaluate'
@@ -217,6 +233,137 @@ export class PageExecution {
       if (objectId !== undefined) this.nodes.releaseObject(session, objectId, undefined, frame?.cdpSessionId)
       if (dispatched) this.releaseEnvelope(session, objectGroup, frame?.cdpSessionId)
     }
+  }
+
+  /**
+   * 纯只读 iframe（框内无任何可操作 ref）的 frame_id 求值路径：
+   * 解析该 frame 的主世界 Document 句柄（OOPIF 走子会话 DOM.getDocument，同进程走
+   * DOM.describeNode.contentDocument），随后复用同一套预算/写前检查/信封/释放逻辑。
+   */
+  private async executeInFrame(
+    session: SessionState,
+    request: BrowserExecuteRequest,
+    known: KnownFrame,
+    elementFunction: string,
+    signal?: AbortSignal,
+    executionBatch?: symbol,
+  ): Promise<BrowserExecuteResult> {
+    const effectiveTimeoutMs = request.timeoutMs === undefined
+      ? this.config.commandTimeoutMs
+      : Math.min(request.timeoutMs, this.config.commandTimeoutMs)
+    const deadline = Date.now() + effectiveTimeoutMs
+    const budget: NodeCommandBudget = {
+      timeoutMs: effectiveTimeoutMs,
+      remaining: () => deadline - Date.now(),
+    }
+    const beforeUrl = session.url
+    const frameScope: ExecuteFrameScope = {
+      frameId: known.frameId,
+      frameLoaderId: known.frameLoaderId,
+      frameUrl: known.frameUrl,
+      ...(known.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: known.rootOwnerBackendNodeId } : {}),
+      ...(known.cdpSessionId !== undefined ? { cdpSessionId: known.cdpSessionId } : {}),
+    }
+    const scope: ExecuteRefScope = {
+      epoch: session.refs.currentEpoch,
+      controlGeneration: session.controlGeneration,
+      query: request.webpageQuery === true,
+      frame: frameScope,
+    }
+    const objectGroup = request.webpageEnvelope === true ? `dsh-webpage-execute-${randomUUID()}` : undefined
+    let dispatched = false
+    let objectId: string | undefined
+    try {
+      try {
+        await assertFrameIdentity(session, { ref: known.frameId, ...frameScope }, signal)
+        objectId = await this.resolveFrameDocumentObjectId(session, known, signal, budget)
+      } catch (error) {
+        throw this.normalizeExecuteBudgetError(error, effectiveTimeoutMs, false)
+      }
+      if (!objectId) {
+        throw new BrowserError(
+          `Frame unavailable (frame_id="${known.frameId}"). Refresh webpage_snapshot to get a current frame_id, or open the frame URL in a tab.`,
+          'BROWSER_EXECUTE_TARGET_UNSUPPORTED',
+          { dispatchState: 'not_dispatched' },
+        )
+      }
+      const remaining = budget.remaining()
+      if (remaining <= 0) {
+        throw new BrowserError(
+          `CDP command did not complete within ${String(effectiveTimeoutMs)} ms`,
+          'BROWSER_CDP_COMMAND_TIMEOUT',
+          { timeoutMs: effectiveTimeoutMs, dispatchState: 'not_dispatched' },
+        )
+      }
+      this.assertWritable(session, true, true, executionBatch)
+      session.dirty.expectSelfNavigation()
+      dispatched = true
+      let raw: unknown
+      try {
+        raw = await session.connection.send('Runtime.callFunctionOn', {
+          objectId,
+          functionDeclaration: elementFunction,
+          returnByValue: request.webpageEnvelope !== true,
+          ...(objectGroup !== undefined ? { objectGroup } : {}),
+          awaitPromise: true,
+          userGesture: true,
+        }, {
+          signal,
+          timeoutMs: Math.max(1, Math.min(remaining, this.config.commandTimeoutMs)),
+          ...(known.cdpSessionId ? { sessionId: known.cdpSessionId } : {}),
+        })
+      } catch (error: unknown) {
+        throw this.normalizeExecuteBudgetError(translateEvaluateError(error), effectiveTimeoutMs, dispatched)
+      }
+      return await this.completeEvaluate(session, request, raw, beforeUrl, scope, budget.remaining, objectGroup, signal)
+    } finally {
+      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, undefined, known.cdpSessionId)
+      if (dispatched) this.releaseEnvelope(session, objectGroup, known.cdpSessionId)
+    }
+  }
+
+  private async resolveFrameDocumentObjectId(
+    session: SessionState,
+    known: KnownFrame,
+    signal: AbortSignal | undefined,
+    budget: NodeCommandBudget,
+  ): Promise<string | undefined> {
+    const send = <T>(method: string, params: Record<string, unknown>, sessionId?: string): Promise<T> => {
+      const remaining = budget.remaining()
+      if (remaining <= 0) {
+        throw new BrowserError(
+          `CDP command did not complete within ${String(budget.timeoutMs)} ms`,
+          'BROWSER_CDP_COMMAND_TIMEOUT',
+          { timeoutMs: budget.timeoutMs, dispatchState: 'not_dispatched' },
+        )
+      }
+      return session.connection.send<T>(method, params, {
+        signal,
+        timeoutMs: Math.max(1, Math.min(remaining, this.config.commandTimeoutMs)),
+        ...(sessionId ? { sessionId } : {}),
+      })
+    }
+    if (known.cdpSessionId !== undefined) {
+      const doc = await send<{ root?: { backendNodeId?: number } }>('DOM.getDocument', { depth: 0 }, known.cdpSessionId)
+      const backendNodeId = doc.root?.backendNodeId
+      if (typeof backendNodeId !== 'number') return undefined
+      const resolved = await send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId }, known.cdpSessionId)
+      return resolved.object?.objectId
+    }
+    let ownerBackendNodeId = known.ownerBackendNodeId
+    if (ownerBackendNodeId === undefined) {
+      const owner = await send<{ backendNodeId?: number }>('DOM.getFrameOwner', { frameId: known.frameId })
+      ownerBackendNodeId = owner.backendNodeId
+    }
+    if (typeof ownerBackendNodeId !== 'number') return undefined
+    const described = await send<{ node?: { contentDocument?: { backendNodeId?: number } } }>(
+      'DOM.describeNode',
+      { backendNodeId: ownerBackendNodeId, depth: 0 },
+    )
+    const contentDocId = described.node?.contentDocument?.backendNodeId
+    if (typeof contentDocId !== 'number') return undefined
+    const resolved = await send<{ object?: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: contentDocId })
+    return resolved.object?.objectId
   }
 
   private async completeEvaluate(

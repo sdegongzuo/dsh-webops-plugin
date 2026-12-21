@@ -19,6 +19,7 @@ import {
 } from '../browser/error-markers.ts'
 import { receiptFor } from '../browser/action-receipt.ts'
 import { BrowserError, type BrowserCaller, presentBrowserError } from '../browser/index.ts'
+import { type NoticeTracker } from './common-output.ts'
 import { normalizeToolArguments, validateToolArguments } from './parameter-validation.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
 import { formatSnapshotOutput, rememberBrowserSnapshot } from './snapshot-output.ts'
@@ -89,6 +90,7 @@ function patchOutputSchema(schema: unknown): unknown {
 export function defineTool<const S extends ParameterSchemaSpec, const O extends ValueSchemaSpec>(
   options: DefineToolOptions<S, O>,
   recoveryCache?: SnapshotCache,
+  noticeTracker?: NoticeTracker,
 ): ToolDefinition {
   const definition = defineHarnessTool<S, O>(options)
   const strictParameters = { ...definition.parameters, additionalProperties: false }
@@ -133,6 +135,10 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
       const text = recoveryContent.get(exec.token)
       recoveryContent.delete(exec.token)
       if (result.isError && !exec.signal.aborted && text !== undefined) return [{ type: 'text', text }]
+      if (!result.isError && noticeTracker !== undefined) {
+        const shortened = noticeTracker.shortenBlocks(callerOf(exec)?.ownerId, result.content as readonly { type: string; text?: string }[])
+        if (shortened !== undefined) return shortened as typeof result.content
+      }
       return definition.projectContent?.(exec, result)
     },
     finalizeContent: (exec, result) => {

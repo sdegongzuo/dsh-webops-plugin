@@ -38,6 +38,7 @@
  * @module dsh-webops-plugin/browser-cdp/network
  */
 
+import { BrowserError } from '../browser/types.ts'
 import type { CdpConnection } from './protocol.ts'
 
 /**
@@ -432,11 +433,25 @@ function readString(source: Record<string, unknown>, key: string): string | unde
    * @param options - 单次命令的超时与取消信号。
    */
   async body(requestId: string, options: { signal?: AbortSignal | undefined; timeoutMs: number }, scriptBody = false): Promise<NetworkBodyResult> {
-    const response = await this.connection.send<{ body?: unknown; base64Encoded?: unknown }>(
-      'Network.getResponseBody',
-      { requestId },
-      options,
-    )
+    let response: { body?: unknown; base64Encoded?: unknown }
+    try {
+      response = await this.connection.send<{ body?: unknown; base64Encoded?: unknown }>(
+        'Network.getResponseBody',
+        { requestId },
+        options,
+      )
+    } catch (error: unknown) {
+      if (error instanceof BrowserError && /No data found for resource with given identifier/i.test(error.message)) {
+        const entry = this.requests.get(requestId)
+        const statusNote = entry?.status !== undefined ? ` (status ${String(entry.status)})` : ''
+        throw new BrowserError(
+          `Response body is unavailable for requestId="${requestId}"${statusNote}: the browser did not retain or consume this response body (common with Cache-Control: no-store, unconsumed fetch()/stream bodies, redirects, or evicted entries). Do not retry network_body for this requestId; inspect the status/headers/console errors or server logs instead.`,
+          'BROWSER_PROTOCOL_ERROR',
+          { cause: error, retry: 'never' },
+        )
+      }
+      throw error
+    }
     const body = typeof response.body === 'string' ? response.body : ''
     const base64Encoded = response.base64Encoded === true
     const cap = scriptBody ? 14_000_000 : base64Encoded ? NETWORK_MAX_BASE64_CHARS : NETWORK_MAX_BODY_CHARS

@@ -11,6 +11,7 @@ import {
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import {
+  type NoticeTracker,
   SESSION_ID_PARAMETER,
 } from '../common-output.ts'
 import { BrowserError } from '../../browser/index.ts'
@@ -127,24 +128,12 @@ function formatLocateOutput(value: LocateOutput): string {
 /** `webpage_find` 的一条命中；`ref` 为空串表示该行没有可操作元素。 */
 const FIND_MATCH_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     ref: { type: 'string', required: true },
     role: { type: 'string', required: true },
     name: { type: 'string', required: true },
     line: { type: 'string', required: true },
-    excerpt: { type: 'string' },
-    context: { type: 'string' },
-    text: { type: 'string' },
-    block: { type: 'string' },
-    line_index: { type: 'integer' },
-    text_offset: { type: 'integer' },
-    text_length: { type: 'integer' },
-    text_complete: { type: 'boolean' },
-    next_text_offset: { type: 'integer' },
-    source_truncated: { type: 'boolean' },
-    // 项 3 补正（2026-10-08）：true = 这条 ref 是只读文本锚点（heading 等），
-    // 配 webpage_snapshot(region_ref=...) / webpage_locate 读内容，click/fill/press 拒绝。
     anchor: { type: 'boolean' },
   },
 } as const
@@ -152,19 +141,13 @@ const FIND_MATCH_SCHEMA = {
 /** `webpage_find` 的输出契约。 */
 const FIND_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     session_id: { type: 'string', required: true },
     observation_id: { type: 'integer', required: true },
     scope: { type: 'string', required: true },
     matches: { type: 'array', required: true, items: FIND_MATCH_SCHEMA },
     truncated: { type: 'boolean', required: true },
-    // B2-e：缓存的那份大纲本身被截断过（`truncated` 是「命中数到了 limit」，两回事）。
-    outline_truncated: { type: 'boolean' },
-    cache_text_truncated: { type: 'boolean' },
-    full_text: { type: 'boolean' },
-    full_cache_available: { type: 'boolean' },
-    used_retained_full: { type: 'boolean' },
   },
 } as const
 
@@ -191,7 +174,7 @@ const LOCATE_OUTPUT_SCHEMA = {
  * 纯本地检索 —— **不产生任何 CDP 命令**，查的是 {@link SnapshotCache} 里那份大纲；
  * 没有 cache 时报 `BROWSER_SNAPSHOT_REQUIRED`（与「先 snapshot」的既有语义同码同义）。
  */
-export function registerFind(ctx: Context, cache: SnapshotCache): void {
+export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_find',
     description:
@@ -300,10 +283,10 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
         ...fullText ? { full_text: true } : {},
         ...(target.region !== undefined && cached.fullSnapshot !== undefined) ? { full_cache_available: true } : {},
         ...(requestedScope === 'full' && cached.region !== undefined && target === cached.fullSnapshot) ? { used_retained_full: true } : {},
-      }
+      } as never
     },
     presentCall: args => observeCall(`Find "${args.query}" in ${args.session_id}`, 'read', args.query),
-  }))
+  }, undefined, noticeTracker))
 }
 
 /**
@@ -312,7 +295,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache): void {
  * 转发到 provider.locate —— 三道失效守卫（resolveNode / isConnected / 零尺寸）与
  * 「每次现算 rect」都在 provider 侧执法，工具层只做参数与结果的 snake_case 投影。
  */
-export function registerElement(ctx: Context, cache: SnapshotCache): void {
+export function registerElement(ctx: Context, cache: SnapshotCache, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_element',
     description:
@@ -348,5 +331,5 @@ export function registerElement(ctx: Context, cache: SnapshotCache): void {
       }
     },
     presentCall: args => observeCall(`Inspect element ${args.ref} in ${args.session_id}`, 'read', args.ref),
-  }, cache))
+  }, cache, noticeTracker))
 }

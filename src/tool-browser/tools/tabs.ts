@@ -1,7 +1,7 @@
 /** 标签列表、占用、移交与关闭：回执和关联缓存失效。 */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
+import { type NoticeTracker, type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
@@ -159,29 +159,13 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
 /** `webpage_tabs` 的输出。 */
 const TABS_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     action: { type: 'string', required: true },
     session_id: { type: 'string' },
-    closed_session_ids: { type: 'array', items: { type: 'string' } },
-    close_errors: { type: 'array', items: { type: 'string' } },
     tabs: { type: 'array', required: true, items: TAB_ITEM_SCHEMA },
-    /** `handoff` 才有的一次性移交码。 */
     handoff_code: { type: 'string' },
-    unlocked_tools: { type: 'array', items: { type: 'string' } },
-    snapshot_cached: { type: 'boolean' },
-    full_snapshot_cached: { type: 'boolean' },
     snapshot: SNAPSHOT_BRIEF_SCHEMA,
-    observation_error: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        code: { type: 'string', required: true },
-        message: { type: 'string', required: true },
-      },
-    },
-    write_ready: { type: 'boolean' },
-    reobserve_pending_session_ids: { type: 'array', items: { type: 'string' } },
   },
 } as const
 
@@ -197,7 +181,7 @@ const TABS_OUTPUT_SCHEMA = {
  * @param cache - find 的 snapshot 缓存；close 成功即删对应会话的大纲。
  * @param disclosure - 逐步披露控制器；缺省时不接线。
  */
-export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: ToolDisclosure): void {
+export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: ToolDisclosure, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_tabs',
     description:
@@ -218,7 +202,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       // schema DSL 的 value 类型把 action 推成 string；这里收口成具体形态。
       render: (args, value) => [{
         type: 'text',
-        text: formatTabsOutput(value as TabsOutput, args.scope === 'available' ? 'available' : undefined),
+        text: formatTabsOutput(value as unknown as TabsOutput, args.scope === 'available' ? 'available' : undefined),
       }],
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
@@ -314,5 +298,5 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       args.action === 'list' ? 'read' : 'execute',
       args.session_id ?? args.session_ids ?? args.action,
     ),
-  }))
+  }, undefined, noticeTracker))
 }

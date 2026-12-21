@@ -186,7 +186,6 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       range('time_ms', 1, MAX_WAIT_TIME_MS)
       range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       if (args.ref_state !== undefined && args.ref === undefined) errors.push('ref_state 必须与 ref 一起提供')
-      if (args.time_ms !== undefined && args.timeout_ms !== undefined) errors.push('time_ms 是固定延时，不能与 timeout_ms 同时提供')
       break
     }
     case 'webpage_tabs':

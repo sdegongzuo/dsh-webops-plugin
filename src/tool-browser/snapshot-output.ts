@@ -1,5 +1,5 @@
 /** 快照输出与缓存的共享契约：正常观察、wait 与 ref 失败恢复使用同一路径。 */
-import { type SessionOutput, type PageChangedOutput, formatPageChanged, formatReboundRefs, SESSION_OUTPUT_SCHEMA, REF_ITEM_SCHEMA, PAGE_CHANGED_SCHEMA, toPageChangedOutput } from './common-output.ts'
+import { type SessionOutput, type PageChangedOutput, formatPageChanged, formatReboundRefs, REF_ITEM_SCHEMA, toPageChangedOutput } from './common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
 import { type SnapshotCache, rememberSnapshot } from './snapshot-cache.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../browser-cdp/snapshot.ts'
@@ -217,45 +217,50 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   return `${head}\n\n${body}\n\n${notes.join('\n')}`
 }
 
-/** 精简快照输出契约（供 navigate/tabs/mouse/input/wait 复用，避免在 SDK 声明中 6× 内联 35 字段）。 */
+/** 精简快照输出契约（供 navigate/tabs/mouse/input/wait 复用）。 */
 export const SNAPSHOT_BRIEF_SCHEMA = {
   type: 'object',
   additionalProperties: true,
-  properties: {
-    session_id: { type: 'string', required: true },
-    epoch: { type: 'integer', required: true },
-    url: { type: 'string', required: true },
-    title: { type: 'string', required: true },
-    outline: { type: 'string', required: true },
-    truncated: { type: 'boolean', required: true },
-    refs: { type: 'array', required: true, items: REF_ITEM_SCHEMA },
-  },
 } as const
 
-/** `webpage_snapshot` 与 wait 共用的模型可见契约。 */
+const OPEN_OBJ = { type: 'object', additionalProperties: true } as const
+
+/** `webpage_snapshot` 与 wait 共用的模型可见契约（顶层严格防拼错，嵌套对象开放以压缩声明体积）。 */
 export const SNAPSHOT_OUTPUT_SCHEMA = {
-  type: 'object', additionalProperties: false,
+  type: 'object',
+  additionalProperties: false,
   properties: {
-    ...SESSION_OUTPUT_SCHEMA.properties,
-    observation_id: { type: 'integer' }, scope: { type: 'string' },
+    session_id: { type: 'string', required: true },
+    url: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    epoch: { type: 'integer', required: true },
+    dialog_generation: { type: 'integer' },
+    dialog_type: { type: 'string' },
+    quick_ref: { type: 'string' },
+    unlocked_tools: { type: 'array', items: { type: 'string' } },
+    observation_id: { type: 'integer' },
+    scope: { type: 'string' },
     scope_reason: { type: 'string' },
-    outline: { type: 'string', required: true }, truncated: { type: 'boolean', required: true },
-    outline_lines: { type: 'integer' }, dropped_elements: { type: 'integer' },
-    folded_repeats: { type: 'integer' }, deduped_lines: { type: 'integer' }, outside_region: { type: 'integer' },
-    tail_omitted_lines: { type: 'integer' }, tail_lines: { type: 'integer' }, scroll_top: { type: 'integer' },
-    refs: { type: 'array', required: true, items: REF_ITEM_SCHEMA }, takeover: { type: 'boolean' },
-    challenge: {
-      type: 'object', additionalProperties: false,
-      properties: {
-        state: { type: 'string', required: true },
-        resolved: { type: 'boolean', required: true },
-        kinds: { type: 'array', required: true, items: { type: 'string' } },
-        hint: { type: 'string', required: true },
-      },
-    },
-    page_changed: PAGE_CHANGED_SCHEMA, rebound_refs: { type: 'array', items: REF_ITEM_SCHEMA },
-    incremental_mode: { type: 'string' }, incremental_reason: { type: 'string' },
-    unchanged_lines: { type: 'integer' }, changed_lines: { type: 'integer' }, dropped_lines: { type: 'integer' },
+    outline: { type: 'string', required: true },
+    truncated: { type: 'boolean', required: true },
+    outline_lines: { type: 'integer' },
+    dropped_elements: { type: 'integer' },
+    folded_repeats: { type: 'integer' },
+    deduped_lines: { type: 'integer' },
+    outside_region: { type: 'integer' },
+    tail_omitted_lines: { type: 'integer' },
+    tail_lines: { type: 'integer' },
+    scroll_top: { type: 'integer' },
+    refs: { type: 'array', required: true, items: REF_ITEM_SCHEMA },
+    takeover: { type: 'boolean' },
+    challenge: OPEN_OBJ,
+    page_changed: OPEN_OBJ,
+    rebound_refs: { type: 'array', items: REF_ITEM_SCHEMA },
+    incremental_mode: { type: 'string' },
+    incremental_reason: { type: 'string' },
+    unchanged_lines: { type: 'integer' },
+    changed_lines: { type: 'integer' },
+    dropped_lines: { type: 'integer' },
     dropped_refs: { type: 'array', items: { type: 'string' } },
     view: { type: 'string', enum: ['outline', 'content'] },
     headings: { type: 'array', items: { type: 'string' } },

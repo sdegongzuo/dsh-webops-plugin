@@ -2,9 +2,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import {
+  type NoticeTracker,
   type PageChangedOutput,
   formatPageChanged,
-  PAGE_CHANGED_SCHEMA,
   SESSION_ID_PARAMETER,
   toPageChangedOutput,
 } from '../common-output.ts'
@@ -482,34 +482,18 @@ interface DebugOutput {
   cached?: boolean
 }
 
-/** `webpage_debug` 的输出契约。 */
+/** `webpage_debug` 的输出契约（开放对象，仅声明常用字段以压缩工具声明体积）。 */
 const DEBUG_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     session_id: { type: 'string', required: true },
     action: { type: 'string', required: true },
-    buffered: { type: 'integer' },
     truncated: { type: 'boolean' },
-    replay_truncated: { type: 'boolean' },
-    document: { type: 'integer' },
-    earlier_documents: { type: 'integer' },
-    truncated_by_budget: { type: 'boolean' },
-    entries: { type: 'array', items: CONSOLE_ENTRY_SCHEMA },
-    requests: { type: 'array', items: NETWORK_REQUEST_SCHEMA },
+    entries: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
     request_id: { type: 'string' },
     body: { type: 'string' },
-    base64_encoded: { type: 'boolean' },
-    action_ref: { type: 'string' },
-    evidence_status: { type: 'string' },
-    http_status: { type: 'integer' },
-    request_method: { type: 'string' },
-    request_url: { type: 'string' },
-    request_headers: { type: 'json' },
-    response_headers: { type: 'json' },
-    request_post_data: { type: 'string' },
-    request_post_data_truncated: { type: 'boolean' },
-    note: { type: 'string' },
     result_id: { type: 'string' },
     cached: { type: 'boolean' },
   },
@@ -532,32 +516,19 @@ const EXECUTE_TRACE_STEP_SCHEMA = {
 /** `webpage_execute` 的输出契约；仅有返回值时包含 value，undefined 由 has_value 区分。 */
 const EXECUTE_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     session_id: { type: 'string', required: true },
     method: { type: 'string', required: true },
     has_value: { type: 'boolean', required: true },
     epoch: { type: 'integer', required: true },
     url: { type: 'string', required: true },
-    title: { type: 'string' },
     navigated: { type: 'boolean', required: true },
-    page_changed: PAGE_CHANGED_SCHEMA,
     value: { type: 'json' },
     truncated: { type: 'boolean', required: true },
-    original_chars: { type: 'integer' },
-    returned_chars: { type: 'integer' },
-    sdk_version: { type: 'string' },
-    quick_ref: { type: 'string' },
     trace: { type: 'array', items: EXECUTE_TRACE_STEP_SCHEMA },
-    trace_truncated: { type: 'boolean' },
-    audit_flags: { type: 'array', items: { type: 'string' } },
-    artifact: { type: 'json' },
     artifacts: { type: 'array', items: { type: 'json' } },
     schema_summary: { type: 'json' },
-    checkpoint: { type: 'json' },
-    log_ms: { type: 'array', items: { type: 'integer' } },
-    logs: { type: 'array', items: { type: 'string' } },
-    logs_truncated: { type: 'boolean' },
     result_id: { type: 'string' },
     offset: { type: 'integer' },
     total_chars: { type: 'integer' },
@@ -603,6 +574,7 @@ export function registerDebug(
   ctx: Context,
   enabled: { console: boolean; network: boolean } = { console: true, network: true },
   results?: ExecuteResultStore<ExecuteOutput>,
+  noticeTracker?: NoticeTracker,
 ): void {
   const bodyMeta = new Map<string, NetworkBodyMeta>()
   ctx.tools.register(defineTool({
@@ -632,7 +604,7 @@ export function registerDebug(
     output: {
       schema: DEBUG_OUTPUT_SCHEMA,
       render: (_args, value) => {
-        const debug = value as DebugOutput
+        const debug = value as unknown as DebugOutput
         if (debug.action === 'console') {
           return [{
             type: 'text',
@@ -682,7 +654,7 @@ export function registerDebug(
       },
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
-    async execute(args, exec) {
+    async execute(args, exec): Promise<never> {
       const action = args.action
       if (action === 'console') {
         if (!enabled.console) {
@@ -712,7 +684,7 @@ export function registerDebug(
             timestamp: entry.timestamp,
             source: entry.source,
           })),
-        }
+        } as never
       }
       if (!enabled.network) {
         throw new BrowserError(`webpage_debug 的 action=${String(action)} 在当前配置中已关闭。未派发任何浏览器操作。`, 'BROWSER_INVALID_PARAMS', {
@@ -739,7 +711,7 @@ export function registerDebug(
           ...result.evidenceStatus !== undefined ? { evidence_status: result.evidenceStatus } : {},
           ...result.httpStatus !== undefined ? { http_status: result.httpStatus } : {},
           ...result.note !== undefined ? { note: result.note } : {},
-        }
+        } as never
       }
       if (action === 'network_body') {
         const caller = callerOf(exec)
@@ -766,7 +738,7 @@ export function registerDebug(
               ...meta,
               result_id: cached.result_id,
               cached: true,
-            }
+            } as never
           }
         }
         const result = await ctx.browser.network(
@@ -832,7 +804,7 @@ export function registerDebug(
             }
           }
         }
-        return output
+        return output as never
       }
       const result = await ctx.browser.network({
         kind: 'list',
@@ -849,14 +821,14 @@ export function registerDebug(
         ...result.earlierDocuments !== undefined ? { earlier_documents: result.earlierDocuments } : {},
         ...result.truncated !== undefined ? { truncated: result.truncated } : {},
         ...result.truncatedByBudget !== undefined ? { truncated_by_budget: result.truncatedByBudget } : {},
-      }
+      } as never
     },
     presentCall: args => observeCall(
       args.action === 'console' ? `Console ${args.session_id}` : `Network ${String(args.action).replace(/^network_/, '')} ${args.session_id}`,
       'read',
       args.action === 'console' ? args.session_id : args.action,
     ),
-  }))
+  }, undefined, noticeTracker))
 }
 
 /**
@@ -867,7 +839,8 @@ export function registerDebug(
  */
 export function registerExecute(ctx: Context, cache: SnapshotCache, config: Config = {},
   teach: (owner: string, error?: boolean) => string | undefined = () => quickRef,
-  sharedResults?: ExecuteResultStore<ExecuteOutput>): void {
+  sharedResults?: ExecuteResultStore<ExecuteOutput>,
+  noticeTracker?: NoticeTracker): void {
   const results = sharedResults ?? new ExecuteResultStore<ExecuteOutput>()
   const artifacts = new ExecuteArtifacts()
   const scripts = new ScriptSessions(ctx, cache, artifacts, config)
@@ -906,11 +879,11 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       }],
     },
     timeoutMs: Math.max(BROWSER_NAVIGATION_TIMEOUT_MS, 125000),
-    async execute(args, exec): Promise<ExecuteOutput> {
+    async execute(args, exec): Promise<never> {
       if (args.help) return {
         session_id: '', method: 'help', has_value: true, epoch: 0, url: '', navigated: false,
         truncated: false, sdk_version: SDK_VERSION, value: help[args.help],
-      }
+      } as never
       if (!args.session_id) throw new BrowserError('Missing session_id', 'BROWSER_INVALID_PARAMS')
       const sessionId = args.session_id
       const audit = new ExecuteAudit()
@@ -1131,7 +1104,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         if (output.artifact && typeof output.artifact === 'object' && 'bytes' in output.artifact)
           audit.bytes += Number(output.artifact.bytes)
         audit.write(args.session_id, args.mode ?? 'page', config.pluginDataDir)
-        return output
+        return output as never
       } catch (error) {
         if (error instanceof BrowserError) {
           if (error.code === 'BROWSER_HUMAN_HOLDING') audit.flags.add('human_takeover_aborted')
@@ -1145,5 +1118,5 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       }
     },
     presentCall: args => observeCall('Execute page JavaScript', 'execute', args.session_id),
-  }, cache))
+  }, cache, noticeTracker))
 }

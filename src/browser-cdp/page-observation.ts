@@ -38,6 +38,7 @@ import type {
   CallFunctionResult,
   DescribeNodeResult,
   DomNodeDescription,
+  KnownFrame,
 } from './provider-session.ts'
 import { documentPathOf, projectIncremental, unitsFromLines } from './incremental-snapshot.ts'
 import { PageNodes } from './page-nodes.ts'
@@ -405,9 +406,10 @@ export class PageObservation {
       }
     }
     const built = overlayOutline ?? prebuiltOutline ?? buildOutline(nodes, limits, outlineOptions)
+    let collectedFrames: readonly KnownFrame[] | undefined
     const outline = region?.tail === true && overlayOutline === undefined
       ? built
-      : await embedChildFrames(session, overlayNodes ?? nodes, built, limits, signal)
+      : await embedChildFrames(session, overlayNodes ?? nodes, built, limits, signal, (frames) => { collectedFrames = frames })
     // 地址与 `loaderId` 必须**随这一份 ref 表一起落地**、不能延后再读（粗门比的就是「发布那一刻的地址」，
     // 晚一步会把人工之间的导航记成快照状态，方案 §5.1.1）。「一起」不是「同一瞬间」：粗门是启发式不是事务。
     const meta = await this.navigation.readPageMeta(session.connection, signal)
@@ -422,6 +424,19 @@ export class PageObservation {
     const publication = regional
       ? session.refs.adopt(rows)
       : session.refs.publish(rows, outline.truncated, loaderId, meta?.url)
+    if (controlGeneration === session.controlGeneration) {
+      if (!regional) {
+        if (collectedFrames !== undefined && collectedFrames.length > 0) {
+          session.knownFrames = new Map(collectedFrames.map(frame => [frame.frameId, frame]))
+        } else {
+          delete session.knownFrames
+        }
+      } else if (collectedFrames !== undefined && collectedFrames.length > 0) {
+        const merged = new Map(session.knownFrames)
+        for (const frame of collectedFrames) merged.set(frame.frameId, frame)
+        session.knownFrames = merged
+      }
+    }
     // 可继承状态按**区域种类**记录：动作区块（输入框所在块）不是回复区，只留诊断记录；
     // tail/viewport/box 记种类，后续 wait 按当前页面重算；全页观察清空两者。
     if (!regional || controlGeneration !== session.controlGeneration) {

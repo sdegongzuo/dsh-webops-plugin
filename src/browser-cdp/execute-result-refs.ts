@@ -45,8 +45,10 @@ function replaceReference(value: unknown, path: readonly PathPart[], ref: string
   return value
 }
 
+export type ExecuteFrameScope = Pick<RefTarget, 'frameId' | 'frameLoaderId' | 'frameUrl' | 'rootOwnerBackendNodeId' | 'cdpSessionId'>
+
 export interface ExecuteRefScope {
-  readonly frame?: RefTarget
+  readonly frame?: ExecuteFrameScope
   readonly query?: boolean
   readonly epoch: number
   readonly controlGeneration: number

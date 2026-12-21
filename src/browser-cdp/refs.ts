@@ -186,7 +186,7 @@ export class RefRegistry {
     return undefined
   }
 
-  mintExecute(backendNodeId: number, anchor: RefAnchor, frame?: RefTarget): RefTarget {
+  mintExecute(backendNodeId: number, anchor: RefAnchor, frame?: Pick<RefTarget, 'frameId' | 'frameLoaderId' | 'frameUrl' | 'rootOwnerBackendNodeId' | 'cdpSessionId'>): RefTarget {
     if (!this.observed || !this.targets) throw staleMint()
     const row = { ...frame, backendNodeId, role: anchor.role || anchor.tag, name: anchor.idOrName, anchor: false }
     const target = { ...this.mint(row, ''), executeAnchor: anchor }

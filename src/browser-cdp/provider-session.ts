@@ -135,6 +135,18 @@ export interface SessionState {
   readonly dialog: DialogTracker
   /** 独立进程 iframe 的扁平会话。没有这类框时不创建。 */
   frameWatch?: FrameWatch
+  /** 最近一次快照收集到的可访问子 frame 身份（含无交互控件的只读 iframe，供 frame_id 求值）。 */
+  knownFrames?: Map<string, KnownFrame>
+}
+
+/** 快照收集到的子 frame 身份（含纯只读 iframe，不依赖框内存在可操作 ref）。 */
+export interface KnownFrame {
+  readonly frameId: string
+  readonly frameLoaderId: string
+  readonly frameUrl: string
+  readonly ownerBackendNodeId?: number
+  readonly rootOwnerBackendNodeId?: number
+  readonly cdpSessionId?: string
 }
 
 /** 一次 `Target.setAutoAttach` 之后跟住的 iframe 目标。页面关闭时退订。 */

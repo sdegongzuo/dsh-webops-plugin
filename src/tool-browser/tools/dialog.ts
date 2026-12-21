@@ -2,7 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { BrowserError } from '../../browser/index.ts'
-import { SESSION_ID_PARAMETER } from '../common-output.ts'
+import { type NoticeTracker, SESSION_ID_PARAMETER } from '../common-output.ts'
 import { BROWSER_OBSERVE_TIMEOUT_MS, UNTRUSTED_PAGE_CONTENT_NOTICE } from '../config.ts'
 import { callerOf, defineTool, observeCall } from '../tool-runtime.ts'
 
@@ -48,7 +48,7 @@ function formatDialog(value: DialogOutput): string {
   return lines.join('\n')
 }
 
-export function registerDialog(ctx: Context): void {
+export function registerDialog(ctx: Context, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_dialog',
     description: 'Read or close the page JavaScript dialog.',
@@ -90,5 +90,5 @@ export function registerDialog(ctx: Context): void {
       } satisfies DialogOutput
     },
     presentCall: args => observeCall(`Dialog ${args.action}`, args.action === 'status' ? 'read' : 'edit', args.session_id),
-  }))
+  }, undefined, noticeTracker))
 }

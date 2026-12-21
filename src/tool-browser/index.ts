@@ -18,6 +18,7 @@ import { registerToolLoader } from './tools/loader.ts'
 import { registerSystemPrompt } from './system-prompt.ts'
 import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure, webpageToolName } from './disclosure.ts'
 import { callerOf } from './tool-runtime.ts'
+import { createNoticeTracker } from './common-output.ts'
 import { noteLoaded } from '../debug.ts'
 
 export {
@@ -72,6 +73,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // find 的「最近一次 snapshot」缓存：本插件的 tool 层持有，provider 不掺和（零状态检索）。
   const snapshotCache: SnapshotCache = new Map()
+  const noticeTracker = createNoticeTracker()
   const taught = new Set<string>()
   const teach = (owner?: string, error = false) => {
     if (!enabled.execute || !owner) return undefined
@@ -95,7 +97,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   // 避免长时间多会话运行后累积大量无人持有的孤儿标签与 renderer。
   ctx.on('agent/disposed', payload => {
     const owner = callerOf({ agent: payload.agent })?.ownerId
-    if (owner) taught.delete(owner)
+    if (owner) {
+      taught.delete(owner)
+      noticeTracker.delete(owner)
+    }
     ctx.browser.releaseCaller?.(callerOf({ agent: payload.agent }))
     return undefined
   })
@@ -122,30 +127,30 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // navigate 也要拿到同一份缓存与披露控制器：省略 session_id 打开/复用标签或带 session_id 导航都会作废旧 ref 纪元并展开基础组。
   if (enabled.open || enabled.navigate) {
-    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach)
+    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach, noticeTracker)
   }
-  if (enabled.snapshot) registerSnapshot(ctx, snapshotCache)
+  if (enabled.snapshot) registerSnapshot(ctx, snapshotCache, noticeTracker)
   if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)
-  if (enabled.tabs) registerTabs(ctx, snapshotCache, disclosure)
+  if (enabled.tabs) registerTabs(ctx, snapshotCache, disclosure, noticeTracker)
   if (enabled.click || enabled.hover || enabled.drag || enabled.fill || enabled.press || enabled.scroll || enabled.wait) {
     registerMutations(ctx, snapshotCache, {
       click: enabled.click, hover: enabled.hover, drag: enabled.drag,
       fill: enabled.fill, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
       networkSummary: enabled.network,
       consoleSummary: enabled.console,
-    })
+    }, noticeTracker)
   }
   // 仅在 network 与 execute 同时启用时共享缓存，避免暴露指向已禁用工具的 result_id。
   const sharedResults = enabled.network && enabled.execute
     ? new ExecuteResultStore<ExecuteOutput>()
     : undefined
   if (enabled.console || enabled.network) {
-    registerDebug(ctx, { console: enabled.console, network: enabled.network }, sharedResults)
+    registerDebug(ctx, { console: enabled.console, network: enabled.network }, sharedResults, noticeTracker)
   }
-  if (enabled.execute) registerExecute(ctx, snapshotCache, config, teach, sharedResults)
-  if (enabled.find) registerFind(ctx, snapshotCache)
-  if (enabled.element) registerElement(ctx, snapshotCache)
-  if (enabled.dialog) registerDialog(ctx)
+  if (enabled.execute) registerExecute(ctx, snapshotCache, config, teach, sharedResults, noticeTracker)
+  if (enabled.find) registerFind(ctx, snapshotCache, noticeTracker)
+  if (enabled.element) registerElement(ctx, snapshotCache, noticeTracker)
+  if (enabled.dialog) registerDialog(ctx, noticeTracker)
   if (enabled.upload || enabled.download) registerFiles(ctx, { upload: enabled.upload, download: enabled.download })
   // 加载入口始终注册：初始阶段就可见，是展开按需工具的唯一通道。
   registerToolLoader(ctx, disclosure)

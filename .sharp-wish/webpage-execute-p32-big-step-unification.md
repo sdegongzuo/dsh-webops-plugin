@@ -1,11 +1,11 @@
-<!-- sharp-wish: working -->
-# Sharp-Wish Spec: 网页工具大步化与低摩擦收敛（P3.2）
+<!-- sharp-wish: archived -->
+# Sharp-Wish Spec: 网页工具大步化与低摩擦收敛（P3.2，已归档）
 
 - **目标路径**：`.sharp-wish/webpage-execute-p32-big-step-unification.md`
-- **基线**：`83204f0`（第 8 轮已本地提交，未推送；含 AC-27 ~ AC-30 与 `AGENTS.md` 最终目标定位更新；SDK 保持 `v2.2`）
+- **基线**：`83204f0`（后续已推进至 `725fb59` 及 2026-12-21 schema/notice 精简与 G4 收口；SDK 保持 `v2.2`）
 - **最终目标**：**让模型以尽可能少的决策、尽可能少的上下文、尽可能低的错误概率，完成真实网页任务（含日常网页浏览与信息核查采集，以及 AI 辅助开发期的端到端功能验收与探索性 QA；定位上与 CI 确定性回归测试互补，不替代后者）。**
 - **架构原则**：普通调用与 PTC（宿主脚本编排）共用同一套网页工具契约与执行实现；宿主负责通用编程与文件交付，插件专注降低网页**探测、组合、消歧与恢复**成本。
-- **当前状态**：`working`（`83204f0` 已推送至 `origin/main`；第 9 轮第一梯队 **AC-31 ~ AC-33 与 AC-34 核心验证已完成**——确定性回归全绿，真机 Dev-QA 覆盖自动报错冒泡、`Shift+Enter` 组合键与脱敏 `network_body` 零泄露，`view="content"` 的 Shadow DOM/iframe 由确定性单测覆盖）。截至 2026-12-21 14:47（第 9 轮完结）：确定性回归全绿（`typecheck`、`check:tab-lease` 0 faults & 8/8 mutations、`execute-eval.test.mjs` 12/12、`vitest` **1770/1770**、静态预算全部低于原上限）；`google / gemini-4-helium High` 单轮 Dev-QA 真实桌面实测（`session-815bee97-57b2-4e83-b62c-ca91a646a650`，46s / 6 步 / 181.1K / 0 错误 / 5 项金丝雀凭据 **0 泄露**）端到端验证通过；测试实例 `portable-test` 保持运行供检查。
+- **当前状态**：`archived`（2026-12-21 结项归档）。第 4–9 轮 AC-13 ~ AC-34 已全部完成并提交至 `main`（含 `725fb59` 浮层聚焦/SPA 观察基线/正文噪声精简）；后续已补齐输出 schema 瘦身（`activate_capability(["browser"])` 27,889c → 21,938c）、同对话 `UNTRUSTED_PAGE_CONTENT_NOTICE` 去重、`searchbox/combobox Enter` 补拍全页、`webpage_wait` `time_ms+timeout_ms` 容错、5000 行 Chrome 端到端基准关闭，以及 G4 Dev-QA 双模型端到端验收（DeepSeek V4.1 Flash High 与 Gemini 4 Helium Default 均 6/6 全准、0 凭据泄露、0 标签残留）。新发现的问题已修复并记录于 [docs/遗留问题.md](../docs/遗留问题.md)。
 
 ---
 

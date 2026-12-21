@@ -6,6 +6,7 @@ import {
   SESSION_OUTPUT_SCHEMA,
   formatSessionOutput,
   formatUnlockedBaseTools,
+  type NoticeTracker,
   toSessionOutput,
   SESSION_ID_PARAMETER,
 } from '../common-output.ts'
@@ -137,21 +138,13 @@ interface NavigateExecContext {
 
 const NAVIGATE_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     ...SESSION_OUTPUT_SCHEMA.properties,
     snapshot: SNAPSHOT_BRIEF_SCHEMA,
     network_requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
     page_errors: { type: 'array', items: { type: 'object', additionalProperties: true } },
     failed_requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
-    observation_error: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        code: { type: 'string', required: true },
-        message: { type: 'string', required: true },
-      },
-    },
   },
 } as const
 
@@ -656,6 +649,7 @@ export function registerNavigate(
   disclosure?: ToolDisclosure,
   enabled: { open: boolean; navigate: boolean; networkSummary?: boolean; consoleSummary?: boolean } = { open: true, navigate: true },
   teach?: (owner?: string) => string | undefined,
+  noticeTracker?: NoticeTracker,
 ): void {
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
@@ -763,7 +757,7 @@ export function registerNavigate(
         args.history === undefined ? String(args.url) : undefined,
       )
     },
-  }))
+  }, undefined, noticeTracker))
 }
 
 /**
@@ -771,7 +765,7 @@ export function registerNavigate(
  * @param ctx - 上下文；其 `browser` 服务产出大纲。
  * @param cache - find 的 snapshot 缓存；成功即落表（旧纪元的大纲被覆盖）。
  */
-export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
+export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
@@ -813,7 +807,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
     output: {
       schema: SNAPSHOT_OUTPUT_SCHEMA,
       render: (args, value) => {
-        const text = formatSnapshotOutput(value)
+        const text = formatSnapshotOutput(value as unknown as import('../snapshot-output.ts').SnapshotOutput)
         const note = value.view === 'content' && args.max_lines !== undefined
           ? 'Note: max_lines is ignored in view="content" (character budget applies; use section="..." to narrow).\n'
           : ''
@@ -838,7 +832,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
           throw new Error(`webpage_snapshot received a "${observation.kind}" observation`)
         }
         // 只读正文视图不覆盖现有 SnapshotCache，保留既有大纲与 refs 供 find/点击继续使用。
-        return toSnapshotOutput(observation)
+        return toSnapshotOutput(observation) as never
       }
       const region = snapshotRegionFromArgs(args)
       const observation = await ctx.browser.observe({
@@ -865,10 +859,10 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
           : region.tail === true ? 'tail'
             : region.viewport === true ? 'viewport'
               : `box:${region.box!.x},${region.box!.y},${region.box!.width},${region.box!.height}`
-      return rememberBrowserSnapshot(cache, observation, observation.scope ?? requestedScope)
+      return rememberBrowserSnapshot(cache, observation, observation.scope ?? requestedScope) as never
     },
     presentCall: args => observeCall(`Snapshot ${args.session_id}`, 'read', args.session_id),
-  }, cache))
+  }, cache, noticeTracker))
 }
 
 /**

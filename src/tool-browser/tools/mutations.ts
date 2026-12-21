@@ -3,11 +3,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import {
-  TAB_ITEM_SCHEMA,
   formatCompletionOutput,
   formatMutationOutput,
   type CompletionOutput,
   type MutationOutput,
+  type NoticeTracker,
   toPageChangedOutput,
   toTabOutput,
   SESSION_ID_PARAMETER,
@@ -38,7 +38,7 @@ const OPEN_ARRAY_SCHEMA = { type: 'array', items: OPEN_OBJECT_SCHEMA } as const
 
 const MUTATION_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     session_id: { type: 'string', required: true },
     action: { type: 'string', required: true },
@@ -46,38 +46,24 @@ const MUTATION_OUTPUT_SCHEMA = {
     url: { type: 'string', required: true },
     title: { type: 'string', required: true },
     navigated: { type: 'boolean', required: true },
-    page_changed: OPEN_OBJECT_SCHEMA,
-    opened_tabs: { type: 'array', items: TAB_ITEM_SCHEMA },
-    target: OPEN_OBJECT_SCHEMA,
-    input_kind: { type: 'string' },
-    target_warning: { type: 'string' },
+    opened_tabs: OPEN_ARRAY_SCHEMA,
     occluded_by: OPEN_OBJECT_SCHEMA,
-    unconfirmed: { type: 'boolean' },
-    pointer: OPEN_OBJECT_SCHEMA,
-    scroll_top: { type: 'integer' },
-    scroll_height: { type: 'integer' },
-    stall_hint: { type: 'string' },
-    satisfied: { type: 'boolean' },
-    signals: OPEN_OBJECT_SCHEMA,
+    completion: OPEN_OBJECT_SCHEMA,
     snapshot: SNAPSHOT_BRIEF_SCHEMA,
     opened_tab_snapshot: SNAPSHOT_BRIEF_SCHEMA,
     network_requests: OPEN_ARRAY_SCHEMA,
     page_errors: OPEN_ARRAY_SCHEMA,
     failed_requests: OPEN_ARRAY_SCHEMA,
-    action_dispatched: { type: 'boolean' },
-    completion: OPEN_OBJECT_SCHEMA,
-    observation_error: OPEN_OBJECT_SCHEMA,
   },
 } as const
 
 /** `webpage_wait` 在共用契约上多一个 `satisfied`。 */
 const WAIT_OUTPUT_SCHEMA = {
   type: 'object',
-  additionalProperties: false,
+  additionalProperties: true,
   properties: {
     ...MUTATION_OUTPUT_SCHEMA.properties,
     satisfied: { type: 'boolean', required: true },
-    ref_state: { type: 'string' },
     snapshot: { ...SNAPSHOT_BRIEF_SCHEMA, required: true },
   },
 } as const
@@ -142,6 +128,7 @@ function registerMutationTool(
     build: (args: Record<string, unknown>, sessionId: string) => BrowserMutationRequest
     presentTitle: (args: Record<string, unknown>) => string
   },
+  noticeTracker?: NoticeTracker,
 ): void {
   ctx.tools.register(defineTool({
     name: spec.name,
@@ -149,7 +136,7 @@ function registerMutationTool(
     parameters: spec.parameters,
     output: {
       schema: spec.action === 'wait' ? WAIT_OUTPUT_SCHEMA : MUTATION_OUTPUT_SCHEMA,
-      render: (_args, value) => {
+      render: (args, value) => {
         const mutation = value as unknown as MutationOutput & {
           snapshot?: SnapshotOutput
           opened_tab_snapshot?: SnapshotOutput
@@ -157,6 +144,10 @@ function registerMutationTool(
           page_errors?: PageErrorSummary[]
           failed_requests?: FailedRequestSummary[]
         }
+        const rawArgs = args as Record<string, unknown>
+        const ignoredTimeoutNote = spec.action === 'wait' && rawArgs['time_ms'] !== undefined && rawArgs['timeout_ms'] !== undefined
+          ? 'Note: timeout_ms is ignored when time_ms is provided (fixed delay).\n'
+          : ''
         const hasSnapshot = mutation.snapshot !== undefined
         const full = hasSnapshot && (mutation.snapshot?.scope === undefined || mutation.snapshot.scope === 'full')
         const text = formatMutationOutput(mutation, hasSnapshot, full)
@@ -172,8 +163,8 @@ function registerMutationTool(
           ? ''
           : `\n\nObservation of newly opened tab (session_id=${mutation.opened_tab_snapshot.session_id}):\n${formatSnapshotOutput(mutation.opened_tab_snapshot, true)}`
         return [{ type: 'text', text: mutation.snapshot === undefined
-          ? `${completion}${text}${openedTabBlock}`
-          : `${completion}${text}${network}${errors}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}${openedTabBlock}` }]
+          ? `${ignoredTimeoutNote}${completion}${text}${openedTabBlock}`
+          : `${ignoredTimeoutNote}${completion}${text}${network}${errors}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}${openedTabBlock}` }]
       },
     },
     timeoutMs: spec.timeoutMs,
@@ -196,7 +187,7 @@ function registerMutationTool(
       const result = await ctx.browser.mutate(request, callerOf(exec), exec.signal)
       // 导航过的会话，其 ref 与 find 缓存里的旧大纲一起作废（理由同 registerExecute）。
       if (result.navigated) cache.delete(result.sessionId)
-      const snapshot = result.snapshot === undefined ? undefined : rememberBrowserSnapshot(cache, result.snapshot)
+      let snapshot = result.snapshot === undefined ? undefined : rememberBrowserSnapshot(cache, result.snapshot)
       const openedTabSnapshot = result.openedTabSnapshot === undefined
         ? undefined
         : rememberBrowserSnapshot(cache, result.openedTabSnapshot)
@@ -211,6 +202,36 @@ function registerMutationTool(
       const pageErrors = trackConsole && consoleBaseline !== undefined && canDiff
         ? await observeActionPageErrors(ctx, result.sessionId, exec, consoleBaseline)
         : undefined
+      // 在 searchbox/combobox 上按 Enter 触发了新网络请求，却被默认 enclosing 锁在仅含输入框的小区块内时，
+      // 自动补拍一次全页大纲，避免模型被迫多花一轮 snapshot(max_lines=400)。
+      const shouldExpandSearchEnter = request.kind === 'press'
+        && request.key === 'Enter'
+        && request.observe === true
+        && request.waitText === undefined
+        && request.observeRef === undefined
+        && request.observeRegion === undefined
+        && snapshot !== undefined
+        && result.observationError === undefined
+        && snapshot.scope !== undefined
+        && snapshot.scope.startsWith('ref:')
+        && snapshot.refs.length <= 8
+        && (snapshot.outside_region ?? 0) > 0
+        && snapshot.refs.some(entry => entry.ref === request.ref && (entry.role === 'searchbox' || entry.role === 'combobox'))
+        && (networkDiff.network_requests?.length ?? 0) > 0
+      if (shouldExpandSearchEnter) {
+        try {
+          const fullObservation = await ctx.browser.observe(
+            { kind: 'snapshot', sessionId: result.sessionId },
+            callerOf(exec),
+            exec.signal,
+          )
+          if (fullObservation.kind === 'snapshot') {
+            snapshot = rememberBrowserSnapshot(cache, fullObservation)
+          }
+        } catch (error: unknown) {
+          if (exec.signal?.aborted === true) throw error
+        }
+      }
       const completion: CompletionOutput | undefined = result.completion === undefined ? undefined : {
         condition: result.completion.condition,
         condition_met: result.completion.conditionMet,
@@ -266,7 +287,7 @@ function registerMutationTool(
       'edit',
       (rawArgs as Record<string, unknown>)['ref'],
     ),
-  }, cache))
+  }, cache, noticeTracker))
 }
 
 const stallCounts = new Map<string, number>()
@@ -294,6 +315,7 @@ export function registerMutations(
   ctx: Context,
   cache: SnapshotCache,
   enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean; consoleSummary?: boolean },
+  noticeTracker?: NoticeTracker,
 ): void {
   // 四个 ref 工具共用的失效提示。**刻意只留「判据 + 失败码 + 下一步」**：逐工具再重复
   // "from the latest webpage_snapshot" 是纯浪费（每个工具的 ref 参数描述里已经写了），
@@ -375,7 +397,7 @@ export function registerMutations(
       const verb = args['button'] === 'right' ? 'Right-click' : args['click_count'] === 2 ? 'Double-click' : 'Click'
       return `${verb} ${String(args['ref'])}`
     },
-  })
+  }, noticeTracker)
 
   if (enabled.fill || enabled.press) registerMutationTool(ctx, cache, {
     name: 'webpage_input',
@@ -429,7 +451,7 @@ export function registerMutations(
       if (action === 'select') return `Select ${String(args['ref'])}`
       return `Fill ${String(args['ref'])}`
     },
-  })
+  }, noticeTracker)
 
   if (enabled.wait) registerMutationTool(ctx, cache, {
     name: 'webpage_wait',
@@ -445,7 +467,7 @@ export function registerMutations(
       ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
       url: { type: 'string' },
       until: { type: 'string', enum: ['stable'] },
-      timeout_ms: { type: 'integer', description: '超时1–30000ms(默认10000)。' },
+      timeout_ms: { type: 'integer', description: '1–30000ms(默认10000)；配time_ms时忽略。' },
       region_ref: POST_ACTION_PARAMETERS.region_ref,
       region_tail: REGION_TAIL_PARAMETER,
     },
@@ -462,7 +484,7 @@ export function registerMutations(
         : {},
       ...typeof args['url'] === 'string' && args['url'] !== '' ? { url: args['url'] } : {},
       ...args['until'] === 'stable' ? { until: 'stable' as const } : {},
-      ...typeof args['timeout_ms'] === 'number' ? { timeoutMs: args['timeout_ms'] } : {},
+      ...typeof args['timeout_ms'] === 'number' && typeof args['time_ms'] !== 'number' ? { timeoutMs: args['timeout_ms'] } : {},
     }),
     presentTitle: (args) => {
       const what = args['until'] === 'stable'
@@ -478,5 +500,5 @@ export function registerMutations(
                 : `ref ${String(args['ref'])}`
       return `Wait for ${what}`
     },
-  })
+  }, noticeTracker)
 }

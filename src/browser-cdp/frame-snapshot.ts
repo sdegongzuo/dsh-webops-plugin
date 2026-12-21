@@ -19,7 +19,7 @@ import {
   type SnapshotOutline,
   buildOutline,
 } from './snapshot.ts'
-import type { AxTreeResult, FrameTreeNode, FrameTreeResult, FrameWatch, SessionState } from './provider-session.ts'
+import type { AxTreeResult, FrameTreeNode, FrameTreeResult, FrameWatch, KnownFrame, SessionState } from './provider-session.ts'
 
 const MAX_FRAMES = 6
 const MAX_FRAME_DEPTH = 3
@@ -91,7 +91,7 @@ async function sendFrame<T>(
 /** 动作前确认 frame 还是快照时那一份文档。对不上就拒绝，而且不派发输入。 */
 export async function assertFrameIdentity(
   session: SessionState,
-  target: RefTarget,
+  target: Pick<RefTarget, 'ref' | 'frameId' | 'frameLoaderId' | 'frameUrl' | 'cdpSessionId'>,
   signal?: AbortSignal,
 ): Promise<void> {
   if (target.frameId === undefined) return
@@ -140,7 +140,7 @@ export function frameAddress(value: string): string {
 }
 
 function assertFrameUrl(
-  target: RefTarget,
+  target: Pick<RefTarget, 'frameUrl'>,
   liveUrl: string,
   stale: (detail: string) => never,
 ): void {
@@ -198,6 +198,7 @@ async function ensureOopifWatch(session: SessionState, signal?: AbortSignal): Pr
 
 /** 页面或标签关闭时松开扁平会话订阅。 */
 export function releaseFrameWatch(session: SessionState): void {
+  delete session.knownFrames
   const watch = session.frameWatch
   if (watch === undefined) return
   watch.unsubscribe?.()
@@ -405,6 +406,12 @@ function shift(lines: readonly OutlineLine[], depthOffset: number, rowOffset: nu
   }))
 }
 
+function frameHeaderOf(frame: CollectedFrame): string | undefined {
+  if (frame.error !== undefined || frame.nodes.length === 0) return undefined
+  const url = frame.url.slice(0, 300).replace(/[\r\n]/g, ' ')
+  return `frame_id=${frame.id} ${url}`
+}
+
 /** 把子 frame 大纲插到对应 iframe 行下面。纯函数，供单测。 */
 export function graftFrames(
   outline: SnapshotOutline,
@@ -421,10 +428,6 @@ export function graftFrames(
         ? noticeOutline('（这个 iframe 暂时没有读到内容）', 0)
         : buildOutline(frame.nodes, limitsForFrame, frame.url.length > 0 ? { pageUrl: frame.url } : undefined)
     let grafted = decorate(base, frame)
-    if (!frame.error && frame.nodes.length) {
-      const label = { depth: 0, text: 'iframe frame_id=' + frame.id + ' ' + frame.url.slice(0,300).replace(/[\r\n]/g,' ') }
-      grafted = { ...grafted, lines: [label,...grafted.lines], unfoldedLines: [label,...grafted.unfoldedLines] }
-    }
     for (const child of childrenOf(frame.id)) {
       if (grafted.lines.length >= limitsForFrame.maxLines) {
         grafted = {
@@ -436,7 +439,7 @@ export function graftFrames(
         break
       }
       const nested = build(child, usedLines + grafted.lines.length)
-      grafted = insertUnder(grafted, child.ownerBackendNodeId, nested)
+      grafted = insertUnder(grafted, child.ownerBackendNodeId, nested, frameHeaderOf(child))
     }
     return grafted
   }
@@ -458,7 +461,7 @@ export function graftFrames(
       break
     }
     const child = build(frame, result.lines.length)
-    result = insertUnder(result, frame.ownerBackendNodeId, child)
+    result = insertUnder(result, frame.ownerBackendNodeId, child, frameHeaderOf(frame))
   }
   if (omitted > 0) {
     const text = `（另有 ${String(omitted)} 个 iframe 未展开）`
@@ -472,26 +475,31 @@ export function graftFrames(
   return result
 }
 
-function insertUnder(outline: SnapshotOutline, ownerBackendNodeId: number | undefined, child: SnapshotOutline): SnapshotOutline {
-  const place = (lines: readonly OutlineLine[]): OutlineLine[] => {
+function insertUnder(
+  outline: SnapshotOutline,
+  ownerBackendNodeId: number | undefined,
+  child: SnapshotOutline,
+  frameHeader?: string,
+): SnapshotOutline {
+  const placeInto = (lines: readonly OutlineLine[], childLines: readonly OutlineLine[]): OutlineLine[] => {
     const index = ownerBackendNodeId === undefined ? -1 : lines.findIndex(line => line.backendNodeId === ownerBackendNodeId)
-    const at = index === -1 ? lines.length : index + 1
-    const depth = index === -1 ? 1 : (lines[index]?.depth ?? 0) + 1
     const next = [...lines]
-    next.splice(at, 0, ...shift(child.lines, depth, outline.rows.length))
-    return next
-  }
-  const placeUnfolded = (lines: readonly OutlineLine[]): OutlineLine[] => {
-    const index = ownerBackendNodeId === undefined ? -1 : lines.findIndex(line => line.backendNodeId === ownerBackendNodeId)
-    const at = index === -1 ? lines.length : index + 1
-    const depth = index === -1 ? 1 : (lines[index]?.depth ?? 0) + 1
-    const next = [...lines]
-    next.splice(at, 0, ...shift(child.unfoldedLines, depth, outline.rows.length))
+    if (index === -1) {
+      const headerLine: OutlineLine[] = frameHeader === undefined ? [] : [{ depth: 1, text: `iframe ${frameHeader}` }]
+      next.push(...headerLine, ...shift(childLines, 1, outline.rows.length))
+      return next
+    }
+    const owner = next[index]!
+    const ownerDepth = owner.depth
+    if (frameHeader !== undefined && !owner.text.includes('frame_id=')) {
+      next[index] = { ...owner, text: `${owner.text} ${frameHeader}` }
+    }
+    next.splice(index + 1, 0, ...shift(childLines, ownerDepth + 1, outline.rows.length))
     return next
   }
   return {
-    lines: place(outline.lines),
-    unfoldedLines: placeUnfolded(outline.unfoldedLines),
+    lines: placeInto(outline.lines, child.lines),
+    unfoldedLines: placeInto(outline.unfoldedLines, child.unfoldedLines),
     rows: [...outline.rows, ...child.rows],
     truncated: outline.truncated || child.truncated,
     droppedElements: outline.droppedElements + child.droppedElements,
@@ -507,9 +515,22 @@ export async function embedChildFrames(
   outline: SnapshotOutline,
   limits: SnapshotLimits,
   signal?: AbortSignal,
+  onFrames?: (frames: readonly KnownFrame[]) => void,
 ): Promise<SnapshotOutline> {
   try {
     const collected = await collectChildFrames(session, parentNodes, signal)
+    if (onFrames !== undefined) {
+      onFrames(collected.frames
+        .filter(frame => frame.error === undefined && frame.nodes.length > 0)
+        .map(frame => ({
+          frameId: frame.id,
+          frameLoaderId: frame.loaderId,
+          frameUrl: frame.url,
+          ...(frame.ownerBackendNodeId !== undefined ? { ownerBackendNodeId: frame.ownerBackendNodeId } : {}),
+          ...(frame.rootOwnerBackendNodeId !== undefined ? { rootOwnerBackendNodeId: frame.rootOwnerBackendNodeId } : {}),
+          ...(frame.cdpSessionId !== undefined ? { cdpSessionId: frame.cdpSessionId } : {}),
+        })))
+    }
     if (collected.frames.length === 0 && collected.omitted === 0) return outline
     return graftFrames(outline, collected.frames, limits, collected.omitted)
   } catch (error) {
