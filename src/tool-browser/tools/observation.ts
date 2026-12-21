@@ -5,6 +5,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
   SESSION_OUTPUT_SCHEMA,
   formatSessionOutput,
+  formatUnlockedBaseTools,
   toSessionOutput,
   SESSION_ID_PARAMETER,
 } from '../common-output.ts'
@@ -18,8 +19,8 @@ import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
-import { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot, toSnapshotOutput } from '../snapshot-output.ts'
-export { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
+import { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot, toSnapshotOutput } from '../snapshot-output.ts'
+export { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
 /** observe=true 导航后等首屏安静的预算；超时仍由 provider 附观察，不把慢页谎报成稳定。 */
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
@@ -139,10 +140,10 @@ const NAVIGATE_OUTPUT_SCHEMA = {
   additionalProperties: false,
   properties: {
     ...SESSION_OUTPUT_SCHEMA.properties,
-    snapshot: SNAPSHOT_OUTPUT_SCHEMA,
-    network_requests: NETWORK_REQUESTS_SCHEMA,
-    page_errors: PAGE_ERRORS_SCHEMA,
-    failed_requests: FAILED_REQUESTS_SCHEMA,
+    snapshot: SNAPSHOT_BRIEF_SCHEMA,
+    network_requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    page_errors: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    failed_requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
     observation_error: {
       type: 'object',
       additionalProperties: false,
@@ -444,12 +445,18 @@ export async function observeActionPageErrors(
 }
 
 function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] & NavigateObservation): string {
-  const base = formatSessionOutput(value)
   if (value.snapshot !== undefined) {
+    // 已有快照时跳过 formatSessionOutput 的重复 url/title/session_id 与重复 NOTICE（快照自身各带一份）。
+    const dialog = value.dialog_generation === undefined
+      ? ''
+      : `javascript_dialog generation=${value.dialog_generation} type=${value.dialog_type ?? 'unknown'}. Use webpage_dialog. The page message is not included here.`
+    const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
+    const prelude = [dialog, unlocked, value.quick_ref ?? ''].filter(part => part.length > 0).join('\n\n')
     const network = formatNetworkRequests(value.network_requests, 'navigation')
     const errors = formatRuntimeErrors(value.page_errors, value.failed_requests)
-    return `${base}\n\nFirst-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`
+    return `${prelude.length > 0 ? `${prelude}\n\n` : ''}First-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`
   }
+  const base = formatSessionOutput(value)
   if (value.observation_error !== undefined) {
     return `${base}\n\nFirst-screen observation failed (${value.observation_error.code}): ${value.observation_error.message}`
   }
@@ -654,7 +661,7 @@ export function registerNavigate(
     name: 'webpage_navigate',
     description:
       'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id + url|history. '
-      + 'BROWSER_NAVIGATION_FAILED if unavailable. observe=true adds snapshot+APIs; view="content" reads main content.',
+      + 'BROWSER_NAVIGATION_FAILED if unavailable. Read-only (no click): view="content". Need click/expand/fill: observe=true (outline+refs).',
     parameters: {
       session_id: {
         type: 'string',
@@ -686,7 +693,7 @@ export function registerNavigate(
     },
     output: {
       schema: NAVIGATE_OUTPUT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: formatNavigateOutput(value) }],
+      render: (_args, value) => [{ type: 'text', text: formatNavigateOutput(value as unknown as Parameters<typeof formatSessionOutput>[0] & NavigateObservation) }],
     },
     timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
     async execute(args, exec) {
@@ -720,8 +727,8 @@ export function registerNavigate(
         cache.delete(session.id)
         const card = teach?.(callerOf(exec)?.ownerId)
         const base = { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
-        if (!observe) return base
-        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section))
+        if (!observe) return base as never
+        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)) as never
       }
       if (!enabled.navigate) {
         throw new BrowserError(
@@ -738,9 +745,9 @@ export function registerNavigate(
       const unlocked = disclosure?.markOpened(exec.agent)
       cache.delete(session.id)
       const base = toSessionOutput(session, unlocked)
-      if (!observe) return base
+      if (!observe) return base as never
       const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)
-      return withObservedSession(base, observed)
+      return withObservedSession(base, observed) as never
     },
     presentCall: args => {
       if (args.session_id === undefined) {

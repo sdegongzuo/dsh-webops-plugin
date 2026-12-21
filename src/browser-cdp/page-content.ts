@@ -304,6 +304,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
 
   // 分段收集，保留标题层级供 section 筛选。
   const rootSegments = [{ level: 0, headingLine: null, headingText: null, lines: [] }];
+  const dtEntries = [];
   let activeSegments = rootSegments;
   const headings = [];
   const seenHeadings = new Set();
@@ -678,8 +679,14 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     if (t === 'P' || t === 'BLOCKQUOTE' || t === 'FIGCAPTION' || t === 'DT' || t === 'DD' || t === 'SUMMARY') {
       const raw = renderInline(el, false, false, fctx);
       const lines = raw.split('\\n').map(normWs).filter(Boolean);
-      for (const ln of lines) {
+      for (let li = 0; li < lines.length; li += 1) {
+        const ln = lines[li];
+        const segIdx = activeSegments.length - 1;
+        const lineIdx = activeSegments[segIdx].lines.length;
         pushLine(t === 'BLOCKQUOTE' ? '> ' + ln : ln);
+        if (t === 'DT' && li === 0) {
+          dtEntries.push({ text: ln, segIdx, lineIdx });
+        }
       }
       return;
     }
@@ -726,11 +733,29 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
       }
     }
     if (matchedIndices.length === 0) {
-      sectionMatched = false;
-      const headingList = headings.length > 0
-        ? headings.map((h) => '- ' + h).join('\\n')
-        : '(no headings found on this page)';
-      outputText = 'Section "' + opts.section + '" did not match any heading.\\n\\nAvailable headings (' + headings.length + '):\\n' + headingList;
+      // 标题未命中时，兜底匹配定义列表项 <dt>（如 MDN HTTP/Status 的 422 / 429）。
+      const matchedDt = [];
+      for (let di = 0; di < dtEntries.length; di += 1) {
+        if (dtEntries[di].text.toLowerCase().includes(needle)) matchedDt.push(di);
+      }
+      if (matchedDt.length > 0) {
+        sectionMatched = true;
+        const blocks = [];
+        for (const di of matchedDt) {
+          const entry = dtEntries[di];
+          const seg = segments[entry.segIdx];
+          const nextEntry = dtEntries[di + 1];
+          const endIdx = nextEntry && nextEntry.segIdx === entry.segIdx ? nextEntry.lineIdx : seg.lines.length;
+          blocks.push(seg.lines.slice(entry.lineIdx, endIdx).join('\\n'));
+        }
+        outputText = blocks.join('\\n\\n');
+      } else {
+        sectionMatched = false;
+        const headingList = headings.length > 0
+          ? headings.map((h) => '- ' + h).join('\\n')
+          : '(no headings found on this page)';
+        outputText = 'Section "' + opts.section + '" did not match any heading or <dt> term.\\n\\nTip: omit section to read full content (or use webpage_find after an outline snapshot).\\n\\nAvailable headings (' + headings.length + '):\\n' + headingList;
+      }
     } else {
       sectionMatched = true;
       const selected = new Set();

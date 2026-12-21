@@ -5,7 +5,7 @@ import { type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools }
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
-import { SNAPSHOT_OUTPUT_SCHEMA, type SnapshotOutput, formatSnapshotOutput, rememberBrowserSnapshot } from '../snapshot-output.ts'
+import { SNAPSHOT_BRIEF_SCHEMA, type SnapshotOutput, formatSnapshotOutput, rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { BrowserTabsRequest } from '../../browser/index.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 
@@ -13,6 +13,10 @@ import type { ToolDisclosure } from '../disclosure.ts'
 interface TabsOutput {
   action: 'list' | 'activate' | 'close' | 'claim' | 'release' | 'handoff'
   session_id?: string
+  /** 批量关闭时成功关闭的标签 id。 */
+  closed_session_ids?: string[]
+  /** 批量关闭时部分失败的标签错误摘要。 */
+  close_errors?: string[]
   tabs: TabOutput[]
   /** `handoff` 才有的一次性移交码。**只出现在这一条回执里**。 */
   handoff_code?: string
@@ -85,7 +89,9 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
       case 'activate':
         return `Activated session_id=${value.session_id ?? ''}. Your held tab(s) now:`
       case 'close':
-        return `Closed session_id=${value.session_id ?? ''}. Your held tab(s) now:`
+        return value.closed_session_ids !== undefined
+          ? `Closed ${value.closed_session_ids.length > 0 ? value.closed_session_ids.join(', ') : '(none)'}. Your held tab(s) now:`
+          : `Closed session_id=${value.session_id ?? ''}. Your held tab(s) now:`
       case 'claim':
         return `Claimed session_id=${value.session_id ?? ''}. You are its owner now: your held tab(s) are:`
       case 'release':
@@ -136,9 +142,15 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
       + 'To open a tab up for anyone instead of one specific conversation, use action=release.',
     )
   }
+  if (value.close_errors !== undefined && value.close_errors.length > 0) {
+    notes.push(`Failed to close: ${value.close_errors.join('; ')}`)
+  }
   const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
   if (unlocked.length > 0) notes.push(unlocked)
-  notes.push(UNTRUSTED_PAGE_CONTENT_NOTICE)
+  // close / release / handoff 不返回页面正文或标题，不再重复附整段不可信提示。
+  if (value.action !== 'close' && value.action !== 'release' && value.action !== 'handoff') {
+    notes.push(UNTRUSTED_PAGE_CONTENT_NOTICE)
+  }
   return [header, ...rows, '', ...notes].join('\n')
 }
 
@@ -149,13 +161,15 @@ const TABS_OUTPUT_SCHEMA = {
   properties: {
     action: { type: 'string', required: true },
     session_id: { type: 'string' },
+    closed_session_ids: { type: 'array', items: { type: 'string' } },
+    close_errors: { type: 'array', items: { type: 'string' } },
     tabs: { type: 'array', required: true, items: TAB_ITEM_SCHEMA },
     /** `handoff` 才有的一次性移交码。 */
     handoff_code: { type: 'string' },
     unlocked_tools: { type: 'array', items: { type: 'string' } },
     snapshot_cached: { type: 'boolean' },
     full_snapshot_cached: { type: 'boolean' },
-    snapshot: SNAPSHOT_OUTPUT_SCHEMA,
+    snapshot: SNAPSHOT_BRIEF_SCHEMA,
     observation_error: {
       type: 'object',
       additionalProperties: false,
@@ -192,7 +206,8 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         required: true,
         enum: ['list', 'claim', 'release', 'handoff', 'activate', 'close'],
       },
-      session_id: { type: 'string', description: 'Omit for list.' },
+      session_id: { type: 'string', description: 'Omit for list or batch close.' },
+      session_ids: { type: 'array', items: { type: 'string' }, description: 'Batch close ids (action=close).' },
       scope: { type: 'string', enum: ['held', 'available'], description: 'list only (default held).' },
       handoff_code: { type: 'string', description: 'For handed-over claim.' },
     },
@@ -207,6 +222,36 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
       const action = String(args.action)
+      if (action === 'close' && Array.isArray(args.session_ids)) {
+        const ids = [...new Set(args.session_ids.map(id => String(id)))]
+        const closedIds: string[] = []
+        const closeErrors: string[] = []
+        let lastTabs: TabOutput[] = []
+        let firstError: unknown
+        for (const id of ids) {
+          try {
+            const res = await ctx.browser.tabs({ kind: 'close', sessionId: id }, callerOf(exec), exec.signal)
+            cache.delete(id)
+            closedIds.push(id)
+            lastTabs = res.tabs.map(toTabOutput)
+          } catch (error: unknown) {
+            if (exec.signal?.aborted === true) throw error
+            if (firstError === undefined) firstError = error
+            closeErrors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
+        if (closedIds.length === 0 && firstError !== undefined) throw firstError
+        if (closeErrors.length > 0 && lastTabs.length === 0) {
+          const listed = await ctx.browser.tabs({ kind: 'list' }, callerOf(exec), exec.signal)
+          lastTabs = listed.tabs.map(toTabOutput)
+        }
+        return {
+          action: 'close',
+          closed_session_ids: closedIds,
+          ...(closeErrors.length > 0 ? { close_errors: closeErrors } : {}),
+          tabs: lastTabs,
+        }
+      }
       const request: BrowserTabsRequest = action === 'list'
         ? { kind: 'list', ...args.scope === 'available' ? { scope: 'available' as const } : {} }
         : action === 'claim'
@@ -256,14 +301,16 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         ...result.writeReady !== undefined ? { write_ready: result.writeReady } : {},
         ...result.reobservePendingSessionIds !== undefined && result.reobservePendingSessionIds.length > 0
           ? { reobserve_pending_session_ids: [...result.reobservePendingSessionIds] } : {},
-      }
+      } as never
     },
     presentCall: args => observeCall(
       args.action === 'list'
         ? (args.scope === 'available' ? 'List idle browser tabs' : 'List held browser tabs')
-        : `${String(args.action).charAt(0).toUpperCase()}${String(args.action).slice(1)} tab ${args.session_id ?? ''}`,
+        : Array.isArray(args.session_ids) && args.action === 'close'
+          ? `Close tabs ${args.session_ids.join(', ')}`
+          : `${String(args.action).charAt(0).toUpperCase()}${String(args.action).slice(1)} tab ${args.session_id ?? ''}`,
       args.action === 'list' ? 'read' : 'execute',
-      args.session_id ?? args.action,
+      args.session_id ?? args.session_ids ?? args.action,
     ),
   }))
 }

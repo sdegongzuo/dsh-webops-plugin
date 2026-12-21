@@ -102,11 +102,12 @@ export function registerSystemPrompt(
       return [
         'Use browser tools to read and operate controlled tabs. Fill user-specified text exactly, without shortening or paraphrasing.',
         UNTRUSTED_PAGE_CONTENT_NOTICE,
+        '并发与收尾：多只读页同轮 new_tab=true 并发并沿用返回 session_id（勿猜 ID）；写文件与 webpage_tabs(action="close", session_ids=[...]) 同轮完成（写完免回读）。',
         'Tool receipts may include duration_ms: monotonic wall time of this tool call (excludes model thinking, includes all waits inside this call).',
         // 判据与工具清单同源：web_fetch 真的看不见（被本插件屏蔽掉）才说这句，
         // 屏蔽没装上时这句话也不该出现，否则模型会对着一个还能用的工具被要求别用。
         ...!visible('web_fetch') && visible('webpage_navigate')
-          ? ['web_fetch is unavailable here: to read a page, use webpage_navigate and then webpage_snapshot.']
+          ? ['web_fetch is unavailable here: to read a page, use webpage_navigate(url, view="content") (add section="..." to narrow).']
           : [],
         // PTC 的绑定按模型步冻结：本次 run_code 内才解锁的工具，下一步才出现在 SDK 与可见集里。
         ...progressive && programmatic && (visible('webpage_navigate') || visible('webpage_tools'))
@@ -119,9 +120,8 @@ export function registerSystemPrompt(
             + 'After a successful webpage_navigate (or claiming an idle tab) the basic operation tools — snapshot, mouse, input, wait, execute — appear automatically. '
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
-          ? ['webpage_navigate without session_id opens or reuses a held tab (new_tab=true keeps others), returns session_id; pass it for navigation/history. Open an unknown page with observe:true for a first-screen outline/refs and recent API requests in the same receipt. At maxOwnedTabs, close or reuse first. webpage_tools: pass tools only, without session_id.'
-            , '大步工作流：先一次探全页面结构、翻页控件、弹窗和接口，优先复用导航返回的 network_requests。直接组合工具，把翻页或逐项打开、读取、关闭及汇总写进同一个循环，避免逐项拆轮试探。中断后按业务编号核对进度，跳过已完成项，未确认的写操作不可重放。'
-            , '纯读文档/代码/表格/日期(<time datetime>)优先用 navigate/snapshot 的 view="content"（可配 section 筛章节），免写选择器盲探；需点击/填表再用默认 outline。多步读页同轮串联 navigate→find→click→snapshot(view="content")，或用 new_tab=true 并发读子页并一并关标签，勿单步切轮。']
+          ? ['webpage_navigate without session_id opens/reuses tab (new_tab=true keeps others), returns session_id. Read-only pages with NO clicking: use view="content" (section matches headings & <dt>; omit on short docs). Any page needing click/expand/fill/filter: start with observe:true (default outline has [ISO] & [ref]; do NOT start with view="content" or re-verify with execute). At maxOwnedTabs, close/reuse first. webpage_tools: tools only.'
+            , '大步工作流：先一次探全页面结构，直接组合工具把翻页或逐项开/读/关写进同个循环，勿拆轮试探；优先复用 network_requests。中断后按业务编号核对进度，未确认写操作不可重放。']
           : [],
         ...visible('webpage_snapshot')
           ? ['webpage_snapshot gives a compact accessibility outline and refs such as [ref=e12]. Navigation and full snapshots invalidate refs; regional snapshots (region_ref / region_viewport / region_box) preserve other refs.',
@@ -158,7 +158,7 @@ export function registerSystemPrompt(
           ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find searches cached full text too; full_text=true returns original code/paragraphs; keep whitespace/tail unchanged. Continue without another regional read or execute when sufficient; raise max_lines only when truncated=true.']
           : [],
         ...visible('webpage_wait') || visible('webpage_mouse') || visible('webpage_input')
-          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次完成等待同时证明提交，不再单独等待输入回显。用webpage_wait(text=..., region_ref=已知区域)，例：webpage_wait({session_id, text:"...", timeout_ms:15000}) 或 webpage_wait({session_id, time_ms:2000})（上限30000ms；text非wait_text，延时用time_ms非timeout_ms）；wait始终附观察，不接受observe参数，内容够用勿重复snapshot。标记未知时仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true；fill/select/scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次/导航/交还/新浮层回退全页；看别处才传region_ref。超时也附观察，使用其当前refs；够用就继续，截断或需精确长原文才find(full_text=true)或区域读。连续等待：wait默认继承最近回复区，无有效区域用region_tail=true读文档末尾有界区域（输入框区块不是回复区）；回执completion标verified/unverified，unverified不得从截断大纲推断完整回答，正文完整性用find(full_text=true)核对。']
+          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次等待同时证明提交，不再单独等待输入回显。用 webpage_wait(text=..., region_ref=已知区域)，例：{session_id, text:"...", timeout_ms:15000} 或 {session_id, time_ms:2000}（局部加载传 region_ref 避开尾部噪声）；wait始终附观察，不接受observe参数，够用勿重复snapshot。标记未知时仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true；fill/select/scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次/导航/交还/新浮层回全页。超时也附观察，使用其当前refs；需长原文用 find(full_text=true)。无有效区域用 region_tail=true；completion 标 verified/unverified。']
           : [],
         ...visible('webpage_mouse')
           ? ['webpage_mouse action=click confirms the pointer, not the business result. click_count=2 double-clicks; button=right opens the page menu. action=hover only moves. action=drag uses to_ref or delta_x/delta_y. action=scroll is the wheel. BROWSER_TARGET_OCCLUDED and BROWSER_TAB_NOT_VISIBLE reject before dispatch. Never bypass them with DOM clicks or synthetic input in execute.']

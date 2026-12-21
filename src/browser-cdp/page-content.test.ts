@@ -486,4 +486,27 @@ describe('page-content 通用只读正文提取', () => {
     expect(sec.text).toContain('父文档后续正文')
     expect(sec.text).not.toContain('第二章正文')
   })
+
+  it('section 未命中标题时兜底匹配 <dt> 定义项，并附带未命中提示', () => {
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('h2', {}, ['客户端错误响应']),
+        el('dl', {}, [
+          el('dt', {}, ['422 Unprocessable Entity']),
+          el('dd', {}, ['请求格式正确，但语义错误。']),
+          el('dt', {}, ['429 Too Many Requests']),
+          el('dd', {}, ['发送了太多请求。']),
+        ]),
+      ]),
+    ])
+    const matched = runDistill(body, { section: '422' })
+    expect(matched.sectionMatched).toBe(true)
+    expect(matched.text).toContain('422 Unprocessable Entity')
+    expect(matched.text).toContain('请求格式正确，但语义错误。')
+    expect(matched.text).not.toContain('429 Too Many Requests')
+
+    const missed = runDistill(body, { section: 'does-not-exist' })
+    expect(missed.sectionMatched).toBe(false)
+    expect(missed.text).toContain('Tip: omit section to read full content')
+  })
 })

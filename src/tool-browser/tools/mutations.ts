@@ -3,7 +3,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import {
-  PAGE_CHANGED_SCHEMA,
   TAB_ITEM_SCHEMA,
   formatCompletionOutput,
   formatMutationOutput,
@@ -19,10 +18,7 @@ import { BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS } from '../config.t
 import { BrowserError, type BrowserKeyModifier, type BrowserMutationRequest, type BrowserMutationResult } from '../../browser/index.ts'
 import { noteStall } from '../stall-hint.ts'
 import {
-  FAILED_REQUESTS_SCHEMA,
-  NETWORK_REQUESTS_SCHEMA,
-  PAGE_ERRORS_SCHEMA,
-  SNAPSHOT_OUTPUT_SCHEMA,
+  SNAPSHOT_BRIEF_SCHEMA,
   captureConsoleBaseline,
   captureNetworkBaseline,
   formatNetworkRequests,
@@ -37,21 +33,8 @@ import {
   type SnapshotOutput,
 } from './observation.ts'
 
-/** 五个 mutation 工具共用的输出契约。 */
-const COMPLETION_OUTPUT_SCHEMA = {
-  type: 'object', additionalProperties: false,
-  properties: {
-    condition: { type: 'string', required: true },
-    condition_met: { type: 'boolean', required: true },
-    completion: { type: 'string', required: true },
-    basis: { type: 'string', required: true },
-    new_content: { type: 'string', required: true },
-    outline_complete: { type: 'boolean', required: true },
-    text_complete: { type: 'boolean', required: true },
-    scope: { type: 'string', required: true },
-    truncated: { type: 'boolean', required: true },
-  },
-} as const
+const OPEN_OBJECT_SCHEMA = { type: 'object', additionalProperties: true } as const
+const OPEN_ARRAY_SCHEMA = { type: 'array', items: OPEN_OBJECT_SCHEMA } as const
 
 const MUTATION_OUTPUT_SCHEMA = {
   type: 'object',
@@ -63,71 +46,27 @@ const MUTATION_OUTPUT_SCHEMA = {
     url: { type: 'string', required: true },
     title: { type: 'string', required: true },
     navigated: { type: 'boolean', required: true },
-    // P2：页面在**本会话之外**变过的分类计数。脏时才出现（方案 §6.2 ②）——
-    // 这是「人工操作落在两轮之间」唯一能被模型看见的地方（它下一轮常常是 click，不是 snapshot）。
-    page_changed: PAGE_CHANGED_SCHEMA,
-    // 页面自己弹出来的新受控标签页（target=_blank / window.open）。不是每次都有，
-    // 所以不标 required；有就必须点名，否则模型不知道它存在。
+    page_changed: OPEN_OBJECT_SCHEMA,
     opened_tabs: { type: 'array', items: TAB_ITEM_SCHEMA },
-    // 只有 click 才有：未导航回执要报「点的是谁 / 被谁挡了」。
-    target: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        role: { type: 'string', required: true },
-        name: { type: 'string', required: true },
-        href: { type: 'string' },
-      },
-    },
+    target: OPEN_OBJECT_SCHEMA,
     input_kind: { type: 'string' },
     target_warning: { type: 'string' },
-    occluded_by: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        role: { type: 'string' },
-        name: { type: 'string' },
-        hint: { type: 'string' },
-      },
-    },
-    // scroll 才有：滚轮已投递、浏览器没回话。
+    occluded_by: OPEN_OBJECT_SCHEMA,
     unconfirmed: { type: 'boolean' },
-    pointer: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        gesture: { type: 'string', required: true },
-        dispatched: { type: 'boolean', required: true },
-        stopped: { type: 'string' },
-        steps: { type: 'integer' },
-        button_state: { type: 'string' },
-      },
-    },
+    pointer: OPEN_OBJECT_SCHEMA,
     scroll_top: { type: 'integer' },
     scroll_height: { type: 'integer' },
     stall_hint: { type: 'string' },
     satisfied: { type: 'boolean' },
-    signals: {
-      type: 'object', additionalProperties: false,
-      properties: {
-        readyState: { type: 'string', required: true },
-        dom: { type: 'string', required: true },
-        network: { type: 'string', required: true },
-      },
-    },
-    snapshot: SNAPSHOT_OUTPUT_SCHEMA,
-    opened_tab_snapshot: SNAPSHOT_OUTPUT_SCHEMA,
-    // click / press 的 observe=true 或 wait_text 且观察成功时复用导航的近期 API 请求摘要结构。
-    network_requests: NETWORK_REQUESTS_SCHEMA,
-    page_errors: PAGE_ERRORS_SCHEMA,
-    failed_requests: FAILED_REQUESTS_SCHEMA,
+    signals: OPEN_OBJECT_SCHEMA,
+    snapshot: SNAPSHOT_BRIEF_SCHEMA,
+    opened_tab_snapshot: SNAPSHOT_BRIEF_SCHEMA,
+    network_requests: OPEN_ARRAY_SCHEMA,
+    page_errors: OPEN_ARRAY_SCHEMA,
+    failed_requests: OPEN_ARRAY_SCHEMA,
     action_dispatched: { type: 'boolean' },
-    // 等待后的完成证据与附观察分开：前者严格区分页面安静/新内容/本轮完成，后者只是读取范围。
-    completion: COMPLETION_OUTPUT_SCHEMA,
-    observation_error: {
-      type: 'object', additionalProperties: false,
-      properties: { code: { type: 'string', required: true }, message: { type: 'string', required: true } },
-    },
+    completion: OPEN_OBJECT_SCHEMA,
+    observation_error: OPEN_OBJECT_SCHEMA,
   },
 } as const
 
@@ -139,7 +78,7 @@ const WAIT_OUTPUT_SCHEMA = {
     ...MUTATION_OUTPUT_SCHEMA.properties,
     satisfied: { type: 'boolean', required: true },
     ref_state: { type: 'string' },
-    snapshot: { ...SNAPSHOT_OUTPUT_SCHEMA, required: true },
+    snapshot: { ...SNAPSHOT_BRIEF_SCHEMA, required: true },
   },
 } as const
 
@@ -211,7 +150,7 @@ function registerMutationTool(
     output: {
       schema: spec.action === 'wait' ? WAIT_OUTPUT_SCHEMA : MUTATION_OUTPUT_SCHEMA,
       render: (_args, value) => {
-        const mutation = value as MutationOutput & {
+        const mutation = value as unknown as MutationOutput & {
           snapshot?: SnapshotOutput
           opened_tab_snapshot?: SnapshotOutput
           network_requests?: NetworkRequestSummary[]
@@ -320,7 +259,7 @@ function registerMutationTool(
         ...result.scrollHeight !== undefined ? { scroll_height: Math.round(result.scrollHeight) } : {},
         ...completion !== undefined ? { completion } : {},
         ...stallHint !== undefined ? { stall_hint: stallHint } : {},
-      }
+      } as never
     },
     presentCall: rawArgs => observeCall(
       spec.presentTitle(rawArgs as Record<string, unknown>),

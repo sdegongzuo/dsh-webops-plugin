@@ -217,6 +217,21 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   return `${head}\n\n${body}\n\n${notes.join('\n')}`
 }
 
+/** 精简快照输出契约（供 navigate/tabs/mouse/input/wait 复用，避免在 SDK 声明中 6× 内联 35 字段）。 */
+export const SNAPSHOT_BRIEF_SCHEMA = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    session_id: { type: 'string', required: true },
+    epoch: { type: 'integer', required: true },
+    url: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    outline: { type: 'string', required: true },
+    truncated: { type: 'boolean', required: true },
+    refs: { type: 'array', required: true, items: REF_ITEM_SCHEMA },
+  },
+} as const
+
 /** `webpage_snapshot` 与 wait 共用的模型可见契约。 */
 export const SNAPSHOT_OUTPUT_SCHEMA = {
   type: 'object', additionalProperties: false,

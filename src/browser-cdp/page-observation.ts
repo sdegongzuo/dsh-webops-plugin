@@ -180,9 +180,9 @@ export class PageObservation {
           regional = false
         } else {
           // 区分「没有前次区域」「前次是动作区块（输入框区块不是回复区）」，避免把继承空转
-          // 伪装成正常；这两种情况按**文档尾部有界区域**读取，而不是整页。
+          // 伪装成正常；隐式兜底按较紧凑的尾部 80 行读取，避免无脑倾倒 200 行页脚/旧条目噪声。
           scopeReason = recentActionBlock ? 'previous_region_is_action_block' : 'no_previous_region'
-          region = { tail: true }
+          region = { tail: true, tailLines: 80 }
         }
       }
     }

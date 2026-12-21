@@ -191,8 +191,17 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
     }
     case 'webpage_tabs':
       nonEmpty('session_id', 'handoff_code')
+      if (args.session_ids !== undefined) {
+        if (args.action !== 'close') errors.push('session_ids 仅用于 action=close')
+        if (args.session_id !== undefined) errors.push('session_id 与 session_ids 不能同时提供')
+        if (!Array.isArray(args.session_ids) || args.session_ids.length === 0 || args.session_ids.some(id => typeof id !== 'string' || id.trim().length === 0)) {
+          errors.push('session_ids 必须是非空字符串数组')
+        }
+      }
       if (args.action === 'list' && args.session_id !== undefined) errors.push('action=list 时省略 session_id')
-      if (args.action !== 'list' && args.session_id === undefined) errors.push(`action=${String(args.action)} 必须提供 session_id`)
+      if (args.action !== 'list' && args.session_id === undefined && !(args.action === 'close' && args.session_ids !== undefined)) {
+        errors.push(`action=${String(args.action)} 必须提供 session_id`)
+      }
       onlyWith('scope', 'action', 'list')
       onlyWith('handoff_code', 'action', 'claim')
       break

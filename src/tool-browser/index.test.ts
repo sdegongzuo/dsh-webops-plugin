@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { apply, BROWSER_TOOL_CAPABILITIES, name as pluginName, TOOL_BROWSER_SECTION_ORDER } from './index.ts'
+import { UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
 import { WEBPAGE_BASE_KEYS, WEBPAGE_INITIAL_KEYS, WEBPAGE_LOADER_TOOL, webpageToolName } from './disclosure.ts'
 import { BrowserError, BrowserRuntime } from '../browser/index.ts'
 import { Context as CordisContext } from '@deepseek-ai/cordis'
@@ -516,7 +517,7 @@ describe('registration', () => {
     expect(text).toContain('truncated=true')
     expect(text).toContain('take another snapshot only for missing details')
     expect(text).toContain('Human handback requires a full observation before writing')
-    expect(text).toContain('Open an unknown page with observe:true')
+    expect(text).toContain('use view="content"')
     expect(text).toContain('大步工作流：先一次探全页面结构')
     expect(text).toContain('直接组合工具')
     expect(text).not.toContain('PTC 硬规则')
@@ -2651,7 +2652,7 @@ describe('2026-09-18 折叠：find 必须能拿回被折叠的实例，并说清
     '    - link "Rust 官方文档" [ref=e1]',
     '    - text "Rust 是一门系统编程语言"',
     '    - button "翻译此页" [ref=e5]',
-    '    - (folded) button "翻译此页" ×4 — 3 more not shown; webpage_find lists all 4 with their refs',
+    '    - (folded) button "翻译此页" ×4 — use webpage_find',
     '  - listitem',
     '    - link "Rust 圣经" [ref=e2]',
     '    - text "在线中文版 Rust 教程"',
@@ -3805,5 +3806,31 @@ describe('AC-28 view=content 契约与输出', () => {
     const text = renderText(harness, 'webpage_snapshot', args, contentValue)
     expect(text).toContain('Note: max_lines is ignored in view="content"')
     expect(text).toContain('view=content')
+  })
+
+  it('webpage_navigate(observe=true) 不重复打印 NOTICE 与会话头', async () => {
+    const harness = mount()
+    harness.snapshotResponse = CONTENT_SNAPSHOT
+    const args = { url: 'https://example.com', view: 'content' as const }
+    const val = await tool(harness, 'webpage_navigate').execute(args, exec())
+    const text = renderText(harness, 'webpage_navigate', args, val)
+    const noticeCount = text.split(UNTRUSTED_PAGE_CONTENT_NOTICE).length - 1
+    expect(noticeCount).toBe(1)
+    expect(text.split('session_id=s1').length - 1).toBe(1)
+  })
+
+  it('webpage_tabs(action="close", session_ids=[...]) 批量关闭且不重复附 NOTICE', async () => {
+    const harness = mount()
+    const args = { action: 'close' as const, session_ids: ['s1', 's2', 's1'] }
+    const val = await tool(harness, 'webpage_tabs').execute(args, exec())
+    const closeCalls = harness.browserCalls.filter(c => c.method === 'tabs')
+    expect(closeCalls.map(c => c.args)).toEqual([
+      { kind: 'close', sessionId: 's1' },
+      { kind: 'close', sessionId: 's2' },
+    ])
+    expect(validateJsonSchemaValue(tool(harness, 'webpage_tabs').output.schema, val)).toEqual([])
+    const text = renderText(harness, 'webpage_tabs', args, val)
+    expect(text).toContain('Closed s1, s2.')
+    expect(text).not.toContain(UNTRUSTED_PAGE_CONTENT_NOTICE)
   })
 })

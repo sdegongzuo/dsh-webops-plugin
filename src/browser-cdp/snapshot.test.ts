@@ -272,7 +272,7 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     const text = outline.lines.map(line => line.text).join('\n')
 
     // 代表行 + 一行标记，而不是 12 行；标记必须说清「有几个」和「怎么拿回来」。
-    expect(text).toContain('(folded) button "翻译此页" ×12 — 11 more not shown; webpage_find lists all 12 with their refs')
+    expect(text).toContain('(folded) button "翻译此页" ×12 — use webpage_find')
     expect(text.match(/button "翻译此页"/gu)).toHaveLength(2)
     // 三组重复按钮各折一组。
     expect(outline.foldedRepeats).toBe(33)
@@ -478,7 +478,7 @@ describe('buildOutline：小规模表格行内动作控件免折叠（AC-18）',
     const outline = buildOutline(tableWithRowButtons(13))
     const text = outline.lines.map(line => line.text).join('\n')
     expect(outline.foldedRepeats).toBe(12)
-    expect(text).toContain('(folded) button "详情" ×13 — 12 more not shown; webpage_find lists all 13 with their refs')
+    expect(text).toContain('(folded) button "详情" ×13 — use webpage_find')
     expect(outline.unfoldedLines.filter(line => line.text === 'button "详情"')).toHaveLength(13)
     expect(outline.rows.filter(row => row.name === '详情')).toHaveLength(13)
   })
@@ -1384,6 +1384,22 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
       'heading "Title" level=1',
       'listitem',
       'listitem level=2',
+    ])
+  })
+
+  it('省略 image 的 url=，压缩超长查询串与 40 位 commit SHA', () => {
+    const sha = '1fe551f1c791a0495f9a32ad041f88d9a4680203'
+    const nodes: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['img', 'signup', 'commit'], properties: [{ name: 'url', value: { value: 'https://github.com/vitejs/vite/releases' } }] }),
+      node({ nodeId: 'img', role: { value: 'image' }, name: { value: '@bot' }, properties: [{ name: 'url', value: { value: 'https://avatars.githubusercontent.com/in/15368?s=40&v=4' } }] }),
+      node({ nodeId: 'signup', role: { value: 'link' }, name: { value: 'Sign up' }, properties: [{ name: 'url', value: { value: 'https://github.com/signup?ref_cta=Sign+up&ref_loc=header+logged+out&ref_page=releases' } }], backendDOMNodeId: 1 }),
+      node({ nodeId: 'commit', role: { value: 'link' }, name: { value: 'Commit' }, properties: [{ name: 'url', value: { value: `https://github.com/vitejs/vite/commit/${sha}` } }], backendDOMNodeId: 2 }),
+    ]
+    const outline = buildOutline(nodes)
+    expect(outline.lines.map(line => line.text)).toEqual([
+      'image "@bot"',
+      'link "Sign up" url=/signup?…',
+      'link "Commit" url=/vitejs/vite/commit/1fe551f…',
     ])
   })
 })

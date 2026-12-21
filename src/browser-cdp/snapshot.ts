@@ -472,13 +472,24 @@ function httpOriginOf(raw: string | undefined): string | undefined {
   }
 }
 
-/** 对同源链接剥离 origin 前缀，保留跨源链接与非 HTTP(S) 协议原样。 */
+/** 对同源链接剥离 origin 前缀，并压缩超长查询参数与 40 位 commit SHA；保留跨源链接与非 HTTP(S) 协议原样。 */
 function compactLinkUrl(raw: string, pageOrigin: string | undefined): string {
-  if (pageOrigin === undefined || !raw.startsWith(pageOrigin)) return raw
-  if (raw.length === pageOrigin.length) return '/'
-  const next = raw[pageOrigin.length]
-  if (next === '/' || next === '?' || next === '#') return raw.slice(pageOrigin.length)
-  return raw
+  let out = raw
+  if (pageOrigin !== undefined && raw.startsWith(pageOrigin)) {
+    if (raw.length === pageOrigin.length) return '/'
+    const next = raw[pageOrigin.length]
+    if (next === '/' || next === '?' || next === '#') out = raw.slice(pageOrigin.length)
+  }
+  const qIdx = out.indexOf('?')
+  if (qIdx >= 0) {
+    const hashIdx = out.indexOf('#', qIdx)
+    const queryLen = (hashIdx >= 0 ? hashIdx : out.length) - qIdx - 1
+    if (queryLen > 40) {
+      out = `${out.slice(0, qIdx)}?…${hashIdx >= 0 ? out.slice(hashIdx) : ''}`
+    }
+  }
+  out = out.replace(/\/commit\/([0-9a-f]{7})[0-9a-f]{33}\b/giu, '/commit/$1…')
+  return out
 }
 
 /** 把 `properties` 压成 `k=v` 片段；没有任何可报告属性时返回空数组。 */
@@ -491,6 +502,8 @@ function describeProperties(node: AxNode, maxLength: number, pageOrigin?: string
     if (name === 'invalid' && typeof value === 'string' && value.toLowerCase() === 'false') continue
     // listitem 默认层级为 1，无信息增量；保留 heading level=1 与 nested listitem level>=2。
     if (name === 'level' && role === 'listitem' && value === 1) continue
+    // 装饰性图片/头像的 url 对操作无价值，只保留图片 role 与 alt 文本。
+    if (name === 'url' && role === 'image') continue
     if (value === true) {
       parts.push(name)
       continue
@@ -637,8 +650,7 @@ export const FOLD_MARKER_PREFIX = '(folded) '
  * @param size - 本组**可折叠**实例的总数（含代表行）。
  */
 function foldMarker(text: string, size: number): string {
-  return `${FOLD_MARKER_PREFIX}${text} ×${String(size)} — ${String(size - 1)} more not shown; `
-    + `webpage_find lists all ${String(size)} with their refs`
+  return `${FOLD_MARKER_PREFIX}${text} ×${String(size)} — use webpage_find`
 }
 
 /**
