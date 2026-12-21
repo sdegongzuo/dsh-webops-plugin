@@ -5,22 +5,24 @@ import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { expect, it } from 'vitest'
 import { apply } from '../index.ts'
 import { ExecuteResultStore, EXECUTE_RESULT_TTL_MS } from './execute-result-store.ts'
+import { summarize } from './execute-query.ts'
+import { NETWORK_BODY_SUMMARY_CHARS } from '../../browser/execute-limits.ts'
 
-function mount(execute = true) {
+function mount(execute = true, customBodies: Record<string, string> = {}) {
   const tools = new Map<string, ToolDefinition>()
   let reads = 0
   let generation = '1'
-  let release!: (session: string) => void
+  let release: ((session: string) => void) | undefined
   const browser = {
     onLeaseRelease: () => () => {},
-    onLeaseEnd(fn: typeof release) { release = fn; return () => {} },
+    onLeaseEnd(fn: (session: string) => void) { release = fn; return () => {} },
     assertHeld: () => generation,
     async network({ sessionId, requestId }: { sessionId: string; requestId: string }) {
       reads++
       if (requestId === 'fail') throw new Error('读取失败')
       if (requestId === 'rotate') generation += 'x'
       return { sessionId, requestId, base64Encoded: requestId === 'binary', truncated: requestId === 'short',
-        body: requestId === 'invalid' ? '{' : JSON.stringify({ rows: [requestId] }) }
+        body: requestId in customBodies ? customBodies[requestId]! : requestId === 'invalid' ? '{' : JSON.stringify({ rows: [requestId] }) }
     },
   }
   apply({ browser, tools: { register: (tool: ToolDefinition) => tools.set(tool.name, tool), get: () => undefined },
@@ -32,12 +34,16 @@ function mount(execute = true) {
     const out = await tool.execute(args, { agent: { id: owner } } as unknown as ToolRunContext)
     expect(validateJsonSchemaValue(tool.output.schema, out)).toEqual([])
     const block = tool.output.render?.(args, out as never)[0]
-    return { ...out as { result_id?: string; artifact?: { path: string } }, text: block?.type === 'text' ? block.text : '' }
+    return {
+      ...out as { result_id?: string; cached?: boolean; body?: string; total_chars?: number; schema_summary?: unknown; chunk?: string; artifact?: { path: string } },
+      text: block?.type === 'text' ? block.text : '',
+    }
   }
   return {
     body: (request_id: string) => invoke('webpage_debug', { action: 'network_body', request_id }),
     query: (args: Record<string, unknown>, owner?: string) => invoke('webpage_execute', args, owner),
-    reads: () => reads, end: () => release('s'),
+    rotateLease: () => { generation += 'x' },
+    reads: () => reads, end: () => release?.('s'),
   }
 }
 
@@ -110,4 +116,153 @@ it('批量查询遇到无效列表或冲突参数时在派发前拒绝', async (
     await expect(h.query({ result_ids: ['a'], code: 'data', ...params })).rejects.toThrow()
   }
   expect(h.reads()).toBe(0)
+})
+
+it('summarize 增强对象 preview、数组样本长字段裁切与总大小守线', () => {
+  const longText = '长'.repeat(285)
+  const payload = {
+    code: 0,
+    ok: true,
+    empty: null,
+    note: longText,
+    meta: { page: 1, total: 50 },
+    bigMeta: { a: 'x'.repeat(100), b: 'y'.repeat(100), c: 3 },
+    items: [
+      { id: 1, desc: longText, tailField: 'keep-me', nested: { url: 'https://example.com/' + 'a'.repeat(150), tag: 'v1' } },
+      { id: 2, desc: 'short', tailField: 'keep-2' },
+      { id: 3, desc: 'dropped-from-sample', tailField: 'keep-3' },
+    ],
+    tags: ['alpha', 'b'.repeat(400), 'gamma'],
+    ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`extra_${i}`, i])),
+  }
+  const summary = summarize(payload) as {
+    root_type: string
+    keys: string[]
+    field_types: Record<string, string>
+    preview: Record<string, unknown>
+  }
+  expect(summary.root_type).toBe('object')
+  expect(Object.keys(summary.preview).length).toBeLessThanOrEqual(12)
+  expect(summary.preview.code).toBe(0)
+  expect(summary.preview.ok).toBe(true)
+  expect(summary.preview.empty).toBeNull()
+  expect(summary.preview.note).toBe(`${'长'.repeat(80)}…(285 chars)`)
+  expect(summary.preview.meta).toEqual({ page: 1, total: 50 })
+  expect(summary.preview.bigMeta).toEqual({ keys: ['a', 'b', 'c'] })
+  expect(summary.preview.items).toEqual({
+    length: 3,
+    item_keys: ['id', 'desc', 'tailField', 'nested'],
+    sample: [
+      {
+        id: 1,
+        desc: `${'长'.repeat(80)}…(285 chars)`,
+        tailField: 'keep-me',
+        nested: { url: `${('https://example.com/' + 'a'.repeat(150)).slice(0, 80)}…(170 chars)`, tag: 'v1' },
+      },
+      { id: 2, desc: 'short', tailField: 'keep-2' },
+    ],
+  })
+  expect(summary.preview.tags).toEqual({
+    length: 3,
+    item_keys: [],
+    sample: ['alpha', JSON.stringify('b'.repeat(400)).slice(0, 300) + '…'],
+  })
+  expect(JSON.stringify(summary).length).toBeLessThanOrEqual(1_600)
+
+  // 对抗性宽对象：总序列化长度严格受控在 ~3KB 内。
+  const wide = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [
+    `field_${i}`,
+    [{ a: 'z'.repeat(200), b: 'w'.repeat(200), c: 'v'.repeat(200), d: 'u'.repeat(200), e: 't'.repeat(200), f: 's'.repeat(200) }],
+  ]))
+  expect(JSON.stringify(summarize(wide)).length).toBeLessThanOrEqual(3_000)
+
+  // 兼容数组根与字符串根格式。
+  expect(summarize([{ id: 1 }])).toEqual({ root_type: 'array', length: 1, item_keys: ['id'], sample: [{ id: 1 }] })
+  expect(summarize('abcdef')).toEqual({ root_type: 'string', length: 6, head: 'abcdef', tail: 'abcdef' })
+})
+
+it('network_body 大 JSON 首次与缓存命中均默认摘要化，可查询/导出/切片，小 JSON 与禁用 execute 仍内联', async () => {
+  const makeLarge = (tag: string) => JSON.stringify({
+    code: 0,
+    tag,
+    items: Array.from({ length: 60 }, (_, i) => ({
+      id: `${tag}-${i}`,
+      title: `条目 ${i} ${'标题'.repeat(60)}`,
+      status: 'open',
+    })),
+  })
+  const largeA = makeLarge('A')
+  const largeB = makeLarge('B')
+  expect(largeA.length).toBeGreaterThan(NETWORK_BODY_SUMMARY_CHARS)
+  const small = JSON.stringify({ ok: true, padding: 'x'.repeat(100) })
+  expect(small.length).toBeLessThanOrEqual(NETWORK_BODY_SUMMARY_CHARS)
+
+  const h = mount(true, { largeA, largeB, small })
+  try {
+    const first = await h.body('largeA')
+    expect(first).not.toHaveProperty('body')
+    expect(first.result_id).toBeTruthy()
+    expect(first.cached).toBe(false)
+    expect(first.total_chars).toBe(largeA.length)
+    expect(first.schema_summary).toMatchObject({
+      root_type: 'object',
+      preview: { code: 0, tag: 'A', items: { length: 60, item_keys: ['id', 'title', 'status'] } },
+    })
+    expect(first.text).toContain(`result_id=${String(first.result_id)}`)
+    expect(first.text).toContain(`total_chars=${String(largeA.length)}`)
+    expect(first.text).toContain('(large JSON cached; raw body omitted)')
+    expect(first.text).toContain('webpage_execute({session_id, result_id, code:"..."})')
+    expect(first.text).toContain('webpage_execute({session_id, result_ids:[...], code:"...", export_as:"json"})')
+    expect(first.text).toContain('webpage_execute({session_id, result_id, offset:0})')
+    expect(first.text).not.toContain('条目 59')
+
+    const hit = await h.body('largeA')
+    expect(hit).not.toHaveProperty('body')
+    expect(hit.cached).toBe(true)
+    expect(hit.result_id).toBe(first.result_id)
+    expect(hit.total_chars).toBe(largeA.length)
+    expect(hit.schema_summary).toEqual(first.schema_summary)
+    expect(hit.text).toContain('(cached)')
+    expect(hit.text).toContain('(large JSON cached; raw body omitted)')
+
+    const second = await h.body('largeB')
+    expect(second.result_id).toBeTruthy()
+    expect(h.reads()).toBe(2)
+
+    // 合并导出与原始切片读取均可直接工作。
+    const exported = await h.query({
+      result_ids: [first.result_id, second.result_id],
+      code: 'data.map(d => ({ tag: d.tag, count: d.items.length }))',
+      export_as: 'json',
+    })
+    expect(JSON.parse(readFileSync(exported.artifact!.path, 'utf8'))).toEqual([
+      { tag: 'A', count: 60 },
+      { tag: 'B', count: 60 },
+    ])
+    const slice = await h.query({ result_id: first.result_id, offset: 0, limit: 120 })
+    expect(slice.chunk).toBe(largeA.slice(0, 120))
+
+    // 跨 owner / 会话 / 租约隔离依然生效。
+    await expect(h.query({ result_id: first.result_id, code: 'data.tag' }, 'other')).rejects.toThrow(/unavailable/)
+    await expect(h.query({ session_id: 'other-session', result_id: first.result_id, code: 'data.tag' })).rejects.toThrow(/unavailable/)
+    h.rotateLease()
+    await expect(h.query({ result_id: first.result_id, code: 'data.tag' })).rejects.toThrow(/unavailable/)
+
+    // 小 JSON 仍内联 body 并带 result_id。
+    const smallOut = await h.body('small')
+    expect(smallOut.body).toBe(small)
+    expect(smallOut.result_id).toBeTruthy()
+    expect(smallOut).not.toHaveProperty('schema_summary')
+    expect(smallOut).not.toHaveProperty('total_chars')
+  } finally { h.end() }
+
+  // execute 禁用时即使是大 JSON 也仍内联返回原文，不丢数据。
+  const disabled = mount(false, { largeA })
+  try {
+    const out = await disabled.body('largeA')
+    expect(out.body).toBe(largeA)
+    expect(out).not.toHaveProperty('result_id')
+    expect(out).not.toHaveProperty('schema_summary')
+    expect(out).not.toHaveProperty('total_chars')
+  } finally { disabled.end() }
 })

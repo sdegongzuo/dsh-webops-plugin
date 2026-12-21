@@ -226,3 +226,27 @@ workbuddy / deepseek-v4.1-flash High，9333 的 dsh-app://app/，每项三轮新
   - **少决策**：E3 显式 `network_list` 彻底归零（6→2→0），平均网页决策轮次已压至 5.00（`e3-3` 仅 4 网页轮），但宿主侧 `write/read/pwsh/present` 交付占去 1–4 轮（均 2.67 轮）；E4 中 `e4-1`/`e4-2` 因首屏折叠同名按钮而额外做了 2 轮 `execute(page)` 探测（占去 2 轮）且仍先单点第 1 项试探。
   - **少上下文**：E4 平均 `input` 降至 **11,674**（相对第 7 节降 31.4%，`e4-1/e4-2` 仅 5.6K/6.1K）；E3 因 37KB `network_body` 依然全量内联进入对话，`e3-1` 经多轮交付滚动使 `cacheRead` 升至 513,920，仍是大上下文主瓶颈。
   - **未验/限制**：本轮 E3 真实模型三场均使用 `click(observe:true)` 未自然触发 `wait_text`（AC-14 已由确定性单测完整覆盖，真实模型自然触发率 0/3）；未重跑桌面 E2、E7A/E7B、下限臂及 Layer 1 live-script。总体效率门禁仍 **No-Go**，下一步推进 P1：大 JSON `network_body` 超阈值默认摘要/按需导出（降 E3 上下文大头）与小表格同名控件减少多余探测。
+
+## 10. 第 5 轮 P1 对照复测（2026-12-21 12:32–12:37，Helium 5，构建 `1D23488C`）
+
+- **基线与变更**：基于已提交 P0 里程碑 `9a7ba4c`（含 `AGENTS.md` 最终目标），由 Helium (High) 子代理实现两项 P1 改动并保持 `system-prompt.ts`（`41830832...`）与 `help.ts`（`9BDD192F...`）冻结不变：
+  1. **AC-17（`network_body` 大 JSON 默认摘要化与富结构预览）**：[execute-limits.ts](../../src/browser/execute-limits.ts) 新增 `NETWORK_BODY_SUMMARY_CHARS = 8_000`；[execute-query.ts](../../src/tool-browser/tools/execute-query.ts) 增强 `summarize()` 对象根 `preview`（含标量、短串、数组 `length`/`item_keys`/2 条裁切样本、总长 ≤ 3,000 守线）；[diagnostics.ts](../../src/tool-browser/tools/diagnostics.ts) 对完整 JSON `> 8_000` 字符的 `network_body`（首读与缓存命中）省略内联 `body`，改为返回 `result_id` / `total_chars` / `schema_summary`。
+  2. **AC-18（小规模表格行内同名动作控件首屏免折叠）**：[snapshot.ts](../../src/browser-cdp/snapshot.ts) 新增 `DEFAULT_TABLE_ROW_FOLD_THRESHOLD = 13`，默认阈值下对全部归属不同 `row` 祖先且总数 `≤ 12` 的同名控件首屏免折叠；大表（`≥ 13` 行）、`listitem`（SERP/复选框列表）、同行重复及显式 `foldRepeatThreshold` 保持原契约。
+- **确定性验证（全绿）**：`pnpm typecheck` 通过、`node --test scripts/execute-eval.test.mjs` **12/12 通过**、`pnpm exec vitest run --maxWorkers=2 --testTimeout=20000` **1712 passed / 0 failed / 17 skipped**、`pnpm build` 产出 `lib/tool-browser/index.js` SHA256 `1D23488C0BB1B7FE9F23D5D7FDFE96D0B00A0CCB4C6BD294B30C2266E68B621C`、`lib/browser-cdp/index.js` `89112131...`、`lib/provider-DNnwNft4.js` `DCC5482C...`。
+- **部署教训记录**：首次部署误仅拷贝单文件 `lib/tool-browser/index.js`，遗漏新内容哈希共享 chunk `lib/provider-DNnwNft4.js` 导致插件加载失败、模型退化到 `pwsh`/`computer-use`；已立即中止试跑、删除 3 个失效产物并改为全量同步 `lib\*`（校验全部相对导入缺口为 0）后正式重跑。
+- **固定测试实例真模型对照（`D:\dsh-build\portable-test`，`--cdp 9333`，`workbuddy / deepseek-v4.1-flash` High）**：
+  - 命令：`EVAL_ONLY='e3'` 与 `EVAL_ONLY='e4'` 各 `EVAL_RUNS=3`，输出 `.probes/eval-results-p32-helium-e-ds/`，日志 `.probes/p3-eval/helium-e-ds-e3.log` / `helium-e-ds-e4.log`。
+  - **E3 × 3（AC-17 实证证伪；AC-14 首次自然触发验证）**：
+    - `e3-1`：业务通过，**14 轮**（网页 10 / 交付 4），耗时 63.1s，`input 36,312` / `cacheRead 411,136`，`netList=0`，`netBody=3`，`exec=3`（`result_ids` 1 次 + `result_id` 1 次 + `help` 1 次），最终退回 `pwsh` 重抓写盘；
+    - `e3-2`：业务通过，**14 轮**（网页 8 / 交付 5），耗时 102.8s，`input 36,570` / `cacheRead 399,360`，`netList=0`，`netBody=3`，`exec=4`（`result_id` 4 次）；
+    - `e3-3`：业务通过，**16 轮**（网页 9 / 交付 5），耗时 42.0s，`input 41,686` / `cacheRead 495,744`，`netList=0`，`netBody=3`，`exec=8`（用 `offset:0/12000` 手动拼回 3 页原文）；
+    - **E3 小结 vs Helium 4**：业务 **3/3**，AC-14 `wait_text` 网络差集首次在 `e3-1`/`e3-3` 自然触发生效（`network_list=0/0/0`，`netBody` 稳定 3/3/3），但 AC-17 导致 E3 均轮次 **8.33 → 14.67（+76%）**、耗时 **29.1s → 69.3s（+138%）**、总提示上下文 `input+cacheRead` **319.2K → 473.6K（+48%）**。根因：在 PTC（`run_code`）下工具返回值进 JS 局部变量、不直接灌进对话上下文；E3 单页 JSON 仅 `~14.6K` 字符，强行在 `8K` 省掉 `body` 阻断了脚本内存直接 `JSON.parse(b.body)` 与写盘，迫使模型多走 6–8 轮 `offset` 拼块或退回 `pwsh`。
+  - **E4 × 3（AC-18 显著正收益）**：
+    - `e4-1`：**业务通过**，**5 轮**，耗时 **17.7s**，`input 8,719` / `cacheRead 106,624`，`batch_density=4.40`，`find=0`、`exec=0`，0 重复打开、0 漏关、`mainIntact=true`；
+    - `e4-2`：**业务通过**，**6 轮**，耗时 **26.7s**，`input 40,742` / `cacheRead 96,000`（总 136.7K），`find=0`、`exec=0`、`snapCalls=5`（0 主表重拍），0 重复打开、0 漏关、`mainIntact=true`；
+    - `e4-3`：答案与 5 条关闭均正确、`mainIntact=true`、**7 轮** / 耗时 26.8s、`input 3,763` / `cacheRead 153,728`，`find=0`、`exec=0`；但 T4 重拍主表后 ref 重编号，模型将 `e132` 误数作第 2 行导致 `E4-001` 重开一次（`openedExactlyOnce=false`）；
+    - **E4 小结 vs Helium 4**：平均轮次 **8.00 → 6.00（−25%，减少 2.00 轮）**、平均耗时 **33.8s → 23.7s（−30%）**、平均总上下文 `input+cacheRead` **187.5K → 136.5K（−27.2%）**、`webpage_find` **3 → 0**、`execute(page)` 盲探 **4 → 0**；三场全部在 T1 拿齐 8 行 `[ref=eN]` 并在 T2 直接点击首行。
+- **阶段结论与止损决策**：
+  - **保留**：AC-18（小表格 `≤ 12` 行首屏免折叠）与 `execute-query.ts` 的 `summarize()` 对象根预览增强（仅作用于 `webpage_execute` `> 18K` 大返回）；
+  - **回退并清理**：按规格第 2.2 节与 C-4 止损条款，**回退 AC-17 的 `network_body` 省略 `body`**（还原 PTC 内存直接解析路径），并一并清理已被两轮实测证伪（内联时 0/3 采用、强制摘要时大幅增轮增上下文）的 `result_ids` 公开入口；
+  - **未验项**：未重跑 E2、E7A/E7B、下限臂 `hy4flash-free` 及 Layer 1 live-script；待清理 AC-17 / `result_ids` 后复验 E3 回归与后续项。

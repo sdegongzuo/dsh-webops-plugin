@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boundsToBox, boxesIntersect, buildOutline, countReferenceableRows, DEFAULT_SNAPSHOT_LIMITS, DEFAULT_TAIL_LINES, filterAxTreeByBackendIds, MAX_SNAPSHOT_LINES, MAX_TAIL_LINES, renderOutline, resolveSnapshotLimits, sliceOutlineTail } from './snapshot.ts'
+import { boundsToBox, boxesIntersect, buildOutline, countReferenceableRows, DEFAULT_SNAPSHOT_LIMITS, DEFAULT_TABLE_ROW_FOLD_THRESHOLD, DEFAULT_TAIL_LINES, filterAxTreeByBackendIds, MAX_SNAPSHOT_LINES, MAX_TAIL_LINES, renderOutline, resolveSnapshotLimits, sliceOutlineTail } from './snapshot.ts'
 import type { AxNode, OutlineLine, SnapshotOutline } from './snapshot.ts'
 import { RefRegistry } from './refs.ts'
 
@@ -413,6 +413,86 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     // 折掉的 33 行换来的正是这 17 条正文链接（`lines` 里尚未回填 ref，那一步在 renderOutline）。
     expect(text).toContain('link "尾部 16"')
     expect(text).not.toContain('link "尾部 17"')
+  })
+})
+
+describe('buildOutline：小规模表格行内动作控件免折叠（AC-18）', () => {
+  function tableWithRowButtons(rowCount: number, buttonsPerRow = 1): AxNode[] {
+    const nodes: AxNode[] = [
+      node({
+        nodeId: 'tbl',
+        role: { value: 'table' },
+        childIds: Array.from({ length: rowCount }, (_unused, r) => `row-${r}`),
+      }),
+    ]
+    let nextBackendId = 3_000
+    for (let r = 0; r < rowCount; r += 1) {
+      const btnIds: string[] = []
+      for (let b = 0; b < buttonsPerRow; b += 1) {
+        const id = `r${r}-b${b}`
+        btnIds.push(id)
+        nodes.push(node({
+          nodeId: id,
+          role: { value: 'button' },
+          name: { value: '详情' },
+          childIds: [`${id}-label`],
+          backendDOMNodeId: nextBackendId++,
+        }))
+        nodes.push(node({ nodeId: `${id}-label`, role: { value: 'StaticText' }, name: { value: '详情' } }))
+      }
+      nodes.push(node({
+        nodeId: `row-${r}`,
+        role: { value: 'row' },
+        childIds: [`r${r}-cell-name`, `r${r}-cell-act`],
+      }))
+      nodes.push(node({
+        nodeId: `r${r}-cell-name`,
+        role: { value: 'cell' },
+        childIds: [`r${r}-name-txt`],
+      }))
+      nodes.push(node({ nodeId: `r${r}-name-txt`, role: { value: 'StaticText' }, name: { value: `行 ${r}` } }))
+      nodes.push(node({
+        nodeId: `r${r}-cell-act`,
+        role: { value: 'cell' },
+        childIds: btnIds,
+      }))
+    }
+    return nodes
+  }
+
+  it('8 行与 12 行表格每行 1 个同名按钮首屏免折叠，保留全部 ref 且去重同名子标签', () => {
+    expect(DEFAULT_TABLE_ROW_FOLD_THRESHOLD).toBe(13)
+    for (const count of [8, 12]) {
+      const outline = buildOutline(tableWithRowButtons(count))
+      const refs = new RefRegistry().publish(outline.rows, outline.truncated).refs
+      const rendered = renderOutline(outline, refs)
+      expect(outline.foldedRepeats).toBe(0)
+      expect(rendered).not.toContain('(folded)')
+      expect(rendered.match(/button "详情" \[ref=e\d+\]/gu)).toHaveLength(count)
+      expect(rendered).not.toContain('text "详情"')
+      expect(outline.rows.filter(row => row.name === '详情')).toHaveLength(count)
+    }
+  })
+
+  it('13 行表格照常折叠，unfoldedLines 与 rows 完整保留全部 13 项', () => {
+    const outline = buildOutline(tableWithRowButtons(13))
+    const text = outline.lines.map(line => line.text).join('\n')
+    expect(outline.foldedRepeats).toBe(12)
+    expect(text).toContain('(folded) button "详情" ×13 — 12 more not shown; webpage_find lists all 13 with their refs')
+    expect(outline.unfoldedLines.filter(line => line.text === 'button "详情"')).toHaveLength(13)
+    expect(outline.rows.filter(row => row.name === '详情')).toHaveLength(13)
+  })
+
+  it('同一行内出现 4 个同名按钮时不免折叠', () => {
+    const outline = buildOutline(tableWithRowButtons(1, 4))
+    expect(outline.foldedRepeats).toBe(3)
+    expect(outline.lines.map(line => line.text).join('\n')).toContain('(folded) button "详情" ×4')
+  })
+
+  it('显式指定 foldRepeatThreshold: 2 时对小表同样生效', () => {
+    const outline = buildOutline(tableWithRowButtons(8), { ...DEFAULT_SNAPSHOT_LIMITS, foldRepeatThreshold: 2 })
+    expect(outline.foldedRepeats).toBe(7)
+    expect(outline.lines.map(line => line.text).join('\n')).toContain('(folded) button "详情" ×8')
   })
 })
 

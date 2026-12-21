@@ -6,3 +6,5 @@ export const EXECUTE_RESULT_MAX_CHARS = 256_000
 export const EXECUTE_ENVELOPE_MAX_CHARS = 280_000
 export const EXECUTE_RESULT_PAGE_MIN_CHARS = 1
 export const EXECUTE_RESULT_PAGE_MAX_CHARS = 12_000
+/** `network_body` 返回完整 JSON 超过该字符数时默认仅回传摘要并缓存原文，避免撑爆上下文。 */
+export const NETWORK_BODY_SUMMARY_CHARS = 8_000

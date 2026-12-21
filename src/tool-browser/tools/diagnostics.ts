@@ -39,7 +39,12 @@ import {
   EXECUTE_RESULT_MAX_STORED_CHARS,
   type ExecuteResultPage,
 } from './execute-result-store.ts'
-import { EXECUTE_RESULT_INLINE_CHARS, EXECUTE_RESULT_MAX_CHARS, EXECUTE_RESULT_PAGE_MAX_CHARS } from '../../browser/execute-limits.ts'
+import {
+  EXECUTE_RESULT_INLINE_CHARS,
+  EXECUTE_RESULT_MAX_CHARS,
+  EXECUTE_RESULT_PAGE_MAX_CHARS,
+  NETWORK_BODY_SUMMARY_CHARS,
+} from '../../browser/execute-limits.ts'
 
 /**
  * schema DSL 的 `{ type: 'json' }` 对应的值类型。
@@ -97,6 +102,10 @@ interface NetworkOutput {
   result_id?: string
   /** true 表示本次读取命中缓存，未派发下层读取。 */
   cached?: boolean
+  /** 大 JSON 省略内联正文时的原始字符总数。 */
+  total_chars?: number
+  /** 大 JSON 省略内联正文时的紧凑结构摘要。 */
+  schema_summary?: SerializableJson
 }
 
 /** `webpage_execute` trace 中的一步，与 run.ts 的 Step 对齐。 */
@@ -242,18 +251,17 @@ function networkBodyCacheKey(requestId: string): string {
   return `network_body:${requestId}`
 }
 
-/** 仅将完整、非二进制、未截断且为 JSON 对象/数组的正文纳入复用缓存。 */
-function isCompleteJsonBody(body: string | undefined, base64Encoded?: boolean, truncated?: boolean): body is string {
-  if (base64Encoded === true || truncated === true || typeof body !== 'string') return false
+/** 仅将完整、非二进制、未截断且为 JSON 对象/数组的正文解析后返回，供缓存与摘要复用。 */
+function parseCompleteJsonBody(body: string | undefined, base64Encoded?: boolean, truncated?: boolean): unknown {
+  if (base64Encoded === true || truncated === true || typeof body !== 'string') return undefined
   const trimmed = body.trim()
-  if (trimmed.length === 0) return false
+  if (trimmed.length === 0) return undefined
   const first = trimmed[0]
-  if (first !== '{' && first !== '[') return false
+  if (first !== '{' && first !== '[') return undefined
   try {
-    JSON.parse(body)
-    return true
+    return JSON.parse(body)
   } catch {
-    return false
+    return undefined
   }
 }
 
@@ -274,6 +282,23 @@ function formatNetworkBody(value: NetworkOutput): string {
       `The body was truncated to fit the size budget (${String(NETWORK_MAX_BODY_CHARS)} chars); the rest is not retrievable through this `
       + 'tool.',
     )
+  }
+  if (value.schema_summary !== undefined) {
+    return [
+      `session_id=${value.session_id} — response body for request_id=${value.request_id ?? ''}`
+      + `${value.cached === true ? ' (cached)' : ''}`
+      + `${value.result_id !== undefined ? `, result_id=${value.result_id}` : ''}`
+      + `${value.total_chars !== undefined ? `, total_chars=${String(value.total_chars)}` : ''}`
+      + ' (large JSON cached; raw body omitted):',
+      '',
+      JSON.stringify(value.schema_summary),
+      '',
+      'Query/aggregate: webpage_execute({session_id, result_id, code:"..."})',
+      'Merge/export: webpage_execute({session_id, result_ids:[...], code:"...", export_as:"json"}) (data is the array in result_ids order)',
+      'Raw slice: webpage_execute({session_id, result_id, offset:0})',
+      ...notes,
+      UNTRUSTED_PAGE_CONTENT_NOTICE,
+    ].join('\n')
   }
   return [
     `session_id=${value.session_id} — response body for request_id=${value.request_id ?? ''}`
@@ -417,6 +442,8 @@ interface DebugOutput {
   note?: string
   result_id?: string
   cached?: boolean
+  total_chars?: number
+  schema_summary?: SerializableJson
 }
 
 /** `webpage_debug` 的输出契约。 */
@@ -443,6 +470,8 @@ const DEBUG_OUTPUT_SCHEMA = {
     note: { type: 'string' },
     result_id: { type: 'string' },
     cached: { type: 'boolean' },
+    total_chars: { type: 'integer' },
+    schema_summary: { type: 'json' },
   },
 } as const
 
@@ -585,6 +614,8 @@ export function registerDebug(
           ...debug.note !== undefined ? { note: debug.note } : {},
           ...debug.result_id !== undefined ? { result_id: debug.result_id } : {},
           ...debug.cached !== undefined ? { cached: debug.cached } : {},
+          ...debug.total_chars !== undefined ? { total_chars: debug.total_chars } : {},
+          ...debug.schema_summary !== undefined ? { schema_summary: debug.schema_summary } : {},
         }
         const text = netAction === 'body'
           ? formatNetworkBody(network)
@@ -667,6 +698,23 @@ export function registerDebug(
             cacheKey,
           )
           if (cached !== undefined) {
+            const parsed = cached.text.length > NETWORK_BODY_SUMMARY_CHARS
+              ? parseCompleteJsonBody(cached.text, false, false)
+              : undefined
+            if (parsed !== undefined) {
+              return {
+                session_id: cached.metadata.session_id,
+                action: 'network_body',
+                requests: [],
+                request_id: requestId,
+                base64_encoded: false,
+                truncated: false,
+                result_id: cached.result_id,
+                cached: true,
+                total_chars: cached.text.length,
+                schema_summary: summarize(parsed) as SerializableJson,
+              }
+            }
             return {
               session_id: cached.metadata.session_id,
               action: 'network_body',
@@ -696,32 +744,40 @@ export function registerDebug(
         }
         if (results !== undefined && caller !== undefined && !exec.signal?.aborted
           && result.sessionId === args.session_id && result.requestId === requestId
-          && isCompleteJsonBody(result.body, result.base64Encoded, result.truncated)
-          && result.body.length <= EXECUTE_RESULT_MAX_CHARS) {
-          try {
-            // 读取返回后再次核对租约；若已变更或超限则跳过缓存，不破坏已返回的响应正文。
-            const currentGeneration = ctx.browser.assertHeld(result.sessionId, caller)
-            if (currentGeneration === leaseGeneration) {
-              const metadata: ExecuteOutput = {
-                session_id: result.sessionId,
-                method: 'network_body',
-                has_value: true,
-                epoch: 0,
-                url: '',
-                navigated: false,
-                truncated: false,
+          && typeof result.body === 'string' && result.body.length <= EXECUTE_RESULT_MAX_CHARS) {
+          const parsed = parseCompleteJsonBody(result.body, result.base64Encoded, result.truncated)
+          if (parsed !== undefined) {
+            try {
+              // 读取返回后再次核对租约；若已变更或超限则跳过缓存，不破坏已返回的响应正文。
+              const currentGeneration = ctx.browser.assertHeld(result.sessionId, caller)
+              if (currentGeneration === leaseGeneration) {
+                const metadata: ExecuteOutput = {
+                  session_id: result.sessionId,
+                  method: 'network_body',
+                  has_value: true,
+                  epoch: 0,
+                  url: '',
+                  navigated: false,
+                  truncated: false,
+                }
+                const stored = results.put(
+                  { sessionId: result.sessionId, ownerId: caller.ownerId, leaseGeneration: currentGeneration },
+                  result.body,
+                  metadata,
+                  cacheKey,
+                )
+                output.result_id = stored.result_id
+                output.cached = false
+                if (result.body.length > NETWORK_BODY_SUMMARY_CHARS) {
+                  // 大 JSON 缓存成功后省略内联正文，改为输出紧凑结构摘要与查询/导出指引。
+                  delete output.body
+                  output.total_chars = result.body.length
+                  output.schema_summary = summarize(parsed) as SerializableJson
+                }
               }
-              const stored = results.put(
-                { sessionId: result.sessionId, ownerId: caller.ownerId, leaseGeneration: currentGeneration },
-                result.body,
-                metadata,
-                cacheKey,
-              )
-              output.result_id = stored.result_id
-              output.cached = false
+            } catch (error) {
+              if (!(error instanceof BrowserError)) throw error
             }
-          } catch (error) {
-            if (!(error instanceof BrowserError)) throw error
           }
         }
         return output

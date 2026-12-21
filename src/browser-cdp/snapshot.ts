@@ -73,6 +73,9 @@ export interface SnapshotLimits {
  */
 export const DEFAULT_FOLD_REPEAT_THRESHOLD = 4
 
+/** 表格行内同名动作控件的默认折叠阈值：≤12 行首屏免折叠，≥13 行照常折叠。 */
+export const DEFAULT_TABLE_ROW_FOLD_THRESHOLD = 13
+
 /** 默认上限：够覆盖常见页面，又不会把预算烧光。 */
 export const DEFAULT_SNAPSHOT_LIMITS: SnapshotLimits = {
   maxLines: 800,
@@ -835,8 +838,29 @@ export function buildOutline(
   const foldedInstances = new Set<number>()
   /** 连同同名标签行在内的、不打印的行下标（标签行不算进 `foldedRepeats` —— 它们不是元素）。 */
   const hiddenRows = new Set<number>()
+  const distinctTableRows = (list: readonly number[]): boolean => {
+    const rowAncestors = new Set<number>()
+    for (const index of list) {
+      let cursor = parentOf[index]
+      let rowIndex: number | undefined
+      while (cursor !== undefined) {
+        if ((candidates[cursor] as { role: string }).role === 'row') {
+          rowIndex = cursor
+          break
+        }
+        cursor = parentOf[cursor]
+      }
+      if (rowIndex === undefined || rowAncestors.has(rowIndex)) return false
+      rowAncestors.add(rowIndex)
+    }
+    return rowAncestors.size === list.length
+  }
+
   for (const list of foldableByKey.values()) {
     if (list.length < threshold) continue
+    if (threshold === DEFAULT_FOLD_REPEAT_THRESHOLD
+      && list.length < DEFAULT_TABLE_ROW_FOLD_THRESHOLD
+      && distinctTableRows(list)) continue
     const first = list[0]
     if (first === undefined) continue
     foldGroups.set(first, list.length)
