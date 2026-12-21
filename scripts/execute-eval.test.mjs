@@ -110,7 +110,6 @@ test('E4 list(scope=available) 不覆盖 held 列表，未观察到 held 或主�
   assert.equal(kept.mainIntact, true)
   assert.deepEqual(kept.finalHeld.map(r => r.sessionId), ['t0'])
 
-  // 仅调用 list(scope="available") 且从未观察到 held 列表。
   const onlyAvailable = evaluateE4Closure({
     expectedIds: E4_IDS,
     events: E4_IDS.map(id => ({ type: 'e4-detail-open', detail: { id }, at: 95000 })),
@@ -128,7 +127,6 @@ test('E4 list(scope=available) 不覆盖 held 列表，未观察到 held 或主�
   assert.deepEqual(onlyAvailable.finalHeld, [])
   assert.equal(onlyAvailable.mainIntact, false)
 
-  // 未传 scope（默认 held）返回空列表，表明主表不在持有列表中。
   const emptyHeld = e4Evidence({ heartbeatAge: 100 })
   emptyHeld.calls[0].dispatches.push({
     name: 'webpage_tabs',
@@ -176,7 +174,6 @@ test('E4 按原始事件计数，重复、缺失、意外详情都不能通过�
   assert.deepEqual(duplicated.openCounts, { a: 3, b: 1 })
   assert.equal(duplicated.perId.find(item => item.id === 'a')?.openCount, 3)
   assert.equal(duplicated.perId.find(item => item.id === 'b')?.openCount, 1)
-  // 无重复打开时重复计数应为 0，重复 ID 列表为空。
   const uniqueOpens = evaluateE4Closure({
     expectedIds: ['a', 'b'],
     events: [

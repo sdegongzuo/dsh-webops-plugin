@@ -1,50 +1,23 @@
-/**
- * 标签占用 + 同标签排队的参考模型。
- *
- * 这里写的是契约，不是 `lease.ts` / `tab-call-queue.ts` 的逐行抄写。
- * 移交码的明文不在模型里生成：领取动作携带「是否持有当前码」。
- * 关闭一旦通过空闲检查，模型就不再接受新的页面调用，也不在仍有在途调用时摘掉记录。
- */
-
-/** @typedef {'absent'|'held'|'available'|'handoff'} Phase */
-/** @typedef {'queued'|'running'|'done'|'failed'} CallStatus */
-
-/**
- * @param {string[]} tabIds
- */
 export function createModel(tabIds) {
   return {
     tabs: Object.fromEntries(tabIds.map(id => [id, {
-      phase: /** @type {Phase} */ ('absent'),
-      owner: /** @type {string|null} */ (null),
+      phase:  ('absent'),
+      owner:  (null),
       active: 0,
       closing: false,
       hasCode: false,
     }])),
-    /** @type {Record<string, { id: string, owner: string, tab: string, status: CallStatus, dispatched: boolean }>} */
     calls: {},
-    /** @type {Record<string, string[]>} */
     queue: Object.fromEntries(tabIds.map(id => [id, []])),
   }
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- * @returns {{ error: string|null, dispatched: string[] }}
- */
 export function applyModel(model, action) {
   const dispatched = []
   const error = step(model, action, dispatched)
   return { error, dispatched }
 }
 
-/**
- * 把真实观察写回模型，便于同一条路径在已经记录分歧之后继续往下看。
- * 只同步契约对比用得到的字段。
- * @param {ReturnType<typeof createModel>} model
- * @param {{ tabs: Record<string, { phase: Phase, owner: string|null, active: number, closing: boolean, hasCode: boolean }>, calls: Record<string, { id: string, owner: string, tab: string, status: CallStatus, dispatched: boolean }>, queue: Record<string, string[]> }} observed
- */
 export function absorbModel(model, observed) {
   for (const [id, tab] of Object.entries(observed.tabs)) {
     model.tabs[id] = {
@@ -63,9 +36,6 @@ export function absorbModel(model, observed) {
   for (const [id, queue] of Object.entries(observed.queue)) model.queue[id] = [...queue]
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- */
 export function viewModel(model) {
   return {
     tabs: Object.fromEntries(Object.entries(model.tabs).map(([id, tab]) => [id, {
@@ -83,12 +53,6 @@ export function viewModel(model) {
   }
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- * @param {string[]} dispatched
- * @returns {string|null}
- */
 function step(model, action, dispatched) {
   switch (action.type) {
     case 'open':
@@ -114,10 +78,6 @@ function step(model, action, dispatched) {
   }
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- */
 function open(model, action) {
   const tab = model.tabs[String(action.tab)]
   if (tab === undefined) return 'BROWSER_TAB_NOT_HELD'
@@ -133,11 +93,6 @@ function open(model, action) {
   return 'BROWSER_TAB_OCCUPIED'
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- * @param {string[]} dispatched
- */
 function exec(model, action, dispatched) {
   const tabId = String(action.tab)
   const tab = model.tabs[tabId]
@@ -157,12 +112,6 @@ function exec(model, action, dispatched) {
   return null
 }
 
-/**
- * 排队中的取消立刻核销计数，但不让后继越过仍在运行的前任。
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- * @param {string[]} dispatched
- */
 function abort(model, action, dispatched) {
   const call = model.calls[String(action.call)]
   if (call === undefined || call.status === 'done' || call.status === 'failed') return null
@@ -179,11 +128,6 @@ function abort(model, action, dispatched) {
   return null
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- * @param {string[]} dispatched
- */
 function settle(model, action, dispatched) {
   const call = model.calls[String(action.call)]
   if (call === undefined || call.status !== 'running') return 'NOT_RUNNING'
@@ -196,10 +140,6 @@ function settle(model, action, dispatched) {
   return null
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- */
 function release(model, action) {
   const tab = model.tabs[String(action.tab)]
   if (tab === undefined || tab.phase !== 'held' || tab.owner !== action.owner) return 'BROWSER_TAB_NOT_HELD'
@@ -210,10 +150,6 @@ function release(model, action) {
   return null
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- */
 function handoff(model, action) {
   const tab = model.tabs[String(action.tab)]
   if (tab === undefined || tab.phase !== 'held' || tab.owner !== action.owner) return 'BROWSER_TAB_NOT_HELD'
@@ -224,10 +160,6 @@ function handoff(model, action) {
   return null
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- */
 function claim(model, action) {
   const tab = model.tabs[String(action.tab)]
   if (tab === undefined || tab.phase === 'absent') return 'BROWSER_TAB_NOT_HELD'
@@ -247,10 +179,6 @@ function claim(model, action) {
   return null
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- */
 function closeBegin(model, action) {
   const tab = model.tabs[String(action.tab)]
   if (tab === undefined || tab.phase !== 'held' || tab.owner !== action.owner) return 'BROWSER_TAB_NOT_HELD'
@@ -259,11 +187,6 @@ function closeBegin(model, action) {
   return null
 }
 
-/**
- * 只有关闭窗口里没有在途调用时，模型才摘掉记录。
- * @param {ReturnType<typeof createModel>} model
- * @param {Record<string, unknown>} action
- */
 function closeEnd(model, action) {
   const tab = model.tabs[String(action.tab)]
   if (tab === undefined || tab.closing !== true) return 'NOT_CLOSING'
@@ -281,11 +204,6 @@ function closeEnd(model, action) {
   return null
 }
 
-/**
- * @param {ReturnType<typeof createModel>} model
- * @param {string} tabId
- * @param {string[]} dispatched
- */
 function pump(model, tabId, dispatched) {
   const tab = model.tabs[tabId]
   const queue = model.queue[tabId]

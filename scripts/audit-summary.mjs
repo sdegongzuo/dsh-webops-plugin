@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 离线汇总 webops-audit/*.jsonl：只读本地审计文件，不启动浏览器、不注册工具。
-// 用法：pnpm run audit:summary -- [--dir <path>] [--days 7] [--from YYYY-MM-DD] [--json]
 
 import { readdirSync, readFileSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
@@ -54,7 +52,6 @@ function resolveDirectory(options) {
   fail(`未指定审计目录：传 --dir，或设置 DSH_WEBOPS_AUDIT_DIR / DSH_HOME\n${usage}`)
 }
 
-// 日期下界：--from 优先；--days 从今天（UTC）往前数，含今天。
 function lowerBound(options, now = new Date()) {
   if (options.from !== undefined) return options.from
   if (options.days === undefined) return undefined
@@ -69,7 +66,7 @@ function listFiles(dir) {
     throw error
   }
   let dirIsSymbolicLink = false
-  try { dirIsSymbolicLink = lstatSync(dir).isSymbolicLink() } catch { /* 读取期间被清理的目录按空处理 */ }
+  try { dirIsSymbolicLink = lstatSync(dir).isSymbolicLink() } catch {  }
   if (dirIsSymbolicLink) return []
   const files = []
   for (const name of names) {
@@ -77,7 +74,7 @@ function listFiles(dir) {
     const path = join(dir, name)
     try {
       if (lstatSync(path).isFile()) files.push({ name, path, day: name.slice(0, 10) })
-    } catch { /* 读取期间被清理的文件跳过 */ }
+    } catch {  }
   }
   return files.sort((a, b) => a.name.localeCompare(b.name))
 }

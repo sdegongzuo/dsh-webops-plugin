@@ -58,7 +58,6 @@ describe('connectLoopback', () => {
     await new Promise<void>(resolve => { closing.close(() => { resolve() }) })
   })
 
-  /** 起一台只监听指定名字的 server。 */
   async function listen(host: string): Promise<number> {
     server = createServer(socket => { socket.destroy() })
     await new Promise<void>(resolve => { ;(server as Server).listen(0, host, resolve) })
@@ -75,8 +74,6 @@ describe('connectLoopback', () => {
 
   it('第一个名字解析不了时自动换下一个', async () => {
     const port = await listen('127.0.0.1')
-    // `.invalid` 是保留 TLD，解析必失败 —— 这样「第一个候选失败」是确定的，
-    // 不依赖本机把 `localhost` 解析成哪个地址。
     const connection = await connectLoopback(port, {
       hosts: ['no-such-host.invalid', '127.0.0.1'],
       timeoutMs: 5_000,
@@ -87,7 +84,6 @@ describe('connectLoopback', () => {
   })
 
   it('所有候选都连不上时抛出', async () => {
-    // 先拿一个确定没人听的端口（自己听完就关），比写死端口 1 稳。
     const port = await listen('127.0.0.1')
     const closing = server as Server
     server = undefined

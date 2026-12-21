@@ -1,9 +1,3 @@
-/**
- * 用当前 bridge 与本轮 host.cjs 验证 profile 隔离、关标签与重启持久化。
- * 仅创建 D 盘证据目录；不清理 profile、旧路径或证据。该脚本模式不替代便携 app.exe 验收。
- *
- * 用法：pnpm exec tsx scripts/verify-browser-profile-persistence.ts --electron <Electron.exe> --host <host.cjs> --evidence <D:\\evidence>
- */
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -109,7 +103,6 @@ async function startBridge(profilePath: string): Promise<ElectronWindowBridge> {
 }
 
 function processIdentity(bridge: ElectronWindowBridge) {
-  // 仅验收脚本读取 bridge 的私有 ChildProcess，以保存真实 spawn PID 与参数，不扩展生产 API。
   const runtime = bridge as unknown as { child: { pid?: number; spawnfile?: string; spawnargs?: string[] } }
   return { pid: runtime.child.pid, spawnfile: runtime.child.spawnfile, spawnargs: runtime.child.spawnargs }
 }

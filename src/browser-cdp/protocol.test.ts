@@ -5,7 +5,6 @@ import type { AddressInfo } from 'node:net'
 import { CdpConnection, HttpCdpTransport } from './protocol.ts'
 import type { CdpSocket, CdpSocketFactory } from './protocol.ts'
 
-/** 一条可编程的假 WebSocket：测试驱动入站消息，生产代码只管发。 */
 class FakeSocket implements CdpSocket {
   readonly written: string[] = []
   closed = false
@@ -27,28 +26,23 @@ class FakeSocket implements CdpSocket {
     this.handlers.set(type, list)
   }
 
-  /** 触发一个入站事件。 */
   dispatch(type: string, event: unknown): void {
     for (const listener of [...this.handlers.get(type) ?? []]) listener(event)
   }
 
-  /** 模拟连接建立。 */
   open(): void {
     this.dispatch('open', {})
   }
 
-  /** 模拟一条协议消息。 */
   respond(message: unknown): void {
     this.dispatch('message', { data: JSON.stringify(message) })
   }
 
-  /** 最后一条出站消息。 */
   last(): { id: number; method: string; params?: Record<string, unknown> } {
     return JSON.parse(this.written[this.written.length - 1] as string)
   }
 }
 
-/** 让微任务队列跑完，等 pending 命令被结算。 */
 function tick(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0))
 }
@@ -108,8 +102,6 @@ describe('CdpConnection', () => {
     const pending = connection.send('Runtime.evaluate', { expression: '1' })
     socket.respond({ id: 1, error: { message: 'No target available' } })
 
-    // [V16]：detach 期间命令同步抛这条消息，re-attach 后恢复 —— 所以它是可恢复错误，
-    // 不是协议错误。
     await expect(pending).rejects.toThrow(expect.objectContaining({
       code: 'BROWSER_DEBUGGER_DETACHED',
       message: expect.stringContaining('No target available') as unknown as string,
@@ -164,7 +156,6 @@ describe('CdpConnection', () => {
     const connection = new CdpConnection(socket)
     const controller = new AbortController()
     const signal = controller.signal
-    // 计数 abort 监听的挂上 / 摘下：超时路径以前只 `pending.delete`，不摘监听。
     let added = 0
     let removed = 0
     const add = signal.addEventListener.bind(signal)
@@ -181,8 +172,6 @@ describe('CdpConnection', () => {
     await expect(connection.send('Page.enable', undefined, { signal, timeoutMs: 5 }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_CDP_COMMAND_TIMEOUT', timeoutMs: 5, method: 'Page.enable' }))
 
-    // 工具的 exec.signal 是长生命周期的：一次工具调用里发好几条命令，
-    // 每条超时都漏一个监听就会一直攒下去。
     expect(added).toBe(1)
     expect(removed).toBe(1)
   })
@@ -249,7 +238,6 @@ describe('HttpCdpTransport', () => {
     await new Promise<void>(resolve => server.close(() => { resolve() }))
   })
 
-  /** 用一个固定 JSON 体应答。 */
   function respondJson(body: unknown, status = 200): void {
     handler = (_req, res) => {
       res.writeHead(status, { 'content-type': 'application/json' })
@@ -257,10 +245,6 @@ describe('HttpCdpTransport', () => {
     }
   }
 
-  /**
-   * 用**纯文本**应答 —— `/json/close` 与 `/json/activate` 在真 Chrome 上成功时就是这个形态
-   * （实测 Chrome 153：`Target is closing` / `Target activated`）。用 JSON 体测不出这个坑。
-   */
   function respondText(body: string, status = 200): void {
     handler = (_req, res) => {
       res.writeHead(status, { 'content-type': 'text/plain' })
@@ -327,8 +311,6 @@ describe('HttpCdpTransport', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR', status: 403 }))
   })
 
-  // 真 Chrome 上这两个端点成功时回的是纯文本，早先按 JSON 解析会把成功报成失败：
-  // `close()` 用 .catch 吞掉了它，`dispose()` 不吞 → 卸载路径恒一条假红。
   it('close 认「200 + 纯文本 Target is closing」为成功', async () => {
     respondText('Target is closing')
     await expect(new HttpCdpTransport(base).closeTarget('t1')).resolves.toBeUndefined()
@@ -397,11 +379,6 @@ describe('HttpCdpTransport', () => {
   })
 })
 
-/**
- * 回环兜底：有的企业策略只放通 `localhost` 这个名字（或反过来只认字面 IP），
- * 写死 `127.0.0.1` 就会「本机连本机也连不上」。这一组用 stub 掉的 `fetch` 钉住换名重试
- * —— 真机上「一个名字通、另一个不通」取决于机器策略，测不稳，只在这层钉行为。
- */
 describe('HttpCdpTransport 的回环兜底', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
@@ -427,7 +404,6 @@ describe('HttpCdpTransport 的回环兜底', () => {
       if (url.includes('127.0.0.1')) throw new Error('blocked by enterprise policy')
       return new Response(JSON.stringify({
         Browser: 'Chrome/141.0.0.0',
-        // 服务端自己写的地址仍是 127.0.0.1 —— 它不知道我们靠哪个名字连上来的。
         webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/abc',
       }))
     })

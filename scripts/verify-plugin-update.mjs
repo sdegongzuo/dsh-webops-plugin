@@ -1,25 +1,3 @@
-/**
- * 自检「插件增量更新包」：给一份**已经启动过**的便携目录打上增量包，真起宿主看插件是否换血。
- *
- * 用法：
- *   node scripts/verify-plugin-update.mjs --dir <已解压的便携版目录> [--version 0.2.8]
- *   node scripts/verify-plugin-update.mjs --dir <便携目录> --lib-dir <本次构建目录> --scratch-root <D盘目录> --keep
- *       # 保留全部证据，只正常退出自建宿主，不执行目录删除与强制终止。
- *   node scripts/verify-plugin-update.mjs --dir <已解压的便携版目录> --in-place
- *       # 追加「真实用户路径」：用 pwsh Expand-Archive 把增量包解压到包根目录覆盖，
- *       # 并断言 home 里除插件目录外的文件 byte-for-byte 不变（会话 / 设置 / 凭据安全）。
- *       # 会真的改动 --dir 那份（跑完还原），该目录此后不再「刚解压没启动过」。
- *
- * 三轮启动（每轮都是真起 desktop-host，不是读文件）：
- *   [1] 出厂 lib          → 客户端 bundle 里**不该**出现探针（反向：排除「bundle 里本来就有这串」）
- *   [2] 覆盖增量包之后    → 探针**必须**出现（正向：覆盖生效）
- *   [3] 把插件还原成出厂  → 探针**必须**消失（反向：证明探针来自覆盖，不是残留或随机性）
- *
- * 为什么必须真起宿主：静态比对只能证明「zip 里的文件对」，证明不了「dsh 会去读它」。
- * 打包态有没有落盘缓存、bundle 是不是每次重打，只有真跑一遍才知道 —— 2026-09-19 的
- * 结论是「没有缓存、覆盖即生效」（bundle 字节数随 lib 精确变化），本脚本就是那条结论的护栏：
- * 上游哪天引入 bundle 缓存，[2] 会立刻转红。
- */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -77,7 +55,6 @@ const unzipped = join(scratch, 'unzipped')
 const profile = join(scratch, 'desktop')
 const home = join(scratch, 'home')
 
-/* ---------- 1. 生成带探针的增量包 ---------- */
 
 console.log('\n[1/4] 生成带自检探针的增量包')
 const packed = spawnSync(
@@ -95,7 +72,6 @@ if (packed.status !== 0 || !existsSync(zipPath)) {
 check(statSync(zipPath).size < 2 * 1024 * 1024,
   `增量包体积 ${String(Math.round(statSync(zipPath).size / 1024))} KB（应当远小于整包 472MB）`)
 
-/* ---------- 2. 解开增量包，核对内容就是工作区的 lib ---------- */
 
 console.log('\n[2/4] 解开增量包并与工作区 lib 逐文件比对')
 const unzip = spawnSync('python', [join(ROOT, '../dsh-portable/scripts/unzip-portable.py'), '--zip', zipPath, '--dir', unzipped], { encoding: 'utf8' })
@@ -110,7 +86,6 @@ const pluginInZip = join(unzipped, 'home', 'profiles', 'desktop', 'node_modules'
 check(existsSync(pluginInZip), 'zip 内的路径是 home/profiles/desktop/node_modules/<插件>（可直接盖到便携包根目录）')
 check(existsSync(join(pluginInZip, 'cordis.patch.yml')), 'zip 内含 cordis.patch.yml（ptc-runtime 覆盖靠它）')
 
-/** 遍历一个目录，返回 rel → sha256。 */
 function inventory(root) {
   const out = new Map()
   const walk = (abs, rel) => {
@@ -140,11 +115,6 @@ check(differing.length === 0,
 check((zippedLib.get('client.js') ?? '').length > 0 && readFileSync(join(pluginInZip, 'lib', 'client.js'), 'utf8').includes(probeToken),
   'client.js 含本次注入的探针（后面靠它判断加载的是不是这一份）')
 
-// 越界检查：这个包会被用户直接解压到便携包根目录，多带任何一个 home 下的文件都是
-// 覆盖用户数据的行为（settings.yaml / 凭据 / profile manifest 尤其不能碰）。
-// 包根 `vendor\<tgz>` 是**有意携带**的：profile 用 file: 相对路径登记它当事实来源
-// （0.2.29 起），解压后正好落在登记指向的位置，不给白名单整段前缀——只放行这一份文件名，
-// 免得以后有人往 vendor 里塞别的东西也被判通过。
 const allEntries = inventory(unzipped)
 const allowedPrefix = `home/profiles/desktop/node_modules/${PLUGIN_NAME}/`
 const allowedFiles = new Set([
@@ -155,30 +125,19 @@ const stray = [...allEntries.keys()].filter(rel => !rel.startsWith(allowedPrefix
 check(stray.length === 0,
   `增量包里只有插件目录、包根 vendor 里的插件 tarball 与更新说明，没有越界文件${stray.length === 0 ? '' : `（越界：${stray.slice(0, 8).join(', ')}）`}`)
 
-/* ---------- 3. 三轮启动 ---------- */
 
 cpSync(srcProfile, profile, { recursive: true })
 mkdirSync(home, { recursive: true })
-// 出厂模型配置现在是 **profile 级文件**（profile patch），随上面那次 profile 拷贝一起进来，
-// 不再是 `$DSH_HOME/settings.yaml`（0.1.7 已退役）。留一条存在性断言：它没进来的话，
-// 后面的对话轮次会因为「没有可用模型」而失败 —— 那个症状离现场很远，不值得再查一次。
 check(existsSync(join(profile, 'cordis.patch.yml')), '出厂 profile patch 随 profile 拷贝进了工作目录')
 process.env.DSH_HOME = home
-// home 是本次新建目录；不需要删除凭据锁文件。
 
 const shippedPluginDir = join(srcProfile, 'node_modules', PLUGIN_NAME)
 
-/** 起一次宿主，取插件的客户端 bundle。 */
 async function boot(label, profileDir = profile) {
   let host
   try {
     host = startPackagedDesktopHost({ runtimeDir, profileDir, env: process.env, timeoutMs: 180_000, gracefulOnly: keep })
   } catch (error) {
-    // 起宿主之前的端口预检会在这里抛（桌面仓宿主启动脚本发现端口被占用）。
-    // 那一类失败（19387 被别的 dsh 实例占着）以前要等宿主起来后报「N required plugins
-    // did not activate」，极易误判成产物问题；现在提前到起进程之前，并且带占用者 PID。
-    // 转成一条 check 失败而不是让它冒泡：三轮启动的统计要留全，别让第一轮的端口问题
-    // 把整份报告吃掉。
     check(false, `${label}：${error instanceof Error ? error.message : String(error)}`)
     return ''
   }
@@ -223,11 +182,6 @@ async function boot(label, profileDir = profile) {
   return bundle
 }
 
-/**
- * 剥掉 dsh 每次启动现生成的 revision：`sourceMappingURL=...&rev=<每次都变>`
- * （实测同一份 lib 连起两次，bundle 也只有这一处不同）。比字节前必须先剥，
- * 否则「不同」可能只是 rev 变了，证明不了覆盖生效。
- */
 const stable = text => text.replace(/&rev=[^\s"'&]+/g, '&rev=X')
 
 console.log('\n[3/4] 三轮启动（出厂 → 覆盖增量包 → 还原出厂）')
@@ -253,31 +207,22 @@ check(round3 !== '' && !round3.includes(probeToken),
 check(stable(round3) === stable(round1),
   '第 3 轮 bundle（剥掉 rev 后）与第 1 轮一致（打包是确定性的，「不同」不是随机噪声）')
 
-// 不断言，只提示：tsdown 的 chunk 名带内容哈希（出厂 provider-BcrHEy2a.js / 新版 provider-DzeE81dP.js），
-// 覆盖式更新**不会**删掉旧 chunk。它们在 lib/ 里躺着不参与加载（入口引用的是新名），
-// 不是 bug，但目录会留残骸 —— 已在增量包的说明里写明，想彻底清就先删 lib/ 再解压。
 console.log('  · 提示：chunk 文件名带内容哈希，覆盖后旧 chunk 会留在 lib/ 里（不参与加载，属正常）')
 
-/* ---------- 3.5 原地覆盖：走真实用户操作，落在 --dir 那份包上 ---------- */
 
 if (args.includes('--in-place')) {
   console.log('\n[3.5] 原地覆盖（真实用户操作：把增量包解压到便携包根目录）')
   console.log(`  ⚠ 这一步会真的改动 ${packageRoot}（覆盖后还原），该目录此后不再「刚解压没启动过」`)
 
-  // 先备份出厂插件目录：**不能拿 srcProfile 下那份当还原源** —— 原地模式下它就是要被
-  // 删掉重拷的目标，删完源也没了（2026-09-19 第一版就崩在这里）。
   const factoryBackup = join(scratch, 'factory-plugin')
   cpSync(shippedPluginDir, factoryBackup, { recursive: true })
 
-  // 用**包内** home 起一次 —— 便携模式的真实形态，home 里因此留下 storages / 会话数据，
-  // 后面才有「用户数据有没有被覆盖弄丢」可验。
   process.env.DSH_HOME = join(packageRoot, 'home')
   const beforeBoot = await boot('原地 / 覆盖前（用包内 home 启动）', srcProfile)
   check(beforeBoot !== '' && !beforeBoot.includes(probeToken), '原地覆盖前：出厂 lib 的 bundle 没有探针')
   check(existsSync(join(packageRoot, 'home', 'storages', 'workspace.json')),
     `home\\storages\\workspace.json 已生成（这确实是个「用过」的包，保全断言才有意义）`)
 
-  /** home 的文件指纹，排除插件目录本身。 */
   const snapshotHome = () => {
     const out = new Map()
     for (const [rel, hash] of inventory(join(packageRoot, 'home'))) {
@@ -288,8 +233,6 @@ if (args.includes('--in-place')) {
   const homeBefore = snapshotHome()
   const manifestBefore = createHash('sha256').update(readFileSync(join(srcProfile, 'package.json'))).digest('hex')
 
-  // 真实用户动作：把 zip 解压到便携包根目录。首选 pwsh 的 Expand-Archive（用户最常用的方式），
-  // 失败退化到 python（本机 pwsh 输出恒为空，只能看退出码 + 产物）。
   const expanded = spawnSync(
     'powershell',
     ['-NoProfile', '-NonInteractive', '-Command',
@@ -318,13 +261,11 @@ if (args.includes('--in-place')) {
   check(afterBoot !== '' && afterBoot.includes(probeToken),
     '原地覆盖后：bundle 出现探针（走真实解压动作也一样生效）')
 
-  // 还原：整个插件目录删掉再拷回出厂那份（合并式会留下新版多出的 chunk）。
   rmSync(join(srcProfile, 'node_modules', PLUGIN_NAME), { recursive: true, force: true })
   cpSync(factoryBackup, join(srcProfile, 'node_modules', PLUGIN_NAME), { recursive: true })
   console.log('  · 已把插件目录还原成出厂态（从覆盖前的备份拷回，chunk 残骸一并清掉）')
 }
 
-/* ---------- 4. 收尾 ---------- */
 
 console.log('\n[4/4] 结论')
 if (failures === 0) {

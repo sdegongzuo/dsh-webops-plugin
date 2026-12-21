@@ -1,7 +1,3 @@
-/**
- * 同一目标连续没有进展时的提示。只计数证据够用的观察，不保存输入内容，也不拦截下一次调用。
- */
-
 export interface StallNote {
   readonly progressed: boolean
   readonly evidence: 'sufficient' | 'insufficient'

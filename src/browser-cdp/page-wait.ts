@@ -1,5 +1,3 @@
-/** 时间、文本、元素状态及稳定性等待；导航收尾复用 PageNavigation。 */
-
 import { type BrowserMutationRequest, type BrowserMutationResult, type BrowserTextBaseline, type BrowserWaitEvidence, BrowserError } from '../browser/types.ts'
 import type { KnownFrame, SessionState, EvaluateResult } from './provider-session.ts'
 import { MAX_WAIT_TIME_MS, STABLE_QUIET_WINDOWS, type ResolvedConfig } from './provider-config.ts'
@@ -15,7 +13,6 @@ export class PageWait {
     private readonly navigation: PageNavigation,
   ) {}
 
-  /** 等待：timeMs / text / ref / url / until:stable 五选一。 */
   async wait(
     session: SessionState,
     request: Extract<BrowserMutationRequest, { kind: 'wait' }>,
@@ -43,9 +40,6 @@ export class PageWait {
       throw new BrowserError(`webpage_wait timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`, 'BROWSER_PROTOCOL_ERROR')
     }
     const beforeUrl = session.url
-    // 完成证据的基线：等待**开始前**的正文长度与本轮标记是否已存在。
-    // 「旧轮完成标记」在等待前就在页面上，命中它不能证明本轮回复完成 —— 必须在这里先量一次，
-    // 不能只靠回执文案提醒模型。探测一律受本次等待期限约束，不能让短期限 wait 多阻塞两条命令。
     const evidenceDeadlineMs = Date.now() + (deadlineMs ?? request.timeMs ?? this.config.waitTimeoutMs)
     const textFrame: KnownFrame | undefined = wantsText ? knownFrameFor(session, request.frameId, request.sourceRef) : undefined
     if (wantsText && request.frameId !== undefined && textFrame === undefined) {
@@ -55,8 +49,6 @@ export class PageWait {
         { dispatchState: 'not_dispatched' },
       )
     }
-    // click/press 的 wait_text 由上层在派发前采样并注入 preactionBaseline；
-    // 否则（独立 wait）在等待开始前采样。两者都必须早于完成条件成立，避免把新文案误判为旧标记。
     const baseline: BrowserTextBaseline | undefined = wantsText && request.preactionBaseline !== undefined
       ? request.preactionBaseline
       : await this.readContentBaseline(
@@ -131,7 +123,6 @@ export class PageWait {
             )
             return evaluated.result?.value === true
           },
-          // wait 的 probe 会真发命令：失败要当「还没等到」继续等，而不是让整个工具失败。
           { timeoutMs: deadlineMs as number, signal, swallowErrors: true },
         )
       }
@@ -142,10 +133,7 @@ export class PageWait {
       try {
         refCdpSessionId = session.refs.resolve(ref).cdpSessionId
       } catch {
-        // 让下面的 resolveObjectId 统一抛出准确的 stale/snapshot 错误。
       }
-      // hidden 语义也吃 ref 纪元：旧 ref 在这里直接抛，不会傻等一个不存在的元素。
-      // 但「元素已脱离文档」正是 removed 分支要等的结果，细门对它放行（allowDetached）。
       const objectId = await this.nodes.resolveObjectId(session, ref, signal, { allowDetached: true })
       const sessionOpt = refCdpSessionId !== undefined ? { sessionId: refCdpSessionId } : {}
       try {
@@ -155,11 +143,6 @@ export class PageWait {
               'Runtime.callFunctionOn',
               {
                 objectId,
-                // removed（默认）：等脱离文档。hidden：元素还连着文档但已不可见 ——
-                // `checkVisibility()` 覆盖 display:none / visibility:hidden / content-visibility
-                // 及祖先隐藏；没有该 API 的老内核退回布局盒判定。注意 hidden 条件**不含**
-                // 已移除：流式页「等发送按钮消失」要的是被隐藏（本轮已提交、旧回答还在），
-                // 节点被移除是另一回事，不能混作成功。
                 functionDeclaration: predicate,
                 returnByValue: true,
               },
@@ -167,13 +150,9 @@ export class PageWait {
             )
             return evaluated.result?.value === true
           },
-          // 同上：hidden 分支的 probe 也是直接发命令，同样不能让工具失败。
           { timeoutMs: deadlineMs as number, signal, swallowErrors: true },
         )
         if (!satisfied) {
-          // 项 2（2026-10-07）：超时要说明元素**此刻**是什么状态 —— 还在但隐藏
-          // （display:none，盒子为 0）与还在且显示着，模型该走的下一步完全不同。
-          // 只等「移除」的条件对一个只被隐藏的元素永远不会成立，回执必须把这层讲破。
           try {
             const boxProbe = await session.connection.send<EvaluateResult>(
               'Runtime.callFunctionOn',
@@ -196,14 +175,12 @@ export class PageWait {
             if (signal?.aborted === true) {
               throw signal.reason ?? new BrowserError('the operation was aborted', 'BROWSER_CONNECTION_LOST')
             }
-            // 状态读不到就不附加（不把探测失败当成状态结论）。
           }
         }
       } finally {
         this.nodes.releaseObject(session, objectId, undefined, refCdpSessionId)
       }
     }
-    // 条件未成立时期限通常已耗尽，不再发第二条命令；newContent 如实报 unknown。
     const after = satisfied
       ? await this.readContentBaseline(session, undefined, signal, evidenceDeadlineMs - Date.now(), textFrame)
       : undefined
@@ -252,13 +229,6 @@ export class PageWait {
     }
   }
 
-  /**
-   * 一次 `Runtime.evaluate` 读页面正文长度（以及可选标记是否已存在）。
-   *
-   * 这是**只读探测**，不是完成判据：正文变长可能来自广告、时间戳或别的轮次，
-   * 所以它只写进 `newContent`，不参与 `completion` 判定。读不到返回 undefined，
-   * 让上层保守地标 `baseline_unavailable` / `unknown`，不把探测失败伪装成没变化。
-   */
   private async readContentBaseline(
     session: SessionState,
     marker: string | undefined,
@@ -312,13 +282,11 @@ export class PageWait {
       if (typeof length !== 'number' || !Number.isFinite(length)) return undefined
       return { length, textPresent: record['textPresent'] === true }
     } catch (error) {
-      // 期限到点/命令超时按「读不到」处理；取消必须原样传播，不能吞掉 abort。
       if (signal?.aborted === true) throw signal.reason ?? error
       return undefined
     }
   }
 
-  /** 上层在动作派发前读取基线；失败按 undefined 返回，让回退路径仍可工作。 */
   async readBaseline(
     session: SessionState,
     text: string,
@@ -329,10 +297,6 @@ export class PageWait {
     return this.readContentBaseline(session, text, signal, this.config.commandTimeoutMs, frame)
   }
 
-  /**
-   * `until: 'stable'`：readyState complete 是前置，DOM 连续两个安静窗口，
-   * 网络 inflight==0 或已忙过宽限期。超时如实报 signals，不把慢页谎成稳定。
-   */
   private async waitUntilStable(
     session: SessionState,
     timeoutMs: number | undefined,
@@ -435,7 +399,6 @@ export class PageWait {
 
 }
 
-/** enabled 只看 disabled / aria-disabled，不表示没被遮挡。 */
 function refPredicate(state: 'removed' | 'hidden' | 'visible' | 'enabled' | undefined): string {
   if (state === 'hidden') {
     return 'function () { if (!this.isConnected) return false;'

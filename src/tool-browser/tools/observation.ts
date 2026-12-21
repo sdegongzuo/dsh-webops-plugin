@@ -1,5 +1,3 @@
-/** 页面打开、导航、快照与截图：专用 schema、输出渲染及注册集中在此。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
@@ -23,7 +21,6 @@ import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/s
 import { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot, toSnapshotOutput } from '../snapshot-output.ts'
 export { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
-/** observe=true 导航后等首屏安静的预算；超时仍由 provider 附观察，不把慢页谎报成稳定。 */
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
 const NAVIGATION_NETWORK_LIMIT = 20
 const ACTION_NETWORK_LIMIT = 50
@@ -32,7 +29,6 @@ const ERROR_CONSOLE_LIMIT = 20
 const MAX_ERROR_SUMMARY_ITEMS = 5
 const MAX_PAGE_ERROR_CHARS = 300
 
-/** 导航与点击/按键 observe 回执共用的近期 API 请求摘要结构。 */
 export interface NetworkRequestSummary {
   request_id: string
   method?: string
@@ -41,13 +37,11 @@ export interface NetworkRequestSummary {
   mime_type?: string
 }
 
-/** 导航与点击/按键 observe 回执共用的运行期页面错误摘要。 */
 export interface PageErrorSummary {
   source: string
   text: string
 }
 
-/** 导航与点击/按键 observe 回执共用的失败请求摘要（status >= 400 或加载失败）。 */
 export interface FailedRequestSummary {
   request_id: string
   method?: string
@@ -56,7 +50,6 @@ export interface FailedRequestSummary {
   url: string
 }
 
-/** 导航与点击/按键 observe 回执共用的 `network_requests` 输出 schema。 */
 export const NETWORK_REQUESTS_SCHEMA = {
   type: 'array',
   items: {
@@ -72,7 +65,6 @@ export const NETWORK_REQUESTS_SCHEMA = {
   },
 } as const
 
-/** 导航与点击/按键 observe 回执共用的 `page_errors` 输出 schema。 */
 export const PAGE_ERRORS_SCHEMA = {
   type: 'array',
   items: {
@@ -85,7 +77,6 @@ export const PAGE_ERRORS_SCHEMA = {
   },
 } as const
 
-/** 导航与点击/按键 observe 回执共用的 `failed_requests` 输出 schema。 */
 export const FAILED_REQUESTS_SCHEMA = {
   type: 'array',
   items: {
@@ -101,7 +92,6 @@ export const FAILED_REQUESTS_SCHEMA = {
   },
 } as const
 
-/** 动作派发前采样的网络请求基线；仅在同一会话、可证明新旧边界时产出差集。 */
 export interface NetworkBaseline {
   readonly sessionId: string
   readonly requestIds: ReadonlySet<string>
@@ -110,7 +100,6 @@ export interface NetworkBaseline {
   readonly truncatedByBudget?: boolean
 }
 
-/** 动作派发前采样的 console 错误基线。 */
 export interface ConsoleBaseline {
   readonly sessionId: string
   readonly document?: number
@@ -120,16 +109,12 @@ export interface ConsoleBaseline {
 
 interface NavigateObservation {
   snapshot?: import('../snapshot-output.ts').SnapshotOutput
-  /** 同一次 observe 附带的当前文档近期 API 请求摘要（最新在前，最多 5 条）。 */
   network_requests?: NetworkRequestSummary[]
-  /** 同一次 observe 附带的运行期页面错误（最新在前，最多 5 条；无错误时省略）。 */
   page_errors?: PageErrorSummary[]
-  /** 同一次 observe 附带的失败请求（status >= 400 或加载失败，最新在前，最多 5 条；无失败时省略）。 */
   failed_requests?: FailedRequestSummary[]
   observation_error?: { code: string; message: string }
 }
 
-/** 导航与动作回执附带观察只需要这三项；不把宿主执行上下文类型拉进泛型递归。 */
 interface NavigateExecContext {
   readonly agent?: unknown
   readonly parent?: unknown
@@ -161,7 +146,6 @@ function clipPageErrorText(text: string): string {
   return text.length <= MAX_PAGE_ERROR_CHARS ? text : `${text.slice(0, MAX_PAGE_ERROR_CHARS - 1)}…`
 }
 
-/** 将网络列表筛选并映射为最多 5 条的 API 请求摘要（保持原有最新在前顺序）。 */
 function toNetworkRequestSummaries(entries: readonly BrowserNetworkEntry[]): NetworkRequestSummary[] | undefined {
   const api = entries.filter(isApiNetworkEntry)
   if (api.length === 0) return undefined
@@ -174,7 +158,6 @@ function toNetworkRequestSummaries(entries: readonly BrowserNetworkEntry[]): Net
   }))
 }
 
-/** 将网络列表筛选并映射为最多 5 条的失败请求摘要（保持最新在前顺序）。 */
 function toFailedRequestSummaries(entries: readonly BrowserNetworkEntry[]): FailedRequestSummary[] | undefined {
   const failed = entries.filter(isFailedNetworkEntry)
   if (failed.length === 0) return undefined
@@ -199,7 +182,6 @@ function anchorOfConsoleEntry(entry: BrowserConsoleEntry): string {
   return `${entry.source}\u0000${entry.level}\u0000${String(entry.timestamp)}\u0000${entry.text}`
 }
 
-/** 格式化近期 API 请求摘要；动作回执显式标注仅为时间相关，不冒充因果。 */
 export function formatNetworkRequests(
   requests: readonly NetworkRequestSummary[] | undefined,
   source: 'navigation' | 'action',
@@ -212,7 +194,6 @@ export function formatNetworkRequests(
     + requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${r.url}`).join('\n')
 }
 
-/** 格式化自动冒泡的运行期错误与失败请求；均为空时返回空串（0 额外字符）。 */
 export function formatRuntimeErrors(
   pageErrors: readonly PageErrorSummary[] | undefined,
   failedRequests: readonly FailedRequestSummary[] | undefined,
@@ -237,10 +218,6 @@ export function formatRuntimeErrors(
   return lines.join('\n')
 }
 
-/**
- * 动作派发前采样当前文档网络请求基线（同时确保网络采集已启用）。
- * 取消信号已触发时向上抛以阻止派发；其他网络错误返回 undefined，不阻塞原动作。
- */
 export async function captureNetworkBaseline(
   ctx: Context,
   sessionId: string,
@@ -266,7 +243,6 @@ export async function captureNetworkBaseline(
   }
 }
 
-/** 基于可靠基线提取动作后新出现的非降级网络条目。 */
 function extractFreshNetworkEntries(
   baseline: NetworkBaseline,
   after: BrowserNetworkResult,
@@ -274,13 +250,11 @@ function extractFreshNetworkEntries(
   if (after.action !== 'list' || after.sessionId !== baseline.sessionId) return undefined
   const bDoc = baseline.document
   const aDoc = after.document
-  // 文档序号缺失状态不一致或发生倒退，均视为不可靠基线。
   if ((bDoc === undefined) !== (aDoc === undefined)) return undefined
   if (bDoc !== undefined && aDoc !== undefined && aDoc < bDoc) return undefined
 
   const docAdvanced = bDoc !== undefined && aDoc !== undefined && aDoc > bDoc
   if (docAdvanced) {
-    // 新文档请求（allDocuments=false）晚于基线文档，仍防御性排除基线 ID 与缺请求头的降级记录。
     return after.requests.filter(entry => !baseline.requestIds.has(entry.requestId) && entry.partial !== true)
   }
   const baselineComplete = baseline.truncated === false && baseline.truncatedByBudget !== true
@@ -293,15 +267,10 @@ function extractFreshNetworkEntries(
     }
     fresh.push(entry)
   }
-  // 同文档下若基线不完整且未命中任何基线锚点，无法排除旧请求混入，放弃上报。
   if (!foundAnchor && !baselineComplete) return undefined
-  // 缺 requestWillBeSent 的孤儿记录无法证明发起于动作之后，宁可不报也不误报。
   return fresh.filter(entry => entry.partial !== true)
 }
 
-/**
- * 基于可靠基线同时计算动作后新出现的近期 API 请求与失败请求摘要（复用同一趟 list）。
- */
 export function diffActionNetwork(
   baseline: NetworkBaseline,
   after: BrowserNetworkResult,
@@ -316,10 +285,6 @@ export function diffActionNetwork(
   }
 }
 
-/**
- * 基于可靠基线计算动作后新出现的近期 API 请求摘要（纯函数）。
- * 无法证明新旧边界可靠时返回 undefined，避免把旧请求误报为新请求。
- */
 export function diffNetworkRequests(
   baseline: NetworkBaseline,
   after: BrowserNetworkResult,
@@ -329,10 +294,6 @@ export function diffNetworkRequests(
   return toNetworkRequestSummaries(fresh)
 }
 
-/**
- * 动作并观察成功后读取一次网络列表并与基线取差集（同时提取 API 摘要与失败请求）。
- * 吞掉所有异常（含读取期间取消），确保绝不丢失已派发动作回执。
- */
 export async function observeActionNetwork(
   ctx: Context,
   sessionId: string,
@@ -348,15 +309,10 @@ export async function observeActionNetwork(
     )
     return diffActionNetwork(baseline, listed)
   } catch {
-    // 网络摘要只是加速信息，此时动作已派发，失败绝不丢回执。
     return {}
   }
 }
 
-/**
- * 动作派发前采样当前文档 console 错误基线。
- * 取消信号已触发时向上抛以阻止派发；其他错误返回 undefined，不阻塞原动作。
- */
 export async function captureConsoleBaseline(
   ctx: Context,
   sessionId: string,
@@ -386,7 +342,6 @@ export async function captureConsoleBaseline(
   }
 }
 
-/** 基于 console 基线计算动作后新出现的页面错误摘要（最多 5 条）。 */
 export function diffPageErrors(
   baseline: ConsoleBaseline,
   after: BrowserConsoleResult,
@@ -414,10 +369,6 @@ export function diffPageErrors(
   return toPageErrorSummaries(fresh)
 }
 
-/**
- * 动作并观察成功后读取一次 console 错误并与基线取差集。
- * 吞掉所有异常，绝不丢失已派发动作回执。
- */
 export async function observeActionPageErrors(
   ctx: Context,
   sessionId: string,
@@ -439,7 +390,6 @@ export async function observeActionPageErrors(
 
 function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] & NavigateObservation): string {
   if (value.snapshot !== undefined) {
-    // 已有快照时跳过 formatSessionOutput 的重复 url/title/session_id 与重复 NOTICE（快照自身各带一份）。
     const dialog = value.dialog_generation === undefined
       ? ''
       : `javascript_dialog generation=${value.dialog_generation} type=${value.dialog_type ?? 'unknown'}. Use webpage_dialog. The page message is not included here.`
@@ -456,7 +406,6 @@ function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] &
   return base
 }
 
-/** 观察成功时用快照的会话元数据覆盖顶层旧纪元/地址，方便模型直接用 snapshot 里的 refs。 */
 function withObservedSession<T extends { session_id: string; url: string; title: string; epoch: number }>(
   base: T,
   observed: NavigateObservation,
@@ -496,7 +445,6 @@ async function observeFirstScreen(
     if (waited.snapshot === undefined || waited.snapshot.kind !== 'snapshot') {
       throw new BrowserError('webpage_navigate observe finished without a snapshot', 'BROWSER_PROTOCOL_ERROR')
     }
-    // view='content' 是纯只读正文提取，不写入 SnapshotCache 以免伪造空的 find 缓存。
     const snapshot = observeView === 'content'
       ? toSnapshotOutput(waited.snapshot)
       : rememberBrowserSnapshot(cache, waited.snapshot)
@@ -509,7 +457,6 @@ async function observeFirstScreen(
         failedRequests = toFailedRequestSummaries(listed.requests)
       } catch (error: unknown) {
         if (exec.signal?.aborted === true) throw error
-        // 网络摘要只是加速信息，失败不拖垮观察回执。
       }
     }
     let pageErrors: NavigateObservation['page_errors']
@@ -519,7 +466,6 @@ async function observeFirstScreen(
         pageErrors = toPageErrorSummaries(logged.entries)
       } catch (error: unknown) {
         if (exec.signal?.aborted === true) throw error
-        // 错误摘要失败不拖垮观察回执。
       }
     }
     return {
@@ -539,7 +485,6 @@ async function observeFirstScreen(
   }
 }
 
-/** `webpage_screenshot` 的输出。 */
 interface ScreenshotOutput {
   session_id: string
   epoch: number
@@ -552,7 +497,6 @@ interface ScreenshotOutput {
   attachment: { attachmentId: string; mediaType: string; bytes: number; width: number; height: number; name?: string }
 }
 
-/** 截图的文本渲染；图片本身由 `render` 作为第二个内容块附上。 */
 function formatScreenshotOutput(args: { session_id: string; full_page?: boolean }, value: ScreenshotOutput): string {
   const scope = value.ref !== undefined ? `element ref=${value.ref}` : args.full_page === true ? 'the full page' : 'the viewport'
   const lines = [`Captured ${scope} at ${value.width}x${value.height} px (session_id=${args.session_id}, ref epoch ${value.epoch}), saved as image attachment ${value.attachment.attachmentId}.`]
@@ -565,12 +509,6 @@ function formatScreenshotOutput(args: { session_id: string; full_page?: boolean 
   return lines.join('\n')
 }
 
-/**
- * 把一次成功的 snapshot 放进缓存（容量封顶，淘汰最旧）。
- * @param cache - 会话缓存。
- * @param snapshot - 刚产出的快照输出（取会话号与 ref 表）。
- * @param searchOutline - find 的检索底稿：打印行 ∪ 被折叠的实例行（见 {@link SnapshotCacheEntry}）。
- */
 function snapshotRegionFromArgs(args: {
   region_ref?: unknown
   region_viewport?: unknown
@@ -587,7 +525,6 @@ function snapshotRegionFromArgs(args: {
     throw new Error('region_ref, region_viewport, region_tail and region_box are mutually exclusive; pass at most one')
   }
   if (ref !== undefined) return { ref }
-  // `max_lines` 在 region_tail 下就是尾部行数预算（默认 200，上限 800 由 provider 夹住）。
   if (tail) return { tail: true, ...typeof args.max_lines === 'number' ? { tailLines: args.max_lines } : {} }
   if (viewport) return { viewport: true }
   if (box !== undefined) return { box }
@@ -616,7 +553,6 @@ function parseRegionBox(
   return { x, y, width, height }
 }
 
-/** 截图的 attachment 引用 schema；放开额外字段，规范化过的图片会多带 originalDimensions。 */
 const ATTACHMENT_SCHEMA = {
   type: 'object',
   additionalProperties: true,
@@ -630,19 +566,6 @@ const ATTACHMENT_SCHEMA = {
   },
 } as const
 
-/**
- * 注册 `webpage_navigate`：合并「打开/复用受控标签」与「已有标签导航/历史切换」。
- *
- * - 省略 `session_id`：打开或复用受控标签（可省略 `url` 打开空白页），成功后展开基础组（逐步披露）。
- * - 提供 `session_id`：在该标签上按 `url` 或 `history`（二选一）跳转。
- * - 成功即清空对应会话的本地大纲缓存（打开、复用、跳转均推进 ref 纪元）；失败不清理缓存，也不提升披露阶段。
- * - `observe: true` 时在同一次回执附首屏稳定后的紧凑快照并落 find 缓存；观察失败只附 observation_error，不回滚已完成的导航。
- *
- * @param ctx - 上下文；其 `browser` 服务执行打开与跳转。
- * @param cache - find 的 snapshot 缓存；成功即删。
- * @param disclosure - 逐步披露控制器；缺省时不接线（单测与未启用披露的场景）。
- * @param enabled - 细粒度开关：保持原有 `open` / `navigate` 配置不扩大权限；`networkSummary` 仅在网络采集开启时附带近期 API 请求摘要。
- */
 export function registerNavigate(
   ctx: Context,
   cache: SnapshotCache,
@@ -760,11 +683,6 @@ export function registerNavigate(
   }, undefined, noticeTracker))
 }
 
-/**
- * 注册 `webpage_snapshot`。
- * @param ctx - 上下文；其 `browser` 服务产出大纲。
- * @param cache - find 的 snapshot 缓存；成功即落表（旧纪元的大纲被覆盖）。
- */
 export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
@@ -831,7 +749,6 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
         if (observation.kind !== 'snapshot') {
           throw new Error(`webpage_snapshot received a "${observation.kind}" observation`)
         }
-        // 只读正文视图不覆盖现有 SnapshotCache，保留既有大纲与 refs 供 find/点击继续使用。
         return toSnapshotOutput(observation) as never
       }
       const region = snapshotRegionFromArgs(args)
@@ -844,16 +761,8 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
         ...args.full === true ? { full: true } : {},
       }, callerOf(exec), exec.signal)
       if (observation.kind !== 'snapshot') {
-        // 能力缝隙按 `kind` 分派，这里不可能拿到别的观察类型；真拿到就是缝隙有 bug。
         throw new Error(`webpage_snapshot received a "${observation.kind}" observation`)
       }
-      // 落缓存给 webpage_find 用：它只查这份大纲，不再发任何 CDP 命令。
-      // 底稿 = 打印行 ∪ 被折叠的实例行 —— 折叠标记承诺「用 find 拿全部实例的 ref」，缓存里少了实例，
-      // 这句承诺就是假的（provider 不提供 fullOutline 时退回模型看到的那份，至少不更差）。
-      // find 的契约是 LAST snapshot；区域新回复不能继续读旧全页缓存。
-      // ⚠️ 范围优先取 provider 的**实际**范围：请求 region_tail 也可能因首次/导航/交还/新浮层
-      // 被强制回退成全页，按请求参数记缓存会让 find 误以为只搜过尾部。provider 未给 scope
-      // 的兼容夹具才按请求推导（真实 provider 一定给）。
       const requestedScope = region === undefined ? 'full'
         : region.ref !== undefined ? `ref:${region.ref}`
           : region.tail === true ? 'tail'
@@ -865,10 +774,6 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
   }, cache, noticeTracker))
 }
 
-/**
- * 注册 `webpage_screenshot`。
- * @param ctx - 上下文；其 `browser` 服务取图，`attachments` 服务落盘。
- */
 export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_screenshot',
@@ -916,8 +821,6 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
       },
       render: (args, value) => [
         { type: 'text', text: formatScreenshotOutput(args, value) },
-        // schema DSL 表达不了 `attachmentId` 的品牌类型，而这里塞进去的就是
-        // `ctx.attachments.saveImage` 的返回体本身，运行时一定成立。
         { type: 'image', attachment: value.attachment as unknown as ImageAttachmentRef },
       ],
     },

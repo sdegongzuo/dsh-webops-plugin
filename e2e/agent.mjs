@@ -1,8 +1,3 @@
-/**
- * 真实模型任务。只在显式执行 pnpm test:e2e:agent 时运行。
- * 连接已经开着的固定测试实例桌面，不启动、不关闭它。
- * 模型操作本地夹具，通过夹具事件判断，不拿回复文本当通过。
- */
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

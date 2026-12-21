@@ -50,17 +50,13 @@ describe('视频下载记录', () => {
     const root = mkdtempSync(join(tmpdir(), 'video-tasks-'))
     const app = { getPath: () => root }
 
-    // 1. 完整文件留在暂存区的任务 A
     const stagedA = join(root, 'staged-a.mp4')
     writeFileSync(stagedA, 'complete-video-a')
-    // 2. 已完成的任务 B
     const savedB = join(root, 'saved-b.mp4')
     writeFileSync(savedB, 'complete-video-b')
-    // 3. 中断且暂存区有 .part 分片的任务 C（可续传）
     const wsC = join(root, 'ws-c')
     mkdirSync(join(wsC, 'video'), { recursive: true })
     writeFileSync(join(wsC, 'video', 'clip.mp4.part'), 'partial-bytes')
-    // 4. 中断且暂存区为空的任务 D（需重试）
     const wsD = join(root, 'ws-d')
     mkdirSync(wsD, { recursive: true })
 
@@ -103,7 +99,6 @@ describe('视频下载记录', () => {
       id: idD, mediaId: 'media-d', stage: 'failed', workspaceDir: wsD, resumeHint: 'retry', resumable: false,
     })
 
-    // 若暂存文件被移走，恢复检查应立即降级为需重试
     renameSync(stagedA, join(root, 'staged-a-moved.mp4'))
     expect(inspectTaskRecovery(byId.get(idA))).toMatchObject({ hint: 'retry', hasStagedFile: false, resumable: false })
   })

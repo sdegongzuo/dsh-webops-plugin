@@ -1,7 +1,3 @@
-/**
- * 上传目标与下载归类。页面上的文字不能变成本机路径。
- */
-
 import path from 'node:path'
 
 export interface UploadNodeFacts {

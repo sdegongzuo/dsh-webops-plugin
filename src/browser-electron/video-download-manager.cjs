@@ -77,7 +77,7 @@ function createVideoDownloadManager({
     tasks = tasks.slice(0, MAX_TASKS)
     try {
       saveVideoDownloadTasks(app, tasks)
-    } catch { /* 磁盘写入异常时保持内存态，避免阻断界面更新。 */ }
+    } catch {  }
   }
 
   function findTask(taskId) {
@@ -177,7 +177,7 @@ function createVideoDownloadManager({
             mediaId: task.mediaId,
             verifiedSingleMedia: task.verifiedSingleMedia,
           })
-        } catch { /* 兼容历史写入失败不影响已完成的任务。 */ }
+        } catch {  }
       }
       notify()
     },

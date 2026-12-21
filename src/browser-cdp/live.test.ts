@@ -1,25 +1,3 @@
-/**
- * 对着**真实 Chrome** 跑一遍 P0 的链路。
- *
- * 整组用例只在「端点确实是一个能开的 Chrome」时才跑，否则带原因跳过 —— 所以 `pnpm test`
- * 在没开浏览器的机器上依然是绿的，它只是少跑这一组。要真正执行：
- *
- * ```bash
- * "C:\Program Files\Google\Chrome\Application\chrome.exe" \
- *   --remote-debugging-port=9333 --user-data-dir=%TEMP%\dsh-cdp-profile
- * DSH_CDP_ENDPOINT=http://127.0.0.1:9333 pnpm test
- * ```
- *
- * 判定不是「端口有没有人应答」而是「应答的是不是真 Chrome」：本机 9222 常被 dsh 桌面端的
- * Electron 占着，它同样会 `/json/version` 200，却**不实现** `PUT /json/new` —— 只看可达性的话
- * 这组会带着一个假前提去跑，然后以两条与实现无关的失败收场（这个坑真踩过）。
- *
- * 它验证的是「provider + 真实浏览器」这一段；attachment 落盘用真实的 LocalAttachmentStore，
- * 所以「截图能不能被会话接受」这件事也有实证，而不是只有桩。
- *
- * @module dsh-webops-plugin/browser-cdp/live
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
@@ -45,19 +23,10 @@ const { buildRoot } = await import(new URL('../../scripts/local-env.mjs', import
   buildRoot(): string
 }
 
-/** 调试端点，可用 `DSH_CDP_ENDPOINT` 覆盖。默认 9222 —— 本机那个端口属于桌面端，见文件头。 */
 const ENDPOINT = validateEndpoint(process.env['DSH_CDP_ENDPOINT'] ?? 'http://127.0.0.1:9222')
 
-/** 这组用例跑不跑的判定结果；跳过时带一句人话原因，免得日志里只留一个沉默的 skip。 */
 type EndpointProbe = { run: true } | { run: false; reason: string }
 
-/**
- * 探一次端点：能应答 **且** 是真 Chrome 才跑。
- *
- * 嵌入式 Chromium（Electron 系）不实现 `PUT /json/new`，对它跑这组只会得到与实现无关的失败，
- * 所以要先认出来。判据是 `/json/version` 的 `User-Agent`：Electron 一定在里面署名，
- * 而被它包着的 Chrome 版本号看不出区别 —— 只认 `Chrome/` 是不够的。
- */
 async function probeEndpoint(): Promise<EndpointProbe> {
   let version: Record<string, unknown>
   try {
@@ -83,7 +52,6 @@ if (!PROBE.run) {
   console.info(`[live] skipping the real-browser group: ${PROBE.reason} at ${ENDPOINT}.`)
 }
 
-/** 一页有标题、有输入框、有按钮的固定夹具，够验证大纲与 ref。 */
 const FIXTURE_HTML = `<!doctype html>
 <html lang="en">
   <head><meta charset="utf-8"><title>Browser plugin fixture</title></head>
@@ -106,12 +74,6 @@ const SECTIONS_HTML = `<!doctype html><title>同名章节真实正文</title><ma
 <section><h2>同名标题</h2><p>${SECTION_TAIL}</p><pre><code>${SECTION_CODE.replace('function', '<span>function</span>').replace('&amp;', '<span>&amp;amp;</span>')}</code></pre></section>
 </main>`
 
-/**
- * SERP 形状的夹具：5 条结果，每条带同一组重复按钮（爬取类页面的通用形态）。
- *
- * 按钮里**一定要有可见文字**：真实树里 `<button aria-label="翻译此页">翻译此页</button>`
- * 会在按钮下面挂一行同名 StaticText —— 折叠的「实例 + 同名标签行」那套规则就是为它写的。
- */
 const SERP_HTML = `<!doctype html>
 <html lang="zh">
   <head><meta charset="utf-8"><title>SERP fixture</title></head>
@@ -145,7 +107,6 @@ const SHADOW_HTML = `<!doctype html><meta charset="utf-8"><title>区块内 Shado
 const CHECKBOX_LIST_HTML = `<!doctype html><meta charset="utf-8"><title>标签后置列表</title>
 <p>Mark all as complete</p><ul>${['待办甲', '待办乙', '待办丙', '待办丁'].map(name => `<li><input type="checkbox" aria-label="Toggle Todo"><label>${name}</label></li>`).join('')}</ul>`
 
-/** execute(ref) 夹具：两张同名表、一个同源 iframe、页面计数器与延迟写入入口。 */
 const EXECUTE_FRAME_HTML = `<!doctype html><meta charset="utf-8"><title>子框架</title>
 <button aria-label="框内按钮">框内按钮</button>
 <script>window.__frameCounts = { runs: 0 };</script>`
@@ -169,7 +130,6 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
 
   beforeAll(async () => {
     server = createServer((request, response) => {
-      // `/serp` 走 SERP 夹具，其余走基础夹具（折叠那组用例要一张有重复控件的页面）。
       const html = request.url?.startsWith('/checkbox-list') === true ? CHECKBOX_LIST_HTML
         : request.url?.startsWith('/execute-frame') === true ? EXECUTE_FRAME_HTML
         : request.url?.startsWith('/execute-next') === true ? EXECUTE_NEXT_HTML
@@ -191,10 +151,8 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
 
   afterAll(async () => {
     await provider.dispose()
-    // 浏览器对夹具保持 keep-alive，直接 close 会一直等到超时。
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => { resolve() }))
-    // 保留真实截图证据；清理须由用户按文件删除规则手动执行。
     console.info(`[live] 验收目录保留：${home}`)
   })
 
@@ -564,7 +522,6 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
     expect(snapshot.truncated).toBe(false)
     expect(snapshot.outline).toContain('button "Submit"')
     expect(snapshot.outline).toContain('textbox "Email"')
-    // 可操作元素必须有 ref；标题不是可操作元素，所以不该有。
     const button = snapshot.refs.find(ref => ref.role === 'button')
     const textbox = snapshot.refs.find(ref => ref.role === 'textbox')
     const heading = snapshot.refs.find(ref => ref.role === 'heading')
@@ -590,7 +547,6 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
     expect(element.width).toBeGreaterThan(0)
     expect(element.height).toBeGreaterThan(0)
 
-    // 导航作废既有 ref（验收第 4 条）。
     const navigated = await provider.navigate({ sessionId: session.id, url: `${pageUrl}?v=2` })
     expect(navigated.epoch).toBe(2)
     await expect(provider.observe({ kind: 'screenshot', sessionId: session.id, ref: button?.ref as string }))
@@ -599,14 +555,12 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
     const refreshed = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (refreshed.kind !== 'snapshot') throw new Error('expected a snapshot')
     expect(refreshed.epoch).toBe(3)
-    // 序号跨 snapshot 单调递增，所以新 ref 不可能与旧 ref 同号。
     expect(refreshed.refs.map(ref => ref.ref)).not.toContain(button?.ref)
 
     const targetId = session.id
     const sessionsBeforeClose = provider.sessionCount
     await provider.close(session.id)
     expect(provider.sessionCount).toBe(sessionsBeforeClose - 1)
-    // 标签页确实被关掉了，而不是只断开了 WebSocket（验收第 5 条的一半）。
     const listed = await fetch(`${ENDPOINT}/json/list`).then(response => response.json()) as { id: string }[]
     expect(listed.some(target => target.id === targetId)).toBe(false)
   })
@@ -637,29 +591,18 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
   })
 
   it('folds repeated controls on a SERP-shaped page, keeping every instance addressable', async () => {
-    // 这条是**形状契约**测试：折叠的整套设计都建立在「真实树里重复按钮长什么样」之上，
-    // 而夹具是我按实测画的 —— Chrome 哪天改了按钮的树形状，只有对着真浏览器跑这条才会知道。
-    // 2026-09-18 就是这么抓到一次：真实按钮下面挂着一行同名 `text`，按「有子行就不折」的规则，
-    // 真实页面上一个都折不掉，而当时的夹具里没有这个子节点，单测全绿。
     const session = await provider.open({ url: `${pageUrl}serp` })
     try {
       const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
       if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
 
-      // 5 条结果 × 3 个重复按钮 → 每组折掉 4 个实例。
       expect(snapshot.foldedRepeats).toBe(12)
       expect(snapshot.outline).toContain('(folded) button "翻译此页"')
-      // 折叠 ≠ 丢寻址：5 个实例的 ref 一个不少。
       expect(snapshot.refs.filter(ref => ref.name === '翻译此页')).toHaveLength(5)
-      // 折叠前的底稿里 5 个实例都在（webpage_find 靠它拿回被折叠的 ref）。
       const full = snapshot.fullOutline ?? ''
       expect(full.split('\n').filter(line => line.includes('button "翻译此页"'))).toHaveLength(5)
-      // 每个按钮下面那行同名 text 被一起收起（它不是独立元素，也不该继续占行）。
       expect(snapshot.outline).not.toContain('text "翻译此页"')
-      // 底稿（find 的检索底稿）里也必须没有它 —— 否则 webpage_find 会为它冒出一条 ref 为空的
-      // 幻影命中：模型手里的大纲没这行，find 却报了。这条只能对着真浏览器验。
       expect(full).not.toContain('text "翻译此页"')
-      // 折叠后仍能看到正文（标题与摘要没被噪声挤掉）。
       expect(snapshot.outline).toContain('link "结果标题 0"')
       expect(snapshot.outline).toContain('text "结果摘要 0"')
     } finally {
@@ -668,35 +611,25 @@ describe.runIf(PROBE.run)(`live Chrome at ${ENDPOINT}`, () => {
   })
 
   it('dedupes same-name ancestor chains on a SERP-shaped page without breaking indentation', async () => {
-    // 第二条形状契约：真实 SERP 上每条结果是 `heading "X" > link "X" > text "X"` 三行同文，
-    // 加上 `<h1>搜索结果</h1>` 的 `heading > text`。这套去重建立在**实测的树形状**上，
-    // 夹具一旦和真浏览器漂移，这条就会红。
     const session = await provider.open({ url: `${pageUrl}serp` })
     try {
       const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
       if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
 
-      // 5 条结果 × 2 行（heading + 其下同名 text）+ 页面标题那对 = 11。
-      // 注意：被折叠实例、以及按钮下面那行同名 text，都算**折叠**的账，不能重复计进这里。
       expect(snapshot.dedupedLines).toBeGreaterThanOrEqual(1)
-      // 留下的必须是带 ref 的那行：`heading` 被抽掉，`link` 顶上。
       expect(snapshot.outline).toContain('link "结果标题 0"')
       expect(snapshot.outline).toMatch(/heading "结果标题/gu)
-      // 但底稿里只留那行 `link` —— 被去重掉的 heading / text 不进底稿，否则 find 会为它们
-      // 冒出一条 ref 为空的幻影命中（2026-09-18 真机全链路套出来的）。
       const full = snapshot.fullOutline ?? ''
       const titleLines = full.split('\n').filter(line => line.includes('"结果标题 0"'))
       expect(titleLines.length).toBeGreaterThanOrEqual(1)
       expect(titleLines.length).toBeLessThanOrEqual(3)
       expect(full.split('\n').filter(line => line.includes('text "结果标题 0"')).length).toBeLessThanOrEqual(1)
 
-      // 章节锚点保留 heading 层级；结果链接与摘要之间最多相差一层。
       const depthOf = (line: string): number => Math.floor(((/^( *)- /u.exec(line)?.[1] ?? '').length) / 2)
       const lines = snapshot.outline.split('\n')
       const title = lines.find(line => line.includes('link "结果标题 0"')) ?? ''
       const summary = lines.find(line => line.includes('text "结果摘要 0"')) ?? ''
       expect(Math.abs(depthOf(title) - depthOf(summary))).toBeLessThanOrEqual(1)
-      // 通用不变量：任何一行最多比上一行深一级。
       let previous = 0
       for (const line of lines) {
         const depth = depthOf(line)

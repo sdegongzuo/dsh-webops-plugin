@@ -171,7 +171,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     const rejected = rejectUnlessOwned(task, ownerId)
     if (rejected !== undefined) return rejected
     if (task.phase === 'downloading' || task.phase === 'interrupted') {
-      try { task.cancel?.() } catch { /* 取消失败仍记成取消，不自动重下。 */ }
+      try { task.cancel?.() } catch {  }
       task.phase = 'cancelled'
     }
     return publicTask(task, false)
@@ -258,7 +258,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     const task = tasks.get(taskId)
     if (task === undefined) return
     if (task.phase === 'downloading' || task.phase === 'interrupted') {
-      try { task.cancel?.() } catch { /* 面板取消失败也不自动重下。 */ }
+      try { task.cancel?.() } catch {  }
       task.phase = 'cancelled'
     }
   }

@@ -1,8 +1,3 @@
-/**
- * 只读挑战分类。页面只提供可见性事实，拦不拦截由这里决定。
- * 隐藏组件、脚本和文章提及是弱信号，不拦截，也不改控制权。
- */
-
 export interface ChallengeFrameFact {
   readonly src: string
   readonly title: string

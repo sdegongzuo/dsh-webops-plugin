@@ -1,11 +1,3 @@
-/**
- * 指针事件序列：悬停、单击、双击、右键、拖拽共用。
- *
- * 只负责「已经算好的视口坐标」上的 `Input.dispatchMouseEvent`。
- * 不解析 ref、不滚动、不申请输入权。默认左键单击保持原先的两个事件，
- * 不额外插入移动，避免改变现有点击行为。
- */
-
 export interface PointerPoint {
   readonly x: number
   readonly y: number
@@ -14,7 +6,6 @@ export interface PointerPoint {
 export interface PointerSendOptions {
   readonly signal?: AbortSignal
   readonly timeoutMs: number
-  /** 失败后的抬起。调用方不再做撤销检查，避免按钮留下按下状态。 */
   readonly cleanup?: boolean
 }
 
@@ -25,14 +16,12 @@ export interface PointerSender {
 export interface PointerTrace {
   readonly pressed: boolean
   readonly released: boolean
-  /** 按下之后未能确认抬起。 */
   readonly buttonState: 'up' | 'unknown'
   readonly steps: number
 }
 
 const DRAG_STEP_PAUSE_MS = 12
 
-/** 把位移拆成多步，保证页面能收到拖动过程，而不是从起点瞬移到终点。 */
 export function pointerPath(from: PointerPoint, to: PointerPoint): PointerPoint[] {
   const dx = to.x - from.x
   const dy = to.y - from.y
@@ -86,7 +75,6 @@ async function pause(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-/** 只移动，不按下。 */
 export async function dispatchHover(
   sender: PointerSender,
   point: PointerPoint,
@@ -97,15 +85,6 @@ export async function dispatchHover(
   return { pressed: false, released: true, buttonState: 'up', steps: 1 }
 }
 
-/**
- * 单击或双击。`clickCount === 1` 且左键时不带 buttons/pointerType，与原点击参数一致。
- * 双击在同一调用里完成两次按下/抬起；`beforeSecond` 返回字符串则不再发第二击。
- */
-/**
- * 单击或双击。`clickCount === 1` 且左键时不带 buttons/pointerType，与原点击参数一致。
- * 双击在同一调用里完成两次按下/抬起；`beforeSecond` 返回字符串则不再发第二击。
- * 按下后若输入权被撤销，不补发抬起：那次抬起会把单击完成。
- */
 export async function dispatchClick(
   sender: PointerSender,
   point: PointerPoint,
@@ -139,10 +118,6 @@ export async function dispatchClick(
   return { trace: { pressed: true, released: true, buttonState: 'up', steps: 2 } }
 }
 
-/**
- * 按下、沿路径移动、抬起。任一步失败或取消时，在同一 sender 上补一次抬起。
- * 抬起不使用已经中止的 signal，避免清理本身被取消掉。
- */
 export async function dispatchDrag(
   sender: PointerSender,
   from: PointerPoint,

@@ -1,9 +1,6 @@
-/** 真实页面用例。steps 走通用驱动，special 走需要两份身份或落盘的流程。 */
-
 const click = (name, expect, extra = {}) => ({ click: name, expect, ...extra })
 
 export const cases = [
-  // 定位 20
   { id: 'L01', module: 'locate', purpose: '普通按钮只点击一次', quick: true, steps: [{ open: '/buttons' }, click('普通按钮', { page: '按钮页', event: 'click', id: 'plain', count: 1 })] },
   { id: 'L02', module: 'locate', purpose: '两个同名按钮点中第二个', quick: true, steps: [{ open: '/buttons' }, click('保存', { page: '按钮页', event: 'click', id: 's2', count: 1 }, { nth: 1 })] },
   { id: 'L03', module: 'locate', purpose: '两个同名按钮点中第一个', steps: [{ open: '/buttons' }, click('保存', { page: '按钮页', event: 'click', id: 's1', count: 1 }, { nth: 0 })] },
@@ -26,7 +23,6 @@ export const cases = [
   { id: 'L19', module: 'locate', purpose: '点掉的按钮不能再用旧引用', steps: [{ open: '/buttons' }, { remember: '点后移除' }, click('点后移除', { page: '按钮页', event: 'click', id: 'remove', count: 1 }), { clickRef: 'ref', reject: true, expect: { page: '按钮页', event: 'click', id: 'remove', count: 1 } }] },
   { id: 'L20', module: 'locate', purpose: '点第一个保存不会打到第二个', steps: [{ open: '/buttons' }, click('保存', { page: '按钮页', event: 'click', id: 's1', count: 1 }), { onlyExpect: { page: '按钮页', event: 'click', id: 's2', count: 0 } }] },
 
-  // 输入 25
   { id: 'I01', module: 'input', purpose: '文本框写入指定内容', quick: true, steps: [{ open: '/inputs' }, { fill: '文本框', value: '你好', expect: { page: '输入页', event: 'input', id: 'text', value: '你好', count: 1 } }] },
   { id: 'I02', module: 'input', purpose: '多行框保留换行', steps: [{ open: '/inputs' }, { fill: '多行框', value: '甲\n乙', expect: { page: '输入页', event: 'input', id: 'area', value: '甲\n乙', count: 1 } }] },
   { id: 'I03', module: 'input', purpose: '可编辑区写入文本', steps: [{ open: '/inputs' }, { fill: '可编辑区', value: '编辑', expect: { page: '输入页', event: 'input', id: 'edit', value: '编辑', count: 1 } }] },
@@ -54,7 +50,6 @@ export const cases = [
   { id: 'I26', module: 'input', purpose: '禁用分组里的输入框不能改值', steps: [{ open: '/inputs' }, { fill: '分组禁用', value: '改', reject: true, expect: { page: '输入页', event: 'input', id: 'fs', count: 0 } }] },
   { id: 'I25', module: 'input', purpose: '密码框写入指定值', steps: [{ open: '/inputs' }, { fill: '密码框', value: '秘密', expect: { page: '输入页', event: 'input', id: 'pw', value: '秘密', count: 1 } }] },
 
-  // 导航 20
   { id: 'N01', module: 'nav', purpose: '链接跳到落地页', quick: true, steps: [{ open: '/nav' }, { click: '普通跳转' }, { wait: { url: '/land', timeoutMs: 3000 } }, { outlineIncludes: '已经到达落地页' }] },
   { id: 'N02', module: 'nav', purpose: '站内路由改文案', steps: [{ open: '/nav' }, click('站内路由', { page: '导航页', event: 'spa', count: 1 }), { outlineIncludes: 'item' }] },
   { id: 'N03', module: 'nav', purpose: '等到延迟出现的文案', steps: [{ open: '/nav' }, { click: '延迟标记' }, { wait: { text: '延迟完成', timeoutMs: 2000 } }, { onlyExpect: { page: '导航页', event: 'delayed', count: 1 } }] },
@@ -76,7 +71,6 @@ export const cases = [
   { id: 'N19', module: 'nav', purpose: '刷新后仍能点击', steps: [{ open: '/recover' }, click('恢复按钮', { page: '恢复页', event: 'click', id: 'ok', count: 1 }), { history: 'reload' }, click('恢复按钮', { page: '恢复页', event: 'click', id: 'ok', count: 2 })] },
   { id: 'N20', module: 'nav', purpose: '落地页按钮可点', steps: [{ open: '/land' }, click('落地按钮', { page: '落地页', event: 'click', id: 'landed-btn', count: 1 })] },
 
-  // 弹窗 15
   { id: 'D01', module: 'dialog', purpose: '警告框接受后页面记下一笔', quick: true, steps: [{ open: '/dialogs' }, { click: '弹出警告', dialog: 'accept', expect: { page: '弹窗页', event: 'dialog', type: 'alert', count: 1 } }] },
   { id: 'D02', module: 'dialog', purpose: '确认框接受', steps: [{ open: '/dialogs' }, { click: '弹出确认', dialog: 'accept', expect: { page: '弹窗页', event: 'dialog', type: 'confirm', ok: true, count: 1 } }] },
   { id: 'D03', module: 'dialog', purpose: '确认框取消', steps: [{ open: '/dialogs' }, { click: '弹出确认', dialog: 'dismiss', expect: { page: '弹窗页', event: 'dialog', type: 'confirm', ok: false, count: 1 } }] },
@@ -95,7 +89,6 @@ export const cases = [
   { id: 'D14', module: 'dialog', purpose: '三种弹框按钮都在快照里', steps: [{ open: '/dialogs' }, { outlineIncludes: '弹出警告' }, { outlineIncludes: '弹出确认' }, { outlineIncludes: '弹出提问' }] },
   { id: 'D15', module: 'dialog', purpose: '接受警告后页面还能打开遮罩', steps: [{ open: '/dialogs' }, { click: '弹出警告', dialog: 'accept' }, click('打开遮罩', { page: '弹窗页', event: 'overlay', count: 1 })] },
 
-  // 并发 20
   { id: 'C01', module: 'concurrency', purpose: '两个身份各持有自己的页面', special: 'twoOwners' },
   { id: 'C02', module: 'concurrency', purpose: '别的身份不能点击', quick: true, special: 'otherOwner' },
   { id: 'C03', module: 'concurrency', purpose: '移交后只有新身份能点', special: 'handoff' },
@@ -117,7 +110,6 @@ export const cases = [
   { id: 'C19', module: 'concurrency', purpose: '激活前台不改后台内容', special: 'activateFront' },
   { id: 'C20', module: 'concurrency', purpose: '同一标签连续排队的两次点击都落地', special: 'queuedClicks' },
 
-  // 文件 15
   { id: 'U01', module: 'files', purpose: '上传文件名进入控件', quick: true, special: 'uploadOne' },
   { id: 'U02', module: 'files', purpose: '不存在的文件不算设置成功', special: 'uploadMissing' },
   { id: 'U03', module: 'files', purpose: '多个文件都进入控件', special: 'uploadMulti' },
@@ -134,7 +126,6 @@ export const cases = [
   { id: 'U14', module: 'files', purpose: '只登记下载时处于 listening', special: 'listenIdle' },
   { id: 'U15', module: 'files', purpose: 'reveal 未知任务报 missing', special: 'revealMissing' },
 
-  // 恢复 15
   { id: 'R01', module: 'recover', purpose: '点错名字之后真按钮仍能点', quick: true, steps: [{ open: '/recover' }, { click: '不存在的按钮', reject: true, expect: { page: '恢复页', event: 'click', count: 0 } }, click('恢复按钮', { page: '恢复页', event: 'click', id: 'ok', count: 1 })] },
   { id: 'R02', module: 'recover', purpose: '三次坏引用后真按钮点中一次', special: 'badRefs' },
   { id: 'R03', module: 'recover', purpose: '等待超时后点击仍可用', special: 'waitTimeout' },
@@ -151,7 +142,6 @@ export const cases = [
   { id: 'R14', module: 'recover', purpose: '元素移除后同名引用不再存在也可拒绝', steps: [{ open: '/buttons' }, click('点后移除', { page: '按钮页', event: 'click', id: 'remove', count: 1 }), { click: '点后移除', reject: true, expect: { page: '按钮页', event: 'click', id: 'remove', count: 1 } }] },
   { id: 'R15', module: 'recover', purpose: '点击后按钮仍留在快照里', steps: [{ open: '/recover' }, click('恢复按钮', { page: '恢复页', event: 'click', id: 'ok', count: 1 }), { outlineIncludes: '恢复按钮' }] },
 
-  // 快照 20
   { id: 'S01', module: 'snapshot', purpose: '快照含有名字的按钮', quick: true, steps: [{ open: '/snap' }, { outlineIncludes: '有名字的按钮' }] },
   { id: 'S02', module: 'snapshot', purpose: '同名按钮出现在大纲里', steps: [{ open: '/snap' }, { outlineIncludes: '同名' }] },
   { id: 'S03', module: 'snapshot', purpose: '隐藏后大纲不再列出该按钮', steps: [{ open: '/buttons' }, { click: '隐藏目标' }, { outlineExcludes: '可隐藏按钮' }] },
@@ -173,7 +163,6 @@ export const cases = [
   { id: 'S19', module: 'snapshot', purpose: '上传控件出现在大纲里', steps: [{ open: '/files' }, { outlineIncludes: '上传文件' }] },
   { id: 'S20', module: 'snapshot', purpose: '长文本仍能在大纲里看到开头', steps: [{ open: '/snap' }, { outlineIncludes: '段落' }] },
 
-  // iframe 31
   { id: 'F01', module: 'iframe', purpose: '同源 iframe 内容出现在大纲里', quick: true, steps: [{ open: '/frame' }, { outlineIncludes: '框内按钮' }, { outlineIncludes: '内框' }] },
   { id: 'F02', module: 'iframe', purpose: 'srcdoc 按钮出现在大纲里', steps: [{ open: '/iframe/srcdoc' }, { outlineIncludes: '文档按钮' }] },
   { id: 'F03', module: 'iframe', purpose: '点击 iframe 内按钮一次', quick: true, steps: [{ open: '/frame' }, click('框内按钮', { page: '内框页', event: 'click', id: 'iframe-btn', count: 1 })] },
@@ -207,7 +196,6 @@ export const cases = [
   { id: 'F31', module: 'iframe', purpose: '记录无框、单框、多框、嵌套和大量框的观察成本', special: 'iframePerf' },
   { id: 'F32', module: 'iframe', purpose: 'iframe 内 pushState 后旧引用失效', steps: [{ open: '/iframe/push' }, { remember: '留下' }, { click: '换地址', expect: { page: '换址内页', event: 'pushed', count: 1 } }, { clickRef: 'ref', reject: true, expect: { page: '换址内页', event: 'click', id: 'stay', count: 0 } }, click('留下', { page: '换址内页', event: 'click', id: 'stay', count: 1 })] },
 
-  // 指针 42。右键用 K，避免和恢复模块的 R 编号撞车。
   { id: 'H01', module: 'pointer', purpose: 'CSS 悬停出现结果且不点击', quick: true, steps: [{ open: '/pointer' }, { hover: '悬停按钮', expect: { page: '指针页', event: 'mouseenter', id: 'css', count: 1 } }, { outlineIncludes: '悬停结果' }, { onlyExpect: { page: '指针页', event: 'click', id: 'css', count: 0 } }] },
   { id: 'H02', module: 'pointer', purpose: 'mouseenter 到达目标', steps: [{ open: '/pointer' }, { hover: '进入目标', expect: { page: '指针页', event: 'mouseenter', id: 'enter', count: 1, trusted: true } }] },
   { id: 'H03', module: 'pointer', purpose: 'pointerenter 到达目标', steps: [{ open: '/pointer' }, { hover: '指针进入', expect: { page: '指针页', event: 'pointerenter', id: 'ptr', count: 1, trusted: true } }] },

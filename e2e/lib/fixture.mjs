@@ -1,7 +1,3 @@
-/**
- * 本地夹具。页面上的点击、输入、弹框和提交都 POST 到 /event。
- * 回归以这份日志为页面副作用，不拿工具 success 单独当通过。
- */
 import { createServer } from 'node:http'
 
 function shell(title, body) {
@@ -420,7 +416,7 @@ function readEvent(req, res, events) {
   const chunks = []
   req.on('data', (chunk) => chunks.push(chunk))
   req.on('end', () => {
-    try { events.push(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { /* 坏包不记 */ }
+    try { events.push(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch {  }
     res.writeHead(204, { 'access-control-allow-origin': '*' })
     res.end()
   })

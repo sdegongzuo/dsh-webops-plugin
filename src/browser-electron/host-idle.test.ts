@@ -124,7 +124,6 @@ describe('createHostIdleController', () => {
     controller.markWindowClosed()
     clock.advance(8 * 60 * 1000)
     const firstSince = controller.status().idleSince
-    // 连续只读查询不得延长退出时间。
     controller.status()
     expect(controller.status().idleSince).toBe(firstSince)
 
@@ -250,13 +249,11 @@ describe('createHostIdleController', () => {
     expect(controller.status().idleExitMs).toBe(10 * 60 * 1000)
 
     clock.advance(30 * 1000)
-    // 待机内存偏高：收紧到 2 分钟（从 idleSince 起算）
     dynamicPolicy = { idleExitMs: 2 * 60 * 1000, reason: 'elevated-memory' }
     controller.reevaluateDeadline()
     expect(controller.status().idleExitMs).toBe(2 * 60 * 1000)
     expect(controller.status().exitReason).toBe('elevated-memory')
 
-    // 即使之后内存回落，也不延长已收紧的倒计时
     dynamicPolicy = { idleExitMs: 10 * 60 * 1000, reason: 'idle-timeout' }
     controller.reevaluateDeadline()
     expect(controller.status().idleExitMs).toBe(2 * 60 * 1000)

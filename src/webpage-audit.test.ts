@@ -1,17 +1,3 @@
-/**
- * 网页访问审计脚本的守卫测试（scripts/webpage-audit.ts）。
- *
- * 这个脚本是「agent 到底看过哪些页面」的唯一权威口径，错一次就是把失败导航算成
- * 访问过、或者把崩溃写断的日志读成「一次都没看过」。所以这里守四类东西：
- *
- *   1. 帧扫描/解码：会话日志是多帧拼接 zstd，测试用 node:zlib 压出**真实字节**
- *      （不 mock），断言多帧定位、末帧写断的 tornStart、以及写断后仍能救回前缀；
- *   2. 调用配对：`tool/call` 与 `tool/result` 按 callId↔toolCallId 配对，成功/失败/
- *      没有回执三种状态**必须**互不混淆（没有回执不是失败）；
- *   3. 口径分离：确认访问（回执自报地址）与目标地址（参数里的 url）绝不合并；
- *   4. 渲染安全：标题/URL/错误来自页面与模型，是不可信数据，注入的 `<script>`
- *      绝不能作为原始标签出现在报告里。
- */
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,19 +22,16 @@ afterEach(() => {
   if (root !== undefined) rmSync(root, { recursive: true, force: true })
 })
 
-/** 压一帧，可选带 checksum —— 宿主写入的每帧都带校验和，测试按同一形状造。 */
 function frame(text: string, checksum = true): Buffer {
   return checksum
     ? zstdCompressSync(Buffer.from(text, 'utf8'), { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
     : zstdCompressSync(Buffer.from(text, 'utf8'))
 }
 
-/** 宿主的一条 `tool/call` 事件行。 */
 function callLine(callId: string, name: string, args: unknown, time = 1795092476273): string {
   return JSON.stringify({ type: 'tool/call', seq: 1, time, data: { turn: 1, step: 1, callId, name, arguments: JSON.stringify(args) } })
 }
 
-/** 宿主的一条 `tool/result` 事件行；`text` 是工具回执正文。 */
 function resultLine(callId: string, text: string, isError = false, time = 1795092476274): string {
   return JSON.stringify({
     type: 'tool/result',
@@ -69,7 +52,6 @@ function resultLine(callId: string, text: string, isError = false, time = 179509
   })
 }
 
-/** 一次 `webpage_*` 调用的最小审计记录（聚合与渲染测试用）。 */
 function auditCall(overrides: Partial<AuditCall> = {}): AuditCall {
   return {
     index: 0,
@@ -91,7 +73,6 @@ function sessionAudit(sessionId: string, calls: readonly AuditCall[], extra: Par
 
 describe('escapeHtml', () => {
   it('转义五类危险字符，且 & 先处理避免双重转义', () => {
-    // `&` 必须第一个替换，否则 `&lt;` 会被二次转义成 `&amp;lt;`。
     expect(escapeHtml('<a href="x">&\'</a>')).toBe('&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;')
     expect(escapeHtml('a & b')).toBe('a &amp; b')
     expect(escapeHtml('纯中文没有特殊字符')).toBe('纯中文没有特殊字符')
@@ -110,7 +91,6 @@ describe('scanZstdFrames', () => {
       { start: a.length + b.length, end: a.length + b.length + c.length },
     ])
     expect(scan.tornStart).toBeUndefined()
-    // 超过单个 zstd block 上限的载荷会产生多个 block header，逐 block 跳过的逻辑靠它兜底。
     const big = frame('x'.repeat(400_000))
     expect(scanZstdFrames(big).frames).toEqual([{ start: 0, end: big.length }])
   })
@@ -118,7 +98,6 @@ describe('scanZstdFrames', () => {
   it('末帧被写断时报 tornStart 且保留前面的完整帧', () => {
     const a = frame('{"a":1}\n')
     const b = frame('{"b":2}\n')
-    // 砍掉最后一帧的尾部字节：结构上不完整 = 进程崩在写入中间。
     const torn = Buffer.concat([a, b]).subarray(0, a.length + b.length - 3)
     const scan = scanZstdFrames(torn)
     expect(scan.frames).toEqual([{ start: 0, end: a.length }])
@@ -127,7 +106,6 @@ describe('scanZstdFrames', () => {
 
   it('空文件没有帧也没有 torn；魔数不符直接报错', () => {
     expect(scanZstdFrames(Buffer.alloc(0))).toEqual({ frames: [] })
-    // 静默跳过会让「文件损坏」伪装成「这个会话没访问过页面」。
     expect(() => scanZstdFrames(Buffer.from('not a zstd file at all'))).toThrow(/magic/u)
   })
 })
@@ -146,20 +124,16 @@ describe('decodeSessionLog', () => {
   })
 
   it('崩溃写断的末帧仍救回前缀完整行，且不吐半截 JSON', () => {
-    // 写入方每批都 flush，所以断点前通常还留着大量完整行；把它们丢掉等于漏审计。
-    // 载荷要足够大才会跨多个 block（单 block 帧被截断后没有可取的前缀）。
     const lines: string[] = []
     for (let i = 0; i < 4000; i++) {
       lines.push(callLine(`c${String(i)}`, 'webpage_open', { url: `https://example.com/${String(i)}?pad=${'y'.repeat(40)}` }))
     }
     const good = frame(`${callLine('first', 'webpage_open', { url: 'https://example.com/first' })}\n`)
     const big = frame(`${lines.join('\n')}\n`)
-    // 砍到帧中间：既不是帧边界，也不在最后一个字节。
     const cut = Buffer.concat([good, big]).subarray(0, good.length + Math.floor(big.length * 0.6))
     const decoded = decodeSessionLog(cut)
     expect(decoded.torn).toBe(true)
     expect(decoded.frames).toBe(1)
-    // 前缀必须真的救回了不少行，且每一条都是可解析的完整 JSON。
     expect(decoded.lines.length).toBeGreaterThan(100)
     for (const line of decoded.lines) expect(() => JSON.parse(line) as unknown).not.toThrow()
     expect(JSON.parse(decoded.lines[0]!)).toMatchObject({ data: { callId: 'first' } })
@@ -167,7 +141,6 @@ describe('decodeSessionLog', () => {
 
   it('单帧损坏不影响其它帧的行', () => {
     const bad = frame('{"type":"tool/call"}\n')
-    // 翻掉一个数据字节：结构完好但解压/校验失败。
     const corrupted = Buffer.from(bad)
     corrupted[corrupted.length - 6] = corrupted[corrupted.length - 6]! ^ 0xff
     const buffer = Buffer.concat([frame('{"ok":1}\n'), corrupted, frame('{"ok":3}\n')])
@@ -187,7 +160,6 @@ describe('auditEvents 的配对与口径', () => {
     expect(call).toBeDefined()
     expect(call!.settled).toBe(true)
     expect(call!.ok).toBe(true)
-    // 确认访问 = 回执自报的落地地址，不是参数里写的那个。
     expect(call!.url).toBe('https://example.com/after-redirect')
     expect(call!.title).toBe('重定向后的页面')
     expect(call!.targetUrl).toBe('https://example.com/landing')
@@ -204,13 +176,10 @@ describe('auditEvents 的配对与口径', () => {
     expect(call!.url).toBeUndefined()
     expect(call!.title).toBeUndefined()
     expect(call!.error).toBe('navigation failed: net::ERR_NAME_NOT_RESOLVED')
-    // 目标地址照样记下来，但它只是「想去的地址」。
     expect(call!.targetUrl).toBe('https://broken.example/x')
   })
 
   it('没有回执：settled 为假，不当成失败，也没有错误摘要', () => {
-    // 旧实现把「日志里没有回执」写成固定错误字符串并计入失败数，把「没走完」
-    // 讹传成「工具报错」。三种状态必须互不混淆。
     const lines = [callLine('c1', 'webpage_open', { url: 'https://example.com/' })]
     const [call] = auditEvents(lines)
     expect(call!.settled).toBe(false)
@@ -240,8 +209,6 @@ describe('auditEvents 的配对与口径', () => {
     ]
     const calls = auditEvents(lines)
     expect(calls.map(call => call.tool)).toEqual(['webpage_console', 'webpage_execute'])
-    // execute 的头部格式是 `(at URL, ref epoch N)`，解析出的标题是空串。
-    // 空串不是标题：留着会让报告出现「有标题但空白」的格子，与没标题无法区分。
     expect(calls[1]!.url).toBe('https://example.com/x')
     expect(calls[1]!.title).toBeUndefined()
   })
@@ -266,7 +233,6 @@ describe('confirmedVisits', () => {
     const titled = sessionAudit('session-b', [auditCall({ time: 200, url: 'https://example.com/doc', title: '真正的标题' })])
     const [visit] = confirmedVisits([empty, titled])
     expect(visit!.title).toBe('真正的标题')
-    // 标题来自后一个会话，但「首次访问」仍然是第一个会话。
     expect(visit!.firstTime).toBe(100)
     expect(visit!.sessionId).toBe('session-a')
   })
@@ -276,7 +242,6 @@ describe('confirmedVisits', () => {
       auditCall({ ok: false, url: undefined, targetUrl: 'https://broken.example/x', error: 'boom' }),
     ])
     expect(confirmedVisits([failed])).toEqual([])
-    // `?? 0` 排序会让没有时间的记录冒到最前面，这里必须排到最后。
     const mixed = sessionAudit('session-a', [
       auditCall({ time: undefined, url: 'https://example.com/no-time' }),
       auditCall({ time: 500, url: 'https://example.com/timed' }),
@@ -300,7 +265,6 @@ describe('renderAuditHtml', () => {
 
   it('URL / 标题 / 错误里的注入字符串都被转义成文本', () => {
     const html = renderAuditHtml(report)
-    // 页面自己的脚本块还在，但注入的标签绝不能原样出现。
     expect(html).not.toContain(injection)
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
   })
@@ -313,10 +277,8 @@ describe('renderAuditHtml', () => {
     expect(html).toContain('>成功<')
     expect(html).toContain('>失败<')
     expect(html).toContain('>未完成<')
-    // 卡片：1 次失败 + 1 次未完成，不能把两者加总。
     expect(html).toContain('<b>1</b><span>失败调用</span>')
     expect(html).toContain('<b>1</b><span>未完成调用</span>')
-    // 确认访问与「参数里的目标地址」分列标注。
     expect(html).toContain('data-url-kind="confirmed"')
     expect(html).toContain('data-url-kind="target"')
     expect(html).toContain('>目标<')
@@ -324,7 +286,6 @@ describe('renderAuditHtml', () => {
 })
 
 describe('collectSessionFiles', () => {
-  /** 造一个 home 目录形状：<根>/<工作区分组>/<会话目录>/session.vN.jsonl.zstd。 */
   function seed(fileMap: Record<string, string[]>): string {
     root = mkdtempSync(join(tmpdir(), 'webpage-audit-'))
     for (const [rel, names] of Object.entries(fileMap)) {
@@ -336,8 +297,6 @@ describe('collectSessionFiles', () => {
   }
 
   it('裸 uuid 的子 agent 目录也要收，不能只认 session- 前缀；根不存在返回空表', () => {
-    // 实测同一个 home 下既有 session-<uuid>（主对话）也有裸 <uuid>（子 agent），
-    // 两者都可能有 webpage_* 调用；按前缀筛会整类漏掉子 agent 的访问记录。
     const seeded = seed({
       'group/session-1111-aaaa': ['session.v4.jsonl.zstd'],
       'group/2222-bbbb': ['session.v4.jsonl.zstd'],
@@ -350,7 +309,6 @@ describe('collectSessionFiles', () => {
   })
 
   it('多代文件共存时取版本号最大的那一代', () => {
-    // 宿主迁移到更高版本后目录里会同时留着旧代文件；按目录顺序取第一个会读到旧数据。
     const seeded = seed({
       'group/session-1111': ['session.v4.jsonl.zstd', 'session.v10.jsonl.zstd', 'session.v9.jsonl.zstd'],
     })
@@ -365,7 +323,6 @@ describe('collectSessionFiles', () => {
     })
     const byFull = collectSessionFiles(seeded, new Set(['session-1111-aaaa-bbbb']))
     expect(byFull.map(entry => entry.sessionId)).toEqual(['session-1111-aaaa-bbbb'])
-    // 报告里展示的是去掉前缀并截短的 id，用户会把它抄回命令行。
     const byShort = collectSessionFiles(seeded, new Set(['1111-aaaa']))
     expect(byShort.map(entry => entry.sessionId)).toEqual(['session-1111-aaaa-bbbb'])
     const byBare = collectSessionFiles(seeded, new Set(['2222-cccc']))

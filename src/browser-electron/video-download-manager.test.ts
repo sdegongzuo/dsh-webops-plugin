@@ -88,7 +88,6 @@ describe('视频下载任务管理器（P0/P1/P2）', () => {
       }
     }
 
-    // 首次会话：A 保存失败，B 正常完成
     const first = createVideoDownloadManager({
       app,
       getConfig: async () => ({ downloadsDir: dirB }),
@@ -110,7 +109,6 @@ describe('视频下载任务管理器（P0/P1/P2）', () => {
     const hashAStaged = sha256(taskABefore.stagedFilePath)
     const hashBFile = sha256(taskBBefore.filePath)
 
-    // 模拟重启：全新管理器从持久化文件加载
     downloadRequests = 0
     const restarted = createVideoDownloadManager({
       app,
@@ -125,11 +123,9 @@ describe('视频下载任务管理器（P0/P1/P2）', () => {
     expect(rowA).toMatchObject({ status: 'failed', hasRecovery: true, canRecover: true, resumeHint: 'staged' })
     expect(rowB).toMatchObject({ status: 'completed', canOpen: true })
 
-    // 从 A 的历史记录换目录保存
     expect(restarted.recoverTaskToDirectory(resA.taskId, dirA2)).toEqual({ ok: true, taskId: resA.taskId })
     await restarted.waitForIdle()
 
-    // 验收核心断言：零新下载请求、A 哈希完全一致、B 记录与文件完好无损
     expect(downloadRequests).toBe(0)
     const taskAAfter = restarted.findTask(resA.taskId)
     const taskBAfter = restarted.findTask(resB.taskId)
@@ -254,7 +250,6 @@ describe('视频下载任务管理器（P0/P1/P2）', () => {
       },
     })
 
-    // 1. 识别视频 1，切换画质到 720p（不重新探测），设置 dir1 并确认
     await manager.startIdentify(getActivePage)
     expect(prepareCalls).toHaveLength(1)
     expect(manager.selectDraftQuality('136+140')).toBe(true)
@@ -264,47 +259,39 @@ describe('视频下载任务管理器（P0/P1/P2）', () => {
     const c1 = await manager.confirmDraft(1, getActivePage)
     expect(c1.enqueued).toBe(true)
 
-    // 重复确认视频 1（正在下载中）不应重复入队
     await manager.startIdentify(getActivePage)
     expect(manager.getPanelState(getActivePage).items[0].duplicateInQueue).toBe(true)
     const dup1 = await manager.confirmDraft(1, getActivePage)
     expect(dup1).toEqual({ enqueued: false, duplicateTaskId: c1.taskId })
 
-    // 2. 识别视频 2，设置 dir2 并确认入队
     activeUrl = 'https://www.youtube.com/watch?v=22222222222'
     await manager.startIdentify(getActivePage)
     manager.setDraftDirectory(dir2)
     const c2 = await manager.confirmDraft(1, getActivePage)
     expect(c2.enqueued).toBe(true)
 
-    // 重复确认视频 2（排队中）不应重复入队
     await manager.startIdentify(getActivePage)
     const dup2 = await manager.confirmDraft(1, getActivePage)
     expect(dup2).toEqual({ enqueued: false, duplicateTaskId: c2.taskId })
 
-    // 3. 识别视频 3，设置 dir3 并确认入队
     activeUrl = 'https://www.youtube.com/watch?v=33333333333'
     await manager.startIdentify(getActivePage)
     manager.setDraftDirectory(dir3)
     const c3 = await manager.confirmDraft(1, getActivePage)
     expect(c3.enqueued).toBe(true)
 
-    // 此时队列中有 1 个运行中 + 2 个等待中（2 和 3）
     const beforeCancel = manager.getPanelState(getActivePage)
     expect(beforeCancel.activeCount).toBe(1)
     expect(beforeCancel.queuedCount).toBe(2)
 
-    // 取消等待中的第 2 条
     expect(manager.cancelTask(c2.taskId)).toBe(true)
     const afterCancel = manager.getPanelState(getActivePage)
     expect(afterCancel.queuedCount).toBe(1)
     expect(afterCancel.items.find((i: { id: string }) => i.id === c3.taskId)?.queuePosition).toBe(1)
 
-    // 放行第 1 条，等待全部完成
     releaseFirst()
     await manager.waitForIdle()
 
-    // 严格串行、未下载第 2 条、第 1 和第 3 条分别保存到 dir1 和 dir3
     expect(maxConcurrent).toBe(1)
     expect(executed).toEqual([
       { mediaId: '11111111111', qualityId: '136+140', format: '136+140', downloadsDir: dir1 },

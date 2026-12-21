@@ -50,7 +50,6 @@ it('离线审计汇总支持 --days/等号参数、失败码 Top 10 与非法参
   } finally { rmSync(dir,{recursive:true,force:true}) }
 })
 
-/** 生成一个明天（按 UTC）的日期字符串，用于测试跨日文件里的未来记录。 */
 function tomorrow(day:string) {
   return new Date(Date.parse(day + 'T00:00:00.000Z') + 86400000).toISOString().slice(0,10)
 }

@@ -15,7 +15,6 @@ import type { AxNode } from './snapshot.ts'
 import type { PageObservation } from './page-observation.ts'
 import { PageNodes } from './page-nodes.ts'
 
-/** 造一个尺寸正确的极小 PNG（只填签名 + IHDR，够 `pngDimensions` 读宽高）。 */
 function pngBytes(width: number, height: number): Uint8Array {
   const bytes = new Uint8Array(24)
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
@@ -27,7 +26,6 @@ function pngBytes(width: number, height: number): Uint8Array {
   return bytes
 }
 
-/** 一个可编程的假 Chrome：按方法名回结果，并记录收到的每一条命令。 */
 class FakeChrome {
   readonly calls: { method: string; params: Record<string, unknown>; ticket?: CdpWindowTicket | undefined }[] = []
   readonly sockets: FakeSocket[] = []
@@ -38,255 +36,97 @@ class FakeChrome {
   navigateErrorText: string | undefined
   axeNodes: AxNode[] = []
   page = { url: 'https://example.com/', title: 'Example' }
-  /** 当前文档的地址；`Page.navigate` 一被调用就变（模拟导航提交）。 */
   href = 'about:blank'
   png = pngBytes(640, 480)
   readyStateComplete = true
   boxModel: readonly number[] | undefined = [10, 20, 110, 20, 110, 60, 10, 60]
-  /** P1：点击是否引发导航（模拟链接点击）。 */
   navigateOnClick = false
-  /**
-   * P1/P2：点击（或回车）引发导航时，是否同时发 `Page.frameNavigated`。
-   *
-   * 默认 **true** —— 真导航一定会发这个事件（`scripts/probe-within-document.ts` 实测）。
-   * 关掉它只在「只关心地址变化、不关心事件流」的用例里有意义；P2 的去重路径必须开着才测得准。
-   */
   navigationEventOnClick = true
-  /**
-   * P1：设置后，点击的 `mouseReleased` 会「弹出一个新窗口」（模拟 `target=_blank` /
-   * `window.open`）。真链路上是宿主 `setWindowOpenHandler` → `openTab` → 通报 → 收编，
-   * 这里由测试直接调 `adoptSession` 代替，只弹一次。
-   */
   popupOnClick: CdpTarget | undefined
-  /** 弹窗发生时的回调；测试用它把新目标收编成会话。 */
   onPopup: ((target: CdpTarget) => void) | undefined
-  /**
-   * 弹窗「通报」的延迟（毫秒）。**必须大于 0**：真链路上宿主收编是异步的，实测从派发到
-   * provider 登记为 min 140 / 中位 152ms。默认 120 就是照着这个量级来的 ——
-   * 若同步触发，`click` 的 800ms 轮询与补观测窗口都成了摆设，测试会假绿。
-   */
   popupDelayMs = 120
-  /**
-   * P2：设置后，点击引发一次**同文档软导航**（`history.pushState` / `replaceState` 那一类），
-   * 地址换成这个值，并补发 `Page.navigatedWithinDocument`。
-   *
-   * 这是真机上最常见的一档（Google 结果页每交互一次换一批遥测令牌，§5.1.2 ① 实测 17 次检出里
-   * 5 次是纯抖动）。与 `navigateOnClick` 的区别是**文档身份不变** —— 不 replace 文档、
-   * `loaderId` 不动，所以走的是 D-19 的「不作废纪元」那一档。
-   */
   withinDocumentOnClick: string | undefined
-  /** P1：回车是否引发导航（模拟表单提交，报告 S1 的维基搜索）。 */
   navigateOnEnter = false
-  /**
-   * 前 N 次读页面元信息时把 `title` 报成空串 —— 模拟「文档已提交、`<title>` 还没解析」
-   * （报告 S1：press 返回的 title 是空串，调用方据此误判「页没就绪」）。
-   */
   titleEmptyReads = 0
-  /**
-   * 让接下来 N 次 `readPageMeta` **整个读不到**（真实现里空白页 / 已崩溃的页面就是这种情况）：
-   * provider 拿到 `undefined`，于是那一次 `publish` 没能为纪元留下粗门依据。
-   */
   pageMetaFailReads = 0
-  /** P1：wait-hidden 里元素是否还连在文档上。 */
   elementConnected = true
-  /**
-   * wait(ref_state='hidden')：元素此刻是否「在文档里但不可见」（display:none 等）。
-   * 与 `elementConnected` 正交：连着但藏起来了 ≠ 被移除。
-   */
   elementHidden = false
-  /** 写前门：元素所在**子文档**的地址（null = 元素在顶层文档）。用于验 iframe 不误伤。 */
   frameHref: string | null = null
-  /** 写前门：true = 子 frame 跨源，顶层地址读不到（脚本抛 SecurityError → 门没证据）。 */
   crossOriginFrame = false
-  /**
-   * `Page.getFrameTree` 里主 frame 的 url。缺省 = 与 `page.url` 一致；设成别的值就是在模拟
-   * **浏览器进程镜像比 renderer 慢一拍**（导航在飞 / 重定向 / 特权页）。回填纪元地址若误用
-   * 这一份，两条同源用例立刻红。
-   */
   frameTreeUrl: string | undefined = undefined
-  /** P1：wait-text 里页面文本是否包含目标串。 */
   waitTextFound = true
-  /**
-   * 完成证据基线探针：`readContentBaseline` 读到的正文长度。每次读自增 10，
-   * 让「等待前后正文增长」这一事实在夹具里真的发生，而不是靠测试替身自证。
-   */
   bodyTextLength = 100
-  /** 完成证据基线探针：本轮标记在等待开始前是否已存在（旧轮完成标记场景）。 */
   markerPresentBeforeWait = false
-  /** 基线探针读不到（页面空白 / 命令失败）：完成证据必须保守标 unverified。 */
   baselineUnavailable = false
-  /** `readScrollTop` 的返回值；undefined = 读不到（探测失败按「省略」处理）。 */
   scrollTopValue: number | undefined = undefined
-  /** 模拟 AC-27 `buildContentDistillExpression` 的返回值。 */
   contentDistillResult: unknown = undefined
-  /** `until: 'stable'`：每次读 DOM 探针返回的增量（0 = 本窗口安静）。 */
   domMutationDelta = 0
-  /**
-   * P2：设置后**所有**命令都抛这条消息 —— 模拟 detach 期间 `webContents.debugger` 的
-   * 同步失败（`No target available`，`[V16]`）。
-   */
   detachError: string | undefined
-  /** P2：`Network.getResponseBody` 的返回体。 */
   responseBody = 'pong'
-  /** P3：`getBoundingClientRect` 的返回值（locate / click 共用）。 */
   elementRect = { x: 10, y: 20, width: 100, height: 40 }
-  /**
-   * P3：rect 序列——按调用次序逐个消费，耗尽后回落到 `elementRect`。
-   * 模拟 smooth 滚动（CSS `scroll-behavior: smooth`）：`scrollIntoView` 后立即量到的是
-   * 滚动前的旧布局，要等动画推进后重测才能看到目标真的进入视口。
-   */
   elementRectSequence: { x: number; y: number; width: number; height: number }[] = []
-  /** P3：视口尺寸（locate 的 `in_viewport` 与「不带 ref 的 scroll」都要它）；`undefined` 模拟读不到。 */
   viewport: { width: number; height: number } | undefined = { width: 1280, height: 720 }
-  /** P3：设置后 `DOM.resolveNode` 抛这条消息（模拟节点已被销毁）。 */
   resolveNodeError: string | undefined
-  /** P2：设置后，含 `throw` 的表达式返回 `exceptionDetails`（异常文本）。 */
   evaluateThrows: string | undefined
-  /**
-   * B1-d：落点命中校验（`elementFromPoint`）的返回值。
-   *
-   * 缺省是「命中目标」—— 正常页面上没有浮层盖住目标中心。改成 `other` 就是模拟登录浮层 /
-   * fixed 遮罩；设成 `undefined` 模拟**查不出来**（跨源 / CSP 拦下 evaluate），用来验
-   * 命中校验失败时**不许把 click 打成失败**。
-   */
   hitTest: { hit: 'target' | 'other' | 'none'; href?: string | null; node?: { role: string; name: string; hint: string } | null } | undefined
     = { hit: 'target', href: null, node: null }
-  /** 点击目标是 disabled / aria-disabled。 */
   elementDisabled = false
-  /** fill 的 select 分支没有匹配项。 */
   fillSelectMiss = false
-  /** 页面填写函数的返回值。缺省仍按富文本/普通输入区分。 */
   fillOutcome: string | undefined = undefined
-  /** B1-e：`Input.dispatchMouseEvent` 的 `mouseWheel` 是否回包（Electron 上实测不回）。 */
   wheelAcks = true
-  /**
-   * B5-d：`Runtime.evaluate` 是否**永不回包** —— 模拟用户在页面里跑了一个永不落定的
-   * Promise（等一个不会来的事件 / `await` 了被拦的 fetch）。用来验「调用方给的
-   * `timeoutMs` 真的把等待压短了」，而不是靠读 mock 参数自证。
-   */
   hangEvaluate = false
-  /** 设置后 Runtime.evaluate 延迟回包，检验调用方 deadline 是否先结束等待。 */
   delayEvaluateMs = 0
-  /** execute(ref) 的入口节点检查结果。 */
   executeTargetFacts: { isElement: boolean; connected: boolean; mainDocument: boolean; nodeType: number } = {
     isElement: true, connected: true, mainDocument: true, nodeType: 1,
   }
-  /** execute(ref) 用户包装函数返回的信封。 */
   executeElementEnvelope: unknown = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'element-ok' }
-  /** execute(ref) 包装函数抛错（CDP exceptionDetails）。 */
   executeElementThrows: string | undefined
-  /** execute(ref) 包装函数永不回包。 */
   executeElementHang = false
-  /** execute(ref) 包装函数延迟回包。 */
   executeElementDelayMs = 0
-  /** execute(ref) 执行期间页面跳到该地址。 */
   executeElementNavigateTo: string | undefined
-  /** DOM.resolveNode 永不回包（验解析阶段超时）。 */
   hangResolveNode = false
-  /** execute(ref) 包装函数被调用的次数（含超时后仍会跑到的调用）。 */
   executeElementCalls = 0
-  /**
-   * B1-e：transport 报的「前台标签」；`undefined` = 这个 provider 答不出（外部 Chrome）。
-   *
-   * 缺省**不挂**这两个能力 —— 既有的 tabs 用例正是在验「没有 activate 能力时报
-   * `BROWSER_NOT_IMPLEMENTED`」与「答不出前台时清单不带 active」，默认挂上会把它们全打红。
-   * 要测 scroll 的前台处理，用例自己显式设。
-   */
   activeTargetId: string | undefined = undefined
-  /** B1-e：transport 有没有把标签切到前台的能力（缺省没有，理由同上）。 */
   canActivate = false
-  /** B1-e：被切到前台的 targetId 流水。 */
   readonly activateCalls: string[] = []
-  /**
-   * L2（2026-10-08）：页面级 `document.visibilityState`；`undefined` = 不挂这条
-   * evaluate 分支（保持既有用例「读不到可见性」的形状）。
-   */
   visibilityState: string | undefined = undefined
-  /** 挑战探针事实。缺省是「没发现」，避免每张快照都变成探测失败。 */
   challengeFacts: Record<string, unknown> | undefined = undefined
-  /** L2：activateTarget 成功后 visibilityState 变成什么；`undefined` = 激活不改可见性。 */
   visibilityAfterActivate: string | undefined = undefined
-  /** B2-d：视口中心浮层探测的返回值；`null` = 没有浮层。 */
   overlay: { role: string; name: string; hint: string } | null = null
-  /**
-   * B2-b：`Page.getNavigationHistory` 的返回体。
-   * 默认只有一条历史 —— 于是 `back` / `forward` 都落在尽头，测试想验成功路径要自己铺栈。
-   */
   history: { currentIndex: number; entries: { id: number; url: string }[] } = {
     currentIndex: 0,
     entries: [{ id: 1, url: 'https://example.com/' }],
   }
-  /** B2-b：`Page.reload` 被调用了几次。 */
   reloadCount = 0
-  /**
-   * `webpage_fill` 的目标是不是 `contenteditable`（模拟 AI 问答页的富文本输入框）。
-   * 真实现里由页面内的 `isContentEditable` 判定，provider 据此改走 `Input.insertText`。
-   */
   fillEditable = false
-  /** 主 frame 文档身份；`Page.getFrameTree` 按需读取。 */
   loaderId = 'loader-1'
   navigationLoader?: string
-  /** `DOM.resolveNode` 对这些 backendNodeId 返回空对象（节点已死）。 */
   missingBackendNodeIds = new Set<number>()
-  /**
-   * `DOMSnapshot.captureSnapshot` 的布局盒。默认把 PAGE_TREE 里的节点都放进视口，
-   * 区域测试会改成「一个在屏内、一个在屏外」。
-   */
   layoutBoxes: { backendNodeId: number; bounds: number[] }[] = [
     { backendNodeId: 7, bounds: [0, 0, 200, 40] },
     { backendNodeId: 8, bounds: [0, 50, 200, 30] },
     { backendNodeId: 9, bounds: [0, 90, 200, 30] },
   ]
   layoutMetricsOverride: unknown
-  /**
-   * 动作后默认区域观察（2026-10-18）：假页面里「被操作元素所在区块」的 backendNodeId。
-   * `null` = 页面脚本返回 null（元素已脱离文档 / 没有块级祖先）；`undefined` = 不挂这条脚本，
-   * `callFunctionOn` 走兜底分支（既不返回 objectId，provider 就回退全页）。
-   */
   enclosingBackendNodeId: number | null | undefined = undefined
-  /** 设了就用它回答 `DOMSnapshot.captureSnapshot`：区块子树要找真实父子关系。 */
   domTree: { backendNodeId: number[]; parentIndex: number[]; nodeName?: number[] } | undefined
-  /** 子树读取阶段的协议错误；与前置 objectId 描述分开，验证读取失败的分类。 */
   subtreeError: string | undefined
-  /**
-   * 窗口输入权（并发网页操作方案 §4）：transport 有没有这个能力面。缺省**不挂** ——
-   * 外部 Chrome 就是这个形状（没有共享窗口概念，不宣称窗口级隔离保护），既有用例
-   * 正是在验「没有输入权保护时照旧派发」。要测临界区的用例自己显式打开。
-   */
   windowInputEnabled = false
-  /**
-   * 页面是否确认「输入帧已就绪」（双 requestAnimationFrame 探测）。false = 可见但还没准备
-   * 好输入帧的 Electron 新视图 —— provider 必须在派发前拒绝，不能先量点再打空。
-   */
   inputFrameReady = true
-  /** true = 只让「等输入帧」那条 evaluate 永不回包（验等待期取消/超时，不影响其它读）。 */
   hangInputFrames = false
-  /** false = 模拟排队超时：acquire 回 `undefined`（宿主没在预算内颁票）。 */
   windowInputGrantsTicket = true
-  /** true = 模拟人工持有前台：acquire 抛 `BROWSER_WINDOW_HUMAN_FOREGROUND`。 */
   windowInputHumanForeground = false
-  /** true = acquire 返回手工控制的 promise（测试精确控制「票何时到」，见 `windowInputPending`）。 */
   windowInputDeferredAcquire = false
-  /** 每条 CDP 命令处理前的钩子 —— 测试用它把「宿主撤销通报」搭在临界区中段。 */
   onCall: ((method: string, params: Record<string, unknown>) => void) | undefined
-  /** 输入权申请流水（按申请次序）。 */
   readonly windowInputAcquires: { tabId: string; requestId: string; budgetMs: number }[] = []
-  /** 宿主自动颁出的票据流水（按颁出次序；超时与手工 acquire 不进这里）。 */
   readonly windowInputGranted: CdpWindowTicket[] = []
-  /** 已释放的 ticketId 流水。 */
   readonly windowInputReleases: string[] = []
-  /** 已取消的 requestId 流水。 */
   readonly windowInputCancels: string[] = []
-  /** `resolveBlocked` 调用流水。 */
   readonly windowInputResolved: { ticketId: string; evidence: string }[] = []
-  /** 手工 acquire 的 resolve 钩子（按申请次序；带 requestId 便于按申请精确颁票）。 */
   readonly windowInputPending: { requestId: string; resolve: (ticket: CdpWindowTicket | undefined) => void }[] = []
-  /** `newTab` 收到的票上下文流水（`undefined` = 无票建标签）。 */
   readonly newTabTickets: (CdpWindowTicket | undefined)[] = []
-  /** 宿主撤销通报的订阅者（provider 构造时注册；测试触发它模拟人工接管）。 */
   windowInputRevokedListener: ((revoked: CdpWindowInputRevoked) => void) | undefined
 
-  /** 记录一条命令并给出它的结果。 */
   handle(socket: FakeSocket, method: string, params: Record<string, unknown>): unknown {
     if (this.detachError !== undefined) throw new Error(this.detachError)
     this.onCall?.(method, params)
@@ -303,24 +143,18 @@ class FakeChrome {
           return { result: { value: this.contentDistillResult } }
         }
         if (expression.includes('requestAnimationFrame')) return { result: { value: this.inputFrameReady } }
-        // L2：页面级可见性。只在夹具显式挂上时才应答 —— 缺省走兜底对象，
-        // provider 的 readVisibilityState 对非字符串返回 undefined（不做无证据拒绝）。
         if (expression === 'document.visibilityState' && this.visibilityState !== undefined) {
           return { result: { value: this.visibilityState } }
         }
-        // B2-d：视口中心浮层探测。判据串 `elementFromPoint` 只有这条脚本里有；
-        // 缺省 `null` = 没有浮层。
         if (expression.includes('elementFromPoint')) {
           return { result: { value: this.overlay } }
         }
-        // 表达式抛错 / 被 await 的 Promise reject：CDP 走 `exceptionDetails`，不是协议错误。
         if (this.evaluateThrows !== undefined && expression.includes('throw')) {
           return {
             result: { type: 'object', subtype: 'error' },
             exceptionDetails: { text: 'Uncaught (in promise)', exception: { description: this.evaluateThrows } },
           }
         }
-        // 导航判据里带 `ready:`；`readPageMeta` 也读 location.href，但没有这个键。
         if (expression.includes('ready:')) {
           return {
             result: {
@@ -328,8 +162,6 @@ class FakeChrome {
             },
           }
         }
-        // 等待前/后的正文基线探针（完成证据）：与 wait-text 的命中探针都含 innerText，
-        // 但返回体是 {length, textPresent}，必须先认出来，否则基线会恒为「读不到」。
         if (expression.includes('textPresent')) {
           if (this.baselineUnavailable) return { result: { value: true } }
           const length = this.bodyTextLength
@@ -371,8 +203,6 @@ class FakeChrome {
             },
           }
         }
-        // 读页面元信息：先按 `titleEmptyReads` 把标题报成空串，再给真实值。
-        // `readPageMeta` 是唯一读 `document.title` 的表达式，所以按它来定点失败。
         if (this.pageMetaFailReads > 0 && expression.includes('document.title')) {
           this.pageMetaFailReads -= 1
           return { result: {} }
@@ -402,20 +232,14 @@ class FakeChrome {
           }
           return { result: { value: this.executeElementEnvelope } }
         }
-        // 动作后默认区域观察：页面脚本交回「被操作元素所在的区块」这个**节点**。
-        // 判据 `enclosingBlock` 是该脚本独有的局部变量名；放最前面，避免被下面的兜底吃掉。
         if (fn.includes('enclosingBlock')) {
           return this.enclosingBackendNodeId === undefined || this.enclosingBackendNodeId === null
             ? { result: { value: null } }
             : { result: { objectId: 'obj-enclosing', subtype: 'node' } }
         }
-        // wait(ref_state='hidden') 的等待条件：成功 = 元素还连着文档且已不可见。
-        // 脚本里含 `checkVisibility`（与其它 wait 探测共用串没有），先于 isConnected 分支判。
         if (fn.includes('checkVisibility') && fn.includes('isConnected') && fn.includes('return false')) {
           return { result: { value: this.elementConnected && this.elementHidden } }
         }
-        // wait 超时后的三态探测（项 2）：`laidOut` 是该脚本独有的局部变量名 ——
-        // 返回 'removed' / 'visible' / 'hidden' 字符串，不是 boolean。
         if (fn.includes('getBoundingClientRect') && fn.includes('laidOut')) {
           if (!this.elementConnected) return { result: { value: 'removed' } }
           const rect = this.elementRectSequence[0] ?? this.elementRect
@@ -454,17 +278,9 @@ class FakeChrome {
           }
         }
         if (fn.includes('!this.isConnected')) {
-          // wait-hidden 的判据：true = 元素已从文档移除。
           return { result: { value: !this.elementConnected } }
         }
         if (fn.includes('connected:')) {
-          // 写前门（方案 §5.1）：一次往返读回「顶层文档地址 + 元素还在不在文档里」。
-          // 判据用 `connected:`（对象字面量的键，只有门的脚本里有）而不是 `location.href` ——
-          // 分支是首个命中即返回，用共用串的话重排一次就会让门拿到 boolean 而静默放行。
-          // 地址按脚本**实际读的是哪个 window** 给，三条退路都必须能变红：
-          //   · 读 `window.top` 且兜了异常 → 跨源回 null（没证据），同源回顶层地址
-          //   · 读 `window.top` 却没兜异常 → 整个调用没有返回值，两道门一起静默
-          //   · 只读 `location.href` → 拿到子文档地址，于是「iframe 误杀」一旦复发必然红
           const readsTop = fn.includes('window.top')
           if (this.crossOriginFrame && readsTop && !fn.includes('try')) return { result: {} }
           const url = readsTop
@@ -473,7 +289,6 @@ class FakeChrome {
           return { result: { value: { url, connected: this.elementConnected } } }
         }
         if (fn.includes('isConnected')) {
-          // locate 的守卫判据：true = 元素还连在文档上。
           return { result: { value: this.elementConnected } }
         }
         if (fn.includes('aria-disabled')) {
@@ -483,18 +298,14 @@ class FakeChrome {
           return { result: { value: 'select-miss' } }
         }
         if (fn.includes('isContentEditable')) {
-          // fill 的分支判定：'editable' = 富文本（调用方随后发 Input.insertText）。
           return { result: { value: this.fillEditable ? 'editable' : 'value' } }
         }
         if (fn.includes('dispatchEvent')) {
           return { result: { value: true } }
         }
-        // B1-d：落点命中校验。判据串取 `elementFromPoint` —— 它是这条脚本独有的，
-        // 夹在 `getBoundingClientRect`（取 rect）之后、兜底之前，顺序动一下就会掉到兜底分支。
         if (fn.includes('elementFromPoint')) {
           return { result: { value: this.hitTest } }
         }
-        // focus() 之类没有返回值。
         return { result: { value: undefined } }
       }
       case 'Accessibility.getFullAXTree':
@@ -523,7 +334,6 @@ class FakeChrome {
         }
       case 'Page.getLayoutMetrics':
         if (this.layoutMetricsOverride !== undefined) return this.layoutMetricsOverride
-        // viewport 可能是 undefined（模拟视口尺寸读不到）：布局度量按缺省视口给。
         return {
           visualViewport: {
             pageX: 0,
@@ -557,7 +367,6 @@ class FakeChrome {
       case 'Page.navigate':
         this.href = String(params['url'])
         return this.navigateErrorText === undefined ? { loaderId: this.navigationLoader } : { errorText: this.navigateErrorText }
-      // B2-b：历史栈。`navigateToHistoryEntry` 一被调用就换地址，模拟「回退真的发生了」。
       case 'Page.getNavigationHistory':
         return { currentIndex: this.history.currentIndex, entries: this.history.entries }
       case 'Page.navigateToHistoryEntry': {
@@ -589,7 +398,6 @@ class FakeChrome {
           })
           return { node: build(start) }
         }
-        // 区块节点的 objectId → backendNodeId（动作后默认区域观察的唯一目的）。
         return this.enclosingBackendNodeId === undefined || this.enclosingBackendNodeId === null
           ? {}
           : { node: { backendNodeId: this.enclosingBackendNodeId } }
@@ -606,19 +414,15 @@ class FakeChrome {
       case 'Overlay.hideHighlight':
         return {}
       case 'Input.dispatchMouseEvent':
-        // 模拟「点在链接上会导航」：点击落点一变，地址跟着变。
         if (this.navigateOnClick && params['type'] === 'mouseReleased') {
           this.href = 'https://example.com/next'
           this.page = { url: 'https://example.com/next', title: 'Next' }
-          // 真导航**一定**会发 `Page.frameNavigated`（`scripts/probe-within-document.ts` 实测），
-          // 而 provider 的脏累加器搭在这条事件流上 —— 不补这一条，P2 的去重路径就是假绿。
           if (this.navigationEventOnClick) {
             emitCdp(socket, 'Page.frameNavigated', {
               frame: { id: 'frame-1', loaderId: 'loader-2', url: this.page.url },
             })
           }
         }
-        // 同文档软导航：地址变了、**文档没换**（`loaderId` 不动），事件走另一条通道。
         if (this.withinDocumentOnClick !== undefined && params['type'] === 'mouseReleased') {
           this.page = { url: this.withinDocumentOnClick, title: this.page.title }
           this.href = this.withinDocumentOnClick
@@ -629,7 +433,6 @@ class FakeChrome {
             })
           }
         }
-        // 模拟「这点开了一个新窗口」：与导航可以同时发生（脚本里两者并发）。
         if (this.popupOnClick !== undefined && params['type'] === 'mouseReleased') {
           const target = this.popupOnClick
           this.popupOnClick = undefined
@@ -656,12 +459,9 @@ class FakeChrome {
     }
   }
 
-  /** 造一个 transport；`connect` 直接返回一条已建好的连接。 */
   transport(): CdpTransport {
     const chrome = this
     return {
-      // B1-e：这两个能力**按需挂上** —— 缺省是「能答前台、也能切」，
-      // 测试把它们摘掉就是在模拟「外部 Chrome（答不出前台）」与「切不动前台的 provider」。
       ...chrome.activeTargetId !== undefined
         ? { activeTargetId: (): Promise<string> => Promise.resolve(chrome.activeTargetId as string) }
         : {},
@@ -674,7 +474,6 @@ class FakeChrome {
             },
           }
         : {},
-      // 窗口输入权能力面（方案 §4）：只有控制真实共享窗口的传输层（Electron 宿主）有它。
       ...chrome.windowInputEnabled
         ? {
             windowInput: {
@@ -693,7 +492,6 @@ class FakeChrome {
                 }
                 if (chrome.windowInputDeferredAcquire) {
                   return new Promise<CdpWindowTicket | undefined>((resolve) => {
-                    // 颁票即离队（宿主放行后不再算候补）—— 与真调度器 startNext 的形状一致。
                     const entry = {
                       requestId: request.requestId,
                       resolve: (ticket: CdpWindowTicket | undefined): void => {
@@ -767,16 +565,13 @@ class FakeChrome {
   }
 }
 
-/** 收到命令就排队回一条结果的假 socket。 */
 class FakeSocket implements CdpSocket {
   closed = false
-  /** 当前票上下文：provider 临界区内 `setWindowTicket` 设的，随每条命令记进 `calls`。 */
   ticket: CdpWindowTicket | undefined
   private readonly handlers = new Map<string, ((event: unknown) => void)[]>()
 
   constructor(private readonly chrome: FakeChrome) {}
 
-  /** provider 侧临界区凭证的落点（`CdpConnection.setWindowTicket` 委托到这里）。 */
   setWindowTicket(ticket: CdpWindowTicket | undefined): void {
     this.ticket = ticket
   }
@@ -784,15 +579,11 @@ class FakeSocket implements CdpSocket {
   send(data: string): void {
     const request = JSON.parse(data) as { id: number; method: string; params?: Record<string, unknown> }
     const params = request.params ?? {}
-    // B1-e：`wheelAcks=false` 时在**记下命令之后**故意不回包 —— 模拟 Electron / 后台标签上
-    // `mouseWheel` 石沉大海。命令必须照样记进 `calls`（断言「已投递」靠它）。
     if (request.method === 'Input.dispatchMouseEvent' && params['type'] === 'mouseWheel'
       && !this.chrome.wheelAcks) {
       this.chrome.handle(this, request.method, params)
       return
     }
-    // B5-d：`hangEvaluate=true` 时 `Runtime.evaluate` 同样「记下命令、绝不回包」——
-    // 实测就是永不 settle 的 Promise 的表现（V44）。
     if (request.method === 'Runtime.evaluate' && (this.chrome.hangEvaluate
       || (this.chrome.hangInputFrames && String(params['expression']).includes('requestAnimationFrame')))) {
       this.chrome.handle(this, request.method, params)
@@ -822,7 +613,6 @@ class FakeSocket implements CdpSocket {
       }
       return
     }
-    // 用微任务回消息，保持与真实 WebSocket 一致的「先发后收」时序。
     queueMicrotask(() => {
       if (this.closed) return
       try {
@@ -848,24 +638,17 @@ class FakeSocket implements CdpSocket {
     this.handlers.set(type, list)
   }
 
-  /** 触发一个入站事件。 */
   dispatch(type: string, event: unknown): void {
     for (const listener of [...this.handlers.get(type) ?? []]) listener(event)
   }
 }
 
-/**
- * 把 protected 的 `adoptSession` 露出来，模拟宿主「弹窗转标签」链路的最后一跳
- * （`ElectronBrowserProvider.ensureTabOpenedChannel` 收到 `{type:'opened'}` 就是这么调的）。
- */
 class AdoptableProvider extends CdpBrowserProvider {
-  /** `opener` 省略 = 无受控父标签（宿主标签条「+」开的页面），归属不继承。 */
   adopt(target: CdpTarget, opener?: string): Promise<unknown> {
     return this.adoptSession(target, opener)
   }
 }
 
-/** 一个刚被页面弹出来的新标签页（`webSocketDebuggerUrl` 在假 transport 里没用途）。 */
 function popupTarget(): CdpTarget {
   return {
     id: 'popup-9',
@@ -876,7 +659,6 @@ function popupTarget(): CdpTarget {
   }
 }
 
-/** 一页常见的可访问性树：一个标题 + 一个输入框 + 一个按钮。 */
 const PAGE_TREE: AxNode[] = [
   { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Example' }, childIds: ['2'], ignored: false },
   { nodeId: '2', role: { value: 'heading' }, name: { value: 'Hello' }, ignored: false, backendDOMNodeId: 7 },
@@ -884,10 +666,6 @@ const PAGE_TREE: AxNode[] = [
   { nodeId: '4', role: { value: 'button' }, name: { value: 'Submit' }, ignored: false, backendDOMNodeId: 9 },
 ]
 
-/**
- * 两个 section 的页面（动作后默认区块观察用）：backend 20 这块里是「网页对话」
- * （标题 + 输入框 + 发送按钮），backend 30 是页面另一块。默认落点只该是 20 那一块。
- */
 const SECTIONED_TREE: AxNode[] = [
   { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Example' }, childIds: ['2', '6'], ignored: false },
   { nodeId: '2', role: { value: 'section' }, name: { value: '' }, childIds: ['3', '4', '5'], ignored: false, backendDOMNodeId: 20 },
@@ -899,7 +677,6 @@ const SECTIONED_TREE: AxNode[] = [
   { nodeId: '8', role: { value: 'link' }, name: { value: '别处' }, ignored: false, backendDOMNodeId: 32 },
 ]
 
-/** 与 {@link SECTIONED_TREE} 对应的 DOM 父子关系（`parentIndex` 指向数组下标）。 */
 const SECTIONED_DOM = {
   backendNodeId: [1, 20, 21, 22, 23, 30, 31, 32],
   parentIndex: [-1, 0, 1, 1, 1, 0, 5, 5],
@@ -962,7 +739,6 @@ describe('CdpBrowserProvider', () => {
         code: 'BROWSER_PROTOCOL_ERROR',
         message: expect.stringContaining('refused to create a new tab') as unknown as string,
       }))
-    // 用户自己的页面既没被导航、也没被关掉，连接更没建立。
     expect(chrome.calls.map(call => call.method)).not.toContain('Page.navigate')
     expect(chrome.closedTargets).toEqual([])
     expect(chrome.sockets).toHaveLength(0)
@@ -1006,8 +782,6 @@ describe('CdpBrowserProvider', () => {
 
   it('puts an OVERLAY line on top of the outline when something covers the viewport center (B2-d · J1)', async () => {
     await provider.open({})
-    // 没有 `role=dialog` 的浮层在 AX 里排在 body 末尾，小 max_lines 会把它整段截掉 ——
-    // 于是模型拿到的第一屏看着「可以直接点正文」。这一行就是为了让那种错觉不再可能。
     chrome.overlay = { role: 'div', name: '登录后查看', hint: '#login-modal' }
 
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', maxLines: 60 })
@@ -1017,7 +791,6 @@ describe('CdpBrowserProvider', () => {
     expect(lines[0]).toContain('登录后查看')
     expect(lines[0]).toContain('#login-modal')
     expect(lines[0]).toContain('Raise max_lines')
-    // 提示行**不进** find 的检索底稿：它不是一个可操作元素，混进去就是一条 ref 为空的幻影命中。
     expect(snapshot.fullOutline ?? '').not.toContain('OVERLAY')
   })
 
@@ -1027,7 +800,6 @@ describe('CdpBrowserProvider', () => {
 
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
     if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
-    // 误报会骗模型去关一个根本不存在的浮层，比漏报更糟。
     expect(snapshot.outline).not.toContain('OVERLAY')
   })
 
@@ -1074,11 +846,9 @@ describe('CdpBrowserProvider', () => {
     })
     if (regional.kind !== 'snapshot') throw new Error('expected a snapshot')
     expect(regional.scope).toBe(`ref:${send.ref}`)
-    // 区块观察走 adopt：纪元不换，旧 ref 继续可用。
     expect(regional.epoch).toBe(full.epoch)
     expect(regional.outline).toContain('button "发送"')
     expect(regional.outline).toContain('heading "网页对话"')
-    // 另一块必须真的没进来 —— 否则「默认区块」只是换了个说法的全页。
     expect(regional.outline).not.toContain('别处')
     expect(regional.outsideRegion).toBeGreaterThan(0)
     expect(chrome.calls.some(call => call.method === 'DOMSnapshot.captureSnapshot')).toBe(false)
@@ -1093,7 +863,6 @@ describe('CdpBrowserProvider', () => {
     if (full.kind !== 'snapshot') throw new Error('expected a snapshot')
     const send = full.refs.find(target => target.name === '发送')
     if (send === undefined) throw new Error('missing the send button ref')
-    // 页面脚本报 null = 点击把元素连同它的块一起换掉了（SPA 重渲染的常态）。
     chrome.enclosingBackendNodeId = null
 
     const fallback = await provider.observe({
@@ -1113,7 +882,6 @@ describe('CdpBrowserProvider', () => {
     const full = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
     if (full.kind !== 'snapshot') throw new Error('expected snapshot')
     const ref = full.refs.find(target => target.name === '发送')!.ref
-    // 显式 region_ref 是「结果区」，可继承；enclosing 是「被操作元素所在区块」，不可继承。
     await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', region: { ref } })
     const waited = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', region: { previous: true }, guardGlobal: true })
     expect(waited).toMatchObject({ scope: `ref:${ref}`, epoch: full.epoch, scopeReason: 'inherited_ref' })
@@ -1122,11 +890,9 @@ describe('CdpBrowserProvider', () => {
     chrome.enclosingBackendNodeId = 20
     await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', region: { enclosing: ref } })
     const fromActionBlock = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', region: { previous: true } })
-    // 动作区块观察不能覆盖先前的回复区：仍继承显式 ref 区域。
     expect(fromActionBlock).toMatchObject({ scope: `ref:${ref}`, scopeReason: 'inherited_ref' })
     await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
     const reset = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', region: { previous: true } })
-    // 全页观察清空继承：不再回整页，改读文档尾部有界区域并说明原因。
     expect(reset).toMatchObject({ scope: 'tail', scopeReason: 'no_previous_region' })
   })
 
@@ -1198,7 +964,6 @@ describe('CdpBrowserProvider', () => {
     if (full.kind !== 'snapshot') throw new Error('expected a snapshot')
     const field = full.refs.find(target => target.name === 'Email')
     if (field === undefined) throw new Error('missing the textbox ref')
-    // 区块（20）在 DOM 里完整存在，但 AX 树里一个节点都不落在这个子树 —— 空区域毫无信息量。
     chrome.domTree = SECTIONED_DOM
     chrome.enclosingBackendNodeId = 20
 
@@ -1407,7 +1172,6 @@ describe('CdpBrowserProvider', () => {
 
     if (second.kind !== 'snapshot') throw new Error('expected a snapshot')
     expect(second.epoch).toBe(2)
-    // 序号跨 snapshot 连续，因此旧 ref 不可能撞上新元素。
     expect(second.refs.map(ref => ref.ref)).toEqual(['e4', 'e5', 'e6'])
     await expect(provider.observe({ kind: 'screenshot', sessionId: session.id, ref: 'e1' }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
@@ -1436,7 +1200,6 @@ describe('CdpBrowserProvider', () => {
     const before = chrome.calls.filter(call => call.method === 'Page.captureScreenshot').length
     await expect(provider.observe({ kind: 'screenshot', sessionId: session.id, ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
-    // 关键：ref 失效时根本没发截图命令，不可能静默截到别的元素。
     expect(chrome.calls.filter(call => call.method === 'Page.captureScreenshot')).toHaveLength(before)
   })
 
@@ -1543,7 +1306,6 @@ describe('CdpBrowserProvider', () => {
 
   it('reports a detached element as a stale ref', async () => {
     const session = await provider.open({})
-    // backendNodeId 0 在假 Chrome 里表示「节点已不在文档里」。
     chrome.axeNodes = [{ nodeId: '1', role: { value: 'button' }, name: { value: 'Gone' }, ignored: false, backendDOMNodeId: 0 }]
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
@@ -1587,7 +1349,6 @@ describe('CdpBrowserProvider', () => {
 
   it('reports a provider whose endpoint is gone as unavailable once the probe settles', async () => {
     chrome.versionError = new BrowserError('nope', 'BROWSER_ENDPOINT_UNREACHABLE')
-    // 拿不准时乐观为真：让 open() 给出「Chrome 没开调试端口」这种可操作的诊断。
     expect(provider.available()).toBe(true)
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(provider.available()).toBe(false)
@@ -1620,7 +1381,6 @@ describe('CdpBrowserProvider.tabs (P1)', () => {
     expect(plain.tabs.map(tab => tab.sessionId)).toEqual(['tab-1', 'tab-2'])
     expect(plain.tabs.some(tab => tab.active === true)).toBe(false)
 
-    // 换一个能回答「谁在前台」的 transport：Electron 宿主就是这个角色。
     const activeChrome = new FakeChrome()
     activeChrome.axeNodes = PAGE_TREE
     const withActiveTransport = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, {
@@ -1683,7 +1443,6 @@ describe('CdpBrowserProvider.tabs (P1)', () => {
     const result = await provider.tabs({ kind: 'list' })
     expect(result.tabs.map(tab => tab.sessionId)).toEqual(['tab-2'])
 
-    // 对不认识的 id 语义上等同「没这个会话」：不动它，也不误伤用户自己的页面。
     const closed = await provider.tabs({ kind: 'close', sessionId: 'user-tab' })
     expect(closed.action).toBe('close')
     expect(closed.tabs.map(tab => tab.sessionId)).toEqual(['tab-2'])
@@ -1701,34 +1460,24 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
   })
 
-  /** 开会话并 snapshot，返回第一个 ref。 */
   async function firstRef(): Promise<string> {
     const session = await provider.open({})
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
-    // heading 现在也发只读锚点（项 3 补正）：可操作测试要的是第一个**非锚点** ref。
     const first = snapshot.refs.find(item => item.anchor !== true)
     if (first === undefined) throw new Error('快照里一个可操作 ref 都没有')
     return first.ref
   }
 
-  /** 开会话并 snapshot，返回第一个 ref **以及它的 role/name**（未导航回执要报这两个）。 */
   async function firstRefWithIdentity(): Promise<{ ref: string; role: string; name: string }> {
     const session = await provider.open({})
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
-    // heading 现在也发只读锚点（项 3 补正）：这里要的是第一个**非锚点** ref。
     const first = snapshot.refs.find(item => item.anchor !== true)
     if (first === undefined) throw new Error('快照里一个可操作 ref 都没有')
     return { ref: first.ref, role: first.role, name: first.name }
   }
 
-  /**
-   * 这一条命令**是不是写前门**。必须按脚本内容判，不能只看方法名 ——
-   * `Runtime.callFunctionOn` 在 click 路径上还用于 `locate` 的 `isConnected`、取 rect、
-   * fill 的分支判定等（`provider.ts:941`、`:1504`、`:1635`、`:1665`），
-   * 断 `toContain('Runtime.callFunctionOn')` 等于没断。
-   */
   const isGateCall = (call: { method: string; params: Record<string, unknown> }): boolean =>
     call.method === 'Runtime.callFunctionOn'
     && String(call.params['functionDeclaration']).includes('location.href')
@@ -1742,7 +1491,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     const presses = chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')
     expect(presses.map(call => call.params['type'])).toEqual(['mousePressed', 'mouseReleased'])
     expect(presses[0]?.params).toMatchObject({ x: 60, y: 40, button: 'left', clickCount: 1 })
-    // 远端对象句柄用完即还。
     expect(chrome.calls.map(call => call.method)).toContain('DOM.releaseObject')
   })
 
@@ -1751,27 +1499,20 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     chrome.hitTest = { hit: 'target', href: 'https://example.com/go', node: null }
 
     const result = await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
-    // 「点了什么」必须跟着回执走：`navigated=false` 时不说目标是谁，模型只能去翻
-    // console / network 猜（方案 §6 禁止清单第四条）。
     expect(result.target).toEqual({ role, name, href: 'https://example.com/go' })
   })
 
   it('rejects an occluded click BEFORE dispatching — zero page side effects (2026-10-07 独立验收)', async () => {
     const ref = await firstRef()
-    // 落点上最顶层的是浮层，不是目标 —— 真实场景：登录浮层盖住正文里的外链。
     chrome.hitTest = {
       hit: 'other',
       href: 'https://example.com/go',
       node: { role: 'dialog', name: '登录后查看', hint: '#login-modal' },
     }
 
-    // 旧实现「事件照发、回执如实」：连续三次点击全部 DISPATCHED 给遮罩 —— 被盖按钮的
-    // onclick 不该触发却可能被遮罩上的控件误收，页面已被动了。验收要求派发前拒绝。
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TARGET_OCCLUDED' }))
-    // 拒绝必须发生在派发之前：一次鼠标事件都不许出去。
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
-    // 错误文本要点名遮罩与恢复建议，模型才知道下一步是「关浮层」而不是「重试」。
     try {
       await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
       throw new Error('expected the occluded click to be rejected')
@@ -1805,15 +1546,12 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     chrome.hitTest = { hit: 'target', href: null, node: null }
 
     const result = await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
-    // 误拒比漏报更糟：模型会去关一个根本不存在的浮层。命中目标时必须照常派发。
     expect(result).toMatchObject({ action: 'click', navigated: false })
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(2)
   })
 
   it('still clicks when the hit test itself cannot answer (命中校验失败不许把 click 打成失败)', async () => {
     const ref = await firstRef()
-    // 跨源 iframe / CSP 拦下 evaluate 时查不出来。这时宁可放过（无证据不拒绝），
-    // 也不许把 click 打成失败 —— 加了新探针反而让点击不可用是最糟的回归。
     chrome.hitTest = undefined
 
     const result = await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
@@ -1841,7 +1579,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
             : { kind, sessionId: session.id, ref }
       await expect(provider.mutate(request as never))
         .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
-      // 关键断言：纪元检查在一切页面命令之前，失败时连一条新命令都没发。
       expect(chrome.calls.slice(before)).toEqual([])
     }
 
@@ -1851,8 +1588,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
   it('blocks the action when a human navigated the page behind our back (写前门 · 粗门)', async () => {
     const ref = await firstRef()
-    // 关键前提：这条路由变化**没**经过 provider —— 人工在页面上点了链接，
-    // `backendNodeId` 在 SPA 里根本不重编，所以纪元表和 resolveNode 全都是绿的。
     chrome.page = { url: 'https://example.com/next', title: 'Next' }
 
     const before = chrome.calls.length
@@ -1864,10 +1599,8 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
           + 'run webpage_snapshot again',
       }),
     )
-    // 「动作没发出」是这道门存在的全部意义：一条输入事件都没派发。
     expect(chrome.calls.slice(before).map(call => call.method)).not.toContain('Input.dispatchMouseEvent')
 
-    // 整个纪元已作废：同一个 ref 再用，连一条 CDP 都不会发。
     const afterInvalidate = chrome.calls.length
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
@@ -1887,32 +1620,24 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
       }),
     )
     expect(chrome.calls.slice(before).map(call => call.method)).not.toContain('Input.dispatchMouseEvent')
-    // 「不作废纪元」必须真被验到：地址没变，页面上其余 ref 仍然可用，所以把元素放回去之后
-    // 同一个号还能走到门并成功派发。若细门也 invalidate()，这里会是「零命令」的 stale 失败
-    // （对照上一条用例），那才是真正的判据。
     chrome.elementConnected = true
     const afterGate = chrome.calls.length
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
       .resolves.toMatchObject({ action: 'click' })
     const retry = chrome.calls.slice(afterGate).map(call => call.method)
-    // 精确到「门那一条」：`Runtime.callFunctionOn` 本身在 click 路径上有好几处，断方法名恒真。
     expect(chrome.calls.slice(afterGate).filter(isGateCall)).toHaveLength(1)
     expect(retry).toContain('Input.dispatchMouseEvent')
   })
 
   it('reports an unacknowledged wheel instead of blocking the tool for 30s (B1-e · J6)', async () => {
     const ref = await firstRef()
-    // Electron 上 `Input.dispatchMouseEvent{type:'mouseWheel'}` 实测不回包；
-    // 以前它吃的是 `commandTimeoutMs`（30s），一次 scroll 就把 agent 卡满一轮工具超时。
     chrome.wheelAcks = false
 
     const started = Date.now()
     const result = await provider.mutate({ kind: 'scroll', sessionId: 'tab-1', ref, deltaY: 300 })
     const elapsed = Date.now() - started
     expect(result).toMatchObject({ action: 'scroll', unconfirmed: true })
-    // 判据：远小于 30s 的协议超时。上限取 5s（2s 等回包 + settle 那一小段）。
     expect(elapsed).toBeLessThan(5_000)
-    // **事件确实投递出去了** —— 「未确认」不等于「没发」。
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent').map(call => call.params['type']))
       .toEqual(['mouseWheel'])
   })
@@ -1925,10 +1650,8 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
   })
 
   it('brings a background tab forward before scrolling (B1-e · 后台标签)', async () => {
-    // 前台是别的标签：滚轮只送前台，不切前台就是白滚（而且不会报错，只会沉默地没效果）。
     chrome.activeTargetId = 'tab-2'
     chrome.canActivate = true
-    // transport 的「有没有这个能力」在 `transport()` 那一步就定下来了，所以改完必须重建 provider。
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
     const ref = await firstRef()
 
@@ -1954,7 +1677,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
   it('does not touch the foreground when the provider cannot tell which tab is active (B1-e · 能力缺口)', async () => {
     const ref = await firstRef()
-    // 外部 Chrome 答不出「谁在前台」：那是能力缺口，不是错误 —— 不许因为查不出来就拒绝滚动。
     chrome.activeTargetId = undefined
 
     await expect(provider.mutate({ kind: 'scroll', sessionId: 'tab-1', ref, deltaY: 300 }))
@@ -1964,11 +1686,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
   it('blocks the action when DOM.resolveNode itself throws for a reused ref (解析失败 · 节点已消失)', async () => {
     const ref = await firstRef()
-    // CDP 对**已消失**的节点是抛 -32000 协议错误，不是「成功返回但缺 objectId」。
-    // 这条路径以前只有 `locate` 兜住了（它自己写了一份映射），mutate 与元素截图都漏：
-    // 模型收到的是裸的 `CDP error: No node with given id found` —— 既不知道页面变了，
-    // 也没有「重拍快照」的指引。真机坐实：`scripts/probe-stale-node.ts`
-    //（同 URL 整页刷新后再用旧 ref，同一处代码路径）。
     chrome.resolveNodeError = 'No node with given id found'
 
     const before = chrome.calls.length
@@ -1978,14 +1695,11 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
         message: `the element for ref "${ref}" is gone from the document; run webpage_snapshot again`,
       }),
     )
-    // 「动作没发出」：一条输入事件都没派发。
     expect(chrome.calls.slice(before).map(call => call.method)).not.toContain('Input.insertText')
   })
 
   it('keeps a session-level failure distinct from a stale ref on the mutate path too', async () => {
     const ref = await firstRef()
-    // detach（[V16]）是会话级状态，不是 ref 失效 —— 让模型「重拍快照」是错的指引。
-    // 与 `locate` 同一分寸：这一条不许被上面那个 catch 吞成 BROWSER_STALE_REF。
     chrome.resolveNodeError = 'No target available'
 
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
@@ -1994,7 +1708,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
   it('reports the same stale ref for an element screenshot whose node is gone (同一口径)', async () => {
     const ref = await firstRef()
-    // `elementClip` 以前是**裸调** `DOM.resolveNode` 的第二处 —— 同一个洞的两份拷贝。
     chrome.resolveNodeError = 'Node with given id does not belong to the document'
 
     await expect(provider.observe({ kind: 'screenshot', sessionId: 'tab-1', ref }))
@@ -2018,7 +1731,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     expect(result).toMatchObject({ action: 'click', navigated: false })
 
     const trace = chrome.calls.slice(before)
-    // 门必须在第一个输入事件之前，且整条路径上只此一次（+1 次往返，不是 +2/+3）。
     expect(trace.filter(isGateCall)).toHaveLength(1)
     expect(trace.findIndex(isGateCall)).toBeLessThan(
       trace.findIndex(call => call.method === 'Input.dispatchMouseEvent'),
@@ -2048,8 +1760,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
   it('compares the top document url, so refs inside an iframe are not false positives (J2 不误伤)', async () => {
     const ref = await firstRef()
-    // 元素在 iframe 里：它自己那个文档的地址与纪元里那份完全不同。门若读 `location.href`
-    // 就会把一次正常点击判成「页面导航了」并作废整张 ref 表。
     chrome.frameHref = 'https://child.example.com/form'
 
     const before = chrome.calls.length
@@ -2073,9 +1783,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     chrome.frameHref = 'https://child.example.com/form'
     chrome.elementConnected = false
 
-    // 脚本里那个 try/catch 不是为了让粗门多覆盖一档（跨源本来就读不到，照样放行），而是为了让
-    // 同一次往返**仍然带回 `isConnected`**。把 try/catch 摘掉，整次调用就没有返回值，两道门一起
-    // 静默 —— 这条用例即红。
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })).rejects.toThrow(
       expect.objectContaining({ code: 'BROWSER_STALE_REF' }),
     )
@@ -2083,19 +1790,14 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
   it('re-arms the coarse gate after revalidate refills the epoch url (堵住「拦一次、永久放行」)', async () => {
     const ref = await firstRef()
-    // ① 人工在同一个文档里换路由（SPA：`loaderId` 不变，所以归档四道门放得行）。
     chrome.page = { url: 'https://example.com/next', title: 'Next' }
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
 
-    // ② 模型 revalidate 把同一个号装回来。这一步必须把「恢复当下」的地址补给纪元 ——
-    //    `invalidate()` 已经把 `epochUrl` 清空了。
     const result = await provider.revalidate({ sessionId: 'tab-1', refs: [ref] })
     expect(result.restored.map(entry => entry.ref)).toEqual([ref])
     expect(result.failed).toEqual([])
 
-    // ③ 再来一次人工导航：粗门必须**仍然拦得住**。少实参 / 少回填任何一环，纪元地址都是空的，
-    //    按「没证据就放行」的纪律这次 click 会直接派发 —— 那正是本用例要消灭的复发形态。
     chrome.page = { url: 'https://example.com/third', title: 'Third' }
     const before = chrome.calls.length
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })).rejects.toThrow(
@@ -2113,10 +1815,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
 
-    // 浏览器进程侧的 frame tree 还停在旧地址（导航在飞 / 重定向 / 特权页读到 about:blank#blocked）。
-    // provider 现在根本不读这一份，所以纪元的基线只能来自 renderer：回填之后地址没再动，
-    // 点击**必须放行**。若把回填改回 `Page.getFrameTree` 的 url，这里会变红 —— 一次完全正常的
-    // 操作被判成「页面导航了」并作废整个纪元。
     chrome.frameTreeUrl = 'https://example.com/'
     await provider.revalidate({ sessionId: 'tab-1', refs: [ref] })
 
@@ -2127,13 +1825,9 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
   })
 
   it('refills the epoch url even when revalidate restores nothing (publish 没读到地址的纪元)', async () => {
-    // 开会话与那次 snapshot 的页面地址都读不到（空白页 / 已崩溃）→ 纪元里的 ref 有效，
-    // 但从来没有过粗门依据。
     chrome.pageMetaFailReads = 2
     const ref = await firstRef()
 
-    // revalidate 命中的是**当前表**（`pending` 为空），什么也没恢复 —— 但依据必须照样补上。
-    // 少这一环，这个纪元从此永久关掉粗门（下面那次导航会变成静默点错）。
     await provider.revalidate({ sessionId: 'tab-1', refs: [ref] })
     chrome.page = { url: 'https://example.com/next', title: 'Next' }
     const before = chrome.calls.length
@@ -2160,19 +1854,15 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     const saved = process.env[METRICS_ENV]
     process.env[METRICS_ENV] = directory
     try {
-      // 计数在 provider **构造时**读环境变量，所以这条用例必须自己建一个实例，不能借 beforeEach 那个。
       const counted = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
       const session = await counted.open({})
       const snapshot = await counted.observe({ kind: 'snapshot', sessionId: session.id })
       if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
       const ref = snapshot.refs.find(target => target.anchor !== true)?.ref as string
 
-      // ① 人工在后台换了路由 → 粗门拒，桶是 `stale_document`。
       chrome.page = { url: 'https://example.com/next', title: 'Next' }
       await expect(counted.mutate({ kind: 'click', sessionId: session.id, ref }))
         .rejects.toThrow(expect.objectContaining({ reason: 'stale_document' }))
-      // ② 纪元已被作废 → 同一个号再来一次走 `resolve` 那一档，落在**另一只**桶里 ——
-      //    「换文档导致的旧号」与「号本身过期」混在一个数里，P0 就白做了。
       await expect(counted.mutate({ kind: 'click', sessionId: session.id, ref }))
         .rejects.toThrow(expect.objectContaining({ reason: 'obsolete_epoch' }))
 
@@ -2181,7 +1871,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
       expect(lines).toHaveLength(1)
       expect(JSON.parse(lines[0] as string)).toMatchObject({
         sessionId: session.id,
-        // 分母：两次 mutate（`observe` 不算，见 metrics.ts 对 refCalls 的定义）。
         refCalls: 2,
         stale: { stale_document: 1, obsolete_epoch: 1 },
         staleTotal: 2,
@@ -2189,7 +1878,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     } finally {
       if (saved === undefined) delete process.env[METRICS_ENV]
       else process.env[METRICS_ENV] = saved
-      // 按文件删除规则保留独立验收目录。
     }
   })
 
@@ -2207,17 +1895,11 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
         .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
       await quiet.dispose()
 
-      // 两半判据缺一不可。
-      // ② 目录里**一个条目都没有**，不是「文件是空的」—— 空文件同样是 IO，也是「说好了默认关」的破例。
       expect(await readdir(directory)).toEqual([])
-      // ① 但只有 ② 是**装饰性的**：环境变量没设时 sink 本来就不知道该写哪个目录，② 永远绿。
-      //    真正钉住「未设置 = 整条 no-op」的是这一条 —— provider 用的是无参构造，
-      //    而无参构造在环境变量缺席时必须报告「没在计数」。把构造改成写死一个默认目录，这条即红。
       expect(new StaleRefMetrics().active).toBe(false)
     } finally {
       if (saved === undefined) delete process.env[METRICS_ENV]
       else process.env[METRICS_ENV] = saved
-      // 按文件删除规则保留独立验收目录。
     }
   })
 
@@ -2235,33 +1917,26 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
       url: 'https://example.com/next',
       epoch: 2,
     })
-    // 旧 ref 已随导航作废：旧 ref 再来一次点击必须立刻失败。
     await expect(provider.mutate({ kind: 'click', sessionId: session.id, ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
   })
 
   it('reports a tab the page popped open during the click (openedTabs)', async () => {
     const ref = await firstRef()
-    // 闭包必须绑**本用例的实例**：`provider` 是 module 级变量，会被 beforeEach 重指，
-    // 若直接引用变量，延迟触发的通报会落进下一个用例的 provider（串台）。
     const instance = provider
     let adopted: Promise<unknown> | undefined
     chrome.popupOnClick = popupTarget()
-    // 真链路上是宿主收编；这里直接调 adoptSession 走同一条登记路径。
     chrome.onPopup = target => { adopted = instance.adopt(target) }
 
     const result = await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
 
     expect(result.navigated).toBe(false)
-    // 不导航的点击会跑满 800ms 导航轮询，150ms 级的通报天然被覆盖 —— 无需补窗口。
     expect(result.openedTabs?.map(tab => tab.sessionId)).toEqual(['popup-9'])
-    // transport 判不了前台（默认 FakeChrome 没有 activeTargetId）时省略 active 字段。
     expect(result.openedTabs?.[0]).toEqual({ sessionId: 'popup-9', url: expect.any(String), title: expect.any(String) })
     await adopted
   })
 
   it('marks the popped-open tab as foreground when the transport can tell (openedTabs active)', async () => {
-    // 与 listTabs 同一信号（transport.activeTargetId）：新标签被点名时还带 [foreground]。
     const activeChrome = new FakeChrome()
     activeChrome.axeNodes = PAGE_TREE
     const withActive = new AdoptableProvider({ navigationTimeoutMs: 200 }, {
@@ -2287,8 +1962,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
     const ref = snapshot.refs.find(target => target.anchor !== true)?.ref as string
-    // 脚本里 `location.href = ...` 与 `window.open` 并发：导航首检即命中，
-    // 800ms 轮询窗口提前结束 —— 通报还没到。这正是补观测窗口存在的理由。
     chrome.navigateOnClick = true
     const instance = provider
     let adopted: Promise<unknown> | undefined
@@ -2307,7 +1980,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
     const result = await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
 
-    // 字段本身不出现（不是空数组）：工具层据此决定要不要渲染那一段提示。
     expect(result.openedTabs).toBeUndefined()
     expect('openedTabs' in result).toBe(false)
   })
@@ -2318,7 +1990,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     const result = await provider.mutate({ kind: 'fill', sessionId: 'tab-1', ref, value: 'me@example.com' })
     expect(result).toMatchObject({ action: 'fill', navigated: false })
 
-    // 按脚本内容挑，不按「第一条 callFunctionOn」挑 —— mutate 路径现在第一条是写前门。
     const call = chrome.calls.find(candidate => candidate.method === 'Runtime.callFunctionOn'
       && String(candidate.params['functionDeclaration']).includes('dispatchEvent'))
     expect(call?.params['arguments']).toEqual([{ value: 'me@example.com' }, { value: true }])
@@ -2351,22 +2022,18 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
   it('accepts both "Space" and " " as the space key ([2026-09-18]: the advertised name was rejected)', async () => {
     const ref = await firstRef()
 
-    // 工具描述与错误文案都把 `Space` 当命名键宣传 —— 它必须真的能用，否则模型照描述写就被拒。
     const named = await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'Space' })
     expect(named).toMatchObject({ action: 'press' })
     const down = chrome.calls.find(call =>
       call.method === 'Input.dispatchKeyEvent' && call.params['type'] === 'keyDown')
-    // `text` 不能少：CDP 的 keyDown 不带 text 不会合成字符插入（聚焦输入框按空格收不到东西）。
     expect(down?.params).toMatchObject({ key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' })
 
-    // 单字符写法等价（两个名字共用同一份键参数）。
     chrome.calls.length = 0
     await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: ' ' })
     const spaced = chrome.calls.find(call =>
       call.method === 'Input.dispatchKeyEvent' && call.params['type'] === 'keyDown')
     expect(spaced?.params).toMatchObject({ key: ' ', code: 'Space', text: ' ' })
 
-    // 反向验证：不在这张表里、也不是单字符的键名照样拒。
     await expect(provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'Meta' }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }))
   })
@@ -2377,16 +2044,11 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
     await provider.mutate({ kind: 'fill', sessionId: 'tab-1', ref, value: '帮我写个总结' })
 
-    // 页面内那一步只做「聚焦 + 全选」：`Input.insertText` 是「在选区处插入」，
-    // 不先全选就会把新值拼到旧内容后面。
-    // 按脚本内容挑，并核对它排在插入之前 —— mutate 路径上现在还有写前门那条 `callFunctionOn`，
-    // 「第一条」不再是它。
     const probeIndex = chrome.calls.findIndex(call => call.method === 'Runtime.callFunctionOn'
       && String(call.params['functionDeclaration']).includes('selectNodeContents'))
     const insertIndex = chrome.calls.findIndex(call => call.method === 'Input.insertText')
     expect(probeIndex).toBeGreaterThanOrEqual(0)
     expect(probeIndex).toBeLessThan(insertIndex)
-    // 真正的写入走原生输入管线 —— 否则 Lexical / ProseMirror 收不到 beforeinput，状态不更新。
     expect(chrome.calls[insertIndex]?.params).toEqual({ text: '帮我写个总结' })
   })
 
@@ -2446,17 +2108,13 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     })
 
     const wheel = chrome.calls.slice(before).find(call => call.method === 'Input.dispatchMouseEvent')
-    // 视口 1280×720 ⇒ 落点是正中央。
     expect(wheel?.params).toMatchObject({ type: 'mouseWheel', x: 640, y: 360, deltaY: 800 })
-    // 没有任何 ref 参与：既不该 resolveNode，也不该因为「没 snapshot 过」而拒绝 ——
-    // 这正是「只有标题的页面」与长文页上唯一能用的滚动方式（报告 S3/S5）。
     expect(chrome.calls.slice(before).some(call => call.method === 'DOM.resolveNode')).toBe(false)
   })
 
   it('waits for the new document title after a navigating press (report S1)', async () => {
     const ref = await firstRef()
     chrome.navigateOnEnter = true
-    // 第一次读元信息时地址已变、标题还没解析出来；此时文档也还没 complete。
     chrome.titleEmptyReads = 1
     chrome.readyStateComplete = false
 
@@ -2464,7 +2122,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
 
     expect(result.navigated).toBe(true)
     expect(result.url).toBe('https://zh.wikipedia.org/w/index.php?search=Electron')
-    // 关键断言：返回的 title 不再是空串（旧实现会给 ''，调用方据此误判「页没就绪」）。
     expect(result.title).toBe('Electron (software) - 维基百科，自由的百科全书')
   })
 
@@ -2584,13 +2241,6 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
   })
 })
 
-/**
- * 多会话防冲突 · A4：收编通报 + 归属变化时的 ref 纪元作废。
- *
- * provider 这一层只负责**报事实**（谁被收编、它是谁弹的；谁的归属变了），裁决在能力缝隙。
- * 这两件事一旦有一件没做到，上层看到的是「弹窗不进任何人的名下」或「新主人拿到旧 ref」，
- * 而两者都不会报错 —— 所以必须单独钉住。
- */
 describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () => {
   let chrome: FakeChrome
   let provider: AdoptableProvider
@@ -2606,9 +2256,7 @@ describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () =>
     const seen: { targetId: string; opener: string | undefined }[] = []
     provider.onSessionAdopted((targetId, openerTargetId) => { seen.push({ targetId, opener: openerTargetId }) })
 
-    // 页面弹窗：宿主通报里带 openerTabId。
     await provider.adopt(popupTarget(), 'tab-1')
-    // 标签条「+」开的页面：宿主通报里没有这个字段。
     await provider.adopt({ ...popupTarget(), id: 'tab-9' })
 
     expect(seen).toEqual([
@@ -2618,12 +2266,6 @@ describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () =>
   })
 
   it('通报发生在会话已登记之后（订阅方当场就能看见它）', async () => {
-    // 钉住 `adoptSession` 里「先 `sessions.set`、再通报」那句注释。
-    //
-    // 能被抓住的前提是 `tabs(list)` 的快照取在**同步段**内：`activeTargetId` 没挂时
-    // `listTabs` 在第一个 await 之前就把 `[...sessions.values()]` 读完了 —— 所以订阅方
-    // 在监听函数里同步调它，拿到的就是「通报那一刻」的表。把这句通报挪到 `sessions.set`
-    // 之前，这里立刻红；若哪天 `listTabs` 前面多出一个 await，这条用例就会退化成装饰品。
     let listedInsideListener: Promise<boolean> | undefined
     const stop = provider.onSessionAdopted((targetId) => {
       listedInsideListener = provider.tabs({ kind: 'list' })
@@ -2637,8 +2279,6 @@ describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () =>
   })
 
   it('收编失败时一条通报都不发（通报的是事实，不是意图）', async () => {
-    // 连接都建不起来就不该有人被告知「这个标签归你了」—— 否则能力缝隙会为一张
-    // 根本不存在的标签建立占用记录，之后谁都领不走它。
     const failing = new AdoptableProvider({ navigationTimeoutMs: 200 }, {
       ...chrome.transport(),
       connect: () => Promise.reject(new Error('target is gone')),
@@ -2677,7 +2317,6 @@ describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () =>
     if (stale.kind !== 'snapshot') throw new Error('expected a snapshot')
     const staleRef = stale.refs.find(target => target.anchor !== true)?.ref as string
 
-    // 第二个会话：它的 ref 必须不受影响（作废是「点名作废」，不是清空全表）。
     const other = await provider.open({})
     const kept = await provider.observe({ kind: 'snapshot', sessionId: other.id })
     if (kept.kind !== 'snapshot') throw new Error('expected a snapshot')
@@ -2693,7 +2332,6 @@ describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () =>
   })
 })
 
-/** 往一条已建立的连接里注入一条 CDP 事件。 */
 function emitCdp(socket: FakeSocket, method: string, params: unknown): void {
   socket.dispatch('message', { data: JSON.stringify({ method, params }) })
 }
@@ -2721,8 +2359,6 @@ describe('P2: console / network / execute', () => {
     const call = chrome.calls.filter(entry => entry.method === 'Runtime.evaluate')
       .find(entry => entry.params['expression'] === '1 + 1')
     expect(call?.params['returnByValue']).toBe(true)
-    // 2026-09-14：Promise 必须被 await —— 否则 `fetch(...).then(...)` 只会回一个没有 value
-    // 的 Promise，被当成「不可序列化」拒掉（报告 S5，而副作用其实已经发生）。
     expect(call?.params['awaitPromise']).toBe(true)
   })
 
@@ -2737,16 +2373,11 @@ describe('P2: console / network / execute', () => {
 
     const call = chrome.calls.filter(entry => entry.method === 'Runtime.evaluate')
       .find(entry => String(entry.params['expression']).includes('clipboard'))
-    // 不带 user gesture 时，clipboard / requestFullscreen / window.open / 媒体自动播放一律被
-    // 页面拒成 `NotAllowedError: Transient user activation is required` —— 模型看到的就是
-    // 「JS 执行不了」。
     expect(call?.params['userGesture']).toBe(true)
   })
 
   it('stops waiting for a hung Runtime.evaluate at the caller-supplied timeout (B5-d · J8)', async () => {
     await provider.open({})
-    // 永不落定的表达式：CDP 永远不回包（V44 实测形态）。不传 timeoutMs 时，
-    // 调用方要被 provider 的 commandTimeoutMs（默认 30s）硬挂 30 秒。
     chrome.hangEvaluate = true
 
     const started = Date.now()
@@ -2762,16 +2393,13 @@ describe('P2: console / network / execute', () => {
       failure = error
     }
     expect(failure).toBeInstanceOf(BrowserError)
-    // 判据精确到「150ms 那一档收的」—— 只断言「抛了错」证明不了 override 生效。
     expect((failure as BrowserError).message).toContain('within 150 ms')
     expect(Date.now() - started).toBeLessThan(2_000)
-    // 「超时」不等于「没发」：命令确实投递出去了，表达式已经在页面里跑过。
     expect(chrome.calls.filter(entry => entry.method === 'Runtime.evaluate').at(-1)?.params['expression'])
       .toBe('new Promise(() => {})')
   })
 
   it('never lets timeout_ms lengthen the provider budget (B5-d · 反向)', async () => {
-    // 换一个更小的 provider 预算：既验「不传时配置生效」，也验「传更大的值不许放大」。
     provider = new CdpBrowserProvider({ commandTimeoutMs: 300, navigationTimeoutMs: 200 }, chrome.transport())
     await provider.open({})
     chrome.hangEvaluate = true
@@ -2799,7 +2427,6 @@ describe('P2: console / network / execute', () => {
 
   it('reports navigated=true when the evaluated expression changed the URL (2026-09-17)', async () => {
     await provider.open({})
-    // 表达式本身照旧返回 2，但页面地址被它改了（`location.href = '/next'` 那类副作用）。
     chrome.page = { url: 'https://example.com/next', title: 'Next' }
 
     const result = await provider.execute({
@@ -2808,8 +2435,6 @@ describe('P2: console / network / execute', () => {
       params: { expression: '1 + 1' },
     })
 
-    // 以前这里恒 false —— 回执说「refs 仍有效」，模型拿着已废的 ref 继续点，
-    // 撞 BROWSER_STALE_REF 时毫无预兆。
     expect(result).toMatchObject({ kind: 'execute', navigated: true, url: 'https://example.com/next', value: 2 })
   })
 
@@ -3067,8 +2692,6 @@ describe('P2: console / network / execute', () => {
       if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
       const ref = snapshot.refs.find(target => target.role === 'button')?.ref
       if (ref === undefined) throw new Error('missing ref')
-      // 接管通报落在入口节点检查那条 callFunctionOn 上 —— 解析已拿到句柄、
-      // 页面还没收到用户代码，这正是旧实现会漏跑函数体的窗口。
       localChrome.onCall = (method, params) => {
         if (method === 'Runtime.callFunctionOn' && String(params['functionDeclaration']).includes('mainDocument')) {
           holderProvider.setControlHolder('tab-1', 'human')
@@ -3080,9 +2703,6 @@ describe('P2: console / network / execute', () => {
       })).rejects.toMatchObject({ code: 'BROWSER_HUMAN_HOLDING' })
       expect(localChrome.executeElementCalls).toBe(0)
 
-      // 变体二：人接管又立刻交还。先交还 + 重拍清掉待重观察标记，让入口检查能过；
-      // 解析中途再触发一次接管+交还后，派发前重查落在 needsReobserve 上 ——
-      // 错误是 SNAPSHOT_REQUIRED（与写路径同一口径），同样保证函数体未执行。
       holderProvider.setControlHolder('tab-1', 'agent')
       const second = await holderProvider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
       if (second.kind !== 'snapshot') throw new Error('expected a snapshot')
@@ -3133,11 +2753,8 @@ describe('P2: console / network / execute', () => {
       params: { url: 'https://other.example/' },
     })
 
-    // FakeChrome 里 page.url 不变 → detectNavigation 判定「地址没变」，
-    // 但导航类命令仍无条件作废旧纪元（Page.reload 语义）。
     expect(result).toMatchObject({ kind: 'execute', method: 'Page.navigate', navigated: true })
     expect(result.epoch).toBeGreaterThan(epochBefore)
-    // 旧 ref 已随纪元作废：再用必须立刻报 BROWSER_STALE_REF。
     await expect(provider.observe({ kind: 'screenshot', sessionId: 'tab-1', ref: staleRef }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
   })
@@ -3147,13 +2764,11 @@ describe('P2: console / network / execute', () => {
     const socket = chrome.sockets[0]
     if (socket === undefined) throw new Error('no connection was opened')
 
-    // detach 期间读 console：enable 命令同步抛 `No target available` → 可恢复错误上抛。
     chrome.detachError = 'No target available'
     await expect(provider.console({ sessionId: 'tab-1', limit: 10 }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_DEBUGGER_DETACHED' }))
     const enablesBefore = chrome.calls.filter(call => call.method === 'Runtime.enable').length
 
-    // re-attach 后恢复：实时事件入缓冲，读取前先补发 enable，重放被高水位吃掉。
     chrome.detachError = undefined
     emitCdp(socket, 'Runtime.consoleAPICalled', {
       type: 'log',
@@ -3174,7 +2789,6 @@ describe('P2: console / network / execute', () => {
     const socket = chrome.sockets[0]
     if (socket === undefined) throw new Error('no connection was opened')
 
-    // 第一个文档（维基）：一条 console + 一次请求。
     emitCdp(socket, 'Runtime.consoleAPICalled', {
       type: 'log', timestamp: 1000_500, executionContextId: 1, args: [{ type: 'string', value: 'from-wikipedia' }],
     })
@@ -3182,7 +2796,6 @@ describe('P2: console / network / execute', () => {
       requestId: 'wiki-1', request: { method: 'GET', url: 'https://wikipedia.org/' },
     })
 
-    // 导航到别的站（走 provider.navigate，它会推进文档序号）。
     await provider.navigate({ sessionId: 'tab-1', url: 'https://httpbin.org/html' })
     emitCdp(socket, 'Runtime.consoleAPICalled', {
       type: 'log', timestamp: 2000_500, executionContextId: 2, args: [{ type: 'string', value: 'from-httpbin' }],
@@ -3201,7 +2814,6 @@ describe('P2: console / network / execute', () => {
     expect(network.document).toBe(1)
     expect(network.earlierDocuments).toBe(1)
 
-    // 显式要看全部时能读回来（过滤不等于丢数据）。
     const all = await provider.console({ sessionId: 'tab-1', limit: 50, allDocuments: true })
     expect(all.entries.map(entry => entry.text)).toEqual(['from-httpbin', 'from-wikipedia'])
     const allRequests = await provider.network({ kind: 'list', sessionId: 'tab-1', allDocuments: true })
@@ -3253,11 +2865,8 @@ describe('B2-b: webpage_navigate 走历史栈（back / forward / reload）', () 
 
   it('goes back through Page.getNavigationHistory + navigateToHistoryEntry (J4)', async () => {
     await provider.open({})
-    // 先真的跳到第二页（否则「回退」前后地址一样，等地址变就永远等不出来）。
-    // `page` 是 `readPageMeta` 的返回值源，改它才能让 provider 记住「现在在第二页」。
     chrome.page = { url: 'https://example.com/next', title: 'Next' }
     await provider.navigate({ sessionId: 'tab-1', url: 'https://example.com/next' })
-    // 铺一条两节的历史栈，当前停在第二节 —— 回到上一页才有意义。
     chrome.history = {
       currentIndex: 1,
       entries: [{ id: 1, url: 'https://example.com/' }, { id: 2, url: 'https://example.com/next' }],
@@ -3266,19 +2875,16 @@ describe('B2-b: webpage_navigate 走历史栈（back / forward / reload）', () 
     const before = chrome.calls.length
     const session = await provider.navigate({ sessionId: 'tab-1', history: 'back' })
     expect(session.url).toBe('https://example.com/')
-    // 只看 back 这一段：上面那次 url 跳转自然带着 `Page.navigate`。
     const methods = chrome.calls.slice(before).map(call => call.method)
     expect(methods).toContain('Page.getNavigationHistory')
     expect(methods).toContain('Page.navigateToHistoryEntry')
     expect(methods).not.toContain('Page.navigate')
-    // 回退的是**上一节**，不是随便哪一节。
     const entryCall = chrome.calls.find(call => call.method === 'Page.navigateToHistoryEntry')
     expect(entryCall?.params['entryId']).toBe(1)
   })
 
   it('refuses to go past either end of the history instead of silently no-op-ing (J4)', async () => {
     await provider.open({})
-    // 默认只有一条历史：两头都是尽头。
     await expect(provider.navigate({ sessionId: 'tab-1', history: 'back' })).rejects.toThrow(
       expect.objectContaining({
         code: 'BROWSER_NAVIGATION_FAILED',
@@ -3291,7 +2897,6 @@ describe('B2-b: webpage_navigate 走历史栈（back / forward / reload）', () 
         message: expect.stringContaining('cannot go forward'),
       }),
     )
-    // 静默 no-op 才是这里要防的：什么都没做，就不许发出任何跳转命令。
     expect(chrome.calls.map(call => call.method)).not.toContain('Page.navigateToHistoryEntry')
   })
 
@@ -3299,7 +2904,6 @@ describe('B2-b: webpage_navigate 走历史栈（back / forward / reload）', () 
     await provider.open({})
 
     const session = await provider.navigate({ sessionId: 'tab-1', history: 'reload' })
-    // reload 地址不变 —— 判据若是「等地址变」就会等到超时。这里必须成功返回。
     expect(session.url).toBe('https://example.com/')
     expect(chrome.reloadCount).toBe(1)
     expect(chrome.calls.map(call => call.method)).not.toContain('Page.getNavigationHistory')
@@ -3316,7 +2920,6 @@ describe('B2-b: webpage_navigate 走历史栈（back / forward / reload）', () 
     await expect(provider.navigate({ sessionId: 'tab-1' })).rejects.toThrow(
       expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }),
     )
-    // 被拒的请求一条命令都不许发（与写前门同一分寸）。
     expect(chrome.calls.map(call => call.method)).not.toContain('Page.navigate')
   })
 
@@ -3333,7 +2936,6 @@ describe('B2-b: webpage_navigate 走历史栈（back / forward / reload）', () 
     }
 
     await provider.navigate({ sessionId: 'tab-1', history: 'back' })
-    // 历史跳转也是「换文档」：旧 ref 必须失效，否则模型会静默点到新页面上的另一个元素。
     await expect(provider.mutate({ kind: 'click', sessionId: session.id, ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
   })
@@ -3349,7 +2951,6 @@ describe('P3: locate', () => {
     provider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, chrome.transport())
   })
 
-  /** 开会话并 snapshot，返回第一个 ref（以及 snapshot 结束时的调用数）。 */
   async function firstRef(): Promise<{ ref: string; before: number }> {
     const session = await provider.open({})
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
@@ -3375,23 +2976,19 @@ describe('P3: locate', () => {
       inViewport: true,
     })
 
-    // 链路顺序（[V36]）：resolveNode → isConnected 守卫 → callFunctionOn 现算 rect。
     const trace = chrome.calls.slice(before).map(call => call.method === 'Runtime.callFunctionOn'
       ? String(call.params['functionDeclaration'])
       : call.method)
     expect(trace[0]).toBe('DOM.resolveNode')
     expect(trace[1]).toContain('isConnected')
     expect(trace[2]).toContain('getBoundingClientRect')
-    // 2026-09-14 改：默认**不**滚动视口 —— 否则 locate 验证不了上一次 scroll 到底生效没有。
     expect(trace[2]).not.toContain('scrollIntoView')
-    // 远端对象句柄用完即还，且没有 DOM.enable / Overlay 之类的多余命令。
     expect(trace).toContain('DOM.releaseObject')
     expect(trace).not.toContain('Overlay.highlightNode')
   })
 
   it('scrolls the element to the centre only when scroll=true, and then reports centered=true', async () => {
     const { ref } = await firstRef()
-    // 元素最终停在居中位（1280×720 视口，100×40 元素 → x=590 / y=340）。
     chrome.elementRect = { x: 590, y: 340, width: 100, height: 40 }
 
     const result = await provider.locate({ sessionId: 'tab-1', ref, scroll: true })
@@ -3448,9 +3045,6 @@ describe('P3: locate', () => {
 
   it('re-measures a multi-frame smooth scroll (several outside frames) until centred, then reports the final box', async () => {
     const { ref } = await firstRef()
-    // 多帧都在视口外的 smooth 滚动：连续两帧量到滚动前旧布局（y=5171），动画结束后
-    // 才落到居中位（100×40 在 1280×720 → x=590 / y=340）。旧实现 y=300 就收（交集即停），
-    // 且按「中心落在视口内」谎报居中。
     chrome.elementRectSequence = [
       { x: 10, y: 5171, width: 100, height: 40 },
       { x: 10, y: 5171, width: 100, height: 40 },
@@ -3471,8 +3065,6 @@ describe('P3: locate', () => {
 
   it('gives up re-measuring within a bounded budget and reports the centring as NOT achieved', async () => {
     const { ref } = await firstRef()
-    // 元素永远到不了视口（滚动容器拒绝/目标不可达）：有界重测后必须如实说没居中，
-    // 不许把 scroll=true 回显成成功，也不许无限重试。
     chrome.elementRectSequence = [
       { x: 10, y: 5171, width: 100, height: 40 },
       { x: 10, y: 5171, width: 100, height: 40 },
@@ -3488,7 +3080,6 @@ describe('P3: locate', () => {
     expect(result.y).toBe(5171)
     expect(result.centered).toBe(false)
     expect(result.inViewport).toBe(false)
-    // 有界：重测总预算 ≤600ms，加调度余量也不许超过 2 秒。
     expect(elapsed).toBeLessThan(2000)
 
     const measureCalls = chrome.calls.filter(call =>
@@ -3499,10 +3090,6 @@ describe('P3: locate', () => {
 
   it('re-measures after a smooth scroll until the element is CENTRED, then reports the final box', async () => {
     const { ref } = await firstRef()
-    // smooth 滚动模拟：scrollIntoView 后第一次量到滚动前旧布局（y=5171 在视口外），
-    // 第二帧已进视口但远未居中（y=650，1280×720 视口的中途帧），动画结束后才真正居中
-    // （100×40 居中位 x=590 / y=340）。旧实现「有交集就停」会在 y=650 就声称居中 ——
-    // 正是 2026-10-07 独立验收抓到的「刚进视口就停止，仍可能未居中却声称居中」。
     chrome.elementRectSequence = [
       { x: 10, y: 5171, width: 100, height: 40 },
       { x: 10, y: 650, width: 100, height: 40 },
@@ -3523,8 +3110,6 @@ describe('P3: locate', () => {
 
   it('never claims centred from a merely-visible frame: budget may end NOT centred (诚实判据)', async () => {
     const { ref } = await firstRef()
-    // 动画每帧都「在视口内但未居中」直到预算耗尽：必须如实报 centered=false，
-    // 不许把「看得见」冒充「居中」（旧判据「元素中心落在视口内」正是这么谎报的）。
     chrome.elementRectSequence = [
       { x: 10, y: 650, width: 100, height: 40 },
       { x: 10, y: 655, width: 100, height: 40 },
@@ -3539,7 +3124,6 @@ describe('P3: locate', () => {
 
     expect(result.centered).toBe(false)
     expect(result.inViewport).toBe(true)
-    // 有界：重测总预算 ≤600ms，加调度余量也不许超过 2 秒。
     expect(elapsed).toBeLessThan(2000)
     const measureCalls = chrome.calls.filter(call =>
       call.method === 'Runtime.callFunctionOn'
@@ -3549,8 +3133,6 @@ describe('P3: locate', () => {
 
   it('reports centered=false when the viewport size cannot be measured (缺视口尺寸不许默认成功)', async () => {
     const { ref } = await firstRef()
-    // 视口尺寸读不到（undefined）：无法证伪就不许声称居中 —— 旧实现 `?? true` 把
-    // 「没测到」回显成「已居中」，独立验收明令禁止。
     chrome.viewport = undefined
 
     const result = await provider.locate({ sessionId: 'tab-1', ref, scroll: true })
@@ -3560,7 +3142,6 @@ describe('P3: locate', () => {
 
   it('reports in_viewport=false when the element sits outside the current viewport', async () => {
     const { ref } = await firstRef()
-    // 视口高 720，元素在 y=900（文档下方、当前没滚到）：不滚视口就应当如实说「不在视口里」。
     chrome.elementRect = { x: 10, y: 900, width: 100, height: 40 }
 
     const result = await provider.locate({ sessionId: 'tab-1', ref })
@@ -3569,11 +3150,6 @@ describe('P3: locate', () => {
 
   it('rejects click / scroll / locate on a zero-size viewport instead of faking success (最小化窗口)', async () => {
     const { ref } = await firstRef()
-    // 最小化窗口：innerWidth/innerHeight = 0，布局坐标全是负数、命中测试与鼠标派发都无意义。
-    // 旧实现 click 回「成功」但页面计数不增、locate 拿负坐标声称 in viewport
-    // （验收原始证据 D:/dsh-build/accept-verify-20261007/item6-round1-mid.txt）。
-    // 零视口必须明确拒绝 —— 宿主在最小化期间刻意不跑 layout（host.cjs 的退化读数守卫），
-    // 插件侧也没有安全的恢复路径，所以只拒绝 + 指路，不代恢复。
     chrome.viewport = { width: 0, height: 0 }
 
     await expect(provider.locate({ sessionId: 'tab-1', ref }))
@@ -3582,14 +3158,10 @@ describe('P3: locate', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_WINDOW_NOT_VISIBLE' }))
     await expect(provider.mutate({ kind: 'scroll', sessionId: 'tab-1', deltaX: 0, deltaY: -120 }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_WINDOW_NOT_VISIBLE' }))
-    // 一条鼠标事件都不许在零视口上派发出去。
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
   })
 
   it('prepares a hidden (background-reloaded) tab before dispatching real click input (L2 · 2026-10-08)', async () => {
-    // 证据 session-409fd63d：后台 reload 后 viewport 非零、elementFromPoint 命中目标，
-    // 但 visibilityState=hidden —— click/press 回执 done 而页面计数不动。派发前必须把
-    // 标签真正带到前台（prepare → dispatch）。transport 在构造时定型，先挂能力再建 provider。
     chrome.canActivate = true
     chrome.visibilityState = 'hidden'
     chrome.visibilityAfterActivate = 'visible'
@@ -3641,8 +3213,6 @@ describe('P3: locate', () => {
   })
 
   it('refuses to dispatch click into a tab that stays hidden after activation (L2 · 不派发输入)', async () => {
-    // 激活了仍不可见（窗口最小化 / 未显示）：宁可拒绝也不给「done 但没效果」的假回执，
-    // 且一条输入事件都不许出去。
     chrome.canActivate = true
     chrome.visibilityState = 'hidden'
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
@@ -3679,7 +3249,6 @@ describe('P3: locate', () => {
   })
 
   it('covers press with the same prepare→dispatch gate, and skips it on visible tabs (L2)', async () => {
-    // 可见标签：不激活、直接派发（既有后台 A/B 通过的行为不打扰）。
     chrome.canActivate = true
     chrome.visibilityState = 'visible'
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
@@ -3692,8 +3261,6 @@ describe('P3: locate', () => {
     expect(chrome.activateCalls).toEqual([])
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchKeyEvent')).toHaveLength(2)
 
-    // 隐藏标签：先激活（键盘事件同样落不进不可见页面 —— MDN 第二轮六次 press/click
-    // 回执成功都不导航，最后靠 execute 绕行）。
     chrome.visibilityState = 'hidden'
     chrome.visibilityAfterActivate = 'visible'
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
@@ -3706,7 +3273,6 @@ describe('P3: locate', () => {
     expect(chrome.activateCalls).toContain(session2.id)
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchKeyEvent')).toHaveLength(4)
 
-    // 激活后仍不可见：派发前拒绝。
     chrome.visibilityState = 'hidden'
     chrome.visibilityAfterActivate = undefined
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
@@ -3728,16 +3294,13 @@ describe('P3: locate', () => {
   })
 
   it('wait(ref) timeout reports the element state: hidden vs visible (项 2 · 2026-10-07)', async () => {
-    // 等待窗口压短（200ms），元素永不移除 → satisfied=false。
     provider = new AdoptableProvider({ navigationTimeoutMs: 200, waitTimeoutMs: 200 }, chrome.transport())
     const { ref } = await firstRef()
 
-    // 默认 rect 非零：元素还在且显示着。
     const visible = await provider.mutate({ kind: 'wait', sessionId: 'tab-1', ref })
     expect(visible.satisfied).toBe(false)
     expect(visible.refState).toBe('visible')
 
-    // 元素被 display:none（盒子为 0）：还在文档里但已经不可见 —— 与「没移除」区分开。
     chrome.elementRect = { x: 0, y: 0, width: 0, height: 0 }
     const hidden = await provider.mutate({ kind: 'wait', sessionId: 'tab-1', ref })
     expect(hidden.satisfied).toBe(false)
@@ -3745,8 +3308,6 @@ describe('P3: locate', () => {
   })
 
   it('wait(ref_state="hidden") succeeds when the element is hidden but still attached (项 2 补正 · 2026-10-08)', async () => {
-    // 流式页发送按钮提交后往往只是被隐藏而不是被移除：removed 条件永远等不到，
-    // hidden 条件必须能在「还在文档里但已不可见」时成功。
     provider = new AdoptableProvider({ navigationTimeoutMs: 200, waitTimeoutMs: 200 }, chrome.transport())
     const { ref } = await firstRef()
 
@@ -3759,25 +3320,21 @@ describe('P3: locate', () => {
     provider = new AdoptableProvider({ navigationTimeoutMs: 200, waitTimeoutMs: 200 }, chrome.transport())
     const { ref } = await firstRef()
 
-    // 元素还在且显示着：hidden 条件不成立，超时如实报 visible。
     const visible = await provider.mutate({ kind: 'wait', sessionId: 'tab-1', ref, refState: 'hidden' })
     expect(visible.satisfied).toBe(false)
     expect(visible.refState).toBe('visible')
 
-    // 等隐藏却先被移除：不是成功，也不能谎成 hidden —— refState 必须说 removed。
     chrome.elementConnected = false
     const removed = await provider.mutate({ kind: 'wait', sessionId: 'tab-1', ref, refState: 'hidden' })
     expect(removed.satisfied).toBe(false)
     expect(removed.refState).toBe('removed')
 
-    // ref_state 是 ref 条件的修饰，单独给没有意义。
     await expect(provider.mutate({ kind: 'wait', sessionId: 'tab-1', refState: 'hidden' }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }))
   })
 
   it('keeps BROWSER_DEBUGGER_DETACHED distinct from a stale ref', async () => {
     const { ref } = await firstRef()
-    // [V16]：detach 期间的同步失败是会话级状态，不该被守卫吞成 BROWSER_STALE_REF。
     chrome.resolveNodeError = 'No target available'
 
     await expect(provider.locate({ sessionId: 'tab-1', ref }))
@@ -3786,7 +3343,6 @@ describe('P3: locate', () => {
 
   it('reports BROWSER_STALE_REF when isConnected is false ([V36]: resolveNode alone would miss this)', async () => {
     const { ref } = await firstRef()
-    // replaceWith 换掉元素后 resolveNode 仍然成功，只有 isConnected 变 false —— 唯一会漏的场景。
     chrome.elementConnected = false
 
     await expect(provider.locate({ sessionId: 'tab-1', ref }))
@@ -3805,8 +3361,6 @@ describe('P3: locate', () => {
     const { ref } = await firstRef()
     chrome.elementRect = { x: 0, y: 0, width: 0, height: 0 }
 
-    // 2026-10-07 计划项 5：只读定位失败 ≠ 已派发动作失败 —— 必须明说「页面上什么都没改」，
-    // 模型才不会把一次 display:none 定位失败当成已生效的写操作去补救。
     await expect(provider.locate({ sessionId: 'tab-1', ref }))
       .rejects.toThrow(/read-only measurement and NOTHING was changed/)
   })
@@ -3823,7 +3377,6 @@ describe('P3: locate', () => {
 
     await provider.locate({ sessionId: 'tab-1', ref, highlight: true })
 
-    // 两道门的顺序（[V15][V20]）：DOM.enable → Overlay.enable → highlightNode。
     const trace = chrome.calls.slice(before).map(call => call.method)
     const domAt = trace.indexOf('DOM.enable')
     const overlayAt = trace.indexOf('Overlay.enable')
@@ -3831,7 +3384,6 @@ describe('P3: locate', () => {
     expect(domAt).toBeGreaterThanOrEqual(0)
     expect(overlayAt).toBeGreaterThan(domAt)
     expect(highlightAt).toBeGreaterThan(overlayAt)
-    // [V32]：highlightRect 会把整个视口染色，绝不允许出现。
     expect(trace).not.toContain('Overlay.highlightRect')
     const highlight = chrome.calls.slice(before).find(call => call.method === 'Overlay.highlightNode')
     expect(highlight?.params['objectId']).toBe('obj-1')
@@ -3847,7 +3399,6 @@ describe('P3: locate', () => {
     await provider.locate({ sessionId: 'tab-1', ref })
     expect(chrome.calls.some(call => call.method === 'Overlay.hideHighlight')).toBe(true)
 
-    // 没画过的会话不得多手去弹别人的层（[V31]：hideHighlight 只弹自己那层，但没画就该闭嘴）。
     const fresh = new FakeChrome()
     fresh.axeNodes = PAGE_TREE
     const freshProvider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, fresh.transport())
@@ -3860,16 +3411,11 @@ describe('P3: locate', () => {
 })
 
 describe('§6.5 控制权（人工接管按钮）', () => {
-  /**
-   * 生产上 `setHolder` 由 `browser-electron` 的 control 通道驱动（人按了标签条上的按钮）；
-   * 这里把两个 protected 入口暴露出来，等价于「人按了按钮」与「人开了 DevTools」。
-   */
   class HolderProvider extends CdpBrowserProvider {
     setControlHolder(sessionId: string, holder: BrowserHolder): void {
       this.setHolder(sessionId, holder)
     }
 
-    /** 只为断言「两条线不合并」而暴露。 */
     setDevToolsTakeover(sessionId: string, active: boolean): void {
       this.setTakeover(sessionId, active)
     }
@@ -3884,7 +3430,6 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     provider = new HolderProvider({ navigationTimeoutMs: 200 }, chrome.transport())
   })
 
-  /** 开一个会话并 snapshot；返回会话 id 与首个可用 ref。 */
   async function openWithRef(): Promise<{ sessionId: string; ref: string }> {
     const session = await provider.open({})
     const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
@@ -3922,7 +3467,6 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     await expect(provider.scriptDownload(sessionId, new AbortController().signal))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HUMAN_HOLDING' }))
 
-    // 这一半才是「零静默」：不是「拒是拒了、但已经点下去了」—— 与写前门同一条纪律。
     expect(chrome.calls.slice(mark)).toEqual([])
   })
 
@@ -3966,11 +3510,9 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     await expect(provider.mutate({ kind: 'click', sessionId, ref: during.refs.find(target => target.anchor !== true)?.ref as string }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
 
-    // 交还**不**复活旧号 —— 这是 J6 的核心，别期待「像什么都没发生过」。
     await expect(provider.mutate({ kind: 'click', sessionId, ref }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
 
-    // 重拍之后才拿得到能用的号。
     const fresh = await provider.observe({ kind: 'snapshot', sessionId })
     if (fresh.kind !== 'snapshot') throw new Error('expected a snapshot')
     expect(provider.needsReobserve(sessionId)).toBe(false)
@@ -4051,8 +3593,6 @@ describe('§6.5 控制权（人工接管按钮）', () => {
   it('「开着 DevTools」那条（takeover）不拒写 —— 两条线不合并（防回归）', async () => {
     const { sessionId, ref } = await openWithRef()
 
-    // `setTakeover` 是**观测**到的信号：它只让 snapshot 回执带个提示，不该挡住 agent 动手。
-    // 哪天有人把 holder 与 takeover 合成一位，这条就会红。
     provider.setDevToolsTakeover(sessionId, true)
 
     await expect(provider.mutate({ kind: 'click', sessionId, ref }))
@@ -4066,7 +3606,6 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     provider.setControlHolder(sessionId, 'agent')
     await provider.close(sessionId)
 
-    // 会话没了，再切它的 holder 应当是静默 no-op（而不是抛「未知会话」之类的噪音）。
     expect(() => { provider.setControlHolder(sessionId, 'agent') }).not.toThrow()
   })
 
@@ -4087,12 +3626,10 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     const batch1 = Symbol('ptc-batch-1')
     const batch2 = Symbol('ptc-batch-2')
 
-    // 非交还时的普通全页观察不立屏障
     await provider.observe({ kind: 'snapshot', sessionId }, undefined, batch1)
     await expect(provider.navigate({ sessionId, url: 'https://example.com/ok' }, undefined, batch1))
       .resolves.toMatchObject({ id: sessionId })
 
-    // 交还后，在 batch1 内拍完整快照：清除 needsReobserve 并立下 batch1 屏障
     provider.setControlHolder(sessionId, 'human')
     provider.setControlHolder(sessionId, 'agent')
     expect(provider.needsReobserve(sessionId)).toBe(true)
@@ -4102,7 +3639,6 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     const freshRef = fresh.refs.find(target => target.anchor !== true)?.ref as string
     expect(provider.needsReobserve(sessionId)).toBe(false)
 
-    // 同批次 batch1 内：navigate / click / execute 全被拒且带 not_dispatched，零 CDP 命令派发
     const mark = chrome.calls.length
     await expect(provider.navigate({ sessionId, url: 'https://example.com/blocked' }, undefined, batch1))
       .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
@@ -4112,14 +3648,12 @@ describe('§6.5 控制权（人工接管按钮）', () => {
       .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
     expect(chrome.calls.slice(mark)).toEqual([])
 
-    // 同批次 batch1 内：读操作（再拍全页快照）放行，且不能绕过清除既有屏障
     const again = await provider.observe({ kind: 'snapshot', sessionId }, undefined, batch1)
     if (again.kind !== 'snapshot') throw new Error('expected a snapshot')
     const againRef = again.refs.find(target => target.anchor !== true)?.ref as string
     await expect(provider.navigate({ sessionId, url: 'https://example.com/still-blocked' }, undefined, batch1))
       .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
 
-    // 换批次 batch2 后自动清除屏障并放行
     await expect(provider.mutate({ kind: 'click', sessionId, ref: againRef }, undefined, batch2))
       .resolves.toMatchObject({ action: 'click' })
     await expect(provider.navigate({ sessionId, url: 'https://example.com/after-review' }, undefined, batch1))
@@ -4136,43 +3670,31 @@ describe('§6.5 控制权（人工接管按钮）', () => {
     await expect(provider.navigate({ sessionId, url: 'https://example.com/blocked' }, undefined, batch))
       .rejects.toMatchObject({ code: 'BROWSER_OBSERVATION_UNREVIEWED', dispatchState: 'not_dispatched' })
 
-    // 人工再次接管并交还：屏障重置，错误回到 BROWSER_SNAPSHOT_REQUIRED
     provider.setControlHolder(sessionId, 'human')
     provider.setControlHolder(sessionId, 'agent')
     await expect(provider.navigate({ sessionId, url: 'https://example.com/after-handback' }, undefined, batch))
       .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
 
-    // 普通直调（无 executionBatch）清除 needsReobserve 后不立屏障，后续写入立刻放行
     const direct = await provider.observe({ kind: 'snapshot', sessionId })
     if (direct.kind !== 'snapshot') throw new Error('expected a snapshot')
     expect(provider.needsReobserve(sessionId)).toBe(false)
     await expect(provider.navigate({ sessionId, url: 'https://example.com/direct-ok' }))
       .resolves.toMatchObject({ id: sessionId })
-    // 即使随后在某 PTC 批次内写入也放行
     await expect(provider.navigate({ sessionId, url: 'https://example.com/batch-ok' }, undefined, batch))
       .resolves.toMatchObject({ id: sessionId })
   })
 })
 
-/**
- * P2（方案 §6.2 ①②③）+ D-5（§5.2）+ D-19（§13）。
- *
- * 三条放在同一个 describe 里，因为它们钉的是**同一条链**：页面在模型之外变过 → 攒着 →
- * 下一次回执夹带 → 顺带写进簿记；而「只改 query 的抖动不算换文档」是这条链的取数口径。
- */
 describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
   class DirtyProvider extends CdpBrowserProvider {
-    /** 等价于「人在标签条上按了接管 / 交还」。 */
     setControlHolder(sessionId: string, holder: BrowserHolder): void {
       this.setHolder(sessionId, holder)
     }
 
-    /** 等价于「人开了 DevTools」。 */
     setDevToolsTakeover(sessionId: string, active: boolean): void {
       this.setTakeover(sessionId, active)
     }
 
-    /** §6.2 ③ 的簿记：页面文档这条伪状态的记录。 */
     documentRecord(sessionId: string): { owner: string; at: number; applied: unknown } | undefined {
       return this.stateRegistry.get(sessionId, PAGE_DOCUMENT_STATE_KEY)
     }
@@ -4187,32 +3709,22 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
     provider = new DirtyProvider({ navigationTimeoutMs: 200 }, chrome.transport())
   })
 
-  /** 已建立的连接；事件注入走它。 */
   function socket(): FakeSocket {
     const found = chrome.sockets[0]
     if (found === undefined) throw new Error('no connection was opened')
     return found
   }
 
-  /**
-   * 补发 `open()` 那一次导航的事件。
-   *
-   * 夹具不模拟浏览器，所以 `open()` 期间不会有 `Page.frameNavigated` 进来 —— 而真实链路上有。
-   * 不补这一条，累加器里的 `lastUrl` 会停在 `about:blank`，`route.from` 就成了一个假地址。
-   * 它同时被 `open()` 记下的赊账抵掉，所以不会污染计数。
-   */
   function emitOpenNavigation(url: string): void {
     emitCdp(socket(), 'Page.frameNavigated', { frame: { id: 'frame-1', loaderId: 'loader-1', url } })
   }
 
-  /** 观察一次并窄化到快照（`observe` 的返回是 snapshot | screenshot 的联合）。 */
   async function fullSnapshot(sessionId: string): Promise<BrowserSnapshot> {
     const observed = await provider.observe({ kind: 'snapshot', sessionId })
     if (observed.kind !== 'snapshot') throw new Error('expected a snapshot')
     return observed
   }
 
-  /** 开一个会话 + 全页快照；返回会话 id 与首个可用 ref。 */
   async function openWithRef(): Promise<{ sessionId: string; ref: string }> {
     const session = await provider.open({})
     emitOpenNavigation(chrome.page.url)
@@ -4224,11 +3736,9 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
     const session = await provider.open({})
     emitOpenNavigation(chrome.page.url)
 
-    // open 自己引发的那一次导航不算：赊账抵掉 + `reset()`。
     const first = await fullSnapshot(session.id)
     expect(first.pageChanged).toBeUndefined()
 
-    // 人工在两轮之间导航走了（这里靠事件流复现：地址也真的变了）。
     chrome.page = { url: 'https://example.com/report', title: 'Report' }
     emitCdp(socket(), 'Page.frameNavigated', {
       frame: { id: 'frame-1', loaderId: 'loader-2', url: 'https://example.com/report' },
@@ -4240,10 +3750,8 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
       withinDocument: 0,
       route: { from: 'https://example.com/', to: 'https://example.com/report' },
     })
-    // 「观察不到这条通道」不等于「观察到 0 次」：没有接管信号时整条不出现。
     expect(second.pageChanged).not.toHaveProperty('takeoverWindow')
 
-    // 全页快照落地 = 锚点前移，同一笔账不会再报第二遍。
     const third = await fullSnapshot(session.id)
     expect(third.pageChanged).toBeUndefined()
   })
@@ -4251,7 +3759,6 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
   it('mutate 回执也带（人工的操作落在两轮之间时，模型下一轮往往是 click 而不是 snapshot）', async () => {
     const { sessionId, ref } = await openWithRef()
 
-    // 页面自己软导航了一次（pushState 换路由）—— 地址栏没换文档，但模型手里的 ref 已经不再可信。
     emitCdp(socket(), 'Page.navigatedWithinDocument', {
       frameId: 'frame-1',
       url: 'https://example.com/#/inbox',
@@ -4286,8 +3793,6 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
 
     const record = provider.documentRecord(sessionId)
     expect(record).toBeDefined()
-    // owner 是这套词表里「非本会话」的那一侧；插件在事件层分不出「真人」与「页面脚本」，
-    // 所以回执文案按「本会话之外」写，不写死「有人」。
     expect(record?.owner).toBe('human')
     expect(record?.at).toBeGreaterThan(0)
     expect(record?.applied).toMatchObject({ navigated: 1 })
@@ -4300,14 +3805,12 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
     const snapshot = await fullSnapshot(session.id)
     const ref = snapshot.refs.find(target => target.anchor !== true)?.ref as string
 
-    // 同 host + 同 path，只有遥测参数变了 —— §5.1.2 ① 实测的那种「每次交互都抖一下」。
     chrome.page = { url: 'https://www.google.com/search?q=cat&sxsrf=BBB', title: 'cat - Google' }
 
     const result = await provider.mutate({ kind: 'click', sessionId: session.id, ref })
     expect(result).toMatchObject({ navigated: false, epoch: snapshot.epoch })
     expect(result.pageChanged?.addressDrift).toBe(1)
 
-    // 关键：纪元没被作废，同一个 ref 还能接着用（旧行为要让模型白重拍一次快照）。
     await expect(provider.mutate({ kind: 'click', sessionId: session.id, ref }))
       .resolves.toMatchObject({ action: 'click' })
   })
@@ -4319,21 +3822,12 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
     const snapshot = await fullSnapshot(session.id)
     const ref = snapshot.refs.find(target => target.anchor !== true)?.ref as string
 
-    // 这一次不是「页面在外面被人改了」，而是**这次点击自己**触发的软导航：
-    // 页面脚本换了一批遥测令牌（`replaceState`），文档身份不变。
-    //
-    // 事件线看到 `Page.navigatedWithinDocument` → 被点击前记下的赊账抵掉（§6.3 去重）；
-    // 轮询线（`detectNavigation`）随后也读到地址变了 —— 它必须**认出这是同一次变化**。
-    // 修前它在这里又数了一笔 `addressDrift`，回执于是渲染成「PAGE CHANGED OUTSIDE THIS
-    // SESSION … run webpage_snapshot (full)」：既把归因说反了，又让模型为一次遥测抖动
-    // 白付一次全量重拍（中位 ≈5500 字符）—— 正是 D-19 要省掉的那笔。
     chrome.withinDocumentOnClick = 'https://www.google.com/search?q=cat&sxsrf=BBB'
 
     const result = await provider.mutate({ kind: 'click', sessionId: session.id, ref })
     expect(result.navigated).toBe(false)
     expect(result.pageChanged).toBeUndefined()
 
-    // 纪元照旧没被作废：这一次点击的效果模型从回执自己的 `url` 就读得到（D-19 的口径）。
     expect(result.url).toBe('https://www.google.com/search?q=cat&sxsrf=BBB')
     expect(result.epoch).toBe(snapshot.epoch)
   })
@@ -4345,9 +3839,6 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
     const snapshot = await fullSnapshot(session.id)
     const ref = snapshot.refs.find(target => target.anchor !== true)?.ref as string
 
-    // **故意不发事件**：模拟 `Page.enable` 之前就加载完 / 事件丢失那一档 —— 事件线从头到尾
-    // 没见过新地址，所以轮询线是这个变化唯一的观测者，它必须报出来。
-    // 与上一条配对：同样的动作、同样的地址变化，**只差事件到没到**，读数必须相反。
     chrome.page = { url: 'https://www.google.com/search?q=cat&sxsrf=BBB', title: 'cat - Google' }
 
     const result = await provider.mutate({ kind: 'click', sessionId: session.id, ref })
@@ -4365,14 +3856,12 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
   it('同一次外部软导航不会在两个桶里各记一笔（事件线报过 → 轮询线不重复记）', async () => {
     const { sessionId, ref } = await openWithRef()
 
-    // 页面自己在外面软导航了一次，**事件到齐**（地址也真的变了，两条线都会看见它）。
     chrome.page = { url: 'https://example.com/#/inbox', title: 'Example' }
     emitCdp(socket(), 'Page.navigatedWithinDocument', {
       frameId: 'frame-1',
       url: 'https://example.com/#/inbox',
     })
 
-    // 下一次点击的门 / 轮询同样读到「地址与纪元不同」—— 但那是**同一次**变化，事件线已经记过。
     const result = await provider.mutate({ kind: 'click', sessionId, ref })
     expect(result.pageChanged?.withinDocument).toBe(1)
     expect(result.pageChanged?.addressDrift).toBeUndefined()
@@ -4412,8 +3901,6 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
     const submit = full.refs.find(entry => entry.name === 'Submit')
     if (submit === undefined) throw new Error('expected a Submit ref')
 
-    // 「提交」被换成了一个**新节点**，role / name / 祖先路径一字不差 —— 于是 adopt 的唯一命中
-    // 规则会复用旧号，把指针就地改写（§5.2 七步链的第 5 步）。
     chrome.axeNodes = PAGE_TREE.map(node =>
       node.backendDOMNodeId === 9 ? { ...node, backendDOMNodeId: 99 } : node)
     chrome.layoutBoxes = [
@@ -4431,7 +3918,6 @@ describe('§6.2 决策时通知（P2）+ D-5 + D-19', () => {
 
     expect(regional.epoch).toBe(full.epoch)
     expect(regional.reboundRefs).toEqual([{ ref: submit.ref, role: 'button', name: 'Submit' }])
-    // 区域快照不推进锚点：别的 ref 依然可用（D-5 选 C 的前提）。
     expect(regional.refs.find(entry => entry.name === 'Email')).toBeDefined()
   })
 
@@ -4458,13 +3944,10 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
   beforeEach(() => {
     chrome = new FakeChrome()
     chrome.axeNodes = PAGE_TREE
-    // 挂上输入权能力面 —— Electron 宿主就是这个角色；外部 Chrome 的「没有」由下面的
-    // 回退用例显式验（缺省关闭，既有用例全部不受影响）。
     chrome.windowInputEnabled = true
     provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
   })
 
-  /** 开会话并 snapshot，返回 sessionId 与第一个可操作 ref。 */
   async function openWithRef(target: AdoptableProvider = provider): Promise<{ sessionId: string; ref: string }> {
     const session = await target.open({})
     const snapshot = await target.observe({ kind: 'snapshot', sessionId: session.id })
@@ -4474,7 +3957,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     return { sessionId: session.id, ref: first.ref }
   }
 
-  /** 按 requestId 给挂起的 acquire 颁票（模拟宿主在预算内放行）。 */
   function grant(requestId: string, ticketId: string, tabId: string): void {
     const entry = chrome.windowInputPending.find(item => item.requestId === requestId)
     if (entry === undefined) throw new Error(`没有挂起的输入权申请：${requestId}`)
@@ -4495,16 +3977,13 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     const result = await provider.mutate({ kind: 'click', sessionId, ref })
     expect(result).toMatchObject({ action: 'click' })
 
-    // open 的展示段先取一张窗口级票；click 再取一张标签票（方案 §3 open/click 行）。
     expect(chrome.windowInputAcquires.map(entry => entry.tabId)).toEqual(['', sessionId])
     const ticket = chrome.windowInputGranted.at(-1)
     expect(ticket?.requestId).toBe(`wi-${sessionId}-2`)
     const presses = chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')
     expect(presses).toHaveLength(2)
     expect(presses.every(call => call.ticket?.ticketId === ticket?.ticketId)).toBe(true)
-    // 临界区结束后票上下文清掉：settleMutation 等收尾命令不再带票。
     expect(chrome.calls.at(-1)?.ticket).toBeUndefined()
-    // 两张票都归还了宿主（释放 ≠ 业务动作成功，只是窗口可交给下一动作）。
     expect(chrome.windowInputReleases).toEqual(['ticket-1', 'ticket-2'])
   })
 
@@ -4517,17 +3996,13 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     const trace = chrome.calls.slice(before)
     const frames = trace.filter(call => call.method === 'Runtime.evaluate'
       && String(call.params['expression']).includes('requestAnimationFrame'))
-    // 一次 click 恰一次等帧往返：多了就是重复等待，少了就是没有等到输入帧。
     expect(frames).toHaveLength(1)
-    // 等帧发生在输入临界区内 —— 无票的等待等于没保护（票可能被撤销、人已接管）。
     expect(frames[0]?.ticket?.ticketId).toBe(chrome.windowInputGranted.at(-1)?.ticketId)
     const frameIndex = trace.indexOf(frames[0]!)
-    // 顺序是这条修复的全部意义：先等帧，再量点，再派发。反过来量到的是旧布局。
     const measureIndex = trace.findIndex(call => call.method === 'DOM.resolveNode' || call.method === 'DOM.getBoxModel')
     const pressIndex = trace.findIndex(call => call.method === 'Input.dispatchMouseEvent')
     expect(measureIndex).toBeGreaterThan(frameIndex)
     expect(pressIndex).toBeGreaterThan(frameIndex)
-    // 等帧本身不发输入、不激活：不得混进任何 Input.* / Page.bringToFront。
     const waitSegment = trace.slice(frameIndex, measureIndex)
     expect(waitSegment.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
   })
@@ -4544,7 +4019,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
       }),
     )
     expect(chrome.calls.slice(before).filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
-    // 拒绝后票据照常归还，条目不会卡在「持票中」。
     expect(chrome.windowInputReleases).toContain(chrome.windowInputGranted.at(-1)?.ticketId)
   })
 
@@ -4576,7 +4050,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     const started = Date.now()
 
     await expect(provider.mutate({ kind: 'click', sessionId, ref })).rejects.toThrow(/within 200 ms/)
-    // 预算就是原调用那一档：既不能被等帧放大，也不能被吞成成功的空点击。
     expect(Date.now() - started).toBeLessThan(3_000)
     expect(chrome.calls.slice(before).filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
     expect(chrome.windowInputReleases).toContain(chrome.windowInputGranted.at(-1)?.ticketId)
@@ -4584,14 +4057,12 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
 
   it('没有窗口输入权（外部 Chrome）时不加等帧往返', async () => {
     chrome.windowInputEnabled = false
-    // 能力面在构造时读取：必须在建 provider 之前摘掉，否则测的仍是 Electron 形状。
     const plain = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
     const { sessionId, ref } = await openWithRef(plain)
     const before = chrome.calls.length
 
     await plain.mutate({ kind: 'click', sessionId, ref })
 
-    // 等帧只在「有共享窗口、可能抢输入权」时才有意义；外部 Chrome 不能白白多一次往返。
     const frames = chrome.calls.slice(before).filter(call => call.method === 'Runtime.evaluate'
       && String(call.params['expression']).includes('requestAnimationFrame'))
     expect(frames).toHaveLength(0)
@@ -4758,12 +4229,9 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
       caught = error
     }
     expect(caught).toMatchObject({ code: 'BROWSER_WINDOW_INPUT_TIMEOUT' })
-    // 回执文案（方案 §6.3）：等待输入权阶段、动作未派发、候补已移除。
     expect((caught as Error).message).toMatch(/waiting for window input rights/)
     expect((caught as Error).message).toMatch(/removed from the window queue/)
-    // 一次鼠标/键盘/插入都不许出去：超时发生在派发之前。
     expect(chrome.calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
-    // 没拿到票就没有可释放的票据（不制造幽灵释放）。
     expect(chrome.windowInputReleases).toEqual(['ticket-1'])
   })
 
@@ -4775,7 +4243,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     await vi.waitFor(() => expect(chrome.windowInputPending).toHaveLength(1))
     expect(chrome.windowInputAcquires.at(-1)).toMatchObject({ tabId: sessionId, budgetMs: 15_000 })
 
-    // 宿主在预算内放行：动作必须照常完成（provider 没有更短的本地时限）。
     grant(`wi-${sessionId}-2`, 'ticket-late', sessionId)
     await expect(pending).resolves.toMatchObject({ action: 'click' })
     expect(chrome.windowInputReleases).toContain('ticket-late')
@@ -4806,7 +4273,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
       caught = error
     }
     expect((caught as Error).name).toBe('AbortError')
-    // 宿主取消协议带的是本次申请的 requestId（可追可取消）。
     expect(chrome.windowInputCancels).toEqual([`wi-${sessionId}-2`])
   })
 
@@ -4820,7 +4286,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     controller.abort()
     await pending.catch(() => undefined)
 
-    // 宿主在取消确认之后才放行 —— provider 早已收手：迟票不进任何临界区。
     grant(`wi-${sessionId}-2`, 'ticket-late', sessionId)
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(chrome.calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
@@ -4830,7 +4295,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
 
   it('人工接管撤销：派发前最后一道门拒绝，零输入副作用，票据仍归还', async () => {
     const { sessionId, ref } = await openWithRef()
-    // 撤销通报搭在 click 临界区中段的第一次 evaluate 上（宿主异步通知的形状）。
     let fired = false
     chrome.onCall = (method: string): void => {
       if (fired || method !== 'Runtime.evaluate') return
@@ -4851,20 +4315,14 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
       (error: unknown) => error,
     )
     expect(caught).toMatchObject({ code: 'BROWSER_WINDOW_INPUT_REVOKED' })
-    // 未派发分支：结构化标出 not_dispatched，报告侧不必再从文案里猜。
-    // 注意这条标记只说明「输入没发出去」，**不是**零页面副作用：click 的 scrollIntoView
-    // 排在第二次撤销检查之前（见 provider.ts 的 assertInputNotRevoked 注释）。
     expect((caught as BrowserError).dispatchState).toBe('not_dispatched')
 
     expect(chrome.calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
-    // 临界区有界：拒绝也走 finally，票据归还宿主，不占着窗口不放。
     expect(chrome.windowInputReleases).toContain(chrome.windowInputGranted.at(-1)?.ticketId)
   })
 
   it('撤销时已派发（含 blocked）：回执说「结果未知、禁止盲目重放」，不宣称零副作用', async () => {
     const { sessionId, ref } = await openWithRef()
-    // 宿主在 blocked 里被控制代次变化撤销：stage='blocked'、dispatched=true
-    // （window-input-queue.revokeAll 的形状）—— 输入可能已落地、结果未知。
     let fired = false
     chrome.onCall = (method: string): void => {
       if (fired || method !== 'Runtime.evaluate') return
@@ -4887,11 +4345,9 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
       caught = error
     }
     expect(caught).toMatchObject({ code: 'BROWSER_WINDOW_INPUT_REVOKED' })
-    // 已派发 / 结果未知的口径：不宣称「没有输入替你发出」，只要求先观察再决定。
     expect((caught as Error).message).toMatch(/may already have been dispatched/)
     expect((caught as Error).message).toMatch(/effect on the page is unknown/)
     expect((caught as Error).message).not.toMatch(/No input was dispatched/)
-    // 已派发 / 结果未知：不设结构化标记，免得报告把它说成「没有作用到页面」。
     expect((caught as BrowserError).dispatchState).toBeUndefined()
     expect(chrome.calls.filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
   })
@@ -4926,10 +4382,8 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     const other = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
     const a = await openWithRef(provider)
     const b = await openWithRef(other)
-    // 两个会话都开好之后再挂起颁票 —— 只让两个 click 的申请排队。
     chrome.windowInputDeferredAcquire = true
 
-    // 两个动作同时进入输入权申请（互斥由宿主强制执行，provider 侧只是排队等）。
     const pendingA = provider.mutate({ kind: 'click', sessionId: a.sessionId, ref: a.ref })
     const pendingB = other.mutate({ kind: 'click', sessionId: b.sessionId, ref: b.ref })
     await vi.waitFor(() => expect(chrome.windowInputPending).toHaveLength(2))
@@ -4938,7 +4392,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     expect(tail.map(entry => entry.tabId).sort()).toEqual([a.sessionId, b.sessionId].sort())
     expect(tail.every(entry => entry.budgetMs === 15_000)).toBe(true)
 
-    // 宿主先放行 A：A 的临界区跑完并归还票据，B 仍在候补（没有被本地超时打掉）。
     grant(`wi-${a.sessionId}-2`, 'ticket-A', a.sessionId)
     await expect(pendingA).resolves.toMatchObject({ action: 'click' })
     expect(chrome.windowInputReleases).toContain('ticket-A')
@@ -4950,11 +4403,6 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
   })
 })
 
-/**
- * 十轮长会话的复现夹具：900 行历史 + 末尾「本轮回复」+「发送」。
- * 默认全页 800 行预算会**从头保留**，恰好把本轮回复截掉（原始会话后三轮
- * 100/202/335 条未返回）；tail 从文档末尾读则必然包含它。
- */
 function longConversationTree(historyLines = 900): AxNode[] {
   const childIds = Array.from({ length: historyLines + 2 }, (_, index) => `n${String(index)}`)
   return [
@@ -4997,7 +4445,6 @@ describe('连续对话观察：尾部有界读取与区域继承（会话 07e694
     expect(tailed.outline).not.toContain('历史第 1 行')
     expect(tailed.tailLines).toBeLessThanOrEqual(200)
     expect(tailed.tailOmittedLines).toBeGreaterThan(0)
-    // 主动省略的头部行数与预算截断分开报告，不能混成一个数。
     expect(tailed.tailOmittedLines).not.toBe(tailed.droppedElements)
   })
 
@@ -5044,7 +4491,6 @@ describe('连续对话观察：尾部有界读取与区域继承（会话 07e694
 
   it('viewport 也是可继承区域，但每次按当前视口重算', async () => {
     await provider.open({})
-    // 视口内只放本轮回复与发送按钮：几何区域按布局盒裁剪，必须有盒才可能命中。
     chrome.layoutBoxes = [
       { backendNodeId: 9000, bounds: [0, 600, 400, 30] },
       { backendNodeId: 9001, bounds: [0, 640, 120, 30] },
@@ -5100,7 +4546,6 @@ describe('本轮回复完成证据：只有本轮独有文本标记才 verified'
     const baselines = chrome.calls.filter(call => call.method === 'Runtime.evaluate'
       && String(call.params['expression']).includes('textPresent'))
     expect(baselines).toHaveLength(2)
-    // 第一条基线必须带本轮标记，且发生在等待轮询之前（旧轮标记不能拿来充数）。
     expect(String(baselines[0]?.params['expression'])).toContain('本轮完成')
     expect(String(baselines[1]?.params['expression'])).not.toContain('本轮完成')
     const baselineAt = chrome.calls.findIndex(call => String(call.params['expression']).includes('textPresent'))
@@ -5212,7 +4657,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     await provider.open({ url: 'https://example.com/' })
     const socket = chrome.sockets[0]
     if (socket === undefined) throw new Error('expected socket')
-    // 消费掉 open() 自己记的赊账，与真实浏览器的 Page.frameNavigated 一致。
     emitCdp(socket, 'Page.frameNavigated', { frame: { id: 'frame-1', loaderId: 'loader-1', url: 'https://example.com/' } })
     const initial = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
     if (initial.kind !== 'snapshot') throw new Error('expected snapshot')
@@ -5220,7 +4664,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     const firstRef = initial.refs.find(r => r.role === 'button')?.ref
     expect(firstRef).toBeDefined()
 
-    // 模拟人工接管后交还（needsReobserve=true），并记录一次外部同文档变化使 dirty 非空。
     const internal = (provider as unknown as { sessions: Map<string, { needsReobserve: boolean; dirty: { report: () => unknown } }> }).sessions.get('tab-1')!
     internal.needsReobserve = true
     emitCdp(socket, 'Page.navigatedWithinDocument', { frameId: 'frame-1', url: 'https://example.com/#section' })
@@ -5240,13 +4683,11 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     expect(content.sectionMatched).toBe(true)
     expect(content.pageChanged?.withinDocument).toBe(1)
 
-    // 关键：完全跳过重型 AX/DOMSnapshot 与 rowContextHashes 调用。
     const methods = chrome.calls.map(c => c.method)
     expect(methods).not.toContain('Accessibility.getFullAXTree')
     expect(methods).not.toContain('DOMSnapshot.captureSnapshot')
     expect(methods).not.toContain('Runtime.callFunctionOn')
 
-    // 关键：交还后的 needsReobserve 仍为 true；dirty 未被 reset；原有 refs 未被作废。
     expect(provider.needsReobserve('tab-1')).toBe(true)
     expect(internal.dirty.report()).toMatchObject({ withinDocument: 1 })
     const secondContent = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1', view: 'content' })
@@ -5285,7 +4726,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
       .filter(call => call.method === 'Input.dispatchKeyEvent')
       .map(call => call.params)
 
-    // 1. 无 modifiers：精确保持旧的两次派发且无多余字段。
     let mark = chrome.calls.length
     await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'Enter' })
     const plain = keyEvents(mark)
@@ -5294,7 +4734,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     expect(plain[0]).not.toHaveProperty('modifiers')
     expect(plain[1]).toMatchObject({ type: 'keyUp', key: 'Enter' })
 
-    // 2. Shift+Enter：保留 text: '\r' 以换行，bit=8。
     mark = chrome.calls.length
     await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'Enter', modifiers: ['Shift'] })
     expect(keyEvents(mark)).toEqual([
@@ -5304,7 +4743,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
       { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16, modifiers: 0 },
     ])
 
-    // 3. Control+a：省略 text，附带 commands: ['selectAll']。
     mark = chrome.calls.length
     await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'a', modifiers: ['Control'] })
     const ctrlA = keyEvents(mark)
@@ -5312,7 +4750,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     expect(ctrlA[1]).not.toHaveProperty('text')
     expect(ctrlA[3]).toMatchObject({ type: 'keyUp', key: 'Control', modifiers: 0 })
 
-    // 4. Control+k：省略 text，无 commands。
     mark = chrome.calls.length
     await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'k', modifiers: ['Control'] })
     const ctrlK = keyEvents(mark)
@@ -5320,7 +4757,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     expect(ctrlK[1]).not.toHaveProperty('text')
     expect(ctrlK[1]).not.toHaveProperty('commands')
 
-    // 4b. Control+Shift+z -> redo；Control+Shift+a 不误附带 selectAll。
     mark = chrome.calls.length
     await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'z', modifiers: ['Control', 'Shift'] })
     const ctrlShiftZ = keyEvents(mark)
@@ -5331,7 +4767,6 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     expect(ctrlShiftA[2]).toMatchObject({ type: 'keyDown', key: 'a', modifiers: 10 })
     expect(ctrlShiftA[2]).not.toHaveProperty('commands')
 
-    // 5. 多修饰键 Control+Shift 逆序抬起，且主键 keyDown 抛错时仍释放修饰键。
     let injected = false
     chrome.onCall = (method, params) => {
       if (!injected && method === 'Input.dispatchKeyEvent' && params['type'] === 'keyDown' && params['key'] === 'z') {

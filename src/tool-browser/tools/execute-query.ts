@@ -2,7 +2,6 @@ import { Worker } from 'node:worker_threads'
 import { BrowserError } from '../../browser/types.ts'
 import { EXECUTE_EXPORT_MAX_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../../browser/execute-limits.ts'
 
-// 只传字符串，解析和序列化都留在独立上下文。禁止将用户抛出的对象带回宿主。
 const QUERY_WORKER = String.raw`
 const { parentPort, workerData } = require('node:worker_threads')
 const vm = require('node:vm')
@@ -140,7 +139,6 @@ export function summarize(value: unknown) {
     field_types,
     preview,
   }
-  // 先确保 keys/field_types 不超预算，再按顺序填入前 12 个顶层字段预览。
   while (JSON.stringify(summary).length > SUMMARY_MAX_CHARS && summary.keys.length > 0) {
     const dropped = summary.keys.pop()!
     delete summary.field_types[dropped]

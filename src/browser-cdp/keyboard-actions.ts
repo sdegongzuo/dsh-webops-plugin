@@ -1,5 +1,3 @@
-/** 键盘按键与修饰键组合的 CDP 派发逻辑（从 provider.ts 拆出以保持职责边界与文件规模）。 */
-
 import type { BrowserKeyModifier } from '../browser/types.ts'
 import type { CdpConnection } from './protocol.ts'
 import {
@@ -9,7 +7,6 @@ import {
   normalizeModifiers,
 } from './provider-helpers.ts'
 
-/** 派发单键或带修饰键组合的真实 CDP 键盘事件；无修饰键保持两次派发，异常时逆序抬起已按下修饰键。 */
 export async function dispatchKeyPress(
   connection: CdpConnection,
   key: string,
@@ -88,7 +85,6 @@ export async function dispatchKeyPress(
           modifiers: activeMask,
         }, options)
       } catch {
-        // 抬起修饰键失败不覆盖原错误。
       }
     }
   }

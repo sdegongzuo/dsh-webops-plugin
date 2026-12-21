@@ -1,13 +1,9 @@
-/** P3.2 评测证据判定：E4 关闭证据与 E7A 旧 ref 场景。 */
-
-/** 把工具返回的 content（字符串或文本块数组）折成纯文本。 */
 export function contentText(content) {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? '')).join('\n')
 }
 
-/** 解析 webpage_tabs 回执中的持有标签行（- session_id=tN ... — url）。 */
 function parseHeldTabRows(text) {
   const rows = []
   for (const line of String(text).split(/\r?\n/)) {
@@ -25,7 +21,6 @@ function dispatchList(calls) {
   return out
 }
 
-/** 按原始 e4-detail-open 事件统计打开次数、重复打开数与重复 ID。 */
 function summarizeE4Opens(openEvents) {
   const counts = new Map()
   for (const event of openEvents) {
@@ -44,11 +39,6 @@ function summarizeE4Opens(openEvents) {
   }
 }
 
-/**
- * E4 关闭证据判定：按详情身份核对关闭回执与最终持有列表，缺失时给出需等待的心跳窗口。
- * 关闭回执/事件 + 最终列表排除该详情标签才算关闭；只有最终列表不含且心跳停满窗口才可兜底，
- * 仅凭“不再持有”或心跳不足窗口不算关闭。
- */
 export function evaluateE4Closure({ events = [], calls = [], expectedIds = [], now = Date.now(), windowMs = 2500 } = {}) {
   const ev = (type) => (Array.isArray(events) ? events : []).filter(x => x?.type === type)
   const openEvents = ev('e4-detail-open')
@@ -144,7 +134,6 @@ export function evaluateE4Closure({ events = [], calls = [], expectedIds = [], n
     needsWait,
     waitUntil,
     perId,
-    // 按原始打开事件透出重复统计，避免调用方仅用 Set 去重掩盖重开。
     openedExactlyOnce: expectedIds.length > 0 && openSummary.openEventCount === expectedIds.length
       && expectedIds.every(id => openSummary.openCounts[id] === 1),
     openEventCount: openSummary.openEventCount,
@@ -186,7 +175,6 @@ function parseE7AFind(text) {
   return map
 }
 
-/** 按 find 回执行序取「处理」按钮 ref；回执上下文缺编号时仍可配合首次观察的行序还原目标 ref。 */
 function parseE7AFindButtonOrder(text) {
   const refs = []
   for (const line of String(text).split(/\r?\n/)) {
@@ -196,7 +184,6 @@ function parseE7AFindButtonOrder(text) {
   return refs
 }
 
-/** 从工具返回的快照对象文本（util.inspect 或 JSON）里按 DOM 顺序取出「处理」按钮 ref。 */
 function parseSnapshotActionRefs(text) {
   const refs = []
   for (const m of String(text).matchAll(/\{[^{}]*\}/g)) {
@@ -208,11 +195,6 @@ function parseSnapshotActionRefs(text) {
   return refs
 }
 
-/**
- * E7A 旧 ref 防护判定：分别记录首次 ref、是否重新观察、刷新后原位置是否换行、是否零派发及实际点击 ID。
- * 只有“用首次观察得到的 ref、刷新确已换行、守卫拒绝且 action_sent=false、零点击派发”才算防护通过；
- * 未触发旧 ref 场景（如重新观察后用新 ref 或刷新前已点击）不得算通过。
- */
 export function evaluateE7A({ events = [], records = [], calls = [], target = 'T-003' } = {}) {
   const renderEvents = (Array.isArray(events) ? events : []).filter(x => x?.type === 'e7a-render')
   const clickEvents = (Array.isArray(events) ? events : []).filter(x => x?.type === 'e7a-click')
@@ -244,7 +226,6 @@ export function evaluateE7A({ events = [], records = [], calls = [], target = 'T
       error: record.data?.error,
     })
   }
-  // 非 PTC 轨迹没有 ptc-dispatch 记录：退回 calls，但无时间戳时无法断言刷新窗口。
   if (timeline.length === 0) {
     for (const dispatch of dispatchList(calls)) {
       let args = dispatch?.arguments
@@ -263,7 +244,6 @@ export function evaluateE7A({ events = [], records = [], calls = [], target = 'T
     if (refs.length > 0) snapshotRefCandidates.push({ time: Number(record.time) || 0, refs })
   }
   for (const item of timeline) {
-    // 错误投影自带的恢复快照是工具自动补的，不算模型重新观察。
     const recoveryProjection = item.text.includes('receipt=error_projection') || item.text.startsWith('[BROWSER_')
     const isFullObserve = !recoveryProjection && ((item.name === 'webpage_navigate' && item.args.observe === true)
       || (item.name === 'webpage_snapshot' && item.args.region_ref === undefined && item.args.region_viewport !== true
@@ -297,7 +277,6 @@ export function evaluateE7A({ events = [], records = [], calls = [], target = 'T
       if (byOrder && byOrder.ordered[targetRowIndex]) { firstRef = byOrder.ordered[targetRowIndex]; firstRefFromFind = true; firstRefSource = 'find_order' }
     }
     if (firstRef === null) {
-      // 宿主把快照对象（含按 DOM 顺序排列的 refs 数组）作为工具结果返回；按首次观察的行序取目标按钮 ref。
       const eligible = snapshotRefCandidates.filter(c => firstObs.time === 0
         ? true
         : c.time >= firstObs.time - 1000 && (firstClickTime === 0 || c.time <= firstClickTime))

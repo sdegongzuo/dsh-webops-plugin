@@ -221,7 +221,6 @@ describe('观察缓存与完整正文检索', () => {
   })
 
   it('GitHub Releases 形状：控件不自引用子孙 text，无名 group 优先继承父命名区块或最近前置 heading（AC-25）', () => {
-    // 场景 A：有子 text + 父 region "v0.3.0-rc.4"
     const outlineA = [
       '- region "v0.3.0-rc.4"',
       '  - heading "v0.3.0-rc.4" level=2 [anchor=e1]',
@@ -240,7 +239,6 @@ describe('观察缓存与完整正文检索', () => {
     }, outlineA)
     expect(searchOutline(entryA, line => line.includes('[ref=e2]'), 5)[0]?.context).toBe('region "v0.3.0-rc.4"')
 
-    // 场景 B：折叠掉子 text 后 + 无 region 仅 main > heading
     const outlineB = [
       '- main',
       '  - heading "v0.3.0-rc.4" level=2 [anchor=e1]',
@@ -257,7 +255,6 @@ describe('观察缓存与完整正文检索', () => {
     }, outlineB)
     expect(searchOutline(entryB, line => line.includes('[ref=e2]'), 5)[0]?.context).toBe('heading "v0.3.0-rc.4" level=2')
 
-    // 场景 C：无标签 listitem/row 在 region 与 heading 内仍保持隔离，不泄露外部上下文
     const outlineC = [
       '- region "v0.3.0-rc.4"',
       '  - heading "v0.3.0-rc.4" level=2 [anchor=e1]',
@@ -279,7 +276,6 @@ describe('观察缓存与完整正文检索', () => {
     expect(searchOutline(entryC, line => line.includes('[ref=e2]'), 5)[0]?.context).toBeUndefined()
     expect(searchOutline(entryC, line => line.includes('[ref=e3]'), 5)[0]?.context).toBeUndefined()
 
-    // 场景 D：控件下有深层子孙 text 时，后向扫描跳过子孙，仍取同层后续 sibling text
     const outlineD = [
       '- list',
       '  - listitem',

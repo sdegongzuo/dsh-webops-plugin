@@ -3,7 +3,6 @@ import { boundsToBox, boxesIntersect, buildOutline, collectDatetimeByBackendId, 
 import type { AxNode, OutlineLine, SnapshotOutline } from './snapshot.ts'
 import { RefRegistry } from './refs.ts'
 
-/** 造一个 AX 节点；省略的字段保持缺省。 */
 function node(partial: Partial<AxNode> & { nodeId: string }): AxNode {
   return {
     ignored: false,
@@ -11,7 +10,6 @@ function node(partial: Partial<AxNode> & { nodeId: string }): AxNode {
   }
 }
 
-/** `Accessibility.getFullAXTree` 的典型形状：一个 rootWebArea，下面挂 div + 表单。 */
 const PAGE: AxNode[] = [
   node({
     nodeId: '1',
@@ -34,7 +32,6 @@ describe('buildOutline', () => {
     expect(text).toContain('heading "Welcome back" level=1')
     expect(text).toContain('textbox "Email"')
     expect(text).toContain('button "Sign in" disabled')
-    // RootWebArea 与 div 都是透明层：它们不该占行，子节点直接落在深度 0。
     expect(text).not.toContain('RootWebArea')
     expect(text).not.toContain('generic')
     expect(outline.lines.every(line => line.depth === 0)).toBe(true)
@@ -112,7 +109,6 @@ describe('buildOutline', () => {
 
     expect(outline.lines).toHaveLength(3)
     expect(outline.truncated).toBe(true)
-    // 截断要可解释：模型据此知道是差 17 行还是差 17000 行。
     expect(outline.droppedElements).toBe(17)
   })
 
@@ -146,7 +142,6 @@ describe('buildOutline', () => {
       '  listitem',
       '    text "One"',
     ])
-    // 结构行不是可操作元素，不该拿到 ref。
     expect(outline.rows).toEqual([])
   })
 
@@ -178,16 +173,13 @@ describe('buildOutline', () => {
   })
 
   it('resolveSnapshotLimits: raises the character budget with the line budget, and clamps', () => {
-    // 只抬行数不抬字符数 = 字符预算先耗尽，「我调大了 max_lines 还是截断」。
     const raised = resolveSnapshotLimits(DEFAULT_SNAPSHOT_LIMITS, 2_000)
     expect(raised.maxLines).toBe(2_000)
     expect(raised.maxOutlineChars).toBeGreaterThanOrEqual(2_000 * 60)
     expect(raised.maxTextLength).toBe(DEFAULT_SNAPSHOT_LIMITS.maxTextLength)
 
-    // 上限封顶，不会因为模型要 10 万行就去渲染 10 万行。
     expect(resolveSnapshotLimits(DEFAULT_SNAPSHOT_LIMITS, 1e9).maxLines).toBe(MAX_SNAPSHOT_LINES)
     expect(resolveSnapshotLimits(DEFAULT_SNAPSHOT_LIMITS, 0).maxLines).toBe(1)
-    // 非法值原样落回默认限额（对象都不换）。
     expect(resolveSnapshotLimits(DEFAULT_SNAPSHOT_LIMITS, Number.NaN)).toBe(DEFAULT_SNAPSHOT_LIMITS)
     expect(resolveSnapshotLimits(DEFAULT_SNAPSHOT_LIMITS, undefined)).toBe(DEFAULT_SNAPSHOT_LIMITS)
   })
@@ -219,18 +211,7 @@ describe('renderOutline', () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// 任务 1：按 (role, name) 折叠重复行
-// ---------------------------------------------------------------------------
 
-/**
- * 造一个 SERP 形状的 AX 树：`results` 条结果，每条 = 标题 link + 摘要 text + 三个重复按钮。
- *
- * 形状照 **真实 Chrome 实测**的树来（2026-09-18 无头 Chrome 153 跑同一张页面得到的输出）：
- * - 重复按钮各自挂在**不同的 listitem** 下 —— 这正是「同父计数」折不到、必须全局计数的原因；
- * - 每个 `button` 下面还有一行**同名的 `text`** —— Chrome 把按钮内部的文本暴露成独立 StaticText。
- *   夹具少了这个子节点，单测能全绿而真实页面上一个都折不到（这个坑真踩过）。
- */
 function serp(results: number): AxNode[] {
   const nodes: AxNode[] = [
     node({
@@ -271,23 +252,17 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     const outline = buildOutline(serp(12))
     const text = outline.lines.map(line => line.text).join('\n')
 
-    // 代表行 + 一行标记，而不是 12 行；标记必须说清「有几个」和「怎么拿回来」。
     expect(text).toContain('(folded) button "翻译此页" ×12 — use webpage_find')
     expect(text.match(/button "翻译此页"/gu)).toHaveLength(2)
-    // 三组重复按钮各折一组。
     expect(outline.foldedRepeats).toBe(33)
-    // 折叠 ≠ 截断：两套计数不许混。
     expect(outline.truncated).toBe(false)
     expect(outline.droppedElements).toBe(0)
   })
 
   it('keeps a ref for every folded instance — folding is a display concern only', () => {
     const outline = buildOutline(serp(12))
-    // 这是折叠方案的第一原则：折叠标记承诺「用 webpage_find 拿全部实例的 ref」，
-    // 若折叠不分配 ref，那句话当场就是假的（find 从 ref 表/底稿里都找不到它们）。
     expect(outline.rows.filter(row => row.name === '翻译此页')).toHaveLength(12)
     expect(outline.rows).toHaveLength(12 + 36)
-    // 折叠前的底稿里一个实例都不少（webpage_find 查的就是它）。
     expect(outline.unfoldedLines.map(line => line.text).filter(t => t.startsWith('button "翻译此页"'))).toHaveLength(12)
   })
 
@@ -297,8 +272,6 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     const keysB = new RefRegistry().publish(outline.rows, false).refs.map(row => row.semanticKey)
     expect(keysA).toEqual(keysB)
     expect(keysA.length).toBeGreaterThan(0)
-    // 5 条 SERP × 重复按钮：无名 listitem 被收成同一段祖先路径，所以「翻译此页」会共享 key。
-    // Step 1 只观测，不要求 unique === length。
     const unique = new Set(keysA).size
     expect(unique).toBeGreaterThan(0)
     expect(unique).toBeLessThan(keysA.length)
@@ -308,7 +281,6 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     const nodes: AxNode[] = Array.from({ length: 8 }, (_unused, index) =>
       node({ nodeId: String(index), role: { value: 'StaticText' }, name: { value: '重复正文' } }))
     const outline = buildOutline(nodes)
-    // 搜索结果标题/摘要是区分两条结果的正文，折了就等于把结果删了。
     expect(outline.foldedRepeats).toBe(0)
     expect(outline.lines).toHaveLength(8)
   })
@@ -318,7 +290,6 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
       node({ nodeId: 'root', role: { value: 'list' }, childIds: ['a', 'b', 'c', 'd', 'e'] }),
     ]
     for (const id of ['a', 'b', 'c', 'd', 'e']) {
-      // 无名 listitem：折了就把结果列表的结构抹平（缩进会把子行变成孤儿）。
       stacked.push(node({ nodeId: id, role: { value: 'listitem' }, childIds: [`${id}-text`] }))
       stacked.push(node({ nodeId: `${id}-text`, role: { value: 'StaticText' }, name: { value: '一行' } }))
     }
@@ -328,24 +299,16 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
   })
 
   it('folds a button together with the same-named label text Chrome nests under it', () => {
-    // 真实树上每个 button 下面都有一行同名 text。折叠必须把它一起收掉：
-    // 留着的话「×5」的标记旁边还杵着 5 行重复标签，噪音只减了一半；它也不是独立元素（没有 ref），
-    // 所以不进 foldedRepeats —— 口径要跟标记里的 ×N 对得上（Σ(×N − 1) === foldedRepeats）。
     const outline = buildOutline(serp(12))
     const text = outline.lines.map(line => line.text).join('\n')
 
     expect(text).not.toContain('text "翻译此页"')
     expect(outline.foldedRepeats).toBe(33)
-    // 底稿里**实例**一行不少（find 要靠它拿 ref）……
     expect(outline.unfoldedLines.map(line => line.text).filter(t => t.startsWith('button "翻译此页"'))).toHaveLength(12)
-    // ……但同名标签行一行都不能进：它们是刻意隐藏的副本，进了底稿就是一条 ref 为空的幻影命中
-    // （模型手里的大纲没有这行，find 却报出来）。2026-09-18 真机全链路套出来的。
     expect(outline.unfoldedLines.map(line => line.text).filter(t => t === 'text "翻译此页"')).toHaveLength(0)
   })
 
   it('never folds a line whose subtree carries content other than its own label, so nothing is swallowed', () => {
-    // 5 个同名可操作容器，每个里面还有一行正文。折掉容器行的话，那 5 行正文会在缩进上
-    // 变成没爹的孤儿（depth 还是 +1，父行却没了），大纲的结构信息当场错乱。
     const nodes: AxNode[] = [
       node({ nodeId: 'root', role: { value: 'list' }, childIds: ['0', '1', '2', '3', '4'] }),
     ]
@@ -363,22 +326,18 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
 
     expect(outline.foldedRepeats).toBe(0)
     expect(outline.lines.map(line => line.text).filter(text => text === 'button "展开"')).toHaveLength(5)
-    // 不折叠 ≠ 不分配 ref：它们本来就在 rows 里。
     expect(outline.rows.filter(row => row.name === '展开')).toHaveLength(5)
   })
 
   it('does not fold a group that is below the threshold', () => {
-    // 3 < 4：阈值真的在起作用，而不是「只要重复就折」。
     const outline = buildOutline(serp(3))
     expect(outline.foldedRepeats).toBe(0)
     expect(outline.lines.map(line => line.text).join('\n')).not.toContain('(folded)')
   })
 
   it('compares the group size against the configured threshold, not a hard-coded 4', () => {
-    // 反向验证：把阈值抬到组大小之上 → 不折；压到组大小之下 → 折。
     expect(buildOutline(serp(12), { ...DEFAULT_SNAPSHOT_LIMITS, foldRepeatThreshold: 13 }).foldedRepeats).toBe(0)
     expect(buildOutline(serp(12), { ...DEFAULT_SNAPSHOT_LIMITS, foldRepeatThreshold: 12 }).foldedRepeats).toBe(33)
-    // 阈值 2 时，3 个重复的组也要折 —— 证明用的是配置值。
     expect(buildOutline(serp(3), { ...DEFAULT_SNAPSHOT_LIMITS, foldRepeatThreshold: 2 }).foldedRepeats).toBe(6)
   })
 
@@ -392,13 +351,11 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
 
     expect(folded).toContain('(folded) button "翻译此页" ×12')
     expect(full).not.toContain('(folded)')
-    // 底稿里每个实例都在，而且各自带着自己的 ref（find 靠它把 ref 交给模型）。
     expect(full.match(/\[ref=e\d+\]/gu)).toHaveLength(48)
     expect(full.length).toBeGreaterThan(folded.length)
   })
 
   it('spends the budget AFTER folding, so the freed lines buy real content', () => {
-    // 40 条尾部链接排在 36 行噪音之后：预算 60 行时，不折叠的话噪音就把预算吃光了。
     const nodes: AxNode[] = [
       ...serp(12),
       ...Array.from({ length: 40 }, (_unused, index) =>
@@ -410,7 +367,6 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     expect(outline.lines).toHaveLength(60)
     expect(outline.truncated).toBe(true)
     expect(outline.foldedRepeats).toBe(33)
-    // 折掉的 33 行换来的正是这 17 条正文链接（`lines` 里尚未回填 ref，那一步在 renderOutline）。
     expect(text).toContain('link "尾部 16"')
     expect(text).not.toContain('link "尾部 17"')
   })
@@ -496,12 +452,8 @@ describe('buildOutline：小规模表格行内动作控件免折叠（AC-18）',
   })
 })
 
-// ---------------------------------------------------------------------------
-// 同名链去重：一条祖先链上同一个名字只印一次
-// ---------------------------------------------------------------------------
 
 describe('buildOutline：同名链去重（2026-09-18）', () => {
-  /** 真实树上的一条结果标题：`heading "X" > link "X" > text "X"` 三行同文。 */
   function titleChain(name: string): AxNode[] {
     return [
       node({ nodeId: 'li', role: { value: 'listitem' }, childIds: ['h'] }),
@@ -527,16 +479,12 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
     const outline = buildOutline(titleChain('Rust 官方文档'))
     const text = outline.lines.map(line => line.text).join('\n')
 
-    // 三行同文只留一行（`listitem` 是结构行，本来就在），留下的必须是**带 ref 的那行**
-    // —— 留 heading 会把寻址能力删掉。
     expect(outline.lines.map(line => line.text)).toEqual(['listitem', 'link "Rust 官方文档"'])
     expect(outline.lines[1]?.targetRow).toBe(0)
     expect(outline.dedupedLines).toBe(2)
-    // 去重不是截断、也不是折叠，三套计数互不串味。
     expect(outline.truncated).toBe(false)
     expect(outline.droppedElements).toBe(0)
     expect(outline.foldedRepeats).toBe(0)
-    // ref 照旧分配（去重只影响打印）。
     expect(outline.rows).toEqual([{
       role: 'link',
       name: 'Rust 官方文档',
@@ -551,9 +499,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
     const publication = registry.publish(outline.rows, outline.truncated)
 
     const full = renderOutline(outline, publication.refs, { unfoldRepeats: true })
-    // 底稿 = 打印行 ∪ 被折叠的实例行。这里没有折叠，所以底稿就是打印的那两行 ——
-    // 被去重掉的 `heading` / `text` **不进底稿**：它们已经从 `link` 那行读到了同样的名字，
-    // 留在底稿里只会让 webpage_find 多报两条 ref 为空的幻影命中。
     expect(full.split('\n')).toHaveLength(2)
     expect(full).not.toContain('(folded)')
     expect(full).toContain('link "Rust 官方文档" [ref=e1]')
@@ -562,7 +507,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
   })
 
   it('prefers the richer non-actionable row when no row in the chain is actionable', () => {
-    // heading `level=3` 比裸 text 多一个属性，留它。
     const outline = buildOutline([
       node({
         nodeId: 'h',
@@ -578,7 +522,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
   })
 
   it('never dedupes siblings or unrelated duplicates — only a real ancestor chain', () => {
-    // 两条结果各有一段**不同**的摘要，另外两条同名的兄弟 text 也不能互相吃掉。
     const outline = buildOutline([
       node({ nodeId: 'root', role: { value: 'list' }, childIds: ['a', 'b'] }),
       node({ nodeId: 'a', role: { value: 'listitem' }, childIds: ['a1'] }),
@@ -595,7 +538,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
       node({ nodeId: 'li', role: { value: 'listitem' }, childIds: ['a', 's'] }),
       node({ nodeId: 'a', role: { value: 'link' }, name: { value: '结果 A' }, childIds: ['t'], backendDOMNodeId: 1 }),
       node({ nodeId: 't', role: { value: 'StaticText' }, name: { value: '结果 A' } }),
-      // 摘要挂在 listitem 下，祖先链上没有同名行 → 必须照旧打印。
       node({ nodeId: 's', role: { value: 'StaticText' }, name: { value: '这是 A 的摘要' } }),
     ])
     expect(outline.lines.map(line => line.text)).toEqual([
@@ -620,9 +562,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
   })
 
   it('re-normalizes indentation after removing a middle layer, so siblings stay aligned', () => {
-    // 真机实测的坑（2026-09-18）：抽掉 `heading` 之后，留下的 `link` 还顶着一层空缩进 ——
-    // 后面那条摘要却是浅一级，两份同属一个 listitem 的行看起来像大纲坏了。
-    // 所以保留行的 depth 要按「保留行里还有几层祖先」重算，而不是照抄原始 depth。
     const outline = buildOutline([
       node({ nodeId: 'li', role: { value: 'listitem' }, childIds: ['h', 's'] }),
       node({
@@ -648,13 +587,11 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
       [1, 'link "结果 A"'],
       [1, 'text "结果 A 的摘要"'],
     ])
-    // 通用不变量：任何一行最多比上一行深一级 —— 去掉中间层后不许出现缩进断层。
     outline.lines.forEach((line, index) => {
       if (index === 0) return
       const previous = outline.lines[index - 1] as OutlineLine
       expect(line.depth).toBeLessThanOrEqual(previous.depth + 1)
     })
-    // 底稿 = 打印行 ∪ 折叠实例（这里没有折叠），所以与上面同构；被去重的两行不在里面。
     expect(outline.unfoldedLines.map(line => [line.depth, line.text])).toEqual([
       [0, 'listitem'],
       [1, 'link "结果 A"'],
@@ -663,7 +600,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
   })
 
   it('never dedupes a chain that carries more than one actionable row', () => {
-    // 护栏：去重要留谁都是猜，而丢掉的那行带着一个可用的 ref —— 省一行的收益换不来少一个能点的元素。
     const outline = buildOutline([
       node({ nodeId: 'li', role: { value: 'listitem' }, childIds: ['a'] }),
       node({ nodeId: 'a', role: { value: 'link' }, name: { value: '同名' }, childIds: ['b'], backendDOMNodeId: 1 }),
@@ -672,7 +608,6 @@ describe('buildOutline：同名链去重（2026-09-18）', () => {
 
     expect(outline.lines.map(line => line.text)).toEqual(['listitem', 'link "同名"', 'link "同名"'])
     expect(outline.dedupedLines).toBe(0)
-    // 两个 ref 都还在，两个都能点。
     expect(outline.rows).toHaveLength(2)
   })
 })
@@ -708,7 +643,6 @@ describe('geometry region helpers', () => {
 describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
   const LONG_PARAGRAPH = 'This is a very long paragraph whose tail carries a unique marker: '
     + 'x'.repeat(140) + ' TAIL_MARKER_9F2.'
-  /** 造一棵「长段落 + 代码块（同级 statictext 被高亮拆行）」的树。 */
   const READ_PAGE: AxNode[] = [
     node({ nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'], backendDOMNodeId: 1 }),
     node({ nodeId: '2', role: { value: 'generic' }, childIds: ['3', '4'], backendDOMNodeId: 2 }),
@@ -723,7 +657,6 @@ describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
     expect(preview).toContain('…')
     expect(preview).toContain('TAIL_MARKER_9F2.')
     expect(preview?.length).toBeLessThanOrEqual(DEFAULT_SNAPSHOT_LIMITS.maxTextLength + 'text ""'.length)
-    // 底稿行带着未裁切全文（换行/缩进原样），尾部标记能被 full_text 读取拿到。
     const full = outline.unfoldedLines.find(line => line.full?.includes('TAIL_MARKER_9F2'))
     expect(full?.full).toBe(LONG_PARAGRAPH)
   })
@@ -740,9 +673,6 @@ describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
   })
 
   it('concatenates sibling statictext runs verbatim: runs already carry the whitespace', () => {
-    // 真实 Chromium AX 形状：高亮把代码拆成一段段 staticText，**空白/换行本身也是独立的
-    // staticText run**（对应 DOM 里的空白文本节点）。按序原样连接就是渲染出的原文；
-    // 任何外加分隔符（旧的 '\n'）都是往原文里塞页面没有的字符。
     const tree: AxNode[] = [
       node({ nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'], backendDOMNodeId: 1 }),
       node({ nodeId: '2', role: { value: 'generic' }, childIds: ['3'], backendDOMNodeId: 2 }),
@@ -757,7 +687,6 @@ describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
   })
 
   it('保留 code 内 generic 包装的实体 token，且不串联相邻代码块和普通段落', () => {
-    // 真实 MDN AX：code -> StaticText R, generic -> StaticText &amp;, StaticText B。
     const tree: AxNode[] = [
       node({ nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '9', '12'] }),
       node({ nodeId: '2', role: { value: 'code' }, childIds: ['3', '4', '6'] }),
@@ -780,10 +709,6 @@ describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
   })
 
   it('MDN-B（2026-10-08 独立验收）：token 级高亮 run 拼回的是原始连续代码，不是逐 token 换行', () => {
-    // 证据 MDN-code-format-mismatch.json：Control_flow_and_error_handling 的 checkData
-    // 在 AX 里被拆成 token 级 staticText（"function"、" "、"checkData"、…，空白 run 单独成节点），
-    // 旧实现按 '\n' join，把 `function checkData() {…}` 打成了每 token 一行，模板字符串里
-    // 也多出换行 —— 代码格式与字符串语义都被改掉。真实 shadowRoot.textContent 是连续原文。
     const tokens = [
       'function', ' ', 'checkData', '(', ')', ' ', '{', '\n  ',
       'if', ' ', '(', 'document', '.', 'form1', '.', 'threeChar', '.', 'value', '.', 'length',
@@ -798,8 +723,6 @@ describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
       '}',
     ]
     const original = tokens.join('')
-    // 与证据里 mdn-code-example.shadowRoot.textContent 的代码段逐字一致：
-    // 模板字符串内部的真实换行（` 后的 \n）属于原文，必须保留。
     expect(original).toBe(
       'function checkData() {\n'
       + '  if (document.form1.threeChar.value.length === 3) {\n'
@@ -842,7 +765,6 @@ describe('buildOutline：正文读取（项 3 · 2026-10-07）', () => {
   })
 })
 
-/** 十轮长对话的 AX 形状：前面是旧轮回答，末尾是本轮回答 + 发送按钮。 */
 function longConversationPage(rounds: number): AxNode[] {
   const ids = Array.from({ length: rounds * 2 + 1 }, (_, index) => `n${String(index)}`)
   return [
@@ -870,7 +792,6 @@ describe('sliceOutlineTail（文档尾部有界读取 · 会话 07e69431）', ()
     expect(texts.join('\n')).toContain('button "发送"')
     expect(texts.join('\n')).not.toContain('第 1 轮回答')
     expect(omittedLines).toBe(source.lines.length - 4)
-    // 主动省略 ≠ 预算截断：droppedElements 仍按源如实带出，不混成一个数。
     expect(outline.truncated).toBe(source.truncated)
     expect(outline.droppedElements).toBe(source.droppedElements)
     expect(outline.foldedRepeats).toBe(0)
@@ -885,7 +806,6 @@ describe('sliceOutlineTail（文档尾部有界读取 · 会话 07e69431）', ()
       expect(line.targetRow).toBeGreaterThanOrEqual(0)
       expect(line.targetRow).toBeLessThan(outline.rows.length)
     }
-    // 尾部 4 行里只有末尾这一轮的 heading 锚点与发送按钮可寻址，前面的轮次一律不发布。
     expect(outline.rows.length).toBeGreaterThan(0)
     expect(outline.rows.length).toBeLessThan(source.rows.length)
     expect(outline.rows.map(row => row.name)).toContain('发送')
@@ -893,8 +813,6 @@ describe('sliceOutlineTail（文档尾部有界读取 · 会话 07e69431）', ()
   })
 
   it('find 底稿按行身份对齐，不依赖两份数组的对象引用', () => {
-    // 直接构造「打印行」与「底稿行」是两个不同对象、只共享 lineId 的情形：
-    // buildOutline 的 normalizeDepths 分别对两份数组跑，真实链路里就会出现这种形状。
     const mk = (lineId: number, text: string, extra = false): OutlineLine =>
       ({ depth: 0, text, lineId, ...extra ? { full: `${text} 的完整原文` } : {} })
     const source: SnapshotOutline = {
@@ -905,8 +823,6 @@ describe('sliceOutlineTail（文档尾部有界读取 · 会话 07e69431）', ()
     const { outline, omittedLines } = sliceOutlineTail(source, 2)
     expect(omittedLines).toBe(2)
     expect(outline.lines.map(line => line.text)).toEqual(['×3 个重复', '本轮回答'])
-    // 起点是折叠标记行时必须从「代表行之后」切底稿：该折叠组的实例不能整段丢掉，
-    // 否则打印大纲还留着 ×N 标记，find 却再也拿不回它们的 ref。
     expect(outline.unfoldedLines.map(line => line.text)).toEqual(['折叠实例', '本轮回答'])
     expect(outline.unfoldedLines[0]?.full).toBe('折叠实例 的完整原文')
   })
@@ -962,7 +878,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
         childIds: ['desc-wrap', 'filled-wrap', 'plain', 'region-ed', 'fans-wrap', 'native', 'nested'],
         backendDOMNodeId: 1,
       }),
-      // 简介：空 Quill 编辑器（无 role="textbox"）+ 隐藏辅助框
       node({ nodeId: 'desc-wrap', role: { value: 'generic' }, childIds: ['desc-h', 'desc-ed', 'desc-clip', 'desc-aux'] }),
       node({ nodeId: 'desc-h', role: { value: 'heading' }, name: { value: '简介' }, backendDOMNodeId: 10 }),
       node({
@@ -991,7 +906,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
         backendDOMNodeId: 3,
       }),
       node({ nodeId: 'desc-aux-txt', role: { value: 'StaticText' }, name: { value: 'aaaaaaaa' }, properties: [{ name: 'editable', value: { value: 'plaintext' } }] }),
-      // 非空 Quill 编辑器
       node({ nodeId: 'filled-wrap', role: { value: 'generic' }, childIds: ['filled-ed'] }),
       node({
         nodeId: 'filled-ed',
@@ -1004,7 +918,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
       }),
       node({ nodeId: 'filled-p', role: { value: 'paragraph' }, childIds: ['filled-txt'], properties: [{ name: 'editable', value: { value: 'richtext' } }] }),
       node({ nodeId: 'filled-txt', role: { value: 'StaticText' }, name: { value: '已有简介内容' }, properties: [{ name: 'editable', value: { value: 'richtext' } }] }),
-      // contenteditable="plaintext-only"
       node({
         nodeId: 'plain',
         role: { value: 'generic' },
@@ -1012,7 +925,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
         properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'plaintext' } }],
         backendDOMNodeId: 80,
       }),
-      // role="region" + contenteditable="true"
       node({
         nodeId: 'region-ed',
         role: { value: 'region' },
@@ -1020,7 +932,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
         properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
         backendDOMNodeId: 13,
       }),
-      // 第二个独立 Quill 编辑器（粉丝动态）
       node({ nodeId: 'fans-wrap', role: { value: 'generic' }, childIds: ['fans-h', 'fans-ed'] }),
       node({ nodeId: 'fans-h', role: { value: 'heading' }, name: { value: '粉丝动态' }, backendDOMNodeId: 58 }),
       node({
@@ -1030,7 +941,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
         properties: [{ name: 'focusable', value: { value: true } }, { name: 'editable', value: { value: 'richtext' } }],
         backendDOMNodeId: 59,
       }),
-      // 原生 input（shadow DOM 里也带 editable=plaintext，不能重复发 ref）
       node({
         nodeId: 'native',
         role: { value: 'textbox' },
@@ -1048,7 +958,6 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
         backendDOMNodeId: 102,
       }),
       node({ nodeId: 'native-txt', role: { value: 'StaticText' }, name: { value: 'Test' }, properties: [{ name: 'editable', value: { value: 'plaintext' } }] }),
-      // 嵌套 contenteditable + contenteditable="false" 孤岛中的可编辑节点
       node({
         nodeId: 'nested',
         role: { value: 'generic' },
@@ -1084,36 +993,29 @@ describe('buildOutline：通用 contenteditable 宿主识别与辅助输入过�
     const outline = buildOutline(tree, DEFAULT_SNAPSHOT_LIMITS, { hiddenEditableIds })
     const rendered = outline.lines.map(line => `${'  '.repeat(line.depth)}${line.text}`).join('\n')
 
-    // 真实编辑器全部拿到独立 ref
     const ids = outline.rows.map(row => row.backendNodeId)
-    expect(ids).toContain(29) // 简介
-    expect(ids).toContain(49) // 非空简介
-    expect(ids).toContain(80) // plaintext-only
-    expect(ids).toContain(13) // role=region contenteditable
-    expect(ids).toContain(59) // 粉丝动态
-    expect(ids).toContain(101) // 原生 input
-    expect(ids).toContain(87) // 外层嵌套编辑器
-    expect(ids).toContain(90) // contenteditable=false 孤岛内编辑器
-    expect(ids).toContain(91) // 岛内按钮
+    expect(ids).toContain(29)
+    expect(ids).toContain(49)
+    expect(ids).toContain(80)
+    expect(ids).toContain(13)
+    expect(ids).toContain(59)
+    expect(ids).toContain(101)
+    expect(ids).toContain(87)
+    expect(ids).toContain(90)
+    expect(ids).toContain(91)
 
-    // 辅助节点、剪贴板、shadow 子节点与同级嵌套子编辑器不拿到 ref
-    expect(ids).not.toContain(3)   // mention-hidden-input
-    expect(ids).not.toContain(33)  // ql-clipboard
-    expect(ids).not.toContain(102) // input 内部 shadow generic
-    expect(ids).not.toContain(88)  // 直接嵌套的可编辑子节点
+    expect(ids).not.toContain(3)
+    expect(ids).not.toContain(33)
+    expect(ids).not.toContain(102)
+    expect(ids).not.toContain(88)
 
-    // 辅助输入中的既有正文 "aaaaaaaa" 不应作为孤儿文本暴露到大纲
     expect(rendered).not.toContain('aaaaaaaa')
-    // 空编辑器不输出 value=""
     expect(rendered).not.toContain('value=""')
-    // 非空隐式编辑器保留 value，不重复打印单段同名 StaticText
     expect(rendered).toContain('textbox value="已有简介内容" editable=richtext')
     expect(rendered.match(/已有简介内容/gu)).toHaveLength(1)
-    // region + contenteditable 也按可编辑宿主展示
     expect(rendered).toContain('textbox "区域可编辑" editable=richtext')
     expect(rendered).toContain('textbox "纯文本编辑" editable=plaintext')
 
-    // countReferenceableRows 与 buildOutline 严格一致
     expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, { hiddenEditableIds })).toBe(outline.rows.length)
   })
 })
@@ -1187,7 +1089,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
       'link "Mail" url=mailto:a@b.com',
     ])
 
-    // 未传 pageUrl 时从 RootWebArea.url 回退解析
     const withRootUrl = buildOutline([
       node({
         nodeId: 'root',
@@ -1203,7 +1104,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
       'link "Avatar" url=https://avatars.githubusercontent.com/u/1',
     ])
 
-    // 两者均无时保持完整 URL
     const withoutOrigin = buildOutline([nodes[1]!])
     expect(withoutOrigin.lines[0]?.text).toBe('link "Repo" url=https://github.com/deepseek-ai/deepseek-harness')
   })
@@ -1235,7 +1135,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
         properties: [{ name: 'url', value: { value: 'https://github.com/deepseek-ai/deepseek-harness/releases' } }],
         childIds: ['reg', 'dir', 'assets', 'clipped-link', 'dup-list'],
       }),
-      // 多锚点链：region > heading[anchor] > text + link[ref] > text
       node({
         nodeId: 'reg',
         role: { value: 'region' },
@@ -1263,7 +1162,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
         backendDOMNodeId: 11,
       }),
       node({ nodeId: 'l-t', role: { value: 'StaticText' }, name: { value: 'v0.3.0-rc.3' } }),
-      // 目录链接
       node({
         nodeId: 'dir',
         role: { value: 'link' },
@@ -1273,7 +1171,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
         backendDOMNodeId: 12,
       }),
       node({ nodeId: 'dir-t', role: { value: 'StaticText' }, name: { value: 'apps' } }),
-      // Assets 3 按钮：多 span 子文本 + 空白
       node({
         nodeId: 'assets',
         role: { value: 'button' },
@@ -1285,7 +1182,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
       node({ nodeId: 'a-t1', role: { value: 'StaticText' }, name: { value: 'Assets' } }),
       node({ nodeId: 'a-ws', role: { value: 'StaticText' }, name: { value: ' ' } }),
       node({ nodeId: 'a-t2', role: { value: 'StaticText' }, name: { value: '3' } }),
-      // 子文本被裁切时不得折叠，以免丢失 fullText 缓存
       node({
         nodeId: 'clipped-link',
         role: { value: 'link' },
@@ -1294,7 +1190,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
         backendDOMNodeId: 14,
       }),
       node({ nodeId: 'clipped-t', role: { value: 'StaticText' }, name: { value: longChild } }),
-      // 4 个多 span 重复按钮，mirrorRowsOf 应能完整折叠且不留残余标签行
       node({ nodeId: 'dup-list', role: { value: 'list' }, childIds: ['db0', 'db1', 'db2', 'db3'] }),
       ...[0, 1, 2, 3].flatMap(i => [
         node({ nodeId: `db${i}`, role: { value: 'button' }, name: { value: 'Assets 3' }, childIds: [`db${i}-a`, `db${i}-s`, `db${i}-n`], backendDOMNodeId: 100 + i }),
@@ -1314,12 +1209,9 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
     expect(rendered).toContain('url=/deepseek-ai/deepseek-harness/releases/tag/v0.3.0-rc.3')
     expect(rendered).toContain('url=/deepseek-ai/deepseek-harness/tree/main/apps')
     expect(rendered).toContain('(folded) button "Assets 3" ×5')
-    // 锚点与链接 ref 都完整保留
     expect(outline.rows.filter(row => row.backendNodeId === 10 && row.anchor === true)).toHaveLength(1)
     expect(outline.rows.filter(row => row.backendNodeId === 11 && row.anchor !== true)).toHaveLength(1)
-    // 被裁切的子文本及其 full 原文完整保留
     expect(outline.unfoldedLines.some(line => line.full === longChild)).toBe(true)
-    // 无空 `- text` 行
     expect(outline.lines.some(line => line.text === 'text')).toBe(false)
   })
 
@@ -1330,9 +1222,6 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
         nodes: {
           backendNodeId: [100, 101, 102, 103, 104, 105, 106, 107],
           parentIndex: [-1, 0, 1, 2, 0, 0, 0, 0],
-          // 1: <relative-time datetime="2026-12-17T11:51:53Z">, 2: shadowRoot, 3: #text("4 days ago")
-          // 4: <time datetime="2026-12-16T08:22:41Z">
-          // 5/6/7: 无效空白、超长、含换行
           attributes: [[], [1, 2], [], [], [1, 3], [1, 4], [1, 5], [1, 6]],
         },
       }],
@@ -1348,15 +1237,11 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
 
     const nodes: AxNode[] = [
       node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['cell', 'same', 'already', 'dup'], backendDOMNodeId: 100 }),
-      // 同文 cell 与子 text：去重后仍保留 [ISO]
       node({ nodeId: 'cell', role: { value: 'cell' }, name: { value: '4 days ago' }, childIds: ['rt'], backendDOMNodeId: 200 }),
       node({ nodeId: 'rt', role: { value: 'generic' }, childIds: ['rtText'], backendDOMNodeId: 101 }),
       node({ nodeId: 'rtText', role: { value: 'StaticText' }, name: { value: '4 days ago' }, backendDOMNodeId: 103 }),
-      // 独立 <time> 元素
       node({ nodeId: 'same', role: { value: 'StaticText' }, name: { value: '5 days ago' }, backendDOMNodeId: 104 }),
-      // 文本已含相同 datetime 时不重复附加
       node({ nodeId: 'already', role: { value: 'StaticText' }, name: { value: '2026-12-16T08:22:41Z' }, backendDOMNodeId: 104 }),
-      // 父节点已标注同 datetime 时子节点不重复标注
       node({ nodeId: 'dup', role: { value: 'cell' }, name: { value: '发布于' }, childIds: ['dupChild'], backendDOMNodeId: 104 }),
       node({ nodeId: 'dupChild', role: { value: 'StaticText' }, name: { value: '5 days ago' }, backendDOMNodeId: 104 }),
     ]

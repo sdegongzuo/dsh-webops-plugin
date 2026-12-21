@@ -5,10 +5,6 @@ import {
   type ExecuteScriptErrorLike,
 } from './execute-error-location.ts'
 
-// 与包装器一致：`new AsyncFunction(code + '\n//# sourceURL=' + marker)`。
-// 实测口径（2026-12-19）：Node 26.13.1 与真实 Headless Chromium 159 的偏移一致——
-// 堆栈行号 = 用户行号 + 2，列号是 1-based UTF-16 列（emoji 占 2 列，制表符占 1 列），
-// `\r\n`、`\r`、`\u2028`、`\u2029` 都算行终止符。
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => () => Promise<unknown>
 const MARKER = 'exec-marker-1'
 
@@ -55,7 +51,6 @@ describe('locateExecuteError', () => {
   it('maps a multi-line synchronous throw to the user line and column', async () => {
     const code = 'const a = 1\nthrow new Error("boom")'
     const error = await captureRuntimeError(code)
-    // 真实 V8 帧：用户第 2 行 -> 堆栈第 4 行，列 7 指向 `new`。
     expect(error.stack).toContain(`at eval (${MARKER}:4:7)`)
     expect(locateExecuteError(code, MARKER, error)).toEqual({
       line: 2,
@@ -92,7 +87,6 @@ describe('locateExecuteError', () => {
       'await inner()',
     ].join('\n')
     const error = await captureRuntimeError(code)
-    // 首帧是函数内部帧 `at inner (marker:4:9)`，不是最外层 eval 帧。
     expect(error.stack).toContain(`at inner (${MARKER}:4:9)`)
     expect(locateExecuteError(code, MARKER, error)).toEqual({
       line: 2,
@@ -115,14 +109,11 @@ describe('locateExecuteError', () => {
     ].join('\n')
     const error = await captureRuntimeError(code)
     expect(error.stack).toContain(`at g (${MARKER}:5:9)`)
-    // 用户第 5 行 -> 堆栈第 7 行；vitest 下外层帧是 `at eval`，原生顶层 await 是 `at async eval`。
     expect(error.stack).toMatch(new RegExp(`at (?:async )?eval \\(${MARKER}:7:1\\)`))
     expect(locateExecuteError(code, MARKER, error)).toMatchObject({ line: 3, column: 9 })
   })
 
   it('parses an async eval frame as the first frame', () => {
-    // 真实 Chromium/Node 都出现过 `at async eval (marker:4:1)` 这种形状；
-    // 这里直接按实测形状构造首帧，验证解析器接受 async 前缀。
     const code = '// ' + 'a'.repeat(70)
     const error: ExecuteScriptErrorLike = {
       phase: 'runtime',
@@ -164,7 +155,6 @@ describe('locateExecuteError', () => {
   it('counts columns in UTF-16 code units with emoji and tabs', async () => {
     const code = 'const label = "😀";\tconst value = null; value.x'
     const error = await captureRuntimeError(code)
-    // 1-based UTF-16：emoji 占 2 列，制表符占 1 列；`x` 在 0-based 46 -> 列 47。
     expect(code.indexOf('value.x')).toBe(40)
     expect(error.stack).toContain(`at eval (${MARKER}:3:47)`)
     expect(locateExecuteError(code, MARKER, error)).toEqual({
@@ -312,7 +302,6 @@ describe('locateExecuteError', () => {
   it('ignores a forged frame inside message even when it points at a valid earlier column', async () => {
     const code = `throw new Error("boom\\n    at eval (${MARKER}:3:1)")`
     const error = await captureRuntimeError(code)
-    // 伪造帧声称列 1；真实帧是列 7。
     expect(error.stack).toContain(`Error: boom\n    at eval (${MARKER}:3:1)\n    at eval (${MARKER}:3:7)`)
     expect(locateExecuteError(code, MARKER, error)).toMatchObject({ line: 1, column: 7 })
   })
@@ -343,18 +332,14 @@ describe('locateExecuteError', () => {
     expect(code.length).toBe(23)
     const base: ExecuteScriptErrorLike = { phase: 'runtime', name: 'Error', message: 'boom' }
     const withStack = (frame: string): ExecuteScriptErrorLike => ({ ...base, stack: `Error: boom\n    at eval (${frame})` })
-    // 包装器两行（堆栈 1/2 行）与越界行。
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:1:1`))).toBeUndefined()
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:2:1`))).toBeUndefined()
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:4:1`))).toBeUndefined()
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:99:1`))).toBeUndefined()
-    // 列 0 与列 24（行宽 23，列必须落在 1..23）。
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:3:0`))).toBeUndefined()
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:3:24`))).toBeUndefined()
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:3:9999`))).toBeUndefined()
-    // 源名必须与 marker 完全相等。
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}-x:3:7`))).toBeUndefined()
-    // 边界内的列 23 仍然有效。
     expect(locateExecuteError(code, MARKER, withStack(`${MARKER}:3:23`))).toMatchObject({ line: 1, column: 23 })
   })
 
@@ -377,7 +362,6 @@ describe('locateExecuteError', () => {
     const emptyMessage = await captureRuntimeError(emptyMessageCode)
     expect(emptyMessage.stack).toContain(`at eval (${MARKER}:3:7)`)
     expect(locateExecuteError(emptyMessageCode, MARKER, emptyMessage)).toMatchObject({ line: 1, column: 7 })
-    // 原生 Node/Chromium 的空 message 堆栈头是 `Error`（无冒号），vitest 的 prepareStackTrace 是 `Error: `。
     expect(locateExecuteError(emptyMessageCode, MARKER, {
       phase: 'runtime',
       name: 'Error',
@@ -389,7 +373,6 @@ describe('locateExecuteError', () => {
     const emptyName = await captureRuntimeError(emptyNameCode)
     expect(emptyName.stack).toMatch(/^(?:noname|Error: noname)\n/)
     expect(locateExecuteError(emptyNameCode, MARKER, emptyName)).toMatchObject({ line: 1, column: 11 })
-    // 原生 V8 空 name 只输出 message，不带 `Error:` 前缀。
     expect(locateExecuteError(emptyNameCode, MARKER, {
       phase: 'runtime',
       name: '',

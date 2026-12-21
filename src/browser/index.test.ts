@@ -19,16 +19,9 @@ import type {
 
 const SESSION = { url: 'https://example.com/', title: 'Example', epoch: 3 }
 
-/** 两个宿主对话 —— 多会话用例里它们共用同一个浏览器实例。 */
 const ALICE: BrowserCaller = { ownerId: 'alice' }
 const BOB: BrowserCaller = { ownerId: 'bob' }
 
-/**
- * 一个会记账的 provider 桩。
- *
- * `calls` 是这套测试最要紧的一件东西：`BROWSER_TAB_NOT_HELD` 的验收判据不只是「报错」，
- * 而是「**报错之前一个页面命令都没发**」—— 拒绝必须发生在派发之前。
- */
 interface StubProvider extends BrowserProvider {
   readonly calls: string[]
   readonly invalidated: string[]
@@ -57,12 +50,8 @@ function makeProvider(id: string, available: boolean): StubProvider {
       calls.push(`open:${sessionId}`)
       return Promise.resolve({ id: sessionId, url, title: SESSION.title, epoch: SESSION.epoch })
     },
-    // `url` 现在是可选的（B2-b 起还有 `history` 这条路）；桩里回退到默认地址，
-    // 好让「history 导航」这类请求也能过 `BrowserSession` 的类型。
     navigate: (request: BrowserNavigateRequest) => {
       calls.push(`navigate:${request.sessionId}`)
-      // 与真实 provider 一致：导航**无论成功与否**都作废既有 ref（provider.ts `navigate()`
-      // 里 `session.refs.invalidate()`）。桩若省略这一步，「导航后旧 ref 失效」就没有证据。
       invalidated.push(request.sessionId)
       const url = request.url ?? SESSION.url
       const existing = sessions.get(request.sessionId)
@@ -72,8 +61,6 @@ function makeProvider(id: string, available: boolean): StubProvider {
     observe: (request: BrowserObserveRequest) => {
       calls.push(`observe:${request.sessionId}`)
       if (request.kind === 'snapshot' && request.region === undefined) pendingReobserve.delete(request.sessionId)
-      // 地址 / 标题取自**这个会话当前的状态**，不是常量：`open` 复用路径的回执要求
-      // 「url/title 是本次真的观察到的值」，桩若一律回常量，那条要求就没法被证伪。
       const known = sessions.get(request.sessionId)
       return Promise.resolve({
         kind: 'snapshot' as const,
@@ -180,14 +167,12 @@ function makeProvider(id: string, available: boolean): StubProvider {
   }
 }
 
-/** 挂一个 BrowserRuntime 到全新根上下文。 */
 async function mountBrowser(config: ConstructorParameters<typeof BrowserRuntime>[1] = {}): Promise<BrowserRuntime> {
   const ctx = new Context()
   await ctx.plugin(BrowserRuntime, config)
   return ctx.browser
 }
 
-/** 挂一个 Runtime + 一个可用 provider，返回两者。 */
 async function mountWithProvider(
   config: ConstructorParameters<typeof BrowserRuntime>[1] = {},
 ): Promise<{ browser: BrowserRuntime; provider: StubProvider }> {
@@ -197,12 +182,6 @@ async function mountWithProvider(
   return { browser, provider }
 }
 
-/**
- * 挂一个 Runtime + provider，并拿到「收编一个弹窗」的通报口。
- *
- * 家族用例要造真实的父子关系，而 `adoptChild` 住在租约表里（私有）；唯一公开的入口就是
- * provider 的 `onSessionAdopted` 通报 —— 走它，测试才是在验接线而不是绕过接线。
- */
 async function mountWithAdoptingProvider(): Promise<{
   browser: BrowserRuntime
   provider: StubProvider
@@ -469,7 +448,6 @@ describe('BrowserRuntime tab ownership', () => {
     const { browser, provider } = await mountWithProvider()
     await expect(browser.open({}, undefined))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_CALLER_REQUIRED' }))
-    // 身份是硬前置：provider 一次都不该被碰到 —— 否则「没身份」这条路径会变成放行。
     expect(provider.calls).toEqual([])
   })
 
@@ -478,14 +456,12 @@ describe('BrowserRuntime tab ownership', () => {
     const alice = await browser.open({}, ALICE)
     await browser.open({}, BOB)
 
-    // A 自带 t1，B 自带 t2：各自的清单里只有自己那一个。
     await expect(browser.tabs({ kind: 'list' }, ALICE)).resolves.toMatchObject({
       tabs: [expect.objectContaining({ sessionId: alice.id })],
     })
     await expect(browser.tabs({ kind: 'list' }, BOB)).resolves.toMatchObject({
       tabs: [expect.objectContaining({ sessionId: 's2' })],
     })
-    // 空闲清单里什么都没有：两个标签都有主人。
     await expect(browser.tabs({ kind: 'list', scope: 'available' }, ALICE))
       .resolves.toMatchObject({ tabs: [] })
 
@@ -503,7 +479,6 @@ describe('BrowserRuntime tab ownership', () => {
     await expect(browser.revalidate({ sessionId: alice.id, refs: ['e1'] }, BOB)).rejects.toThrow(refused)
     await expect(browser.tabs({ kind: 'activate', sessionId: alice.id }, BOB)).rejects.toThrow(refused)
     await expect(browser.tabs({ kind: 'close', sessionId: alice.id }, BOB)).rejects.toThrow(refused)
-    // 越权必须**在派发之前**被拒：provider 侧一个页面命令都没收到。
     expect(provider.calls.slice(before)).toEqual([])
   })
 
@@ -512,13 +487,11 @@ describe('BrowserRuntime tab ownership', () => {
     const alice = await browser.open({}, ALICE)
 
     await browser.tabs({ kind: 'release', sessionId: alice.id }, ALICE)
-    // 释放要作废 ref 纪元：新主人不可能沿用上一任的 ref。
     expect(provider.invalidated).toContain(alice.id)
 
     await expect(browser.tabs({ kind: 'list', scope: 'available' }, BOB)).resolves.toMatchObject({
       tabs: [{ sessionId: alice.id, lease: { state: 'available' } }],
     })
-    // 空闲清单**只给 id**，不泄露标题与地址。
     const idle = await browser.tabs({ kind: 'list', scope: 'available' }, BOB)
     expect(idle.tabs[0]?.url).toBeUndefined()
     expect(idle.tabs[0]?.title).toBeUndefined()
@@ -527,7 +500,6 @@ describe('BrowserRuntime tab ownership', () => {
       action: 'claim',
       sessionId: alice.id,
     })
-    // 领取之后：原主人被拒，新主人可以动手。
     await expect(browser.tabs({ kind: 'list' }, ALICE)).resolves.toMatchObject({ tabs: [] })
     await expect(browser.observe({ kind: 'snapshot', sessionId: alice.id }, BOB))
       .resolves.toMatchObject({ kind: 'snapshot' })
@@ -547,7 +519,6 @@ describe('BrowserRuntime tab ownership', () => {
     await expect(browser.tabs({ kind: 'claim', sessionId: alice.id }, ALICE)).resolves.toMatchObject({
       action: 'claim',
     })
-    // 幂等：没有换主人，就不该再作废一次 ref 纪元。
     expect(provider.invalidated.length).toBe(before)
   })
 
@@ -558,28 +529,22 @@ describe('BrowserRuntime tab ownership', () => {
     const handed = await browser.tabs({ kind: 'handoff', sessionId: alice.id }, ALICE)
     expect(typeof handed.handoffCode).toBe('string')
     const code = handed.handoffCode as string
-    // 移交的那一刻发起方就失去操作权，ref 纪元当场作废。
     expect(provider.invalidated).toContain(alice.id)
     await expect(browser.observe({ kind: 'snapshot', sessionId: alice.id }, ALICE))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TAB_NOT_HELD' }))
 
-    // 错码不得消费掉这个标签。
     await expect(browser.tabs({ kind: 'claim', sessionId: alice.id, handoffCode: 'not-the-code' }, BOB))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HANDOFF_INVALID' }))
-    // 不带码也不行：移交中的标签必须凭码领取。
     await expect(browser.tabs({ kind: 'claim', sessionId: alice.id }, BOB))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HANDOFF_INVALID' }))
 
     await expect(browser.tabs({ kind: 'claim', sessionId: alice.id, handoffCode: code }, BOB))
       .resolves.toMatchObject({ action: 'claim', sessionId: alice.id })
-    // 领走之后这个标签归 B：A 拿着已经用掉的码也再进不来。
-    // （「码只能用一次」本身在 lease.test.ts 里直接对注册表断言，这里只验端到端的主路径。）
     await expect(browser.tabs({ kind: 'claim', sessionId: alice.id, handoffCode: code }, ALICE))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_HANDOFF_INVALID' }))
   })
 
   it('refuses to release, hand over or close a tab that still has a call in flight', async () => {
-    // 用一个永不落定的 provider 调用把标签钉在「执行中」（`release` 就是这个 promise 的出口）。
     let release: (() => void) | undefined
     const stuck = new Promise<void>((resolve) => { release = resolve })
     const base = makeProvider('cdp', true)
@@ -593,7 +558,6 @@ describe('BrowserRuntime tab ownership', () => {
     })
     const held = await browser.open({}, ALICE)
     const inFlight = browser.observe({ kind: 'snapshot', sessionId: held.id }, ALICE)
-    // 让出一次微任务，确保那条调用已经进到 provider 里（`activeCalls` 记上了）。
     await Promise.resolve()
 
     const busy = expect.objectContaining({ code: 'BROWSER_TAB_BUSY' })
@@ -603,14 +567,12 @@ describe('BrowserRuntime tab ownership', () => {
 
     release?.()
     await expect(inFlight).resolves.toMatchObject({ kind: 'snapshot' })
-    // 执行结束之后立刻可释放 —— 「忙」是暂时的，不是坏掉的状态。
     await expect(browser.tabs({ kind: 'release', sessionId: held.id }, ALICE)).resolves.toMatchObject({
       action: 'release',
     })
   })
 
   it('recycles an expired lease: the page is kept, the epoch is dropped, the owner must re-claim', async () => {
-    // 控制单调时钟，避免全套并行测试中「领取后隔了 1ms 就再次到期」的偶发失败。
     let now = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
     try {
@@ -623,15 +585,12 @@ describe('BrowserRuntime tab ownership', () => {
       await browser.tabs({ kind: 'list' }, ALICE)
 
       expect(expired).toEqual([session.id])
-      // 纪元当场作废：新主人（甚至原主人自己）都不可能沿用旧 ref。
       expect(provider.invalidated).toContain(session.id)
-      // 页面保留 —— 回收的是占用，不是标签。
       expect(provider.sessions.has(session.id)).toBe(true)
       await expect(browser.tabs({ kind: 'list', scope: 'available' }, ALICE))
         .resolves.toMatchObject({ tabs: [{ sessionId: session.id, lease: { state: 'available' } }] })
       await expect(browser.observe({ kind: 'snapshot', sessionId: session.id }, ALICE))
         .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TAB_NOT_HELD' }))
-      // 重新领取之后又能用了（「先领取、再重拍快照」这条恢复路径）。
       await expect(browser.tabs({ kind: 'claim', sessionId: session.id }, ALICE)).resolves.toMatchObject({
         action: 'claim',
       })
@@ -648,18 +607,14 @@ describe('BrowserRuntime tab ownership', () => {
     const alice = await browser.open({}, ALICE)
     const bob = await browser.open({}, BOB)
 
-    // provider 的 activate 回执带的是全量受控标签（这是它的正常行为）。
     const raw = await provider.tabs({ kind: 'activate', sessionId: alice.id })
     expect(raw.tabs.map(tab => tab.sessionId).sort()).toEqual([alice.id, bob.id].sort())
 
-    // 受控入口必须按归属过滤：A 激活自己的标签，不能顺回 B 的 id / 标题 / 地址。
     const result = await browser.tabs({ kind: 'activate', sessionId: alice.id }, ALICE)
     expect(result.action).toBe('activate')
     expect(result.sessionId).toBe(alice.id)
     expect(result.tabs.map(tab => tab.sessionId)).toEqual([alice.id])
-    // 命令确实发出去了 —— 过滤不能变成「什么都不做」。
     expect(provider.calls).toContain('tabs:activate')
-    // 清单复用 provider 这次回执里已经取到的全量清单，不多付一次 `list` 往返。
     expect(provider.calls.filter(call => call === 'tabs:list')).toEqual([])
   })
 
@@ -698,20 +653,16 @@ describe('BrowserRuntime tab ownership', () => {
     const received: unknown[] = []
     provider.observe = async request => { received.push(request); return original(request) }
 
-    // ① 纪元还不是「完整观察过」：区块观察不能替代首次全页（否则模型连页面上有什么都不知道）。
     await browser.mutate({ kind: 'click', sessionId: session.id, ref: 'e7', observe: true }, ALICE)
     expect(received[0]).toEqual({ kind: 'snapshot', sessionId: session.id })
 
     Object.assign(provider, { hasFullObservation: () => true })
-    // ② 已完整观察过：默认落点是被操作元素所在区块。
     await browser.mutate({ kind: 'click', sessionId: session.id, ref: 'e7', observe: true }, ALICE)
     expect(received[1]).toMatchObject({ kind: 'snapshot', region: { enclosing: 'e7' }, guardGlobal: true })
 
-    // ③ 模型点名的区域比默认区块权威。
     await browser.mutate({ kind: 'click', sessionId: session.id, ref: 'e7', observe: true, observeRef: 'e9' }, ALICE)
     expect(received[2]).toMatchObject({ kind: 'snapshot', region: { ref: 'e9' }, guardGlobal: true })
 
-    // ④ wait 交由 provider 按可继承区域重算；无有效回复区时由 provider 默认读文档尾部。
     await browser.mutate({ kind: 'wait', sessionId: session.id, timeMs: 1 }, ALICE)
     expect(received[3]).toEqual({ kind: 'snapshot', sessionId: session.id, region: { previous: true }, guardGlobal: true })
     await browser.dispose()
@@ -745,7 +696,6 @@ describe('BrowserRuntime tab ownership', () => {
         basis: 'exclusive_text_marker', newContent: 'observed',
       },
     })
-    // 请求 tail，但 provider 因新浮层强制回退成全页且截断：completion 必须如实跟随。
     const original = provider.observe.bind(provider)
     provider.observe = async request => ({
       ...await original(request), scope: 'full', truncated: true,
@@ -849,7 +799,6 @@ describe('BrowserRuntime tab ownership', () => {
       observationError: { code: 'BROWSER_HUMAN_HOLDING', message: 'human took over' },
     })
     expect(result.snapshot).toBeUndefined()
-    // 等待失败同样是「证据不足」：必须显式报 completion=unverified，不能让字段缺席。
     expect(result.completion).toMatchObject({
       condition: 'text', conditionMet: false, completion: 'unverified', basis: 'wait_failed',
       newContent: 'unknown', outlineComplete: false, textComplete: false,
@@ -960,7 +909,6 @@ describe('BrowserRuntime tab ownership', () => {
     const { browser, provider } = await mountWithProvider()
     const alice = await browser.open({}, ALICE)
     const bob = await browser.open({}, BOB)
-    // provider 侧按「全局会话差集」给清单，它不认识调用方：B 的标签与人工新建的都进来了。
     provider.mutate = () => Promise.resolve({
       kind: 'mutation' as const,
       sessionId: alice.id,
@@ -976,14 +924,12 @@ describe('BrowserRuntime tab ownership', () => {
     })
 
     const result = await browser.mutate({ kind: 'wait', sessionId: alice.id, timeMs: 1 }, ALICE)
-    // 别人的标签、以及没有受控父（不猜 owner）的标签，都不该出现在 A 的回执里。
     expect(result.openedTabs).toBeUndefined()
   })
 
   it('keeps a popup of its own in the opened_tabs receipt (no over-filtering)', async () => {
     const { browser, provider, adopt } = await mountWithAdoptingProvider()
     const alice = await browser.open({}, ALICE)
-    // 弹窗继承归属：这个新标签归 A，回执里必须留着（过滤不能矫枉过正）。
     provider.sessions.set('popup', { sessionId: 'popup', url: 'https://pop.example/', title: '弹窗' })
     adopt('popup', alice.id)
     provider.mutate = () => Promise.resolve({
@@ -1035,13 +981,11 @@ describe('BrowserRuntime tab ownership', () => {
     const result = await browser.mutate({ kind: 'click', sessionId: alice.id, ref: 'e1', observe: true }, ALICE)
     expect(observeCalls).toEqual([{ sessionId: 'popup', region: undefined }])
     expect(result.snapshot).toBeUndefined()
-    // 主标签元数据必须严格保持原值，绝不被新标签覆盖。
     expect(result.sessionId).toBe(alice.id)
     expect(result.epoch).toBe(4)
     expect(result.url).toBe('https://main.example/list')
     expect(result.title).toBe('列表页')
     expect(result.navigated).toBe(false)
-    // 新标签空 url/title 由快照补齐。
     expect(result.openedTabs).toEqual([{ sessionId: 'popup', url: 'https://pop.example/detail', title: '详情页标题' }])
     expect(result.openedTabSnapshot).toMatchObject({
       kind: 'snapshot',
@@ -1137,7 +1081,6 @@ describe('BrowserRuntime tab ownership', () => {
       await browser.dispose()
     }
 
-    // 跨 owner 的弹窗绝不被观察或泄露。
     const { browser, provider } = await mountWithProvider()
     const alice = await browser.open({}, ALICE)
     const bob = await browser.open({}, BOB)
@@ -1176,21 +1119,17 @@ describe('BrowserRuntime tab ownership', () => {
   it('invalidates every migrated tab, not just the requested one (§3.2)', async () => {
     const { browser, provider, adopt } = await mountWithAdoptingProvider()
     const parent = await browser.open({}, ALICE)
-    // 挂一张弹窗子标签（走真实的收编通报，不直接摸租约表）。
     provider.sessions.set('popup', { sessionId: 'popup', url: 'https://pop.example/', title: '弹窗' })
     adopt('popup', parent.id)
 
     const released = await browser.tabs({ kind: 'release', sessionId: parent.id }, ALICE)
-    // 释放是整族一起的，ref 作废也必须是整族：只作废父，子标签会带着 A 的旧 ref 落到 B 手里。
     expect(released.affectedSessionIds?.slice().sort()).toEqual(['popup', parent.id].sort())
     expect(provider.invalidated.slice().sort()).toEqual(['popup', parent.id].sort())
 
     provider.invalidated.length = 0
     const claimed = await browser.tabs({ kind: 'claim', sessionId: parent.id }, BOB)
-    // 领取同样带走整个家族。
     expect(claimed.affectedSessionIds?.slice().sort()).toEqual(['popup', parent.id].sort())
     expect(provider.invalidated.slice().sort()).toEqual(['popup', parent.id].sort())
-    // 子标签确实跟着换了主人。
     await expect(browser.observe({ kind: 'snapshot', sessionId: 'popup' }, BOB))
       .resolves.toMatchObject({ kind: 'snapshot' })
     await expect(browser.observe({ kind: 'snapshot', sessionId: 'popup' }, ALICE))
@@ -1205,7 +1144,6 @@ describe('BrowserRuntime tab ownership', () => {
 
     const before = provider.invalidated.length
     const again = await browser.tabs({ kind: 'claim', sessionId: parent.id }, ALICE)
-    // 幂等领取没有换主人 ⇒ 一个 ref 都不作废，也没有要清理的缓存。
     expect(provider.invalidated.length).toBe(before)
     expect(again.affectedSessionIds).toEqual([])
   })
@@ -1292,13 +1230,6 @@ describe('失败恢复与同标签互斥', () => {
   })
 })
 
-/**
- * 档 2「复用本对话已有标签」的用例组。
- *
- * 这一组反复断言的是**同一件事的三个侧面**：落点是不是同一个 session_id、标签数有没有
- * 增加、ref 纪元有没有真的被作废。只断言第一个会让「复用」与「新建一张恰好同 id 的标签」
- * 混在一起；只断言第二个会漏掉「页面被导航走了但模型手里的 ref 还能用」。
- */
 describe('open 复用本对话已有标签（档 2）', () => {
   it('已持有 A 时 open(B)：同一个 session_id、不新建标签、旧 ref 作废', async () => {
     const { browser, provider } = await mountWithProvider()
@@ -1308,22 +1239,14 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
     const second = await browser.open({ url: 'https://example.com/b' }, ALICE)
 
-    // ① 落点就是原来那个标签：不新建、id 不变。
     expect(second.id).toBe(first.id)
     expect(provider.sessions.size).toBe(1)
     expect(provider.calls.filter(call => call.startsWith('open:'))).toEqual([])
-    // ② 走的是既有 navigate 路径 —— 不是复制的一份导航逻辑。
     expect(provider.calls).toContain(`navigate:${first.id}`)
-    // ③ 导航在快照之前：先换文档、再观察，回执才是新页面的。
     expect(provider.calls.indexOf(`navigate:${first.id}`))
       .toBeLessThan(provider.calls.indexOf(`observe:${first.id}`))
-    // ④ 旧 ref 确实作废了：provider 的 navigate 按契约作废纪元（这条断言同时锁住「档 2
-    //    必须走真导航、不能自己拼一条不发 navigate 的假路径」）。
     expect(provider.invalidated).toContain(first.id)
-    // ⑤ 回执地址是**这次观察到的**新地址，不是复用前那张页面的旧地址 —— 否则模型会拿
-    //    「它以为还在 A」的判断去操作一个已经停在 B 的页面。
     expect(second.url).toBe('https://example.com/b')
-    // ⑥ 归属没变：A 仍持有，B 仍进不来。
     expect(() => browser.assertHeld(first.id, ALICE)).not.toThrow()
     expect(() => browser.assertHeld(first.id, BOB))
       .toThrow(expect.objectContaining({ code: 'BROWSER_TAB_NOT_HELD' }))
@@ -1338,10 +1261,7 @@ describe('open 复用本对话已有标签（档 2）', () => {
     const again = await browser.open({ url: 'https://example.com/same' }, ALICE)
 
     expect(again.id).toBe(first.id)
-    // 关键：一个 navigate 都没有 —— 无谓刷新会让页面丢掉已填表单与页面内状态。
     expect(provider.calls.filter(call => call.startsWith('navigate:'))).toEqual([])
-    // 但快照照拍：回执里的 url/title/epoch 必须是**本次观察到的**，否则模型会拿旧纪元
-    // 去操作一个它以为刚打开的页面。这里断言的是「快照命令真的发出去了」+「它排在激活之后」。
     expect(provider.calls).toContain(`observe:${first.id}`)
     expect(provider.calls.indexOf('tabs:activate'))
       .toBeLessThan(provider.calls.indexOf(`observe:${first.id}`))
@@ -1352,7 +1272,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
   it('回执的 url/title 取自本次快照，而不是复用前清单里的旧值', async () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
-    // 清单里仍报旧地址（标签条的清单有缓存是常态），快照才是权威：让它给出差别明显的新值。
     const listed = provider.tabs
     provider.tabs = async (request) => {
       const result = await listed(request)
@@ -1370,7 +1289,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
     const second = await browser.open({ url: 'https://example.com/b' }, ALICE)
 
     expect(second.id).toBe(first.id)
-    // 若实现偷懒用清单值或复用前的会话值，这里会拿到 a / 旧标题。
     expect(second).toMatchObject({ url: 'https://example.com/b', title: '新标题' })
     await browser.dispose()
   })
@@ -1382,7 +1300,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
     const again = await browser.open({ url: 'https://EXAMPLE.com:443' }, ALICE)
 
-    // 规范化之后是同一个地址：不该为了「写法不同」白白刷新一次页面。
     expect(again.id).toBe(first.id)
     expect(provider.calls.filter(call => call.startsWith('navigate:'))).toEqual([])
     await browser.dispose()
@@ -1391,7 +1308,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
   it('持有标签被人工接管时回落新建，绝不导航别人正在操作的页面', async () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
-    // 契约：`refRecoveryState` 在人工持有时无值（src/browser/types.ts）。
     provider.refRecoveryState = (sessionId: string) => (sessionId === first.id ? undefined : 1)
     provider.calls.length = 0
 
@@ -1399,7 +1315,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
     expect(second.id).not.toBe(first.id)
     expect(provider.sessions.size).toBe(2)
-    // 关键否证：一条 navigate 都没发 —— 「回落新建」不能顺带把人工页面导航走。
     expect(provider.calls.filter(call => call.startsWith('navigate:'))).toEqual([])
     expect(() => browser.assertHeld(first.id, ALICE)).not.toThrow()
     await browser.dispose()
@@ -1444,7 +1359,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
     const aliceAgain = await browser.open({ url: 'https://example.com/c' }, ALICE)
 
-    // A 只可能复用自己那一张：B 的标签不能因为「清单里看得到」就变成落点。
     expect(aliceAgain.id).toBe(alice.id)
     expect(aliceAgain.id).not.toBe(bob.id)
     expect(provider.calls.filter(call => call.startsWith('navigate:')).sort())
@@ -1462,7 +1376,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
     const next = await browser.open({ url: 'https://example.com/next' }, ALICE)
 
-    // 家族里的两张都不动：没有 navigate 落到 parent 或 popup 上。
     expect(provider.calls).not.toContain(`navigate:${parent.id}`)
     expect(provider.calls).not.toContain('navigate:popup')
     expect(next.id).not.toBe(parent.id)
@@ -1472,12 +1385,10 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
   it('多个自有标签时选前台那一张', async () => {
     const { browser, provider } = await mountWithProvider()
-    // 先用「释放再新建」造出两张同属 A 的标签：直接连开两次会被档 2 合并——这正是它该做的事。
     const background = await browser.open({ url: 'https://example.com/a' }, ALICE)
     await browser.tabs({ kind: 'release', sessionId: background.id }, ALICE)
     const foreground = await browser.open({ url: 'https://example.com/b' }, ALICE)
     await browser.tabs({ kind: 'claim', sessionId: background.id }, ALICE)
-    // provider 清单里前台信号是权威的：provider.tabs 的 active 标记。
     const listed = provider.tabs
     provider.tabs = async (request) => {
       const result = await listed(request)
@@ -1497,19 +1408,14 @@ describe('open 复用本对话已有标签（档 2）', () => {
   })
 
   it('没有前台信号时取所有者清单里较新的那条，而不是「剩余租期最长」的那条', async () => {
-    // 受控时钟造出可区分的两种答案：按登记顺序 → newer；按剩余租期 → older。
     let now = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
     try {
       const { browser, provider } = await mountWithProvider({ tabLeaseIdleMs: 10_000 })
-      // 两张同属 A 的标签（直接连开两次会被档 2 合并 —— 这正是它该做的事）。
       const older = await browser.open({ url: 'https://example.com/a' }, ALICE)
       await browser.tabs({ kind: 'release', sessionId: older.id }, ALICE)
       const newer = await browser.open({ url: 'https://example.com/b' }, ALICE)
       await browser.tabs({ kind: 'claim', sessionId: older.id }, ALICE)
-      // 晚 5 秒再碰 older：它的租期被续到最新，剩余期限比 newer 长。
-      // 若实现拿「最近活跃 = 剩余租期最长」当判据，落点就会倒向 older —— 而 older 恰恰是
-      // 模型正在看的那张，把它导航走正是要避免的事。
       now = 5_000
       await browser.observe({ kind: 'snapshot', sessionId: older.id }, ALICE)
       provider.calls.length = 0
@@ -1528,8 +1434,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
     const second = await browser.open({ url: 'https://example.com/b' }, ALICE)
-    // open 的回执形态是 BrowserSession，没有 openedTabs 字段；这里断言的是「真的没多开」——
-    // provider 的 sessions 只有一张，且回执 id 自始至终没变过。
     expect(second.id).toBe(first.id)
     expect(provider.sessions.size).toBe(1)
     expect(Object.keys(second).sort()).toEqual(['epoch', 'id', 'title', 'url'])
@@ -1543,7 +1447,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
     provider.navigate = async () => { throw new BrowserError('bad url', 'BROWSER_INVALID_PARAMS') }
     provider.calls.length = 0
 
-    // 非 http(s) 规范化失败 ⇒ 档 2 整档跳过 ⇒ 落到档 3 新建（而不是拿它去导航既有标签）。
     const created = await browser.open({ url: 'javascript:alert(1)' }, ALICE)
     expect(created.id).not.toBe(first.id)
     expect(provider.calls.filter(call => call.startsWith('navigate:'))).toEqual([])
@@ -1565,7 +1468,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
   it('档 1（空闲同址领取）仍优先于档 2：有自己该领的空闲标签时不导航自有标签', async () => {
     const { browser, provider } = await mountWithProvider()
-    // 先造一张空闲的同址标签，再让 A 另开一张自己的：档 1 命中时不该去导航后者。
     const idle = await browser.open({ url: 'https://example.com/idle' }, ALICE)
     await browser.tabs({ kind: 'release', sessionId: idle.id }, ALICE)
     const mine = await browser.open({ url: 'https://example.com/mine' }, ALICE)
@@ -1574,7 +1476,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 
     const reused = await browser.open({ url: 'https://example.com/idle' }, ALICE)
 
-    // 档 1 命中：领取那张空闲的同址标签，页面原样保留，不导航、也不去动 mine。
     expect(reused.id).toBe(idle.id)
     expect(reused.id).not.toBe(mine.id)
     expect(provider.calls.filter(call => call.startsWith('navigate:'))).toEqual([])
@@ -1585,7 +1486,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
   it('选好落点后被人工接管的竞争：回落新建，不把失败甩给模型', async () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
-    // 候选筛选时还看不出接管（钩子先回正常值），真正导航时才拒绝 —— 模拟「人刚按下接管」。
     let seen = 0
     provider.refRecoveryState = () => { seen += 1; return seen === 1 ? 1 : undefined }
     provider.navigate = async () => {
@@ -1604,7 +1504,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
     await browser.open({ url: 'https://example.com/a' }, ALICE)
     provider.navigate = async () => { throw new BrowserError('boom', 'BROWSER_NAVIGATION_FAILED') }
 
-    // 网络 / 地址策略失败是请求本身的问题：回落新建会掩盖它，还平白多一张标签。
     await expect(browser.open({ url: 'https://example.com/b' }, ALICE))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_NAVIGATION_FAILED' }))
     expect(provider.sessions.size).toBe(1)
@@ -1614,7 +1513,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
   it('台账里有、provider 清单里已消失的标签不进候选（回到新建）', async () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
-    // 绕过受控入口直接关掉：台账还挂着，provider 这边已经没了。
     provider.sessions.delete(first.id)
     provider.calls.length = 0
 
@@ -1627,8 +1525,6 @@ describe('open 复用本对话已有标签（档 2）', () => {
 })
 
 describe('本对话标签数硬顶 maxOwnedTabs', () => {
-  // 用「不带 url 的 open()」造真新建：档 2 要求 url 有值，空白页每次都落到档 3，
-  // 于是能稳定地堆出 N 张标签，不受复用逻辑干扰。
   const openBlank = (browser: BrowserRuntime, caller: BrowserCaller) => browser.open({}, caller)
 
   it('达到上限后拒绝新建，回执列出当前标签让模型自己腾位置', async () => {
@@ -1640,11 +1536,8 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     const before = [...provider.calls]
     await expect(openBlank(browser, ALICE))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TOO_MANY_TABS' }))
-    // 拒绝必须发生在派发之前：一个页面命令都不能发，否则就是「开完再报错」。
     expect(provider.calls.length).toBe(before.length)
     expect(provider.sessions.size).toBe(3)
-    // 回执里点名当前持有的 session_id，模型才知道该关哪几个。
-    // 用 rejects.toThrow 的正则直接断言消息文本，避免把 .catch 的返回类型收窄错。
     await expect(openBlank(browser, ALICE)).rejects.toThrow(/hard limit 3/u)
     await expect(openBlank(browser, ALICE)).rejects.toThrow(
       new RegExp(ids.map(id => id.replaceAll('.', '\\.')).join('[\\s\\S]*'), 'u'),
@@ -1669,7 +1562,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     const { browser, provider } = await mountWithProvider({ maxOwnedTabs: 2 })
     await openBlank(browser, BOB)
     await openBlank(browser, BOB)
-    // BOB 已经 2 张，但那是 BOB 的：ALICE 应仍能开满自己的 2 张。
     const a1 = await openBlank(browser, ALICE)
     const a2 = await openBlank(browser, ALICE)
     expect([a1.id, a2.id]).toHaveLength(2)
@@ -1681,7 +1573,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
 
   it('档 1 领取、档 2 复用不受上限影响（它们不增加标签数）', async () => {
     const { browser, provider } = await mountWithProvider({ maxOwnedTabs: 1 })
-    // 上限设成 1：正常读页「反复 open 不同 url」应始终复用同一张，不该被上限挡死。
     const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
     const second = await browser.open({ url: 'https://example.com/b' }, ALICE)
     expect(second.id).toBe(first.id)
@@ -1706,7 +1597,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
   it('上限检查只在档 3 前：没有 url 的空白页也照样被拦', async () => {
     const { browser, provider } = await mountWithProvider({ maxOwnedTabs: 1 })
     await browser.open({ url: 'https://example.com/' }, ALICE)
-    // 空白页 open() 不走档 2（要求 url 有值），必落档 3 → 撞上限。
     await expect(openBlank(browser, ALICE))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TOO_MANY_TABS' }))
     expect(provider.sessions.size).toBe(1)
@@ -1720,11 +1610,9 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     const s3 = await openBlank(browser, ALICE)
     expect(provider.sessions.size).toBe(3)
 
-    // 模拟 ALICE 会话销毁：释放其全部 3 个租约（不立即关闭，供后续复用）
     expect(browser.releaseCaller(ALICE)).toBe(3)
     expect(provider.sessions.size).toBe(3)
 
-    // BOB 新建标签时，空闲池已有 3 个（超出 maxIdleTabs=2），自动关闭最早的非前台空闲标签 s1
     const b1 = await openBlank(browser, BOB)
     expect(provider.sessions.has(s1.id)).toBe(false)
     expect(provider.sessions.has(s2.id)).toBe(true)
@@ -1738,7 +1626,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     const s1 = await openBlank(browser, ALICE)
     const s2 = await openBlank(browser, ALICE)
     const s3 = await openBlank(browser, ALICE)
-    // 将最早的 s1 标记为当前前台（模拟用户正在肉眼查看），再释放 ALICE 租约
     const origTabs = provider.tabs.bind(provider)
     provider.tabs = async (req, signal) => {
       const res = await origTabs(req, signal)
@@ -1746,7 +1633,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     }
     expect(browser.releaseCaller(ALICE)).toBe(3)
 
-    // BOB 新建标签时，应跳过当前前台的 s1、顺延关闭次老的后台标签 s2
     await openBlank(browser, BOB)
     expect(provider.sessions.has(s1.id)).toBe(true)
     expect(provider.sessions.has(s2.id)).toBe(false)
@@ -1764,11 +1650,9 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     }
     browser.registerProvider(provider)
 
-    // 1. ALICE 开的标签释放为空闲：仍隐藏标题和地址
     const aliceTab = await browser.open({ url: 'https://secret.example/order-1' }, ALICE)
     await browser.tabs({ kind: 'release', sessionId: aliceTab.id }, ALICE)
 
-    // 2. 人工自建标签（不在台账中），模拟 provider 列表里存在且位于前台
     provider.sessions.set('user-tab', { sessionId: 'user-tab', url: 'https://x.com/post/1', title: 'X Post' })
     const origTabs = provider.tabs.bind(provider)
     provider.tabs = async (req, signal) => {
@@ -1782,15 +1666,12 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
       }
     }
 
-    // 交还前不可见
     const before = await browser.tabs({ kind: 'list', scope: 'available' }, BOB)
     expect(before.tabs.map(t => t.sessionId)).toEqual([aliceTab.id])
     expect(before.tabs[0]?.url).toBeUndefined()
 
-    // 人工点击「交还」
     notifyControl?.('user-tab', 'agent')
 
-    // 交还后：人工交还的标签露出 url/title/active，ALICE 释放的标签仍隐藏
     const after = await browser.tabs({ kind: 'list', scope: 'available' }, BOB)
     const userRow = after.tabs.find(t => t.sessionId === 'user-tab')
     const aliceRow = after.tabs.find(t => t.sessionId === aliceTab.id)
@@ -1806,7 +1687,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
       lease: { state: 'available' },
     })
 
-    // BOB 可以认领该标签
     const claimed = await browser.tabs({ kind: 'claim', sessionId: 'user-tab' }, BOB)
     expect(claimed.tabs.some(t => t.sessionId === 'user-tab')).toBe(true)
     await browser.dispose()
@@ -1817,14 +1697,12 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     const tab = await browser.open({ url: SESSION.url }, ALICE)
     await browser.tabs({ kind: 'release', sessionId: tab.id }, ALICE)
 
-    // 普通 claim（needsReobserve=false）保持轻量，不拍快照
     provider.calls.length = 0
     const normal = await browser.tabs({ kind: 'claim', sessionId: tab.id }, BOB)
     expect(normal.snapshot).toBeUndefined()
     expect(normal.writeReady).toBeUndefined()
     expect(provider.calls).not.toContain(`observe:${tab.id}`)
 
-    // 交还后 claim（needsReobserve=true）：普通直调返回 snapshot 与 writeReady=true
     await browser.tabs({ kind: 'release', sessionId: tab.id }, BOB)
     provider.pendingReobserve.add(tab.id)
     const origObserve = provider.observe.bind(provider)
@@ -1840,7 +1718,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     expect(direct.writeReady).toBe(true)
     expect(receivedBatches.at(-1)).toBeUndefined()
 
-    // 交还后 claim 在 PTC 批次内：透传 executionBatch 且 writeReady=false
     await browser.tabs({ kind: 'release', sessionId: tab.id }, ALICE)
     provider.pendingReobserve.add(tab.id)
     const batch = Symbol('claim-batch')
@@ -1868,7 +1745,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
       code: 'BROWSER_PROTOCOL_ERROR',
       message: 'snapshot boom',
     })
-    // 租约归 BOB 持有（未回滚）且仍待重观察
     expect(claimed.tabs.some(t => t.sessionId === tab.id)).toBe(true)
     expect(provider.pendingReobserve.has(tab.id)).toBe(true)
     expect(browser.reobserveRequired(BOB.ownerId)).toEqual([tab.id])
@@ -1905,7 +1781,6 @@ describe('本对话标签数硬顶 maxOwnedTabs', () => {
     const origObserve = provider.observe
     provider.observe = async (request, signal) => {
       const snap = await origObserve(request, signal)
-      // 模拟观察期间被人工再次接管：快照返回了，但 provider 未清除 needsReobserve
       provider.pendingReobserve.add(request.sessionId)
       return snap
     }

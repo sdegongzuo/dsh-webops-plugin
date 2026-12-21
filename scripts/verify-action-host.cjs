@@ -1,4 +1,3 @@
-/** 实测专用入口：诊断仅绑定回环；生产宿主不包含这些观测和窗口操作。 */
 const { app, BrowserWindow } = require('electron')
 const http = require('node:http')
 const assert = require('node:assert/strict')

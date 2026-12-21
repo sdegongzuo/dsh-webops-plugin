@@ -1,13 +1,3 @@
-/**
- * 网页窗口的历史记录（图标小窗 + 独立标签页）与地址栏联想控制器。
- *
- * - 工具栏图标打开独立透明子 `BrowserWindow` 小窗（位于 `action-overlay` 之上，
- *   Agent 持有页面时也可正常点击/搜索，同时不削弱网页内容区的鼠标拦截）。
- * - 菜单「历史 → 历史记录」或 `Ctrl+H` / `dsh://history` 打开独立人工标签页。
- *
- * @module dsh-webops-plugin/browser-electron/history-controller
- */
-
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
@@ -18,23 +8,6 @@ const HISTORY_TAB_URL = 'dsh://history'
 const POPOVER_WIDTH = 440
 const POPOVER_HEIGHT = 540
 
-/**
- * 创建历史记录与地址栏联想控制器。
- *
- * @param {object} deps
- * @param {Function} deps.BrowserWindow - Electron BrowserWindow 构造函数（用于独立可交互小窗）。
- * @param {Function} deps.WebContentsView - Electron WebContentsView 构造函数（用于地址栏联想）。
- * @param {() => number} deps.tabBarHeight - 获取标签栏高度。
- * @param {() => any} deps.getShell - 获取壳窗口。
- * @param {() => any} deps.getTabBar - 获取标签栏 view。
- * @param {() => any} deps.getActiveTab - 获取当前活动标签 entry。
- * @param {() => any} deps.getHistoryTab - 获取已打开的历史记录标签 entry（若存在）。
- * @param {() => any} deps.openHistoryTab - 打开或切到独立的历史记录标签页。
- * @param {(url: string, options?: object) => any} deps.openTab - 新开普通标签页。
- * @param {(url: string) => void} deps.navigateActiveTab - 在当前活动标签导航。
- * @param {() => void} [deps.closeOtherPanels] - 打开小窗时收起下载面板等浮层。
- * @param {object} deps.history - `createBrowserHistory()` 实例。
- */
 function createHistoryController(deps) {
   const {
     BrowserWindow,
@@ -261,7 +234,6 @@ function createHistoryController(deps) {
           suggestPanel.webContents.destroy()
         }
       } catch {
-        // 壳可能已经在关的过程中。
       }
       suggestPanel = undefined
     }
@@ -273,7 +245,6 @@ function createHistoryController(deps) {
       closeHistoryPopover()
       return
     }
-    // 防止点击工具栏按钮时因小窗先 blur 隐藏又立刻被 toggle 重新打开的闪烁。
     if (Date.now() - lastPopoverBlurHideAt < 180) return
     const shell = getShell()
     if (!shell || shell.isDestroyed()) return

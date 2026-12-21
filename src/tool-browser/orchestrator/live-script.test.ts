@@ -13,7 +13,6 @@ import { ElectronBrowserProvider } from '../../browser-electron/provider.ts'
 import { ElectronWindowTransport } from '../../browser-electron/transport.ts'
 import { registerExecute } from '../tools/diagnostics.ts'
 
-// 仅在指定隔离浏览器与测试数据目录的情况下运行。
 const endpoint = process.env['DSH_CDP_ENDPOINT']
 const electronPath = process.env['DSH_BROWSER_ELECTRON_PATH']
 const root = process.env['DSH_EXECUTE_TEST_DIR']
@@ -135,7 +134,6 @@ for (const kind of ['cdp','electron']) {
       expect(await waiting).toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
       await provider.close(second.id)
       if (kind === 'cdp') {
-        // 模拟登记会话后、通报租约前失去父页。断连后原弹窗仍应可重新接入。
         const signal = new AbortController().signal
         const before = new Set(await provider.scriptPopups(id,undefined,signal,()=>{}))
         await tool.execute({session_id:id,mode:'script',code:`
@@ -152,7 +150,6 @@ for (const kind of ['cdp','electron']) {
         await browser.tabs({kind:'close',sessionId:retry},caller,signal)
         console.info('取消接入后释放连接、原弹窗重新接入通过')
       }
-      // 同一个父页、两个独立 Worker。只读等待者即使设置了 closeAfter 也不能认领另一方的弹窗。
       const reader = tool.execute({session_id:id,mode:'script',code:`
         const child=await ops.waitForPopup(()=>ops.query(()=>document.title),{timeoutMs:4500})
         return ops.withTab(child.sessionId,async t=>{
@@ -160,7 +157,6 @@ for (const kind of ['cdp','electron']) {
           return child.sessionId
         },{closeAfter:true})
       `},exec)
-      // 若点击先取得归属，竞争查询会直接报忙；只读回调先完成则拒绝认领。
       const rejected = expect(reader).rejects.toMatchObject({
         code:expect.stringMatching(/^BROWSER_(INVALID_PARAMS|TAB_BUSY)$/),
       })
@@ -237,7 +233,6 @@ for (const kind of ['cdp','electron']) {
           .resolves.toMatchObject({value:'3'})
         await provider.close(other.id)
       }
-      // 下载流已经开始后人工接管：≤500ms 取消下载、保留 checkpoint 并清理临时目录。
       const beforeTakeover = downloadDirs()
       const pendingDownload = tool.execute({session_id:id,mode:'script',timeout_ms:15000,code:`
         const {refs}=await ops.snapshot()
@@ -281,7 +276,6 @@ for (const kind of ['cdp','electron']) {
       `},exec)
       await vi.waitFor(()=>expect(actions).toHaveBeenCalled(),{timeout:3000})
       const start = performance.now()
-      // 在真实 provider 的接管入口注入通知，不模拟用户点桌面按钮。
       Reflect.apply(Reflect.get(provider,'setHolder'),provider,[session_id,'human'])
       await expect(pending).rejects.toThrow(/human_takeover_aborted.*beforeWait/)
       const elapsed = performance.now()-start

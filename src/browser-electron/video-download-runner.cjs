@@ -11,7 +11,6 @@ const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com',
 const xHosts = new Set(['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'])
 const isWindows = process.platform === 'win32'
 const preferredFormat = 'bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1]/bv*+ba/b'
-// 每条媒体只回传确认卡、画质选择和下载需要的精简字段，避免把 DASH/HLS 分片清单送进宿主。
 const probeTemplate = '{"media":%(.{id,title,format_id,ext,duration,width,height,fps,filesize,filesize_approx,tbr,acodec,vcodec,is_live,is_upcoming,live_status})j,'
   + '"requested_formats":%(requested_formats.:.{format_id,ext,width,height,fps,filesize,filesize_approx,vbr,tbr,abr,acodec,vcodec,protocol,format_note}|[])j,'
   + '"formats":%(formats.:.{format_id,ext,width,height,fps,filesize,filesize_approx,vbr,tbr,abr,acodec,vcodec,protocol,format_note}|[])j}'
@@ -98,9 +97,6 @@ function downloadArgs(config, target, ffmpegDir, workspace, format = preferredFo
 }
 
 function startChild(file, args, workspace, job) {
-  // yt-dlp 是 Python 系 exe，缺 SystemDrive/ProgramData 时 Win32 会把注册表里的 %SystemDrive%\ProgramData
-  // 当相对路径落到 cwd；浏览器宿主若从 run_code 这类被白名单裁剪的父进程起，继承到的 env 就没有它们。
-  // TEMP→workspace 的语义保留，系统变量只补缺不覆盖。
   const environment = completeChildEnvironment({ ...process.env, TEMP: workspace, TMP: workspace, TMPDIR: workspace })
   const child = spawn(file, args, {
     cwd: workspace,
@@ -287,7 +283,6 @@ function computeSize(streams, fallbackInfo, duration) {
 function buildAutoOption(info, duration) {
   const streams = Array.isArray(info.requested_formats) ? info.requested_formats : []
   const video = streams.find(stream => stream.acodec === 'none' && stream.vcodec !== 'none' && (stream.vcodec || stream.height || stream.width))
-  // HLS 的独立音轨可能没有声明编码，按没有画面且未明确标为无音轨识别。
   const audio = streams.find(stream => stream.vcodec === 'none' && stream.acodec !== 'none')
   const videoId = safeFormatId(video?.format_id)
   const audioId = safeFormatId(audio?.format_id)
@@ -549,7 +544,7 @@ function runDownload(config, args, workspace, job, onProgress) {
       }
       else if (line.startsWith('DSH_POSTPROCESS:')) onProgress({ status: 'merging' })
       else if (line.startsWith('DSH_FILE:')) {
-        try { files.add(JSON.parse(line.slice('DSH_FILE:'.length))) } catch { /* 缺少有效输出时统一报错。 */ }
+        try { files.add(JSON.parse(line.slice('DSH_FILE:'.length))) } catch {  }
       } else diagnostic = `${diagnostic}\n${line}`.slice(-6000)
     }
     for (const input of [child.stdout, child.stderr]) {
@@ -630,7 +625,6 @@ async function saveVideo(source, downloadsDir) {
     const destination = path.join(downloadsDir, file)
     let output
     try {
-      // 独占创建，避免并发下载或其他程序写入同名文件后被覆盖。
       output = await open(destination, 'wx')
     } catch (error) {
       if (error.code === 'EEXIST') continue
@@ -640,7 +634,6 @@ async function saveVideo(source, downloadsDir) {
       await pipeline(createReadStream(source), output.createWriteStream())
       return destination
     } catch (error) {
-      // 跨盘保存可能已经写入目标。保留文件并记录确切路径供用户检查。
       throw Object.assign(new Error('保存目标未写完。', { cause: error }), { partialPath: destination })
     } finally {
       await output.close()
@@ -651,7 +644,6 @@ async function saveVideo(source, downloadsDir) {
 function stopChild(child) {
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
   if (isWindows) {
-    // 仅终止本任务创建的进程及其 FFmpeg 等后代。
     const tool = path.join(process.env.SystemRoot || '', 'System32', 'taskkill.exe')
     const killer = spawn(tool, ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
     const fallback = () => { if (child.exitCode === null && child.signalCode === null) child.kill() }
@@ -670,7 +662,6 @@ async function mergeTracks(config, workspace, video, audio, extension, job) {
   const baseName = `${path.parse(video).name}.${extension || 'mp4'}`
   let destination = path.join(workspace, baseName)
   if (existsSync(destination)) {
-    // 续传遇到上次中断遗留的半成品合并文件时，换独立子目录输出，保持文件名干净且不删除旧文件。
     for (let attempt = 1; ; attempt++) {
       const subDir = path.join(workspace, `merged-${attempt}`)
       const candidate = path.join(subDir, baseName)

@@ -1,4 +1,3 @@
-/** 保留式打包实跑：只创建唯一测试目录，保留全部文件，不调用删除分支。 */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'

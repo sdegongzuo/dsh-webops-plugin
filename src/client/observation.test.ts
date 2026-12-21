@@ -8,12 +8,10 @@ import {
   type BrowserCall,
 } from './observation.ts'
 
-/** 造一个已结算的工具结果节点。 */
 function settled(toolName: string, argsRaw: string, content: readonly unknown[] = [], isError = false) {
   return { kind: 'tool-result', seq: 1, callId: `call-${toolName}`, call: { name: toolName, argsRaw }, content, isError }
 }
 
-/** 造一个运行中的工具调用。 */
 function running(toolName: string, argsRaw: string) {
   return { phase: 'start', callId: `live-${toolName}`, name: toolName, argsRaw }
 }
@@ -29,14 +27,8 @@ function call(partial: Partial<BrowserCall> & Pick<BrowserCall, 'toolName'>): Br
   }
 }
 
-/**
- * 页面没有 `<title>` 时回执的第二行**不是空串**，而是这句面向模型的解释文案。
- * 逐字取自 `src/tool-browser/common-output.ts` 的 formatSessionOutput 与
- * `src/tool-browser/snapshot-output.ts` 的 formatSnapshotOutput（两处完全相同）。
- */
 const NO_TITLE_LINE = 'title: (empty — the document sets no <title>, or it is still loading)'
 
-/** open / snapshot 回执头：首行地址、title 行、session 行；标题传空串表示「页面无标题」。 */
 function receipt(url: string, title: string, sessionId: string, epoch = 0): string {
   return `${url}\n${title === '' ? NO_TITLE_LINE : `title: ${title}`}\nsession_id=${sessionId} (ref epoch ${epoch})\n\n(UNTRUSTED ...)`
 }
@@ -245,9 +237,7 @@ describe('observeBrowser', () => {
     expect(observation.failures).toBe(0)
   })
 
-  // ---- L8-20261008（独立验收第 8 项）：面板地址必须来自最新有效的页面观察 ----
 
-  /** open / snapshot 回执头：首行地址、title 行、session 行。 */
   const openReceipt = (url: string, title: string, sessionId: string, epoch = 0): string =>
     `${url}\ntitle: ${title}\nsession_id=${sessionId} (ref epoch ${epoch})\n\n(UNTRUSTED ...)`
 
@@ -339,7 +329,6 @@ describe('observeBrowser', () => {
     expect(whileRunning.url).toBe('https://first.test')
   })
 
-  // ---- L8 补充（2026-10-08 并行实现者）：特殊字符 URL、标题观察、ref-epoch 防旧覆盖 ----
 
   it('execute 回执地址里的逗号与括号不被截断（?x=a,b(c)）', () => {
     const observation = observeBrowser([
@@ -417,7 +406,6 @@ describe('observeBrowser', () => {
       call({ toolName: 'webpage_open', argsRaw: '{"url":"http://127.0.0.1:9791/"}', resultText: openReceipt('http://127.0.0.1:9791/', '独立复验 /', 't9', 0) }),
       call({ toolName: 'webpage_click', argsRaw: '{"ref":"e2"}', resultText: 'click done on session_id=t9 (now at http://127.0.0.1:9791/chapter — 独立复验 /chapter, ref epoch 2).' }),
       call({ toolName: 'webpage_navigate', argsRaw: '{"session_id":"t9","history":"back"}', resultText: openReceipt('http://127.0.0.1:9791/', '独立复验 /', 't9', 4) }),
-      // 以下两条是晚到落盘的旧结果：节点顺序在后，但 ref epoch 还是章节页时代的旧值。
       call({ toolName: 'webpage_snapshot', argsRaw: '{"session_id":"t9"}', resultText: openReceipt('http://127.0.0.1:9791/chapter', '独立复验 /chapter', 't9', 3) }),
       call({ toolName: 'webpage_click', argsRaw: '{"ref":"e9"}', resultText: 'click done on session_id=t9 (now at http://127.0.0.1:9791/chapter — 独立复验 /chapter, ref epoch 2).' }),
     ])
@@ -430,7 +418,6 @@ describe('observeBrowser', () => {
     const observation = observeBrowser([
       call({ toolName: 'webpage_snapshot', argsRaw: '{"session_id":"t8"}', resultText: openReceipt('http://a.test/five', 'A5', 't8', 5) }),
       call({ toolName: 'webpage_snapshot', argsRaw: '{"session_id":"t9"}', resultText: openReceipt('http://b.test/two', 'B2', 't9', 2) }),
-      // t8 的旧观察（epoch1）晚于 t9 落盘；t8 已见过 epoch5，不得把地址拽回去。
       call({ toolName: 'webpage_snapshot', argsRaw: '{"session_id":"t8"}', resultText: openReceipt('http://a.test/one', 'A1', 't8', 1) }),
     ])
     expect(observation.url).toBe('http://b.test/two')
@@ -481,11 +468,9 @@ describe('observeBrowser', () => {
       call({ callId: 'call-late', toolName: 'webpage_snapshot', argsRaw: '{"session_id":"t9"}', resultText: openReceipt('http://b.test/one', 'B1', 't9', 1) }),
     ])
     expect(observation.latest?.callId).toBe('call-late')
-    // latest 是最新落盘的那次调用，但页面状态仍保持高 epoch 观察。
     expect(observation.url).toBe('http://b.test/two')
   })
 
-  // ---- 标题占位文案（2026-11-19 实测：真实会话 9 个确认访问地址里 8 个把它当成了标题） ----
 
   it('无标题占位文案不算标题：整句文案不得变成页面标题', () => {
     const observation = observeBrowser([
@@ -507,9 +492,6 @@ describe('observeBrowser', () => {
     expect(parenthesized.title).toBe('(草稿) 未命名文档')
   })
 
-  // 审查发现：旧判据 `startsWith('(empty')` 会误伤「(empty) cart」这类真实标题，
-  // 而原测试夹具用的 '(草稿)' 根本没打到判据。这里用真正以 `(empty` 开头、
-  // 但不含占位片段的标题，锁住「不得误伤」。
   it('以 (empty 开头但不含占位片段的真实标题必须保留', () => {
     for (const title of ['(empty) cart', '(empty results) 搜索页']) {
       const observation = observeBrowser([
@@ -520,7 +502,6 @@ describe('observeBrowser', () => {
   })
 })
 
-// ---- 本会话访问列表（面板「这次去过哪些页」视图） ----
 
 describe('visitedPages', () => {
   it('空输入返回空数组', () => {
@@ -531,7 +512,6 @@ describe('visitedPages', () => {
     const visits = visitedPages([
       call({ toolName: 'webpage_open', argsRaw: '{"url":"http://a.test/"}', resultText: receipt('http://a.test/', '目录', 't9', 0) }),
       call({ toolName: 'webpage_click', argsRaw: '{"ref":"e2"}', resultText: 'click done on session_id=t9 (now at http://a.test/chapter — 章节, ref epoch 1).' }),
-      // 回到目录页时回执没有标题（占位文案），不得把已确认的「目录」抹掉。
       call({ toolName: 'webpage_snapshot', argsRaw: '{"session_id":"t9"}', resultText: receipt('http://a.test/', '', 't9', 3) }),
     ])
     expect(visits).toEqual([
@@ -550,7 +530,6 @@ describe('visitedPages', () => {
   it('失败调用只记目标地址、ok 为 false，标题与标签留空，且不与同址成功项合并', () => {
     const visits = visitedPages([
       call({ toolName: 'webpage_open', argsRaw: '{"url":"http://a.test/"}', resultText: receipt('http://a.test/', '目录', 't9', 0) }),
-      // 失败的 navigate：参数里有完全正常的 url，但那次导航没落地 —— 只是目标，不是访问。
       call({ toolName: 'webpage_navigate', argsRaw: '{"url":"http://a.test/"}', isError: true, resultText: '[BROWSER_NAVIGATION_FAILED] boom' }),
       call({ toolName: 'webpage_navigate', argsRaw: '{"url":"http://a.test/dead"}', isError: true, resultText: '[BROWSER_NAVIGATION_FAILED] boom' }),
     ])

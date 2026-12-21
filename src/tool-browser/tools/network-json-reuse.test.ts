@@ -172,14 +172,12 @@ it('summarize 增强对象 preview、数组样本长字段裁切与总大小守�
   })
   expect(JSON.stringify(summary).length).toBeLessThanOrEqual(1_600)
 
-  // 对抗性宽对象：总序列化长度严格受控在 ~3KB 内。
   const wide = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [
     `field_${i}`,
     [{ a: 'z'.repeat(200), b: 'w'.repeat(200), c: 'v'.repeat(200), d: 'u'.repeat(200), e: 't'.repeat(200), f: 's'.repeat(200) }],
   ]))
   expect(JSON.stringify(summarize(wide)).length).toBeLessThanOrEqual(3_000)
 
-  // 兼容数组根与字符串根格式。
   expect(summarize([{ id: 1 }])).toEqual({ root_type: 'array', length: 1, item_keys: ['id'], sample: [{ id: 1 }] })
   expect(summarize('abcdef')).toEqual({ root_type: 'string', length: 6, head: 'abcdef', tail: 'abcdef' })
 })
@@ -223,7 +221,6 @@ it('network_body 大 JSON (>8K) 恢复完整 body 直出并静默缓存去重，
     expect(hit.text).not.toContain('Reuse JSON without rereading')
     expect(h.reads()).toBe(1)
 
-    // 单条 result_id + code 查询与导出、切片读取均可直接工作。
     const queried = await h.query({
       result_id: first.result_id,
       code: '({ tag: data.tag, count: data.items.length })',
@@ -238,13 +235,11 @@ it('network_body 大 JSON (>8K) 恢复完整 body 直出并静默缓存去重，
     const slice = await h.query({ result_id: first.result_id, offset: 0, limit: 120 })
     expect(slice.chunk).toBe(largeA.slice(0, 120))
 
-    // 跨 owner / 会话 / 租约隔离依然生效。
     await expect(h.query({ result_id: first.result_id, code: 'data.tag' }, 'other')).rejects.toThrow(/unavailable/)
     await expect(h.query({ session_id: 'other-session', result_id: first.result_id, code: 'data.tag' })).rejects.toThrow(/unavailable/)
     h.rotateLease()
     await expect(h.query({ result_id: first.result_id, code: 'data.tag' })).rejects.toThrow(/unavailable/)
 
-    // 小 JSON 仍内联 body 并带 result_id。
     const smallOut = await h.body('small')
     expect(smallOut.body).toBe(small)
     expect(smallOut.result_id).toBeTruthy()
@@ -252,7 +247,6 @@ it('network_body 大 JSON (>8K) 恢复完整 body 直出并静默缓存去重，
     expect(smallOut).not.toHaveProperty('total_chars')
   } finally { h.end() }
 
-  // execute 禁用时即使是大 JSON 也仍内联返回原文，不丢数据。
   const disabled = mount(false, { largeA })
   try {
     const out = await disabled.body('largeA')

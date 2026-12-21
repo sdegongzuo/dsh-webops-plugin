@@ -1,4 +1,3 @@
-/** ref 失败的单次只读恢复：预算、控制权和未派发证明均满足才观察。 */
 import { BrowserError, type BrowserProvider } from './types.ts'
 
 export async function attachRefRecovery(
@@ -27,7 +26,6 @@ export async function attachRefRecovery(
       error.recoverySnapshot = snapshot
     }
   } catch {
-    // 保留原错误；不覆盖为观察错误，不重放原操作。
   } finally {
     clearTimeout(timer)
   }

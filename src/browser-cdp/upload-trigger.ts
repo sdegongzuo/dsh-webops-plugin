@@ -1,6 +1,5 @@
 import type { PageFileCommand } from './page-files.ts'
 
-// 只传入口文字与可选容器。页面取不到文件路径，监听器只存活于这次同步点击。
 const CLICK_PICKER = `((label, root) => {
   if (root !== undefined && (!(root instanceof Element) || !root.isConnected)) return 'region_not_found';
   const scope = root || document.body;
@@ -84,7 +83,6 @@ export async function clickPicker(
     return { objectId: result.objectId, backendNodeId: id }
   } finally {
     off()
-    // 即使调用者已取消，也必须恢复本标签的原生文件框；清理异常不掩盖主流程错误。
     if (intercepting) {
       await page.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
     }

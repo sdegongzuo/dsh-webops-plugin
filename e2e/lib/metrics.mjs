@@ -1,7 +1,3 @@
-/**
- * 把一轮回执收成对比表。百分比和耗时都来自本轮 jsonl，不估算。
- */
-
 export function percentile(values, ratio) {
   const sorted = values.filter((value) => Number.isFinite(value)).sort((a, b) => a - b)
   if (sorted.length === 0) return null

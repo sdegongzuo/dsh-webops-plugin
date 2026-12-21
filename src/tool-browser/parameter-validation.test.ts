@@ -3,7 +3,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { apply } from './index.ts'
 
-/** 使用真实注册入口；服务桩只记录越过参数边界的调用。 */
 function mount() {
   const tools = new Map<string, ToolDefinition>()
   const dispatched: string[] = []
@@ -11,8 +10,6 @@ function mount() {
   const browser = new Proxy({}, { get: (_target, key) => key === 'onLeaseRelease' || key === 'onLeaseEnd'
     ? () => () => {}
     : () => { dispatched.push(String(key)); throw sentinel } })
-  // 逐步披露要接宿主生命周期：桩给最小的事件口（`on`）与探测口（`get`），
-  // 这里没有 agent 注册服务，所以 `attachExisting()` 不会装任何屏蔽。
   apply({ browser, tools: { register: (tool: ToolDefinition) => tools.set(tool.name, tool), get: () => undefined },
     systemPrompt: { section: () => {} }, effect: () => {}, on: () => () => {}, get: () => undefined,
     logger: { warn: () => {} } } as unknown as Context)
@@ -82,7 +79,6 @@ describe('网页工具统一参数边界', () => {
     ['webpage_find', { session_id: 's1', query: 'x', read: { observation_id: 1, line: 0, offset: 0 } }, 'full_text'],
     ['webpage_find', { session_id: 's1', query: 'x', full_text: true, read: { observation_id: 1, line: 0, offset: -1 } }, 'read.offset'],
     ['webpage_find', { session_id: 's1', query: 'x', full_text: true, read: { observation_id: 1, line: 0, offset: 0, unexpected: true } }, 'read.unexpected'],
-    // 布尔字段写成字符串只归一化 true/false；其他写法仍然按类型错误拒绝（不猜语义）。
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: 'yes', timeout_ms: 200 }, 'boolean'],
     ['webpage_mouse', { session_id: 's1', action: 'drag', from_x: 0.138, from_y: 0.703, delta_x: 2, delta_y: 0 }, 'action=drag 必须提供 ref'],
     ['webpage_mouse', { session_id: 's1', action: 'click' }, 'action=click 必须提供 ref'],
@@ -113,14 +109,11 @@ describe('网页工具统一参数边界', () => {
     ['webpage_debug', { session_id: 's1', action: 'network_list', url: '' }],
     ['webpage_upload', { session_id: 's1', trigger_text: '拖拽图片或点击上传', region_ref: 'e285', files: ['D:\\Temp\\cover_small.jpg'] }],
     ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: 0.5 }],
-    // 字符串布尔归一化（返回副本）：`timeout_ms` 与 `region_ref` 两个语义门都要求
-    // observe===true，能被放行就证明下游读到的是布尔值，而不是「校验通过、执行还拿到字符串」。
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: 'true', timeout_ms: 200 }],
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: ' TRUE ', region_ref: 'e2' }],
   ] as const)('%s 合法边界保持可派发，服务异常不改写为参数错误', async (name, args) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
-    // 观察式或 wait_text 点击与按键先取网络基线；桩在每次调用时抛错，仍须只派发一次动作。
     const tracksNetwork = (name === 'webpage_mouse' || name === 'webpage_input')
       && (('observe' in args && String(args.observe).trim().toLowerCase() === 'true') || 'wait_text' in args)
     if (tracksNetwork) {
@@ -128,8 +121,6 @@ describe('网页工具统一参数边界', () => {
     } else expect(h.dispatched).toHaveLength(1)
   })
 
-  // 打包态宿主递进来的 args 是冻结对象：2026-10-18 首轮实跑就是在这里炸的
-  // （`Cannot assign to read only property 'observe'`），所以归一化必须走副本。
   it('冻结入参里的字符串布尔仍能归一化，且原对象不被改写', async () => {
     const h = mount()
     const frozen = Object.freeze({ session_id: 's1', ref: 'e1', observe: 'true', region_ref: 'e2', timeout_ms: 200 })

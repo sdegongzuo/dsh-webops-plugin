@@ -1,34 +1,5 @@
-/**
- * 窗口宿主的空闲退出控制器。
- *
- * 规则：
- * - 窗口打开时正常活跃，不启动退出倒计时。
- * - 窗口最小化不视为关闭，不触发资源回收或退出倒计时。
- * - 用户关闭窗口后立即进入轻量待机，默认连续空闲 10 分钟后彻底退出宿主进程。
- * - 内部心跳、状态查询、后台轮询不得调用 `noteActivity()`，因此不会刷新空闲计时。
- * - 只有真实的用户操作、Agent 网页操作会调用 `noteActivity()` 重置空闲计时。
- * - 存在进行中或排队的下载任务时暂缓退出；任务结束后重新开始完整 10 分钟计时。
- *
- * 本模块不依赖 Electron，便于在 Node 下用假时钟直接单测。
- *
- * @module dsh-webops-plugin/browser-electron/host-idle
- */
-
-/** 默认空闲退出时长：10 分钟。 */
 const IDLE_EXIT_MS = 10 * 60 * 1000
 
-/**
- * 创建空闲退出控制器。
- *
- * @param {object} options
- * @param {number} [options.idleExitMs] - 默认空闲多久后退出（毫秒），默认 10 分钟。
- * @param {() => ({ idleExitMs: number, reason?: string } | number)} [options.resolveIdleExitMs] - 动态计算当前允许的待机退出时长（内存压力/待机内存偏高/长跑重建）。
- * @param {() => boolean} [options.hasActiveDownloads] - 是否存在进行中/排队中的下载任务。
- * @param {(reason: string) => void} options.onIdleExit - 空闲到期回调。
- * @param {() => number} [options.now] - 时间源（单测注入）。
- * @param {(fn: () => void, ms: number) => any} [options.setTimer] - 定时器工厂（单测注入）。
- * @param {(handle: any) => void} [options.clearTimer] - 定时器清理（单测注入）。
- */
 function createHostIdleController(options = {}) {
   const defaultIdleExitMs = typeof options.idleExitMs === 'number' && Number.isFinite(options.idleExitMs) && options.idleExitMs > 0
     ? options.idleExitMs
@@ -70,7 +41,6 @@ function createHostIdleController(options = {}) {
         }
       }
     } catch {
-      // 策略评估失败时回退默认时长，不阻塞退出逻辑。
     }
     return { idleExitMs: defaultIdleExitMs, reason: 'idle-timeout' }
   }
@@ -116,9 +86,6 @@ function createHostIdleController(options = {}) {
     scheduleFrom(now(), effective.idleExitMs, effective.reason)
   }
 
-  /**
-   * 仅收紧、不延长当前已运行的倒计时（用于关窗后 renderer 退出落定或压力升高后重评）。
-   */
   function reevaluateDeadline() {
     if (hasWindow || exiting || deferredByDownload || timer === undefined || idleSince === undefined) return
     const effective = computeEffective()
@@ -145,10 +112,6 @@ function createHostIdleController(options = {}) {
     startTimer()
   }
 
-  /**
-   * 记录一次真实的用户操作或 Agent 网页操作。
-   * 内部心跳、状态查询、后台轮询不得调用此方法。
-   */
   function noteActivity() {
     if (hasWindow || exiting) return
     if (hasActiveDownloads()) {
@@ -159,13 +122,6 @@ function createHostIdleController(options = {}) {
     startTimer()
   }
 
-  /**
-   * 下载状态变化时同步倒计时。
-   *
-   * - 有进行中下载：暂停/暂缓退出。
-   * - 无进行中下载且此前因下载暂缓（或尚未启动计时）：重新开始完整空闲倒计时。
-   * - 无进行中下载且已在倒计时中：不重置已运行的计时，避免无关刷新饿死退出。
-   */
   function syncDownloadState() {
     if (hasWindow || exiting) return
     if (hasActiveDownloads()) {
@@ -184,7 +140,6 @@ function createHostIdleController(options = {}) {
     deferredByDownload = false
   }
 
-  /** 只读状态快照；不会刷新空闲计时。 */
   function status() {
     return {
       standby: !hasWindow && !exiting,

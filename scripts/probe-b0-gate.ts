@@ -1,36 +1,3 @@
-/**
- * B0 夹具探针：决定 `docs/webpage交互改进-实施方案.md` 里 B1-b / B1-c **做不做**。
- *
- * 方案 §4.B0 给了两个夹具，结论没写进文档之前 B1-b / B1-c 不得标完成。本脚本就是那两个夹具，
- * 输出直接可抄进文档（每条结论打印成一行 `结论：…`）。
- *
- * ## B0-1（决定 B1-b：click 要不要补 mouseMoved 的完整鼠标序列）
- *
- * 夹具是一个 **mousedown 时才改写 href** 的链接：
- *
- *     <a href="/goto?url=placeholder" onmousedown="this.href='/dest'">…</a>
- *
- * 现在的 `click` 只发 `mousePressed` + `mouseReleased`。若浏览器仍按改写后的 href 导航 →
- * 结果 `/dest` → **B1-b 不做**（删掉）。若导航到改写前的 `/goto?url=placeholder` → **做 B1-b**。
- *
- * ## B0-2（决定 B1-c：fill 要不要 focus + `Input.insertText`）
- *
- * 两问，都要答：
- *
- * 1. fill 之后页面收到的 `input` 事件 `isTrusted` 是不是 false（不可信 = 站点自己写的
- *    「只认真实输入」逻辑可能不触发，联想/校验不跟着走）。
- * 2. 带**假联想下拉**的搜索框：focus 时高亮第一项，提交时下拉开着就把高亮项写进输入框 ——
- *    提交出去的 `q=` 是否等于填入词。不等于 → **做 B1-c**（且 B3-a 的前置才成立）。
- *
- * ## 跑法（端点必须是一台**能开标签页的真 Chrome**，与 probe-stale-node 同一要求）
- *
- *   "<真 Chrome>" --headless=new --remote-debugging-port=9444 \
- *     --user-data-dir=<工作区外的一次性目录> about:blank &
- *   DSH_CDP_ENDPOINT=http://127.0.0.1:9444 node node_modules/tsx/dist/cli.mjs scripts/probe-b0-gate.ts
- *
- * 只跑一半：`--only=b0-1` / `--only=b0-2`。
- */
-
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -50,7 +17,6 @@ if (ONLY !== undefined && ONLY !== 'b0-1' && ONLY !== 'b0-2') {
   process.exit(1)
 }
 
-/** B0-1：mousedown 改写 href 的链接。 */
 const B01_HTML = `<!doctype html>
 <html lang="zh">
   <head><meta charset="utf-8"><title>b0-1 rewrite-on-mousedown</title></head>
@@ -62,7 +28,6 @@ const B01_HTML = `<!doctype html>
 </html>
 `
 
-/** B0-2：可信输入探针 + 假联想下拉。 */
 const B02_HTML = `<!doctype html>
 <html lang="zh">
   <head><meta charset="utf-8"><title>b0-2 trusted input + fake suggest</title></head>
@@ -118,7 +83,6 @@ function shape(error: unknown): { code: string; message: string } {
   }
 }
 
-/** 不经 provider 的旁路：改页面、读页面状态。 */
 class SideChannel {
   private readonly socket: WebSocket
 
@@ -186,7 +150,6 @@ async function main(): Promise<void> {
       res.end(B02_HTML)
       return
     }
-    // 导航落点：无论 /dest 还是 /goto，都回一页能认出来的东西。
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(`<!doctype html><html><head><meta charset="utf-8"><title>landed</title></head>
       <body><h1>landed: ${url}</h1></body></html>`)
@@ -198,7 +161,6 @@ async function main(): Promise<void> {
   const provider = new CdpBrowserProvider({ endpoint: ENDPOINT })
 
   try {
-    // ───────────────────────── B0-1 ─────────────────────────
     if (ONLY === undefined || ONLY === 'b0-1') {
       const url = `${base}/b0-1`
       const session = await provider.open({ url })
@@ -210,7 +172,6 @@ async function main(): Promise<void> {
         throw new Error(`B0-1：快照里没有那个链接（拿到 ${shot.refs.map(e => `${e.role}/${e.name}`).join(', ')}）`)
       }
       const result = await provider.mutate({ kind: 'click', sessionId: session.id, ref })
-      // click 的 settle 已经等过一轮；再给导航一点余量。
       await delay(500)
       const path = String(await side.evaluate('location.pathname + location.search'))
       const hrefAfter = String(await side.evaluate(
@@ -231,7 +192,6 @@ async function main(): Promise<void> {
       await provider.dispose().catch(() => undefined)
     }
 
-    // ───────────────────────── B0-2 ─────────────────────────
     if (ONLY === undefined || ONLY === 'b0-2') {
       const url = `${base}/b0-2`
       const session = await provider.open({ url })
@@ -258,7 +218,6 @@ async function main(): Promise<void> {
         valueAfterFill === word,
         `输入框值=${valueAfterFill}`)
 
-      // 提交：点搜索按钮（B1-c 未做时这一步可能被联想覆盖）。
       await provider.mutate({ kind: 'click', sessionId: session.id, ref: buttonRef })
       await delay(800)
       const landed = String(await side.evaluate('location.pathname + location.search'))
@@ -268,10 +227,6 @@ async function main(): Promise<void> {
       check('B0-2(2)：提交出去的 q 等于填入词（没被联想覆盖）',
         q === word,
         `q=${String(q)}（填入词=${word}）`)
-      // —— 反向验证：夹具本身必须是活的 ——
-      // 「提交值没被覆盖」有两种解释：① 联想压根没开（**因为 fill 不 focus**，绕过去了）；
-      // ② 夹具坏了，压根不会覆盖。两者结论完全不同，必须分清：这里**手动 focus** 一次
-      // （真站点里用户点进输入框就是这个状态）再提交，q 必须被改成联想项，否则夹具是死的。
       await provider.navigate({ sessionId: session.id, url })
       await delay(300)
       const shot2 = await provider.observe({ kind: 'snapshot', sessionId: session.id })
@@ -283,11 +238,6 @@ async function main(): Promise<void> {
       }
       await provider.mutate({ kind: 'fill', sessionId: session.id, ref: inputRef2, value: word })
       await side.evaluate('document.getElementById("q").focus()')
-      // ⚠️ 这里有个反直觉的现象，先记下来免得后人误判：evaluate 里 `focus()` 之后
-      // `document.activeElement` 立刻就是 `q`，但**同一条 evaluate 之后马上读、隔 200ms 再读**，
-      // `window.__suggestOpen` 都是 false；可提交时 handler 看到的却是 true（值确实被覆盖了）。
-      // 也就是说旁路读到的状态与页面脚本自己看到的不同步 —— 所以本条的判据只认**提交结果**
-      // （`q` 是不是被改写），不认旁路读出来的那个布尔。
       await delay(200)
       const focusState = await side.evaluate(
         '({ active: document.activeElement && document.activeElement.id,'

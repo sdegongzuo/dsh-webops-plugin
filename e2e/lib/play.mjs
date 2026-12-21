@@ -1,5 +1,3 @@
-/** 按步骤操作真实页面，并用夹具事件核对。 */
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function summarize(error) {
@@ -256,8 +254,6 @@ export async function runSteps(h, steps) {
     }
     let result
     if (step.dialog !== undefined) {
-      // 弹框命令可以和被卡住的点击并行。先读到打开的弹框再处理，不要先中止点击，
-      // 否则提问框会被一起关掉。
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 8000)
       let settled = false

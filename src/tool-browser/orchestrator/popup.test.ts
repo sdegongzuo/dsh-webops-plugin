@@ -7,7 +7,6 @@ import { ExecuteAudit } from './audit.ts'
 import { ScriptSessions } from './ops.ts'
 import { runScript } from './run.ts'
 
-/** 使用真实租约、标签队列及 Worker。只替换浏览器端，逐次记录实际派发。 */
 async function fixture() {
   const ctx = new Context()
   await ctx.plugin(BrowserRuntime,{})

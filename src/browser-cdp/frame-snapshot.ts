@@ -1,15 +1,3 @@
-/**
- * 把 iframe 文档接进现有大纲。
- *
- * 实测（Electron 44.11.5 / Chromium 152，2026-12-18）：
- * 父页面的 `Accessibility.getFullAXTree` 只有 iframe 元素本身，没有框内按钮。
- * 对同一条连接带 `frameId` 再取一次，同源、srcdoc、两层嵌套、不同端口的框都能读到。
- * `localhost` 嵌进 `127.0.0.1` 会变成独立进程目标，父页面的 frame 树里没有它，
- * 要等 `Target.attachedToTarget` 给出的扁平会话。
- *
- * 没有 iframe 角色时这里一条额外 CDP 都不发。
- */
-
 import { BrowserError } from '../browser/types.ts'
 import type { RefPublishRow, RefTarget } from './refs.ts'
 import {
@@ -88,7 +76,6 @@ async function sendFrame<T>(
   })
 }
 
-/** 动作前确认 frame 还是快照时那一份文档。对不上就拒绝，而且不派发输入。 */
 export async function assertFrameIdentity(
   session: SessionState,
   target: Pick<RefTarget, 'ref' | 'frameId' | 'frameLoaderId' | 'frameUrl' | 'cdpSessionId'>,
@@ -129,7 +116,6 @@ export async function assertFrameIdentity(
   }
 }
 
-/** 框地址比较含 hash：`pushState` 经常只改 hash，loader 不动。 */
 export function frameAddress(value: string): string {
   try {
     const url = new URL(value)
@@ -196,7 +182,6 @@ async function ensureOopifWatch(session: SessionState, signal?: AbortSignal): Pr
   return watch
 }
 
-/** 页面或标签关闭时松开扁平会话订阅。 */
 export function releaseFrameWatch(session: SessionState): void {
   delete session.knownFrames
   const watch = session.frameWatch
@@ -230,10 +215,6 @@ async function frameSource(session: SessionState, frame: FlatFrame, signal?: Abo
   }
 }
 
-/**
- * 读取需要接进当前大纲的子 frame。
- * 父 AX 里没有 iframe 角色时直接返回空，不调用 `Page.getFrameTree`。
- */
 export async function collectChildFrames(
   session: SessionState,
   parentNodes: readonly AxNode[],
@@ -412,7 +393,6 @@ function frameHeaderOf(frame: CollectedFrame): string | undefined {
   return `frame_id=${frame.id} ${url}`
 }
 
-/** 把子 frame 大纲插到对应 iframe 行下面。纯函数，供单测。 */
 export function graftFrames(
   outline: SnapshotOutline,
   frames: readonly CollectedFrame[],
@@ -508,7 +488,6 @@ function insertUnder(
   }
 }
 
-/** 从 frame_id 或 ref 解析当前已知子 frame 身份（含纯只读 iframe 与 OOPIF）。 */
 export function knownFrameFor(
   session: SessionState,
   frameId?: string,
@@ -549,10 +528,6 @@ export function knownFrameFor(
   return undefined
 }
 
-/**
- * 解析子 frame 的主世界 Document 句柄：
- * OOPIF 走子会话 DOM.getDocument → DOM.resolveNode，同进程走 DOM.describeNode.contentDocument → DOM.resolveNode。
- */
 export async function resolveFrameDocumentObjectId(
   session: SessionState,
   known: KnownFrame,
@@ -597,7 +572,6 @@ export async function resolveFrameDocumentObjectId(
   return resolved.object?.objectId
 }
 
-/** 全页或带 iframe 元素的区域快照调用。没有 iframe 时原样返回。 */
 export async function embedChildFrames(
   session: SessionState,
   parentNodes: readonly AxNode[],

@@ -1,17 +1,7 @@
-/**
- * 系统内存压力评估：同时参考「内存使用率」与「可用物理内存绝对值」，
- * 避免大内存机器（如 64 GB）在尚余大量空闲内存时过于激进地回收页面。
- *
- * 本模块不依赖 Electron，便于单测注入 totalBytes / freeBytes。
- *
- * @module dsh-webops-plugin/browser-electron/memory-pressure
- */
-
 const os = require('node:os')
 
 const MB = 1024 * 1024
 
-/** 各压力档位对应的回收策略（毫秒）。 */
 const PRESSURE_POLICIES = {
   normal: {
     level: 'normal',
@@ -35,13 +25,6 @@ const PRESSURE_POLICIES = {
   },
 }
 
-/**
- * 评估当前系统内存压力与建议回收阈值。
- *
- * @param {object} [sample]
- * @param {number} [sample.totalBytes]
- * @param {number} [sample.freeBytes]
- */
 function evaluateMemoryPressure(sample = {}) {
   const totalBytes = typeof sample.totalBytes === 'number' && Number.isFinite(sample.totalBytes) && sample.totalBytes > 0
     ? sample.totalBytes

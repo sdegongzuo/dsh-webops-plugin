@@ -1,8 +1,3 @@
-/**
- * 把用户点名的本机文件设进页面文件控件，或向宿主查询浏览器下载。
- * 不提交表单，不把页面文字当路径，回执里不出现本机绝对路径。
- */
-
 import {
   BrowserError,
   type BrowserDownloadRequest,
@@ -202,8 +197,6 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
         reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
       })
     }
-    // describeNode 带回的 nodeId 往往还没登记到 DOM 代理，setFileInputFiles 会报
-    // Could not find node with given id。backendNodeId 不依赖这次登记；没有它时再 requestNode。
     let fileTarget: { backendNodeId: number } | { nodeId: number }
     if (typeof nodeInfo.node.backendNodeId === 'number') {
       fileTarget = { backendNodeId: nodeInfo.node.backendNodeId }
@@ -228,7 +221,6 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       if (/file chooser|file dialog|already open/i.test(message)) return human('dialog_open', names, 'unknown')
       throw error
     }
-    // 页面可能在 change 事件中取走文件并清空控件，不能据此重发。
     const counted = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
       objectId: inputId, functionDeclaration: FILE_COUNT, returnByValue: true,
     }, signal === undefined ? undefined : { signal }).catch((error: unknown) => {

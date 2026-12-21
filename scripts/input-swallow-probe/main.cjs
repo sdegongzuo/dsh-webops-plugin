@@ -1,37 +1,3 @@
-/**
- * §6.5 落地探针：`host.cjs` 里那段吞输入逻辑的真实行为。
- *
- * 跑法（仓库根，**经启动器** —— 这份东西必须在真 Electron 主进程里跑）：
- *   node scripts/probe-input-swallow.mjs
- *
- * 复刻生产代码（`host.cjs` 的 `openTab` 里那一处，逐字同步）：
- *
- *   view.webContents.on('before-input-event', (event, input) => {
- *     if (holder !== 'agent') return
- *     if (input.control || input.alt || input.meta) return
- *     if (input.type !== 'keyDown' && input.type !== 'char') return
- *     event.preventDefault()
- *   })
- *
- * 落地后的**默认状态就是 holder='agent'**（默认就在吞），所以真正要回答的是：
- *   ★ agent 自己的 CDP 键盘（`webpage_press` 走的就是 `Input.dispatchKeyEvent`）会不会被吞？
- *     会的话，默认状态下 agent 的按键就残了。
- *
- * 而 `webpage_press` 的形态是固定的两种（`provider.ts` 的 `press`）：
- *   - `type:'keyDown'`，可打印字符带 `text`（如 'b'）、命名键不带（如 ArrowDown）
- *   - `type:'keyUp'` 无条件发
- * 所以这里按这三个变体分别测，不能只测一个就下结论。
- *
- * 三条关于「怎么测」的教训（都是本轮踩到的，写下来免得下次重踩）：
- * 1. **前置判据必须是「窗口级」焦点 `win.isFocused()`，不能是 `webContents.isFocused()`。**
- *    后者在窗口没被操作系统激活时**也返回 true** —— 按它放行，整份探针会输出「基线全红 +
- *    agent 被吞」这种看着像结论、其实全是噪声的结果（本轮因此白跑了一轮）。拿不到窗口焦点就
- *    直接报错退出：`sendInputEvent` 只在窗口真的持焦时才会落到页面上，否则连 CDP 键盘一起哑火。
- * 2. **容器用 `BrowserWindow`。** `before-input-event` 是 **WebContents 级**事件、与容器无关，
- *    但 BaseWindow + WebContentsView 那个组合拿不到键盘焦点（实测基线恒 0）。
- *    抢焦点的手段：`win.setAlwaysOnTop(true)` + `app.focus({ steal: true })` + 轮询等 `win.isFocused()`。
- * 3. 固定 `delay` 读计数会 off-by-one（多数「不稳定」其实是读太早）；一律轮询到稳定再判。
- */
 const { app, BrowserWindow } = require('electron')
 const { createServer } = require('node:http')
 
@@ -77,7 +43,6 @@ async function settle(read) {
 }
 
 let holder = 'agent'
-/** `before-input-event` 的调用流水，用来区分「没触发」与「触发了但被吞」。 */
 const diag = []
 
 async function main() {
@@ -92,16 +57,10 @@ async function main() {
     width: 700,
     height: 520,
     show: true,
-    // 后台窗口默认会被 Chromium 节流。这里全程要求它像前台一样处理输入 ——
-    // 否则「页面收不到输入」这件事会被误读成「被吞了」。
     webPreferences: { backgroundThrottling: false },
   })
   await win.loadURL(url)
 
-  // **前置自检**：`sendInputEvent` 只在窗口真的持有键盘焦点时才会落到页面上。
-  // 拿不到焦点时它会**静默失效** —— 整份探针会输出「基线全红」这种看起来像结论、
-  // 其实是噪声的东西（本轮踩了两次）。所以这里必须先确认，确认不了就明确报错退出，
-  // 绝不能把「环境没就绪」当成「判据未达标」报出去。
   win.setAlwaysOnTop(true)
   app.focus({ steal: true })
   win.moveTop()
@@ -127,8 +86,6 @@ async function main() {
     diag.push({ type: input.type, key: String(input.key), ctrl: input.control === true, holder })
     if (holder !== 'agent') return
     if (input.control || input.alt || input.meta) return
-    // 与 host.cjs 同步：只吞 keyDown / char。
-    // （`rawKeyDown` 判不出来 —— 它在钩子里就报成 `keyDown`，见末尾的边界记录。）
     if (input.type !== 'keyDown' && input.type !== 'char') return
     swallowCalls += 1
     event.preventDefault()
@@ -160,10 +117,6 @@ async function main() {
     wc.sendInputEvent({ type: 'mouseUp', x: box.x, y: box.y, button: 'left', clickCount: 1 })
   }
 
-  /**
-   * 发一个 CDP 键盘变体（keyDown + keyUp，与 `provider.press` 同形），
-   * 返回「before-input-event 触发了几次」与「页面收到了几个 keydown」。
-   */
   const cdpKey = async (down, up) => {
     const keysBefore = await settle(keys)
     const upsBefore = await settle(ups)
@@ -176,7 +129,6 @@ async function main() {
     return { pageKeys: keysAfter - keysBefore, pageUps: upsAfter - upsBefore, hookHits: diag.slice(diagBefore) }
   }
 
-  // —— 基线：holder='human'（不吞）时，人工输入应当落地 ——
   holder = 'human'
   const k0 = await settle(keys)
   humanKey()
@@ -188,21 +140,18 @@ async function main() {
   const c1 = await settle(clicks)
   check('基线② human 期间人工鼠标照常落地', c1 === c0 + 1, `__clicks ${c0} → ${c1}（应 +1）`)
 
-  // —— ① holder='agent' 期间人工裸键被吞 ——
   holder = 'agent'
   const before = await settle(keys)
   humanKey()
   const after = await settle(keys)
   check('① agent 期间人工裸键被吞（A 档的核心）', after === before, `__keys=${after}（应仍是 ${before}）`)
 
-  // —— ② 带修饰键的组合放行 ——
   const modsBefore = await settle(mods)
   humanKey(['control'])
   const modsAfter = await settle(mods)
   check('② agent 期间带 Ctrl 的组合放行（人不会被关在页面里）', modsAfter === modsBefore + 1,
     `__mods ${modsBefore} → ${modsAfter}（应 +1）`)
 
-  // —— ③ agent 的 CDP 键盘：三个变体逐个测 ——
   const withText = await cdpKey(
     { type: 'keyDown', text: 'b', key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66, nativeVirtualKeyCode: 66 },
     { type: 'keyUp', key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66, nativeVirtualKeyCode: 66 },
@@ -223,9 +172,6 @@ async function main() {
     withText.pageKeys >= 1 && withText.pageUps >= 1, describe(withText))
   check('③b agent 期间 CDP keyDown(命名键) 的键盘完整落地',
     namedKey.pageKeys >= 1 && namedKey.pageUps >= 1, describe(namedKey))
-  // ③c 不是判据，是**边界记录**：CDP 的 rawKeyDown 在钩子里报的 type 就是 `keyDown`，
-  // 与人工按键无法区分，所以会被吞。它当前不可达（`webpage_execute` 明确拒绝 `Input.*`），
-  // 因此只打印、不判定；哪天放开白名单，这条就要升级成 FAIL。
   console.log(`（已知边界）③c CDP rawKeyDown：${describe(rawDown)} —— 报成 keyDown 无法区分，`
     + '当前不可达（execute 拒绝 Input.*），放开白名单即成真缺陷')
 
@@ -234,7 +180,6 @@ async function main() {
     console.log(`  ${label}: ${probe.hookHits.map(h => `${h.type}/${h.key}`).join(' , ') || '（一次都没触发）'}`)
   }
 
-  // —— ④ agent 的 CDP insertText 照常落地 ——
   const textBefore = await settle(texts)
   await core.sendCommand('Runtime.evaluate', { expression: "document.getElementById('text').focus()" })
   await core.sendCommand('Input.insertText', { text: 'abc' })
@@ -242,7 +187,6 @@ async function main() {
   check('④ agent 期间 CDP insertText 照常落地', textAfter === textBefore + 1,
     `__text ${textBefore} → ${textAfter}（应 +1）`)
 
-  // —— ⑤ 已知边界：鼠标不在 before-input-event 覆盖范围内 ——
   const clickBefore = await settle(clicks)
   humanClick()
   const clickAfter = await settle(clicks)

@@ -7,7 +7,6 @@ const ALICE = 'alice'
 const BOB = 'bob'
 const PROVIDER = 'cdp'
 
-/** 假时钟：时间只在 `advance()` 里走，定时器按到期时刻精确触发。 */
 class FakeClock implements TabLeaseClock {
   private time = 0
   private sequence = 0
@@ -27,7 +26,6 @@ class FakeClock implements TabLeaseClock {
     this.timers.delete(handle as number)
   }
 
-  /** 推进时间；到期的定时器按序触发（触发时可能又排新的，所以每轮重扫）。 */
   advance(ms: number): void {
     this.time += ms
     for (let guard = 0; guard < 100; guard++) {
@@ -50,7 +48,6 @@ function makeRegistry(options: { idleMs?: number; handoffTtlMs?: number } = {}):
   return { registry, clock }
 }
 
-/** 断言一段代码抛出带指定 code 的 BrowserError。 */
 function expectCode(run: () => unknown, code: string): void {
   try {
     run()
@@ -78,11 +75,9 @@ describe('TabLeaseRegistry ownership', () => {
     registry.register(PROVIDER, 't1', ALICE)
 
     expectCode(() => registry.assertHeld(PROVIDER, 't1', BOB), 'BROWSER_TAB_NOT_HELD')
-    // 未登记的标签（宿主标签条「+」开的页面）谁都碰不了 —— 不猜主人。
     expectCode(() => registry.assertHeld(PROVIDER, 'never-registered', ALICE), 'BROWSER_TAB_NOT_HELD')
     expectCode(() => registry.claim(PROVIDER, 'never-registered', ALICE), 'BROWSER_TAB_NOT_HELD')
     expect(() => registry.assertHeld(PROVIDER, 't1', ALICE)).not.toThrow()
-    // 错误消息只列出调用方自己持有的 session_id，不泄露其他会话的标签。
     expect(() => registry.assertHeld(PROVIDER, 't9', ALICE)).toThrow(/Your held session_id\(s\): t1\./)
     expect(() => registry.assertHeld(PROVIDER, 't1', BOB)).toThrow(/Your held session_id\(s\): \(none\)\./)
   })
@@ -117,9 +112,7 @@ describe('TabLeaseRegistry claim / release', () => {
     registry.register(PROVIDER, 't1', ALICE)
     const generation = registry.beginCall(PROVIDER, 't1', ALICE)
     registry.endCall(PROVIDER, 't1', generation)
-    // 返回值 false = 归属没变，调用方据此**不**作废 ref 纪元（幂等重领不该废掉模型手上的号）。
     expect(registry.claim(PROVIDER, 't1', ALICE)).toBe(false)
-    // 代次没变 ⇒ 这次 `beginCall` 拿到的还是同一个号（旧回调不会误伤新租期）。
     expect(registry.beginCall(PROVIDER, 't1', ALICE)).toBe(generation)
   })
 
@@ -146,13 +139,11 @@ describe('TabLeaseRegistry claim / release', () => {
     const { registry } = makeRegistry()
     registry.register(PROVIDER, 't1', ALICE)
     const staleGeneration = registry.beginCall(PROVIDER, 't1', ALICE)
-    // 调用还在飞的时候换了主人（现实里靠 release/handoff 的 BUSY 挡住，这里直接验代次语义）。
     registry.forget(PROVIDER, 't1')
     registry.register(PROVIDER, 't1', BOB)
     const freshGeneration = registry.beginCall(PROVIDER, 't1', BOB)
 
     registry.endCall(PROVIDER, 't1', staleGeneration)
-    // 旧代次的核销不该动到新主人的计数：还在执行中，所以仍然拒绝释放。
     expectCode(() => registry.release(PROVIDER, 't1', BOB), 'BROWSER_TAB_BUSY')
     registry.endCall(PROVIDER, 't1', freshGeneration)
     expect(() => registry.release(PROVIDER, 't1', BOB)).not.toThrow()
@@ -179,12 +170,9 @@ describe('TabLeaseRegistry handoff', () => {
 
     expectCode(() => registry.claim(PROVIDER, 't1', BOB), 'BROWSER_HANDOFF_INVALID')
     expectCode(() => registry.claim(PROVIDER, 't1', BOB, 'wrong-code'), 'BROWSER_HANDOFF_INVALID')
-    // 错码之后仍然能用法码领走 —— 拒绝一个坏码不该把标签变成废号。
     registry.claim(PROVIDER, 't1', BOB, code)
     expect(registry.listHeld(PROVIDER, BOB).map(view => view.targetId)).toEqual(['t1'])
-    // 码被消费掉了：表里不再留它的哈希。
     expect(registry.storedHandoffHash(PROVIDER, 't1')).toBeUndefined()
-    // 原主人拿着同一个码也重放不了。
     expectCode(() => registry.claim(PROVIDER, 't1', ALICE, code), 'BROWSER_HANDOFF_INVALID')
   })
 
@@ -217,7 +205,6 @@ describe('TabLeaseRegistry handoff', () => {
     clock.advance(1_001)
     expect(registry.listAvailable(PROVIDER)).toEqual(['t1'])
     expect(released).toEqual(['t1:handoff-expired'])
-    // 码随之作废（表里的哈希被清掉），标签退化成普通空闲标签：不带码直接领即可。
     expect(registry.storedHandoffHash(PROVIDER, 't1')).toBeUndefined()
     registry.claim(PROVIDER, 't1', BOB)
     expect(registry.listHeld(PROVIDER, BOB).map(view => view.targetId)).toEqual(['t1'])
@@ -274,12 +261,10 @@ describe('TabLeaseRegistry idle recycling', () => {
     registry.register(PROVIDER, 't1', ALICE)
     const generation = registry.beginCall(PROVIDER, 't1', ALICE)
 
-    // 执行中的调用跨越截止点：不得回收（§3.1）。
     clock.advance(5_000)
     expect(registry.listHeld(PROVIDER, ALICE).map(view => view.targetId)).toEqual(['t1'])
     expect(released).toEqual([])
 
-    // 调用结束那一刻续期，而不是立刻过期。
     registry.endCall(PROVIDER, 't1', generation)
     clock.advance(999)
     expect(registry.listHeld(PROVIDER, ALICE).map(view => view.targetId)).toEqual(['t1'])
@@ -294,8 +279,6 @@ describe('TabLeaseRegistry idle recycling', () => {
     const { registry, clock } = makeRegistry({ idleMs: 1_000 })
     registry.register(PROVIDER, 't1', ALICE)
     clock.advance(500)
-    // 一次调用把截止时间推到 1500（`endCall` 续期），并且**重排**了定时器。
-    // 走到旧的 1000 那一刻不该回收 —— 所以这里只推进到 1100 之后再查一次。
     const generation = registry.beginCall(PROVIDER, 't1', ALICE)
     registry.endCall(PROVIDER, 't1', generation)
 
@@ -333,7 +316,6 @@ describe('TabLeaseRegistry popup families', () => {
 
     expect(registry.adoptChild(PROVIDER, 't2', 't1')).toBe(true)
     expect(registry.listHeld(PROVIDER, ALICE).map(view => view.targetId).sort()).toEqual(['t1', 't2'])
-    // 人工新建的标签没有受控父：不登记，谁都领不走。
     expect(registry.adoptChild(PROVIDER, 't3', 'not-controlled')).toBe(false)
     expect(registry.has(PROVIDER, 't3')).toBe(false)
     expectCode(() => registry.claim(PROVIDER, 't3', BOB), 'BROWSER_TAB_NOT_HELD')
@@ -345,7 +327,6 @@ describe('TabLeaseRegistry popup families', () => {
     registry.adoptChild(PROVIDER, 't2', 't1')
 
     const code = registry.handoff(PROVIDER, 't1', ALICE)
-    // 父子共用同一个码与截止时间 —— 所以「一并迁移」不需要第二套机制。
     expect(registry.storedHandoffHash(PROVIDER, 't2')).toBe(registry.storedHandoffHash(PROVIDER, 't1'))
 
     registry.claim(PROVIDER, 't2', BOB, code)
@@ -368,9 +349,7 @@ describe('TabLeaseRegistry popup families', () => {
     registry.adoptChild(PROVIDER, 't2', 't1')
 
     expect(registry.familyTargets(PROVIDER, 't1').sort()).toEqual(['t1', 't2'])
-    // 从子标签问，答案是同一个家族。
     expect(registry.familyTargets(PROVIDER, 't2').sort()).toEqual(['t1', 't2'])
-    // 没有记录的标签：只有自己（调用方据此不会误伤别人）。
     expect(registry.familyTargets(PROVIDER, 'nope')).toEqual(['nope'])
   })
 
@@ -379,7 +358,6 @@ describe('TabLeaseRegistry popup families', () => {
     registry.register(PROVIDER, 't1', ALICE)
 
     expect(registry.ownerOf(PROVIDER, 't1')).toBe(ALICE)
-    // 空闲的标签没有主人 —— 回执过滤不能把它算给任何人（§5.2 不猜 owner）。
     registry.release(PROVIDER, 't1', ALICE)
     expect(registry.ownerOf(PROVIDER, 't1')).toBeUndefined()
     expect(registry.ownerOf(PROVIDER, 'human-made')).toBeUndefined()
@@ -391,11 +369,9 @@ describe('TabLeaseRegistry popup families', () => {
     registry.adoptChild(PROVIDER, 't2', 't1')
     const generation = registry.beginCall(PROVIDER, 't2', ALICE)
 
-    // 只查请求目标的话，这一下会把正在跑调用的子标签一起放走。
     expectCode(() => registry.release(PROVIDER, 't1', ALICE), 'BROWSER_TAB_BUSY')
     expect(registry.listHeld(PROVIDER, ALICE).map(view => view.targetId).sort()).toEqual(['t1', 't2'])
 
-    // 调用结束后才允许释放，而且是整族一起。
     registry.endCall(PROVIDER, 't2', generation)
     registry.release(PROVIDER, 't1', ALICE)
     expect(registry.listAvailable(PROVIDER).sort()).toEqual(['t1', 't2'])
@@ -422,8 +398,6 @@ describe('TabLeaseRegistry popup families', () => {
     registry.register(PROVIDER, 't1', ALICE)
     registry.adoptChild(PROVIDER, 't2', 't1')
 
-    // 父子同时到期：第一条 retire 已经把整族转走了，第二条不该再跑一遍回收
-    // （那只会白白再推进一次代次，通知也不该重复）。
     clock.advance(1_001)
     expect(released.sort()).toEqual(['t1:idle', 't2:idle'])
     expect(registry.listAvailable(PROVIDER).sort()).toEqual(['t1', 't2'])
@@ -435,15 +409,12 @@ describe('TabLeaseRegistry popup families', () => {
     registry.onRelease((_providerId, targetId, reason) => { released.push(`${targetId}:${reason}`) })
     registry.register(PROVIDER, 't1', ALICE)
     registry.adoptChild(PROVIDER, 't2', 't1')
-    // 子标签正在跑一次长调用（它自己不会到期：activeCalls 非零不算超时）。
     const generation = registry.beginCall(PROVIDER, 't2', ALICE)
 
-    // 父标签到期：整族跳过，不能把执行中的子标签放给任何人。
     clock.advance(5_000)
     expect(registry.listHeld(PROVIDER, ALICE).map(view => view.targetId).sort()).toEqual(['t1', 't2'])
     expect(released).toEqual([])
 
-    // 调用收尾后，整族获得完整的新租期；父标签旧期限不能立刻回收刚续期的子标签。
     registry.endCall(PROVIDER, 't2', generation)
     expect(registry.listHeld(PROVIDER, ALICE).map(view => view.targetId).sort()).toEqual(['t1', 't2'])
     expect(released).toEqual([])
@@ -477,17 +448,14 @@ describe('TabLeaseRegistry popup families', () => {
     const { registry } = makeRegistry()
     registry.register(PROVIDER, 'owned', ALICE)
 
-    // 已在台账中的标签不会被覆盖
     expect(registry.registerAvailable(PROVIDER, 'owned', { discloseMetadata: true })).toBe(false)
     expect(registry.ownerOf(PROVIDER, 'owned')).toBe(ALICE)
     expect(registry.disclosesMetadata(PROVIDER, 'owned')).toBe(false)
 
-    // 未在台账中的人工自建标签：登记为空闲并允许披露标题/地址
     expect(registry.registerAvailable(PROVIDER, 'user-tab', { discloseMetadata: true })).toBe(true)
     expect(registry.listAvailable(PROVIDER)).toContain('user-tab')
     expect(registry.disclosesMetadata(PROVIDER, 'user-tab')).toBe(true)
 
-    // 被某对话认领后再释放：不再披露该对话操作后的标题/地址
     expect(registry.claim(PROVIDER, 'user-tab', BOB)).toBe(true)
     expect(registry.disclosesMetadata(PROVIDER, 'user-tab')).toBe(false)
     registry.release(PROVIDER, 'user-tab', BOB)

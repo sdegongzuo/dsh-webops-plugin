@@ -1,5 +1,3 @@
-/** 点击、填充、按键、滚动与等待共用注册逻辑，保留各动作的参数和行为契约。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import type { ParameterSchemaSpec } from '@deepseek-ai/dsh-tools'
 import {
@@ -57,7 +55,6 @@ const MUTATION_OUTPUT_SCHEMA = {
   },
 } as const
 
-/** `webpage_wait` 在共用契约上多一个 `satisfied`。 */
 const WAIT_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: true,
@@ -83,18 +80,15 @@ const POST_ACTION_PARAMETERS = {
   region_ref: { type: 'string', description: '同snapshot.region_ref，不是按钮ref。' },
 } as const
 
-/** 仅 wait 与 webpage_snapshot 暴露：文档尾部有界读取，不绑在被操作元素所在区块上。 */
 const REGION_TAIL_PARAMETER = {
   type: 'boolean',
   description: '传 true 读文档末尾（200行）；省略即可，勿传 false。',
 } as const
 
-/** 非 ref 区域参数只映射一次；互斥与类型在统一参数边界验证。 */
 function observationRegion(args: Record<string, unknown>): { observeRef?: string; observeRegion?: { tail: true; tailLines?: number } } {
   const ref = args['region_ref']
   const out: { observeRef?: string; observeRegion?: { tail: true; tailLines?: number } } = {}
   if (typeof ref === 'string') out.observeRef = ref
-  // wait / click / press 的 tail 用固定 200 行预算；snapshot 侧可用 max_lines 调。
   if (args['region_tail'] === true) out.observeRegion = { tail: true }
   return out
 }
@@ -110,10 +104,6 @@ function postActionOptions(args: Record<string, unknown>): Pick<Extract<BrowserM
   }
 }
 
-/**
- * 五个 mutation 工具共用的注册壳：输出契约、渲染、错误语义完全一致，
- * 只有参数、描述与请求体不同。`build` 收到规范化后的参数（session_id 必有）。
- */
 function registerMutationTool(
   ctx: Context,
   cache: SnapshotCache,
@@ -151,7 +141,6 @@ function registerMutationTool(
         const hasSnapshot = mutation.snapshot !== undefined
         const full = hasSnapshot && (mutation.snapshot?.scope === undefined || mutation.snapshot.scope === 'full')
         const text = formatMutationOutput(mutation, hasSnapshot, full)
-        // 完成证据恒在最前：大纲正文可能几千行，塞到末尾等于没报（会话 07e69431 的教训）。
         const completion = mutation.completion === undefined ? '' : `${formatCompletionOutput(mutation.completion)}\n\n`
         const network = hasSnapshot && mutation.observation_error === undefined
           ? formatNetworkRequests(mutation.network_requests, 'action')
@@ -171,13 +160,11 @@ function registerMutationTool(
     async execute(rawArgs, exec) {
       const args = rawArgs as Record<string, unknown>
       const sessionId = args['session_id'] as string
-      // 先构造请求并完成启用/禁用校验，确保被禁用的动作不会触碰网络采集接口。
       const request = spec.build(args, sessionId)
       const shouldTrack = (request.kind === 'click' || request.kind === 'press')
         && (request.observe === true || request.waitText !== undefined)
       const trackNetwork = spec.networkSummary === true && shouldTrack
       const trackConsole = spec.consoleSummary === true && shouldTrack
-      // 派发前取可靠基线；不引入轮询或重复派发。
       const networkBaseline = trackNetwork
         ? await captureNetworkBaseline(ctx, sessionId, exec)
         : undefined
@@ -185,7 +172,6 @@ function registerMutationTool(
         ? await captureConsoleBaseline(ctx, sessionId, exec)
         : undefined
       const result = await ctx.browser.mutate(request, callerOf(exec), exec.signal)
-      // 导航过的会话，其 ref 与 find 缓存里的旧大纲一起作废（理由同 registerExecute）。
       if (result.navigated) cache.delete(result.sessionId)
       let snapshot = result.snapshot === undefined ? undefined : rememberBrowserSnapshot(cache, result.snapshot)
       const openedTabSnapshot = result.openedTabSnapshot === undefined
@@ -194,7 +180,6 @@ function registerMutationTool(
       if (spec.action === 'wait' && snapshot === undefined) {
         throw new Error('webpage_wait completed without its required full snapshot')
       }
-      // 仅在 observe=true 或 wait_text 且观察成功（有快照且无 observationError）时读取一次差集；失败不丢已派发回执。
       const canDiff = snapshot !== undefined && result.observationError === undefined
       const networkDiff = trackNetwork && networkBaseline !== undefined && canDiff
         ? await observeActionNetwork(ctx, result.sessionId, exec, networkBaseline)
@@ -202,8 +187,6 @@ function registerMutationTool(
       const pageErrors = trackConsole && consoleBaseline !== undefined && canDiff
         ? await observeActionPageErrors(ctx, result.sessionId, exec, consoleBaseline)
         : undefined
-      // 在 searchbox/combobox 上按 Enter 触发了新网络请求，却被默认 enclosing 锁在仅含输入框的小区块内时，
-      // 自动补拍一次全页大纲，避免模型被迫多花一轮 snapshot(max_lines=400)。
       const shouldExpandSearchEnter = request.kind === 'press'
         && request.key === 'Enter'
         && request.observe === true
@@ -361,9 +344,6 @@ export function registerMutations(
   enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean; consoleSummary?: boolean },
   noticeTracker?: NoticeTracker,
 ): void {
-  // 四个 ref 工具共用的失效提示。**刻意只留「判据 + 失败码 + 下一步」**：逐工具再重复
-  // "from the latest webpage_snapshot" 是纯浪费（每个工具的 ref 参数描述里已经写了），
-  // 而这段 ×4 是每一步都付的前缀成本（方案 §2.T-C2）。
   const STALE_NOTICE = 'BROWSER_STALE_REF: attached fresh snapshot first, else full.'
 
   if (enabled.click || enabled.hover || enabled.drag || enabled.scroll) registerMutationTool(ctx, cache, {

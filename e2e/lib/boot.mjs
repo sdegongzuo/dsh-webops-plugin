@@ -1,7 +1,3 @@
-/**
- * 用当前仓库的 lib 拉起固定测试实例里的 Electron，单独一份用户数据。
- * 不读、不写该实例的 data 目录，也不连接正在跑的桌面会话。
- */
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'

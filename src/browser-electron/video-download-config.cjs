@@ -18,7 +18,7 @@ function getVideoDownloadDirectory(app) {
   try {
     const directory = JSON.parse(readFileSync(videoDownloadPreferences(app), 'utf8')).directory
     if (typeof directory === 'string' && isAbsolute(directory)) return directory
-  } catch { /* 首次使用、旧配置或损坏的配置均回到系统下载目录。 */ }
+  } catch {  }
   return app.getPath('downloads')
 }
 
@@ -27,7 +27,6 @@ function rememberVideoDownloadDirectory(app, directory) {
   writeFileSync(videoDownloadPreferences(app), JSON.stringify({ directory: normalize(directory) }) + '\n', 'utf8')
 }
 
-// 引号用于包裹值，Windows 路径中的反斜杠按原样保留。
 function parseLocalEnv(text) {
   const entries = []
   for (const raw of text.split(/\r?\n/)) {
@@ -60,7 +59,6 @@ function readToolSettings(app) {
   }
 }
 
-// 便携启动器位于包根，真正执行浏览器宿主的桌面程序位于 app/。
 function readToolSetup(app, { env = process.env, execPath = process.execPath } = {}) {
   const appDir = dirname(execPath)
   const configPath = env.DSH_BROWSER_ELECTRON_HOST && basename(appDir).toLowerCase() === 'app'

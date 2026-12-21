@@ -430,7 +430,6 @@ describe('page-content 通用只读正文提取', () => {
     const blankFrame = el('iframe', { src: 'about:blank' }, [], { contentDocument: null })
     const jsFrame = el('iframe', { src: 'javascript:void(0)' }, [], { contentDocument: null })
 
-    // 4 层嵌套验证深度上限（depth < 3 允许 0→1→2→3，拒绝第 4 层）
     const deep4Doc = { body: el('body', {}, [el('p', {}, ['太深的内容'])]) }
     const deep3Doc = { body: el('body', {}, [el('p', {}, ['第三层内容']), el('iframe', { src: '/d4' }, [], { contentDocument: deep4Doc })]) }
     const deep2Doc = { body: el('body', {}, [el('p', {}, ['第二层内容']), el('iframe', { src: '/d3' }, [], { contentDocument: deep3Doc })]) }

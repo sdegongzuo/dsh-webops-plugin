@@ -1,5 +1,3 @@
-/** 把模型提供的 async 函数体包装为一次页面求值，并校验跨 CDP 边界的数据。 */
-
 import { Script } from 'node:vm'
 import { EXECUTE_EXPORT_MAX_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../../browser/execute-limits.ts'
 
@@ -7,10 +5,6 @@ const ENVELOPE_KEY = '__dsh_webpage_execute_result_v1__'
 const ERROR_TEXT_LIMIT = 14_000
 const LOG_LIMIT = 4_000
 
-/**
- * 每次调用生成独立的 sourceURL 标记：错误定位只认这个源名下的首帧，
- * 避免把页面外部脚本、包装器帧或伪造堆栈当成模型函数体的位置。
- */
 export function createExecuteMarker(): string {
   const random = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)
   return `dsh-webpage-execute-${random.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}`
@@ -19,9 +13,7 @@ export function createExecuteMarker(): string {
 interface ExecuteWrapperOptions {
   readonly exporting?: boolean
   readonly timeoutMs?: number
-  /** 注入 `//# sourceURL=<marker>` 的源名标记；缺省不注入，保持旧调用兼容。 */
   readonly marker?: string
-  /** 生成普通函数声明，以 `this` 作为 async 函数体的 element 形参。 */
   readonly elementParameter?: boolean
 }
 
@@ -29,7 +21,6 @@ export function compileFailure(code: string, element: boolean): string | undefin
   const parameter = element ? 'element' : ''
   try {
     new Script(`(async function(${parameter}){\n${code}\n})`, { filename: 'webpage_execute' })
-    // 独立函数体语法检查，拒绝提前闭合包装器的输入。仅编译，不调用。
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
     new AsyncFunction(...(element ? ['element'] : []), code)
     return undefined
@@ -43,8 +34,6 @@ export function compileFailure(code: string, element: boolean): string | undefin
 
 function buildExecuteWrapper(code: string, options: ExecuteWrapperOptions): string {
   const RESULT_TEXT_LIMIT = options.exporting ? EXECUTE_EXPORT_MAX_CHARS : EXECUTE_RESULT_MAX_CHARS
-  // helper 位于函数体的外层词法作用域。旧脚本可以照常局部声明同名变量，
-  // element 则仍然是真正的形参。保留用户代码前两行偏移以兼容异常位置映射。
   const parameter = options.elementParameter === true ? 'element' : ''
   const timeout = options.timeoutMs ?? 5000
   const abortAt = timeout - (timeout <= 500 ? Math.floor(timeout * 0.2) : 300)
@@ -165,19 +154,10 @@ function buildExecuteWrapper(code: string, options: ExecuteWrapperOptions): stri
     + end + suffix
 }
 
-/**
- * 页面内封装只接受无副作用可读取的普通 JSON 数据，不调用 getter 或 toJSON。
- *
- * 序列化失败的文案分两段：`visit` 抛 `{__dshFail, path, hint}`，`catch` 里按
- * 「hint 全长保留 + path 截到剩余预算」拼回 2000 字符上限 —— 长路径（1900 字符的键实测）
- * 只允许吃掉路径，不能把 `?? null` / `Number.isFinite` 这些修法截掉。
- */
-/** 旧路径：Runtime.evaluate 执行的表达式，函数体里可以声明 const element。 */
 export function wrapExecuteFunctionBody(code: string, options: ExecuteWrapperOptions = {}): string {
   return buildExecuteWrapper(code, options)
 }
 
-/** 带 ref 路径：Runtime.callFunctionOn 的函数声明，`this` 作为 element 形参传入。 */
 export function wrapExecuteFunctionBodyForElement(code: string, options: ExecuteWrapperOptions = {}): string {
   return buildExecuteWrapper(code, { ...options, elementParameter: true })
 }
@@ -198,7 +178,6 @@ export interface ExecuteEnvelope {
 }
 
 
-/** 只接受本模块生成的结果信封，避免把协议对象误当页面结果。 */
 export function unwrapExecuteEnvelope(value: unknown): ExecuteEnvelope {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('The page returned an invalid execute result envelope.')

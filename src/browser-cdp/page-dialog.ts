@@ -1,7 +1,3 @@
-/**
- * 关闭或读取当前代次的 JS 弹框。只发 Page.handleJavaScriptDialog，不用 evaluate。
- */
-
 import { BrowserError, type BrowserDialogRequest, type BrowserDialogResult } from '../browser/types.ts'
 import type { SessionState } from './provider-session.ts'
 import { delay } from './polling.ts'

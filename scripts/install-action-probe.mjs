@@ -1,4 +1,3 @@
-/** 复制式增量安装：不删除旧 chunk，不改 profile 或用户存储。 */
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, readdirSync, readFileSync, mkdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'

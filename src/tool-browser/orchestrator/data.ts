@@ -35,7 +35,6 @@ export async function readData(browser: Context['browser'], caller: BrowserCalle
       if (typeof name !== 'string' || result.truncated) invalid('Invalid filename or incomplete response body')
       const file = files.save(owner, result.base64Encoded ? 'binary' : 'text', result.body, name)
       audit.bytes += file.bytes
-      // 保留原有 path/bytes/sha256，并补回 name/mime，供脚本 artifacts 清单回显。
       return {truncated:false, artifact:{path:file.path,name:file.name,mime:file.mime,bytes:file.bytes,sha256:file.sha256}}
     }
     if (result.base64Encoded)

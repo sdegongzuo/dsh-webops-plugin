@@ -1,5 +1,3 @@
-/** `webpage_dialog`：读取或关闭当前 JS 弹框。按需加载，不进初始组。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import { BrowserError } from '../../browser/index.ts'
 import { type NoticeTracker, SESSION_ID_PARAMETER } from '../common-output.ts'

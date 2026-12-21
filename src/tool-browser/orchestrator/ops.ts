@@ -23,7 +23,6 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 
-/** 验证码/登录墙文本特征：snapshot 大纲、query 结果值、mutate 回执文本共用同一判定。 */
 const CAPTCHA_OR_LOGIN_WALL_TEXT = /\b(?:recaptcha|hcaptcha|verify you are human|i am not a robot)\b|请完成安全验证|请完成滑块验证/i
 
 interface WallTextReceipt {
@@ -41,7 +40,6 @@ function hasCaptchaOrLoginWall(receipt: WallTextReceipt): boolean {
   return candidates.some(part => typeof part === 'string' && CAPTCHA_OR_LOGIN_WALL_TEXT.test(part))
 }
 
-/** acorn 节点的结构视图：只按语法树判定，不读取字符串/注释/正则的文本。 */
 type AstNode = { type: string } & Record<string, unknown>
 
 function asNode(value: unknown): AstNode | undefined {
@@ -49,10 +47,8 @@ function asNode(value: unknown): AstNode | undefined {
     ? value as AstNode : undefined
 }
 
-/** 词法作用域：bindings 记录名字是否绑定到 `const` 对象/数组字面量。 */
 type QueryScope = { parent: QueryScope | undefined; bindings: Map<string, boolean> }
 
-/** 收集绑定模式里的所有标识符（解构、默认值、剩余参数都按非普通字面量处理）。 */
 function patternNames(pattern: unknown, names: string[]): void {
   const node = asNode(pattern)
   if (!node) return
@@ -80,13 +76,11 @@ function bindPattern(scope: QueryScope, pattern: unknown, plainLiteral: boolean)
   for (const name of names) scope.bindings.set(name, plainLiteral)
 }
 
-/** 仅 `const x = {}` / `const x = []` 这类不可重新赋值的普通局部字面量绑定允许动态键写入。 */
 function isPlainLiteralInit(node: unknown): boolean {
   const ast = asNode(node)
   return ast?.type === 'ObjectExpression' || ast?.type === 'ArrayExpression'
 }
 
-/** 块级 let/const/函数/类声明；逐声明判断，避免同一行里混入的普通绑定被一起放行。 */
 function declareLexical(scope: QueryScope, statements: unknown): void {
   if (!Array.isArray(statements)) return
   for (const raw of statements) {
@@ -109,7 +103,6 @@ function declareLexical(scope: QueryScope, statements: unknown): void {
   }
 }
 
-/** var 提升到函数/程序作用域，可能被重新赋值为 DOM 对象，一律不算普通字面量绑定。 */
 function collectVarBindings(root: unknown, scope: QueryScope): void {
   const stack: unknown[] = [root]
   while (stack.length > 0) {
@@ -135,7 +128,6 @@ function collectVarBindings(root: unknown, scope: QueryScope): void {
   }
 }
 
-/** 节点自身创建词法作用域时返回子作用域；块级声明先登记，支持在声明语句之前被闭包引用。 */
 function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope | undefined {
   let scope: QueryScope | undefined
   const child = (): QueryScope => {
@@ -190,7 +182,6 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope
   }
 }
 
-/** 迭代遍历整棵 AST 并携带当前词法作用域，只下钻节点与节点数组，避免深递归爆栈。 */
 function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | undefined) => void): void {
   const stack: { value: unknown; scope: QueryScope | undefined }[] = [{ value: root, scope: undefined }]
   while (stack.length > 0) {
@@ -210,7 +201,6 @@ function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | 
   }
 }
 
-/** 赋值/更新/循环左值里真正被写入的成员表达式（含解构目标）。 */
 function collectWriteTargets(pattern: unknown, out: AstNode[]): void {
   const node = asNode(pattern)
   if (!node) return
@@ -231,7 +221,6 @@ function collectWriteTargets(pattern: unknown, out: AstNode[]): void {
   }
 }
 
-/** 成员链最左侧的标识符名；用于判断动态读是否以 document/window 为根。 */
 function rootIdentifier(node: unknown): string | undefined {
   let current = asNode(node)
   for (;;) {
@@ -245,7 +234,6 @@ function rootIdentifier(node: unknown): string | undefined {
   }
 }
 
-/** 计算成员的键只有字面量（含无插值模板）才算静态，其余一律按绕过拒绝。 */
 function isStaticMemberKey(node: unknown): boolean {
   const ast = asNode(node)
   if (!ast) return false
@@ -254,7 +242,6 @@ function isStaticMemberKey(node: unknown): boolean {
     && Array.isArray(ast['expressions']) && (ast['expressions'] as unknown[]).length === 0
 }
 
-/** 字面量键的静态值；动态键返回 undefined，不参与危险方法名判定。 */
 function staticKeyText(node: unknown): string | undefined {
   const ast = asNode(node)
   if (!ast) return undefined
@@ -277,7 +264,6 @@ function staticKeyText(node: unknown): string | undefined {
   return undefined
 }
 
-/** 点号与字面量下标写法的成员名；动态下标返回 undefined。 */
 function memberName(node: unknown): string | undefined {
   const ast = asNode(node)
   if (!ast || ast.type !== 'MemberExpression') return undefined
@@ -287,7 +273,6 @@ function memberName(node: unknown): string | undefined {
   return property.type === 'Identifier' && typeof property['name'] === 'string' ? property['name'] : undefined
 }
 
-/** location 本体（含 window/document.location）及其 href 才算导航目标。 */
 function isLocationTarget(node: unknown): boolean {
   const ast = asNode(node)
   if (!ast) return false
@@ -310,7 +295,6 @@ interface QueryGuardFindings {
   network: string | undefined
 }
 
-/** 用 acorn AST 判定 query 函数的静态风险；解析失败按既有策略拒绝。 */
 function inspectQueryFunction(fn: string): QueryGuardFindings {
   const findings: QueryGuardFindings = { write: undefined, dynamic: undefined, network: undefined }
   let root: AstNode | undefined
@@ -324,7 +308,6 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
   const writeTargets = new Set<AstNode>()
   const isDynamicMember = (node: AstNode | undefined): node is AstNode =>
     node?.type === 'MemberExpression' && node['computed'] === true && !isStaticMemberKey(node['property'])
-  /** 仅当动态写目标直接是当前词法作用域里的 const 字面量绑定（或数组）时放行。 */
   const isLocalLiteralObject = (object: unknown, scope: QueryScope | undefined): boolean => {
     const ast = asNode(object)
     if (ast?.type !== 'Identifier' || typeof ast['name'] !== 'string') return false
@@ -348,7 +331,6 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
     if (node.type === 'CallExpression' || node.type === 'NewExpression' || node.type === 'TaggedTemplateExpression') {
       const callee = asNode(node.type === 'TaggedTemplateExpression' ? node['tag'] : node['callee'])
       if (isDynamicMember(callee)) {
-        // 动态方法调用（el[kw]()、el[kw]?.()、动态 new/标签模板）一律按写绕过拦截。
         findings.write ??= 'Dynamic method call'
         callTargets.add(callee)
       } else {
@@ -359,7 +341,6 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
           const target = memberName(receiver)
           if (target !== undefined && DANGEROUS_QUERY_METHODS.has(target)) findings.write ??= target + '()'
           else if (isDynamicMember(receiver)) {
-            // el[kw].call(...) / el[kw].apply(...) / el[kw].bind(...) 同属动态方法绕过。
             findings.write ??= 'Dynamic method call'
             callTargets.add(receiver)
           }
@@ -380,7 +361,6 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
     }
 
     if (isDynamicMember(node) && !callTargets.has(node) && !writeTargets.has(node)) {
-      // 动态读只拦 document/window 根；普通局部对象、数组元素和变量下标放行。
       const rootName = rootIdentifier(node)
       if (rootName === 'document' || rootName === 'window')
         findings.dynamic ??= 'Computed member key on document/window must be a literal'
@@ -463,7 +443,6 @@ function mutation(sessionId: string, op: string, [a,b]: unknown[]): BrowserMutat
 
 export class ScriptSessions {
   private readonly states = new Map<string, Map<string, unknown>>()
-  /** 默认截图名按会话累计步号，避免两次独立脚本都生成 shot-<step>.png 而重名。 */
   private readonly steps = new Map<string, number>()
   constructor(private readonly ctx: Context, private readonly cache: SnapshotCache, private readonly files: ExecuteArtifacts,
     private readonly config: Config) {}

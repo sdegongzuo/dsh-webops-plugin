@@ -1,4 +1,3 @@
-/** 独立透明窗口：网页 DOM、AX 树与 Page.captureScreenshot 都不包含效果层。 */
 function createActionOverlay(BrowserWindow, parent, file, topInset) {
   const window = new BrowserWindow({
     parent, show: false, frame: false, transparent: true, focusable: false,
@@ -21,12 +20,9 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       window.hide()
       return
     }
-    // 独立原生窗口盖住网页内容区并接收人工鼠标输入；它不在页面 DOM/AX 树中。
-    // showInactive + focusable:false 保持网页焦点，CDP 输入仍直接送给页面。
     window.setIgnoreMouseEvents(false)
     layout()
     window.showInactive()
-    // 渲染层出错也保持原生窗口覆盖并接收鼠标；隐藏会让输入穿透到 agent 页面。
     if (ready) void window.webContents.executeJavaScript('window.setAgentControl(true)').catch(() => {})
   }
   const clear = () => {

@@ -14,19 +14,11 @@ import {
 import { CdpConnection } from './protocol.ts'
 import type { CdpSocket } from './protocol.ts'
 
-/**
- * 可注入 CDP 事件的假 socket：命令按脚本回复（默认空 result），
- * `Network.getResponseBody` 的返回体由 `body` 字段决定。
- */
 class EventSocket implements CdpSocket {
   closed = false
   readonly sent: { method: string; params: Record<string, unknown> }[] = []
   private readonly handlers = new Map<string, ((event: unknown) => void)[]>()
 
-  /**
-   * detach 模拟：置 true 后 `emit` 的事件**不会**送达采集器。
-   * CDP 会话不在线时就是这个效果 —— 事件不是迟到，是永久不到。
-   */
   muted = false
 
   constructor(private readonly body = 'pong', private readonly base64Encoded = false) {}
@@ -53,7 +45,6 @@ class EventSocket implements CdpSocket {
     this.handlers.set(type, list)
   }
 
-  /** 注入一条 CDP 事件。 */
   emit(method: string, params: unknown): void {
     if (this.muted) return
     this.dispatch('message', { data: JSON.stringify({ method, params }) })
@@ -64,12 +55,10 @@ class EventSocket implements CdpSocket {
   }
 }
 
-/** 发起一个请求（建档的唯一来源）。 */
 function requestEvent(requestId: string, method: string, url: string): Record<string, unknown> {
   return { requestId, request: { method, url } }
 }
 
-/** 补一个响应（更新 status / mimeType / fromDiskCache）。 */
 function responseEvent(requestId: string, url: string, status: number, mimeType?: string, fromDiskCache = false): Record<string, unknown> {
   return { requestId, response: { url, status, mimeType, fromDiskCache } }
 }
@@ -126,7 +115,6 @@ describe('NetworkCollector', () => {
       method: 'GET',
       url: 'https://api.example.com/ping',
     })
-    // 发出的就是事件里原样的 id —— 不存在任何映射表。
     const call = socket.sent.find(entry => entry.method === 'Network.getResponseBody')
     expect(call?.params).toEqual({ requestId: '37668.2' })
   })
@@ -143,17 +131,15 @@ describe('NetworkCollector', () => {
   })
 
   it('caps a base64 body ten times tighter than a text body — binary is unreadable noise', async () => {
-    const binary = 'iVBORw0KGgo'.repeat(3_000) // 36000 字符：超过两个上限，能看出分流
+    const binary = 'iVBORw0KGgo'.repeat(3_000)
     const result = await new NetworkCollector(new CdpConnection(new EventSocket(binary, true)))
       .body('img', { timeoutMs: 100 })
 
     expect(result.base64Encoded).toBe(true)
     expect(result.truncated).toBe(true)
     expect(result.body).toContain(`truncated ${binary.length - NETWORK_MAX_BASE64_CHARS} chars`)
-    // 前缀保留到 base64 上限为止 —— 够看出「这是什么格式」，读不出内容。
     expect(result.body.startsWith(binary.slice(0, NETWORK_MAX_BASE64_CHARS))).toBe(true)
 
-    // 同一份长度，文本响应仍然拿得到 2 万字符：上限是**按编码分流**的，不是一刀切。
     const text = await new NetworkCollector(new CdpConnection(new EventSocket('y'.repeat(36_000))))
       .body('big', { timeoutMs: 100 })
     expect(text.body.length).toBeGreaterThan(NETWORK_MAX_BASE64_CHARS * 5)
@@ -163,28 +149,23 @@ describe('NetworkCollector', () => {
     const socket = new EventSocket()
     const collector = new NetworkCollector(new CdpConnection(socket))
 
-    // 每条 URL 约 2 万字符（data: URI 就是这个量级）；预算 4 万 → 第三条被挡下。
     const longUrl = (index: number): string => `https://example.com/${index}/${'u'.repeat(20_000)}`
     for (let index = 0; index < 5; index += 1) {
       socket.emit('Network.requestWillBeSent', requestEvent(`r-${index}`, 'GET', longUrl(index)))
     }
 
-    // 闸门是在「push 之前」判 `>=`，所以放行条数 = ceil(预算 / 单条 URL 长度)。
     const budgeted = collector.list(50)
     expect(budgeted.requests)
       .toHaveLength(Math.ceil(NETWORK_LIST_MAX_CHARS / longUrl(0).length))
     expect(budgeted.requests[0]?.url.length).toBeGreaterThan(NETWORK_LIST_MAX_CHARS / 4)
     expect(budgeted.truncated).toBe(true)
-    // 关键：这是**预算**截断 —— 调大 limit 拿不到更多，只能靠 url 过滤。
     expect(budgeted.truncatedByBudget).toBe(true)
 
-    // 小 limit 时是「条数」截断：两个标志必须分得开，否则工具层会给出假建议。
     const byLimit = collector.list(1)
     expect(byLimit.requests).toHaveLength(1)
     expect(byLimit.truncated).toBe(true)
     expect(byLimit.truncatedByBudget).toBe(false)
 
-    // 一条都不匹配时不算截断：没有「还有更多」这回事。
     expect(collector.list(50, 'nomatch')).toMatchObject({ truncated: false, truncatedByBudget: false })
   })
 
@@ -196,7 +177,6 @@ describe('NetworkCollector', () => {
     socket.emit('Network.requestWillBeSent', requestEvent('2', 'GET', 'https://api.example.com/y'))
 
     expect(collector.list(50)).toMatchObject({ truncated: false, truncatedByBudget: false })
-    // 正则边界：恰好取满 `limit` 且没有更多时，也不能报截断。
     expect(collector.list(2)).toMatchObject({ truncated: false, truncatedByBudget: false })
     expect(collector.list(1)).toMatchObject({ truncated: true, truncatedByBudget: false })
   })
@@ -216,7 +196,6 @@ describe('NetworkCollector', () => {
     const socket = new EventSocket()
     const collector = new NetworkCollector(new CdpConnection(socket))
 
-    // detach 期间发起、re-attach 后完成的请求：`requestWillBeSent` 不会补发。
     socket.emit('Network.responseReceived', responseEvent('orph-1', 'https://api.example.com/late', 200, 'text/html'))
     socket.emit('Network.loadingFailed', { requestId: 'orph-2', errorText: 'net::ERR_ABORTED' })
 
@@ -237,10 +216,8 @@ describe('NetworkCollector', () => {
     const collector = new NetworkCollector(new CdpConnection(socket))
 
     socket.emit('Network.requestWillBeSent', requestEvent('r1', 'GET', 'https://api.example.com/slow'))
-    // detach：这段窗口里什么都没发生（请求是在 detach **之前**发起的）。
     socket.muted = true
     socket.muted = false
-    // re-attach 之后才完成：收尾链完整，不该被标成半截记录。
     socket.emit('Network.responseReceived', responseEvent('r1', 'https://api.example.com/slow', 200, 'text/html'))
 
     const entry = collector.get('r1')
@@ -254,7 +231,6 @@ describe('NetworkCollector', () => {
     const collector = new NetworkCollector(new CdpConnection(socket))
 
     socket.emit('Network.requestWillBeSent', requestEvent('kept', 'GET', 'https://api.example.com/kept'))
-    // detach：这期间发生的一切事件一条都到不了采集器（不是迟到，是永久不到）。
     socket.muted = true
     socket.emit('Network.requestWillBeSent', requestEvent('lost', 'GET', 'https://api.example.com/lost'))
     socket.emit('Network.responseReceived', responseEvent('lost', 'https://api.example.com/lost', 200, 'text/html'))
@@ -263,8 +239,6 @@ describe('NetworkCollector', () => {
 
     const { requests } = collector.list(50)
     expect(requests.map(entry => entry.requestId)).toEqual(['kept-2', 'kept'])
-    // 这条断言的是「它确实没来」——[V38] 是已知且接受的能力边界，将来谁想加
-    // 「detach 期间的事件回填」，得先证明 CDP 真有这个能力，而不是把这条删掉。
     expect(collector.get('lost')).toBeUndefined()
   })
 
@@ -298,8 +272,6 @@ describe('NetworkCollector', () => {
   it('caps the table by TOTAL url characters too, not only by entry count (2026-09-17)', () => {
     const socket = new EventSocket()
     const collector = new NetworkCollector(new CdpConnection(socket))
-    // 单条 300K 字符：十条就 3M > 2M 预算，而条数（10）远不到 500 ——
-    // 只按条数封顶的话这十条会全留着，常驻 3MB 只为十条请求。
     const longUrl = `https://example.com/?q=${'x'.repeat(300_000)}`
 
     for (let index = 1; index <= 10; index += 1) {
@@ -307,10 +279,8 @@ describe('NetworkCollector', () => {
     }
 
     expect(collector.size).toBeLessThan(10)
-    // 留下来的是最新的那几条，最旧的先没。
     expect(collector.get('big-1')).toBeUndefined()
     expect(collector.get('big-10')).toBeDefined()
-    // 至少留一条，不会把表清成空。
     expect(collector.size).toBeGreaterThanOrEqual(1)
   })
 
@@ -322,7 +292,6 @@ describe('NetworkCollector', () => {
       socket.emit('Network.requestWillBeSent', requestEvent(`r-${index}`, 'GET', `https://example.com/${index}`))
     }
 
-    // 常态下字节预算（2M）根本碰不到，行为与只按条数封顶时完全一致。
     expect(collector.size).toBe(50)
     expect(collector.get('r-1')).toBeDefined()
   })
@@ -331,11 +300,9 @@ describe('NetworkCollector', () => {
     const socket = new EventSocket()
     const collector = new NetworkCollector(new CdpConnection(socket))
 
-    // 第一个文档：两次请求。
     socket.emit('Network.requestWillBeSent', requestEvent('a-1', 'GET', 'https://wikipedia.org/'))
     socket.emit('Network.requestWillBeSent', requestEvent('a-2', 'GET', 'https://wikipedia.org/logo.png'))
     collector.noteNavigation()
-    // 第二个文档（导航之后）：一次请求。
     socket.emit('Network.requestWillBeSent', requestEvent('b-1', 'GET', 'https://httpbin.org/html'))
 
     const current = collector.list(50)
@@ -343,7 +310,6 @@ describe('NetworkCollector', () => {
     expect(current.requests.map(entry => entry.requestId)).toEqual(['b-1'])
     expect(current.earlierDocuments).toBe(2)
 
-    // 不是丢弃：allDocuments 能读回来，body 也照样按 requestId 取。
     const all = collector.list(50, undefined, true)
     expect(all.requests.map(entry => entry.requestId)).toEqual(['b-1', 'a-2', 'a-1'])
     expect(collector.get('a-1')).toBeDefined()
@@ -355,7 +321,6 @@ describe('NetworkCollector', () => {
 
     socket.emit('Network.requestWillBeSent', requestEvent('slow', 'GET', 'https://example.com/slow'))
     collector.noteNavigation()
-    // 导航后迟到的响应：这条请求属于**上一个**文档。
     socket.emit('Network.responseReceived', responseEvent('slow', 'https://example.com/slow', 200, 'text/html'))
 
     expect(collector.get('slow')).toMatchObject({ document: 0, status: 200 })
@@ -485,7 +450,6 @@ describe('NetworkCollector', () => {
       postDataTruncated: false,
     })
 
-    // hasPostData=true 且无 inline postData → best-effort 调 getRequestPostData 并脱敏。
     customSocket.emit('Network.requestWillBeSent', {
       requestId: 'p2',
       request: { method: 'POST', url: 'https://api.example.com/login', hasPostData: true, headers: { 'Content-Type': 'application/json' } },
@@ -494,7 +458,6 @@ describe('NetworkCollector', () => {
     expect(b2.postData).toBe('{"user":"a","password":"[REDACTED]"}')
     expect(customSocket.sent.some(c => c.method === 'Network.getRequestPostData' && c.params['requestId'] === 'p2')).toBe(true)
 
-    // getRequestPostData 失败不影响响应体返回。
     customSocket.postDataResult = { ok: false }
     customSocket.emit('Network.requestWillBeSent', {
       requestId: 'p3',

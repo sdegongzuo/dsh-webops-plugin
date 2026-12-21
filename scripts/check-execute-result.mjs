@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 只读：连 renderer，点击「轨迹」视图后抓取 webpage_execute 行的返回文本，
-// 验证新版 HOTSEARCH_EXPRESSION 抽到的 fifth 是否真是榜单序号 5。
 import { writeFileSync } from 'node:fs'
 import { fetchLoopback } from './loopback.mjs'
 
@@ -43,7 +41,6 @@ const text = String(result?.value ?? '')
 writeFileSync('scripts/.last-fulltext.txt', text)
 console.log('全文长度:', text.length)
 
-// 找 execute 返回的 JSON
 const m = text.match(/\{\\?"fifth\\?"[\s\S]{0,1200}?\}/)
 if (m) {
   console.log('--- execute 返回 ---')

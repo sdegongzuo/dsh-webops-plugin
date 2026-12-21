@@ -1,4 +1,3 @@
-/** 单步描述覆盖不了的用例：两份身份、关闭竞争、上传下载。 */
 import { existsSync, readFileSync } from 'node:fs'
 
 function verdict(pass, extra) {

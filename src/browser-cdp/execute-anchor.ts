@@ -7,11 +7,9 @@ export interface RefAnchor {
   role: string
   textHash: number
   idOrName: string
-  /** 最近行容器前 80 字符的 FNV-1a 短哈希；原地换行号但按钮自身不变时靠它识别 stale。 */
   rowContextHash?: string
 }
 
-/** 最近行容器（tr / role=row / li / role=listitem / data-row-key）的文本哈希。 */
 export const READ_ROW_CONTEXT_HASH = `function(){
   if (!(this instanceof Element) || !this.isConnected || this.ownerDocument !== document) return '';
   const row = this.closest('tr, [role="row"], li, [role="listitem"], [data-row-key]');

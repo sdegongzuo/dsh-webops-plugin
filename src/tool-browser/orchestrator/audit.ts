@@ -5,7 +5,6 @@ import { BrowserError } from '../../browser/types.ts'
 
 const cleaned = new Map<string, string>()
 
-/** 只记录动作计数与域名，不存代码、参数、页面内容或完整网址。 */
 export class ExecuteAudit {
   private readonly start = performance.now()
   private readonly domains = new Set<string>()
@@ -15,7 +14,7 @@ export class ExecuteAudit {
 
   op(name: string) { this.counts[name] = (this.counts[name] ?? 0) + 1 }
   visit(url: string) {
-    try { const domain = new URL(url).hostname; if (domain) this.domains.add(domain) } catch { /* 空白页 */ }
+    try { const domain = new URL(url).hostname; if (domain) this.domains.add(domain) } catch {  }
   }
 
   write(session: string, mode: 'page' | 'script', directory?: string, failure?: unknown) {

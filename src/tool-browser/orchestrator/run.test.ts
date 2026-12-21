@@ -188,7 +188,6 @@ it('子标签共用预算、追踪及深度上限', async () => {
     .rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
 })
 
-/** 模拟 ops.* 成功落盘时的返回值（save() 还带 sample 正文，落盘清单不应转抄它）。 */
 function saved(name: string, extra: Record<string, unknown> = {}) {
   return {
     path: join(tmpdir(), 'webops-artifacts', 'fixture', name), name, mime: 'application/json',

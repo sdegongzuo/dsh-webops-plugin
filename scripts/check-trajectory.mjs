@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 只读+视图切换：点击「轨迹」tab，抓取轨迹全文里 c7（webpage_execute 详情页正文）的结果行，
-// 验证 detailDigest 依赖的 `Runtime.evaluate on session_id=` 格式是否存在。
 import { fetchLoopback } from './loopback.mjs'
 const PORT = process.env.RENDERER_PORT ?? 9222
 const pages = await (await fetchLoopback(PORT, '/json/list')).json()
@@ -33,7 +31,6 @@ const evalJs = async (expression) => {
   return r.result?.value
 }
 
-// 1. 点「轨迹」tab
 const clicked = await evalJs(`(() => {
   const els = [...document.querySelectorAll('button, [role="tab"], a, span, div')]
     .filter(el => el.textContent?.trim() === '轨迹')
@@ -43,7 +40,6 @@ const clicked = await evalJs(`(() => {
 console.log('轨迹 tab 候选数:', clicked)
 await new Promise(r => setTimeout(r, 1500))
 
-// 2. 抓轨迹全文中 webpage_execute / Runtime.evaluate 相关行
 const text = await evalJs('document.body.innerText')
 const lines = String(text ?? '').split('\n')
 const hits = []
@@ -54,7 +50,6 @@ for (let i = 0; i < lines.length; i++) {
   }
 }
 console.log('命中行组数:', hits.length)
-// 只看最后两个 execute 相关组（c3 与 c7）
 for (const h of hits.slice(-4)) {
   console.log('======')
   console.log(h.slice(0, 800))

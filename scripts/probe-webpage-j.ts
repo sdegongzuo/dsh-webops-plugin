@@ -1,34 +1,3 @@
-/**
- * webpage 交互改进的真机判据探针：拿**真 Chrome**把方案 §2 的 J1 / J4 / J6 与 B2-d 跑一遍。
- *
- * ## 它和 `probe-b0-gate.ts` 的分工
- *
- * B0 是**决策**夹具（决定 B1-b / B1-c 做不做）；本脚本是**验收**夹具：代码落地之后，
- * 判据必须在真浏览器上真的转绿。两者都用 `DSH_CDP_ENDPOINT` 指向一台能开标签页的真 Chrome。
- *
- * ## 覆盖与不覆盖
- *
- * | 判据 | 本脚本 | 理由 |
- * |---|---|---|
- * | J1 遮挡回执 / 拿掉遮罩后能跳 | ✅ | 纯 provider 行为，夹具能表达 |
- * | J2 fill 提交值 | ✅（B0-2 已坐实） | 本轮不重复跑 |
- * | J3 旧 ref → `BROWSER_STALE_REF` | ✅（`probe-stale-node.ts`） | 已有探针 |
- * | J4 `history=back` | ✅ | 真 Chrome 的历史栈是真的 |
- * | J5 回执文案 | 单测锁 | 文案不需要浏览器 |
- * | J6 scroll 3s 内返回 | ✅ | 必须在真浏览器上量时间 |
- * | B2-d snapshot 顶部 OVERLAY | ✅ | 命中测试只有真浏览器有 |
- * | B2-e 截断 find | 单测锁 | tool 层零状态逻辑 |
- *
- * **不覆盖**：模型侧的端到端（场景 A/B/C 里「模型会不会按回执走」）—— 那需要 GUI 会话 +
- * 真实 LLM，本脚本不冒充它。
- *
- * ## 跑法
- *
- *   "<真 Chrome>" --headless=new --remote-debugging-port=9444 \
- *     --user-data-dir=<工作区外的一次性目录> about:blank &
- *   DSH_CDP_ENDPOINT=http://127.0.0.1:9444 node node_modules/tsx/dist/cli.mjs scripts/probe-webpage-j.ts
- */
-
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -42,7 +11,6 @@ if (rawEndpoint === undefined || rawEndpoint.length === 0) {
 }
 const ENDPOINT = validateEndpoint(rawEndpoint)
 
-/** 正文里一条直链 + 一层可摘掉的 fixed 遮罩（`?overlay=1` 时挂上）。 */
 function pageJ1(overlay: boolean): string {
   return `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><title>j1 ${overlay ? 'with overlay' : 'clean'}</title></head>
@@ -57,7 +25,6 @@ function pageJ1(overlay: boolean): string {
 </body></html>`
 }
 
-/** 长文页（J6）：300 段，保证真的有得滚。 */
 function pageLong(label: string): string {
   const body = Array.from({ length: 300 }, (_unused, index) => `<p>${label} 第 ${index + 1} 段</p>`).join('\n')
   return `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>${label}</title></head>
@@ -91,7 +58,6 @@ function shape(error: unknown): { code: string; message: string } {
   }
 }
 
-/** 不经 provider 的旁路：改页面、读页面状态。 */
 class SideChannel {
   private readonly socket: WebSocket
 
@@ -171,7 +137,6 @@ async function main(): Promise<void> {
   const provider = new CdpBrowserProvider({ endpoint: ENDPOINT })
 
   try {
-    // ───────────── J1：遮罩盖住链接 ─────────────
     {
       const url = `${base}/j1?overlay=1`
       const session = await provider.open({ url })
@@ -191,7 +156,6 @@ async function main(): Promise<void> {
         && result.openedTabs === undefined,
         `occluded_by=${JSON.stringify(occluded ?? null)} navigated=${String(result.navigated)}`)
 
-      // 拿掉遮罩再点：必须真的跳走。
       await side.evaluate('document.getElementById("veil").remove()')
       await delay(100)
       const shot2 = await provider.observe({ kind: 'snapshot', sessionId: session.id })
@@ -207,7 +171,6 @@ async function main(): Promise<void> {
       side.close()
     }
 
-    // ───────────── B2-d：小 max_lines 也要看见 OVERLAY ─────────────
     {
       const url = `${base}/j1?overlay=1`
       const session = await provider.open({ url })
@@ -229,7 +192,6 @@ async function main(): Promise<void> {
       side.close()
     }
 
-    // ───────────── J6：scroll 不许把工具拖到 30s ─────────────
     for (const [label, path] of [['长文页', '/long'], ['另一个站点', '/other']] as const) {
       const url = `${base}${path}`
       const session = await provider.open({ url })
@@ -241,7 +203,6 @@ async function main(): Promise<void> {
         elapsed < 3_000, `${elapsed}ms`)
     }
 
-    // ───────────── J4：navigate(history=back) ─────────────
     {
       const session = await provider.open({ url: `${base}/p1` })
       const side = await SideChannel.attach(session.url ?? `${base}/p1`)

@@ -1,21 +1,3 @@
-/**
- * 无 API key 的「调度」验证：直接驱动 provider 跑一次 `open → snapshot → screenshot`。
- *
- * 这是绕过 agent loop 的最小调度路径 —— 模型那一侧做的事就是「决定调哪个工具、
- * 传什么参数」，落到能力层就是这几个调用。没有 `DEEPSEEK_API_KEY` 时也跑得动，
- * 所以它能回答「插件被调度后到底会发生什么」，而不必先骗模型调一次。
- *
- * 默认**不关闭**标签页：跑完请去看那个浏览器窗口，页面就在那儿。
- *
- * 用法：
- *
- * ```bash
- * pnpm run smoke:dispatch                         # 对 9333 开 https://example.com
- * SMOKE_ENDPOINT=http://127.0.0.1:9222 pnpm run smoke:dispatch   # 对照：连桌面端自己
- * SMOKE_CLOSE=1 pnpm run smoke:dispatch           # 跑完关掉标签页
- * ```
- */
-
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { CdpBrowserProvider } from '../src/browser-cdp/provider.ts'

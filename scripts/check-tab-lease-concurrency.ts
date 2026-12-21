@@ -1,15 +1,3 @@
-/**
- * 穷尽检查标签占用和同标签排队的组合。直接驱动 TabLeaseRegistry、TabCallQueue
- * 和 BrowserRuntime.withLease，不用另一份队列代替实现。
- *
- *   pnpm check:tab-lease
- *   pnpm check:tab-lease:deep
- *   pnpm check:tab-lease:mutations
- *
- * 退出码 0：契约场景、穷尽搜索和随机游走都没有失败，且所有变异都被抓住。
- * 退出码 1：出现失败，或有变异没被检出。
- */
-
 import { spawn } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
@@ -915,7 +903,6 @@ function replayLease(path: Action[]): LeaseWorld | null {
       } else if (action.type === 'forget' && action.tab !== undefined) registry.forget(PROVIDER, action.tab)
       else if (action.type === 'advance') clock.advance(action.how === 'handoff' ? 200 : 1_000)
     } catch {
-      // 拒绝是正常结果，状态不应被非法操作改掉；结构指纹会接住后续差异。
     }
     const counts = new Map<string, number>()
     for (const note of notes) counts.set(note, (counts.get(note) ?? 0) + 1)
@@ -1176,7 +1163,6 @@ function installMutation(id: string): void {
       assertHeld: (providerId: string, targetId: string, ownerId: string) => number
     }
     const originalAssert = lease.assertHeld
-    // 出队后不再核对主人：只要记录还在持有态就放行。旧调用会打进新主人的页面。
     lease.assertHeld = function (this: { entries: Map<string, LeaseEntry> }, providerId: string, targetId: string, ownerId: string) {
       const entry = this.entries.get(leaseKey(providerId, targetId))
       if (entry?.state === 'held') return entry.generation

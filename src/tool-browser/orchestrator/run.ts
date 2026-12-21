@@ -6,12 +6,9 @@ import { scriptInput } from '../../browser/script-input.ts'
 import { CHECKPOINT_LIMIT, CHECKPOINT_STRIDE, scriptWorker } from './worker.ts'
 
 type Step = { tab?: string; step: number; op: string; ms: number; ok: boolean; err_code?: string }
-/** 本次脚本通过 ops.* 成功落盘的文件；只保留回显与校验所需字段（不含 sample 正文）。 */
 export type ScriptArtifact = { path: string; name: string; mime: string; bytes: number; sha256: string }
 export type Progress = { logs: string[]; checkpoint?: unknown; trace: Step[]; audit_flags: string[]; trace_truncated?: boolean; artifacts?: ScriptArtifact[] }
-/** 会产生落盘文件的 op；network.getBody 只有带 saveAs 时结果里才有 artifact。 */
 const ARTIFACT_OPS = new Set(['saveArtifact', 'screenshot', 'network.getBody', 'download.await'])
-/** 从成功步骤的返回值里提取落盘记录；字段不全（如未落盘的 getBody）返回 undefined。 */
 function savedArtifact(op: string, value: unknown): ScriptArtifact | undefined {
   if (!ARTIFACT_OPS.has(op) || value === null || typeof value !== 'object') return undefined
   const record = value as Record<string, unknown>
@@ -22,7 +19,6 @@ function savedArtifact(op: string, value: unknown): ScriptArtifact | undefined {
     || typeof bytes !== 'number' || !Number.isFinite(bytes) || typeof sha256 !== 'string' || !sha256) return undefined
   return { path, name, mime, bytes, sha256 }
 }
-/** 大返回值只取首尾与长度参与熔断签名，避免每步全量 JSON.stringify + sha256 的抖动。 */
 function stepSignature(op: string, args: unknown[], value: unknown): string {
   const raw = JSON.stringify([op, args, value]) ?? ''
   const input = raw.length <= 16000 ? raw : raw.slice(0, 8000) + raw.slice(-8000) + String(raw.length)
@@ -34,7 +30,6 @@ type Options = {
   timeout: number
   maxOps: number
   signal?: AbortSignal | undefined
-  /** 前台等待预算；输入单步超时必须比它长，否则人工占前台时会先报预算超限。 */
   foregroundBudgetMs?: number
   assertHeld(): void
   call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string): Promise<unknown>
@@ -66,7 +61,6 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (waiting && !progress.audit_flags.includes('foreground_wait_deferred')) progress.audit_flags.push('foreground_wait_deferred')
     })
     const startedAt = Date.now()
-    // 超限时报告已消耗步数与耗时，并提示基于 checkpoint/trace 续跑以避免重放或重复打开。
     const budget = (detail: string) => {
       if (foreground) return new BrowserError('Human is using the foreground. Wait for handback.', 'BROWSER_EXECUTE_FOREGROUND_BUSY')
       const usedOps = Math.min(steps, options.maxOps)
@@ -107,12 +101,11 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         if (finalHandler) worker.off('message', finalHandler)
         void worker.terminate()
         if (saved) {
-          // 步长与 worker.ts 的共享缓冲一致：1 长度字 + 24002 数据字。
           const offset = 1 + Atomics.load(saved,0)*CHECKPOINT_STRIDE
           const length = saved[offset] ?? 0
           if (length > 0 && length <= CHECKPOINT_LIMIT) {
             try { progress.checkpoint = JSON.parse(String.fromCharCode(...saved.slice(offset+1,offset+1+length))) }
-            catch { /* 保留最近一次通过 RPC 收到的进度 */ }
+            catch {  }
           }
         }
         reject(new BrowserError('execute_state=threw. ' + e.message + '\nUntrusted progress: ' + JSON.stringify(progress), e.code))
@@ -162,7 +155,6 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
         && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0))
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
-      // 输入单步必须比 provider 的前台排队预算长，否则人工持续占前台时会先报预算超限。
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
       const rawTimeout = Number(opts?.timeoutMs ?? (op === 'download.await' ? 15000 : opts?.ms ? Number(opts.ms) + 1000 : 10000))
       const timeout = polling || op === 'wait' || op === 'query'
@@ -174,7 +166,6 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         value = await options.call(op, args, controller.signal, append, tab)
         if (op === 'tab.enter') depth++
         if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
-        // finally 中的标签清理成功时，保留回调原始错误码，但本步仍返回成功。
         callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel' || op === 'download.cancel'
           ? previousError ?? callbackError : undefined
         previousError = undefined
@@ -190,7 +181,6 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (controller.signal.aborted) return
       options.assertHeld()
       const code = previousError?.code
-      // 落盘成功即记录（即便后续步骤失败，进度里也能看到已生成的文件）；失败步骤的返回值不采信。
       const artifact = code ? undefined : savedArtifact(op, value)
       if (artifact) {
         progress.artifacts ??= []
@@ -214,7 +204,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
             if (msg['checkpoint'] !== undefined) progress.checkpoint = msg['checkpoint']
             return
           }
-        } catch { /* 非进度消息交给 handle */ }
+        } catch {  }
       }
       void handle(raw).catch(fail)
     })

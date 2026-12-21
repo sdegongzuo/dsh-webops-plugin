@@ -1,8 +1,3 @@
-/**
- * 运行检查的只读探测。返回值里只有 ok / failed / 未测 和我们自己的症状词。
- * 页面树、截图像素和请求地址在这里丢掉，不进入回执。
- */
-
 const UNTESTED = { cdp: '未测', page: '未测', ax: '未测', screenshot: '未测', network: '未测' }
 
 function symptomOf(error) {
@@ -68,10 +63,6 @@ async function probeNetwork(once) {
   }
 }
 
-/**
- * 点选命中。坐标只用于这次 CDP 调用，不出现在返回值里。
- * iframe、shadow、canvas 直接失败。
- */
 async function describePick(send, x, y) {
   if (typeof send !== 'function' || !Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, reason: 'miss' }
   const kind = await pageKind(send, x, y)

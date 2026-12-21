@@ -1,11 +1,3 @@
-/**
- * 披露投影的契约测试：fold 语义、注册表面与恢复读取。
- *
- * fold 的判据与运行期（disclosure.ts）逐条同源：**失败不结算** —— open 失败
- * 不提升、未知名整次拒绝不加载；无关事件必须原样返回同一引用（宿主的零工作量
- * 前提）。这里全部用宿主事件日志里的真实形状构造，不引入第二套口径。
- */
-
 import { describe, expect, it } from 'vitest'
 import {
   advanceDisclosureState,
@@ -19,17 +11,14 @@ import {
   type SessionProjectionRegistryLike,
 } from './disclosure-projection.ts'
 
-/** 宿主 `tool/call` 事件（字段与 packages/core/session/src/types.ts 一致）。 */
 function toolCall(callId: string, name: string, args: unknown): { type: 'tool/call'; data: unknown } {
   return { type: 'tool/call', data: { turn: 1, step: 1, callId, name, arguments: JSON.stringify(args) } }
 }
 
-/** 宿主 `tool/result` 事件（message 与 ToolResultMessage 一致）。 */
 function toolResult(callId: string, isError = false): { type: 'tool/result'; data: unknown } {
   return { type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: callId, isError } } }
 }
 
-/** 把一串事件折成状态：测试里反复用到。 */
 function fold(...events: { type: string; data: unknown }[]): DisclosureProjectionState {
   return events.reduce<DisclosureProjectionState>(advanceDisclosureState, initialDisclosureState())
 }
@@ -192,8 +181,6 @@ describe('披露投影：注册与恢复', () => {
   it('句柄到手后读口切到 handle.stateOf，未到手才用弃用的注册表级读', () => {
     const reads: string[] = []
     const projected = { coreOpened: true, loaded: ['webpage_find'], pending: {} }
-    // 上游的注册返回值是「disposer + thenable」，句柄经 then 异步交付；
-    // 桩用一个可推迟的 then 精确复现这两个时刻。
     let deliver: ((handle: ProjectionHandleLike) => unknown) | undefined
     const registry: SessionProjectionRegistryLike = {
       register: () => Object.assign(() => undefined, {
@@ -220,7 +207,6 @@ describe('披露投影：注册与恢复', () => {
           Promise.reject(new Error('同名投影已在更高版本注册')).then(onFulfilled, onRejected),
       }),
     }, message => { warnings.push(message) })
-    // 拒绝经一个微任务才落到我们的 onRejected 上。
     await Promise.resolve()
     await Promise.resolve()
     expect(warnings.some(message => message.includes('registration failed'))).toBe(true)

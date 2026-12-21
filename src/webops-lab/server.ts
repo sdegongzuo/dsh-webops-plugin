@@ -1,7 +1,3 @@
-/**
- * 本地可控夹具。每个用例可单独重置，副作用次数只记服务端真实收到的请求。
- */
-
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

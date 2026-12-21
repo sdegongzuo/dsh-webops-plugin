@@ -24,7 +24,6 @@ interface ExecuteView {
   schema_summary?: unknown
 }
 
-/** 用最小假浏览器挂上真实 registerExecute，落盘仍走真实 ExecuteArtifacts。 */
 function mount() {
   let tool!: ToolDefinition
   let releaseLease: ((providerId: string, sessionId: string) => void) | undefined
@@ -96,7 +95,6 @@ it('默认预算覆盖五组各十步，显式预算用尽时保留最后完成�
   }
 })
 
-/** 取 formatExecuteOutput 的主文本块（时长标记是 defineTool 另附的块）。 */
 function renderOutputText(tool: ToolDefinition, value: unknown): string {
   const blocks = tool.output.render?.({}, value as never) ?? []
   const first = blocks[0]
@@ -162,7 +160,6 @@ it('screenshot、waitForDownload 与 network.getBody(saveAs) 的落盘都进入 
     expect(readFileSync(records[1]!.path, 'utf8')).toBe('download-data')
     expect(records[2]).toMatchObject({ name: 'body.json', mime: 'text/plain', bytes: 11 })
     expect(readFileSync(records[2]!.path, 'utf8')).toBe('{"ok":true}')
-    // getBody(saveAs) 的返回值保留旧字段并补回 name/mime，脚本 artifacts 与它一致。
     const bodyValue = output.value as { truncated?: boolean; artifact?: ArtifactRecord }
     expect(bodyValue.truncated).toBe(false)
     expect(bodyValue.artifact).toEqual(records[2])

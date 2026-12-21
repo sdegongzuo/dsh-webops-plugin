@@ -1,16 +1,6 @@
 <!doctype html>
-<!--
-  标签栏页面：由窗口宿主（`host.cjs`）加载进壳窗口的主 `webContents`。
-  它只负责画标签条，并把点击翻译成 IPC；真正的窗口逻辑全在主进程。
 
-  与宿主之间只有两个约定：
-  - 主进程 `webContents.send('dsh-tabs', tabs)` → 这里重画标签行；
-    主进程 `webContents.send('dsh-nav-state', { url, canGoBack, canForward })` → 这里同步地址栏。
-  - 这里 `window.dshTabBar.{select,close,create}(id)` 与
-    `window.dshTabBar.nav(action, url?)` → 主进程的 `ipcMain`。
 
-  样式跟随系统深/浅色（`prefers-color-scheme`），不引任何外部资源。
--->
 <html lang="zh">
 <head>
 <meta charset="utf-8" />
@@ -46,11 +36,8 @@
     flex: 0 0 40px; height: 40px; padding: 0 6px;
     border-bottom: 1px solid var(--line);
   }
-  /* —— 标签行（L1，2026-10-07）——
-     标签放在独立的横向滚动容器里：`#new` 与右侧控制权区（#hint/#holder/#control）
-     都在滚动区外，`flex: 0 0 auto` 永不被压缩 —— 标签再多（min-width:90px × 17 个
-     早就溢出 1560px 窗口）也只能挤滚动区自己，接管按钮结构上不可能再被推出窗口。
-     滚动条做成 4px 细条，不占 40px 行高的视觉空间。 */
+  
+
   #tabs {
     display: flex; align-items: center; gap: 4px;
     flex: 1 1 0; min-width: 0;
@@ -124,10 +111,8 @@
     margin-left: auto; padding-right: 6px;
     color: var(--fg-dim); font-size: 12px; opacity: 0.75;
   }
-  /* —— 控制权（§6.5）——
-     状态只放在按钮悬浮说明中。按钮**不做乐观更新**（见 preload 的注释）：
-     点完等主进程推回状态，所以这里没有任何 `:active` 之类的即时反馈样式，
-     唯一会变的是 `data-holder`，而它只由主进程的消息驱动。 */
+  
+
   #control {
     flex: 0 0 auto; height: 24px; margin-right: 6px; padding: 0 10px;
     border: 1px solid var(--line); border-radius: 6px; cursor: pointer;
@@ -176,8 +161,6 @@
   document.getElementById('new').addEventListener('click', () => {
     window.dshTabBar?.create()
   })
-  // 标签条只滚自己：鼠标滚轮在标签行上默认走纵向，而这里唯一要滚的是横向 ——
-  // 把 deltaY 折算进 scrollLeft，不按键就能滚到被挤出可视区的标签。
   tabsBox.addEventListener('wheel', (event) => {
     if (event.deltaY === 0) return
     event.preventDefault()
@@ -202,7 +185,6 @@
       close.className = 'x'
       close.textContent = '×'
       close.addEventListener('click', (event) => {
-        // 别让点击冒泡到标签的「切换」上。
         event.stopPropagation()
         window.dshTabBar?.close(tab.id)
       })
@@ -212,21 +194,12 @@
       tabsBox.insertBefore(node, hint)
       if (tab.active) activeNode = node
     }
-    // 活动标签滚进可视区：标签多到要滚动时，切到后台标签不能让人自己找。
-    // （容器外的 #holder/#control 不受影响——ShiftTab 聚焦按钮也不会再拖动整栏横移，
-    // 那正是独立验收截图里地址栏被截断的机制。）
     activeNode?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     hint.textContent = tabs.length === 0 ? '（没有打开的标签页）' : ''
   }
 
   window.dshTabBar?.onTabs(render)
 
-  // 地址栏状态：输入框没有聚焦时才跟随 url 更新（用户正在手动输入时别抢内容），
-  // 前进/后退按钮的 disabled 跟随 canGoBack / canForward（没有历史就置灰）。
-  //
-  // 聚焦期间的推送**不能丢**：记下最新状态，失焦时重放一次。否则最后一次推送若正好
-  // 落在聚焦窗口里，地址栏会永久停在旧 URL（页面已经换址也没有任何事件再推），这正是
-  // 2026-10-07 MDN 实测「操作条停留在前一章节 URL」的可复现机制之一。
   let lastNavState = { url: '', canGoBack: false, canForward: false }
   window.dshTabBar?.onNavState((state) => {
     lastNavState = state
@@ -264,12 +237,6 @@
     }
   })
 
-  // —— 控制权（§6.5）——
-  // J7：按钮**任何时刻**都能按 —— 它挂在独立的标签条 view 上（`host.cjs` 的 `tabBar`），
-  // 不经过 agent、也不需要它同意，所以「人永远不会被锁在外面」是结构上成立的，不靠约定。
-  //
-  // 文案只说**归属**，不出现「已隔离 / 安全」这类话（方案 §6.5 代价 3：这个按钮拦不住
-  // 人工开 DevTools 改 DOM、换浏览器、用手机操作，说了就是骗人）。
   const controlButton = document.getElementById('control')
   let control = { tabId: '', holder: 'agent' }
 
@@ -279,7 +246,6 @@
     const hasTab = control.tabId !== ''
     controlButton.textContent = state.inputBlocked ? '输入收尾中' : human ? '交还' : '接管'
     controlButton.dataset.holder = control.holder
-    // 唯一会置灰的情形：没有前台标签，没什么可接管。
     controlButton.disabled = !hasTab
     controlButton.title = state.inputBlocked
       ? '旧输入的结果尚未确认，页面输入暂缓开放。可等待收尾或关闭此标签；不会自动重复原动作。'
@@ -294,12 +260,9 @@
 
   controlButton.addEventListener('click', () => {
     if (control.tabId === '') return
-    // 只发指令，**不在这里改 UI** —— 等主进程把真实状态推回来（见 preload 的注释：
-    // 乐观更新会在切换失败时让界面说谎，而「现在到底归谁」正是这个功能唯一的输出）。
     window.dshTabBar?.control(control.holder === 'human' ? 'hand' : 'take', control.tabId)
   })
 
-  // 地址栏键盘交互：上下键选择历史联想，Escape 收起下拉，回车跳转（若有高亮联想则打开联想项）。
   urlInput.addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown' && suggestState.open && suggestState.items?.length > 0) {
       event.preventDefault()

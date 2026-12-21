@@ -1,7 +1,3 @@
-/**
- * 页面脚本真跑一遍：下拉框填值不能靠改 textContent。
- */
-
 import { describe, expect, it } from 'vitest'
 
 import { FILL_FUNCTION } from './page-scripts.ts'

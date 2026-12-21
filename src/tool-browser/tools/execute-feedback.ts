@@ -1,4 +1,3 @@
-/** 网页执行的失败状态只依据派发边界和信封，不能从页面异常文案推断。 */
 import { BrowserError } from '../../browser/index.ts'
 import type { ExecuteEnvelope } from './execute-script.ts'
 

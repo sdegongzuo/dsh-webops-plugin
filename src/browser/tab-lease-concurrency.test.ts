@@ -1,8 +1,3 @@
-/**
- * 标签占用和同标签排队合在一起时，当前实现已经守住的顺序。
- * 关闭窗口里的竞态和家族移交的重复回收在
- * `scripts/check-tab-lease-concurrency.ts` 里，不放进默认套件。
- */
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import BrowserRuntime, { BrowserError } from './index.ts'

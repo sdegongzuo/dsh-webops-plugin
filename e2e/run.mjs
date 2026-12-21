@@ -1,9 +1,3 @@
-/**
- * 真实 Electron 网页回归。
- *   node e2e/run.mjs [--suite quick|standard|full|concurrency] [--id 编号 ...] [--list] [--update-baseline]
- * 默认套件是 standard（全部用例里去掉特意拉长的几条）。
- * 只跑某几条时加 --suite full，否则慢请求、过期回收和落盘下载选不中。
- */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { bootBrowser, e2ePaths } from './lib/boot.mjs'

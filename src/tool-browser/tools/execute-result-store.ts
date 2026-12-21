@@ -1,4 +1,3 @@
-/** 只保存有限的普通 JSON 文本，续读不会进入 provider。 */
 import { randomUUID } from 'node:crypto'
 import { BrowserError } from '../../browser/index.ts'
 import {
@@ -26,7 +25,6 @@ interface Entry<T> {
   readonly metadata: T
   readonly expires: number
   readonly chars: number
-  /** 可选的作用域内复用键，随条目一并过期、淘汰和清理。 */
   readonly indexKey?: string
 }
 
@@ -53,7 +51,6 @@ export class ExecuteResultStore<T> {
         'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
       )
     }
-    // 并发读取可能同时错过缓存。保留已经发出的 ID，不覆盖仍在使用的条目。
     if (key !== undefined) {
       const hit = this.find(scope, key)
       if (hit && hit.text === text) return this.read(scope, hit.result_id, 0, EXECUTE_RESULT_PAGE_MAX_CHARS)
@@ -78,10 +75,8 @@ export class ExecuteResultStore<T> {
     return this.page(resultId, entry, 0, EXECUTE_RESULT_PAGE_MAX_CHARS)
   }
 
-  /** 按严格作用域与键查找未过期的缓存条目；不延长 TTL。 */
   find(scope: ExecuteResultScope, key: string) {
     this.purge()
-    // 最多 16 项，直接在原表中查找，避免维护额外索引。
     let hit
     for (const [result_id, entry] of this.entries) {
       if (entry.indexKey === key && sameScope(entry.scope, scope)) {
@@ -100,7 +95,6 @@ export class ExecuteResultStore<T> {
     this.purge()
     const entry = this.entries.get(resultId)
     if (entry === undefined || !sameScope(entry.scope, scope)) {
-      // 不区分未知、过期和其他持有者的 ID，避免以续读猜测其他对话的结果。
       throw new BrowserError(
         'execute_state=not_started. This result_id is unavailable in the current session and lease (expired, evicted or inaccessible). No page code was dispatched. Inspect the page before deciding whether to execute again.',
         'BROWSER_EXECUTE_RESULT_EXPIRED',
@@ -128,8 +122,6 @@ export class ExecuteResultStore<T> {
 
   private page(resultId: string, entry: Entry<T>, offset: number, limit: number): ExecuteResultPage {
     let end = Math.min(entry.text.length, offset + limit)
-    // 不把同一个 Unicode 字符拆到两个工具文本回执里。limit=1 且遇到代理对时，
-    // 多返回一个 UTF-16 码元保证下一页能前进。
     if (splitsSurrogatePair(entry.text, end)) end += end - offset === 1 ? 1 : -1
     return {
       result_id: resultId,

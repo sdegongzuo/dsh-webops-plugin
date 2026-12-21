@@ -1,4 +1,3 @@
-/** 同标签调用排队；取消一个候补不能让后续调用越过仍运行的前任。 */
 export class TabCallQueue {
   private readonly tails = new Map<string, Promise<void>>()
 

@@ -132,7 +132,6 @@ describe('browser download', () => {
     manager.markUnknown('s-close')
     expect(manager.latest('s-close', 'agent-1')).toMatchObject({ phase: 'rejected', reason: 'missing' })
 
-    // 保留进行中任务，同时淘汰最旧的已完成任务。
     manager.arm('s-active', 'agent-1')
     manager.receive({
       sessionId: 's-active',

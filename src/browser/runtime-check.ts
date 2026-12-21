@@ -1,10 +1,3 @@
-/**
- * 按需运行检查的纯规则。
- *
- * 历史失败报告仍由诊断模块从对话记录拼出。这里只整理这一次检查能确定的事实：
- * 未知保持「未测」，不切前台、不领取页面、不启动浏览器，也不把正文、截图、
- * 地址或本机路径写进结果。
- */
 import type { RuntimeCheckReport } from '../window-rpc.ts'
 
 const UNTESTED = '未测'
@@ -30,7 +23,6 @@ export interface RebindRequest {
   readonly originalEndpoint: string
 }
 
-/** 把宿主给出的已知事实收成固定报告。多余字段一律丢弃。 */
 export function presentFacts(known: Record<string, unknown>): RuntimeCheckReport {
   const window = typeof known['window'] === 'string' ? known['window'] : undefined
   const probes = tabProbes(known['tabProbes'])
@@ -64,7 +56,6 @@ export function presentFacts(known: Record<string, unknown>): RuntimeCheckReport
   }
 }
 
-/** 只根据我们自己写入的症状词分类。认不出就不当成故障。 */
 export function classifyFault(symptom: string | undefined): string | undefined {
   if (symptom === undefined || symptom.length === 0) return undefined
   const textValue = symptom.toLowerCase()
@@ -78,10 +69,6 @@ export function classifyFault(symptom: string | undefined): string | undefined {
   return undefined
 }
 
-/**
- * 外部 Chrome 重绑。本仓没有受管启动器，所以最多核对原地址。
- * Electron 不走这条路；远端地址不探测本机；换过的端点直接拒绝。
- */
 export function decideRebind(request: RebindRequest): { readonly action: 'refuse'; readonly reason: string } | { readonly action: 'verify-original'; readonly endpoint: string } {
   if (request.backend === 'electron') return { action: 'refuse', reason: 'electron-no-rebind' }
   const original = authorityOf(request.originalEndpoint)
@@ -93,11 +80,6 @@ export function decideRebind(request: RebindRequest): { readonly action: 'refuse
   return { action: 'verify-original', endpoint: request.originalEndpoint }
 }
 
-/**
- * 同一实例、目标、配置代次和权限范围的只读探测合并成一次。
- * 更旧的代次不能覆盖新结果。取消某一个调用者不会取消共享的探测。
- * `write` 与 `snapshot` 不与 `read` 合并。
- */
 export function createProbeGate(options: { readonly minIntervalMs: number; readonly now?: () => number }) {
   const now = options.now ?? Date.now
   const inflight = new Map<string, Promise<unknown>>()
@@ -158,7 +140,6 @@ export function createProbeGate(options: { readonly minIntervalMs: number; reado
   return { run }
 }
 
-/** 给人看的检查文本。只打印固定字段。 */
 export function formatRuntimeCheck(report: RuntimeCheckReport): string {
   const lines = ['本次检查', ...Object.entries(report.facts).map(([key, value]) => `${key}=${value}`)]
   if (report.fault !== undefined) lines.push(`fault=${report.fault}`)

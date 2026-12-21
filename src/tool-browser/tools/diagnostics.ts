@@ -1,5 +1,3 @@
-/** 控制台、网络与 CDP 执行工具：诊断输出、schema 和注册。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import {
   type NoticeTracker,
@@ -44,29 +42,19 @@ import {
   EXECUTE_RESULT_PAGE_MAX_CHARS,
 } from '../../browser/execute-limits.ts'
 
-/**
- * schema DSL 的 `{ type: 'json' }` 对应的值类型。
- *
- * provider 侧 execute 值是 `unknown`；工具层只把受页面包装器验证后的 JSON 值交给输出 schema。
- */
 type SerializableJson = string | number | boolean | null | SerializableJson[] | { [key: string]: SerializableJson }
 
-/** `webpage_console` 的输出。 */
 interface ConsoleOutput {
   session_id: string
   buffered: number
   truncated: boolean
   replay_truncated: boolean
-  /** 当前文档序号（0 起）；本会话观察到几次导航就加几。 */
   document: number
-  /** 属于更早文档、**没被返回**的条目数（`all_documents: true` 时恒为 0）。 */
   earlier_documents: number
-  /** 被文本总量预算截断（调大 limit 无用，得用 level/text 过滤）。 */
   truncated_by_budget: boolean
   entries: { level: string; text: string; timestamp: number; source: string }[]
 }
 
-/** `webpage_network` 的输出（list 与 body 共用一份宽 schema）。 */
 interface NetworkOutput {
   session_id: string
   action: 'list' | 'body' | 'mark' | 'wait'
@@ -85,13 +73,9 @@ interface NetworkOutput {
   request_id?: string
   body?: string
   base64_encoded?: boolean
-  /** list：还有更多请求没返回；body：正文超长被裁剪。 */
   truncated?: boolean
-  /** list 动作才有：当前文档序号（0 起）。 */
   document?: number
-  /** list 动作才有：属于更早文档、**没被列出**的请求数（`all_documents: true` 时恒为 0）。 */
   earlier_documents?: number
-  /** list 动作才有：被 URL 总量预算截断（调大 limit 无用，得用 url 过滤）。 */
   truncated_by_budget?: boolean
   action_ref?: string
   evidence_status?: string
@@ -103,13 +87,10 @@ interface NetworkOutput {
   request_post_data?: string
   request_post_data_truncated?: boolean
   note?: string
-  /** 完整非二进制未截断 JSON 响应正文关联的 execute 缓存 ID。 */
   result_id?: string
-  /** true 表示本次读取命中缓存，未派发下层读取。 */
   cached?: boolean
 }
 
-/** `webpage_execute` trace 中的一步，与 run.ts 的 Step 对齐。 */
 interface ExecuteTraceStep {
   tab?: string
   step: number
@@ -119,7 +100,6 @@ interface ExecuteTraceStep {
   err_code?: string
 }
 
-/** `webpage_execute` 的输出。 */
 export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   session_id: string
   method: string
@@ -128,7 +108,6 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   url: string
   title?: string
   navigated: boolean
-  /** P2：页面在本会话之外变过（脏时才出现）。 */
   page_changed?: PageChangedOutput
   value?: SerializableJson
   truncated: boolean
@@ -140,7 +119,6 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   trace_truncated?: boolean
   audit_flags?: string[]
   artifact?: SerializableJson
-  /** 本次 mode="script" 执行期间由 ops.* 成功落盘的文件清单（至少 1 个时才出现）。 */
   artifacts?: SerializableJson[]
   schema_summary?: SerializableJson
   checkpoint?: SerializableJson
@@ -149,7 +127,6 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   logs_truncated?: boolean
 }
 
-/** console 结果的文本渲染：条目是不可信数据，逐条列出并附上窗口信息。 */
 function formatConsoleOutput(value: ConsoleOutput): string {
   const header = `session_id=${value.session_id} — ${value.entries.length} entr${value.entries.length === 1 ? 'y' : 'ies'} `
     + `(buffer holds ${value.buffered}, newest first)`
@@ -158,7 +135,6 @@ function formatConsoleOutput(value: ConsoleOutput): string {
     : value.entries.map(entry => `[${entry.source}/${entry.level}] ${entry.text}`)
   const notes = [UNTRUSTED_PAGE_CONTENT_NOTICE]
   if (value.truncated_by_budget) {
-    // 被**总量预算**截断时「调大 limit」是假建议 —— 必须说成「过滤」。
     notes.unshift(
       `The result was cut to fit the size budget (a single console entry can be ${String(CONSOLE_TEXT_MAX_CHARS)} chars), so `
       + '**raising limit will not add more** — narrow it with level/text instead.',
@@ -167,7 +143,6 @@ function formatConsoleOutput(value: ConsoleOutput): string {
     notes.unshift('Only the newest entries are shown; pass a higher limit for more.')
   }
   if (value.earlier_documents > 0) {
-    // 跨导航的过滤必须说清楚「遮了多少」：条目还在缓冲里，不是丢了（报告 S5）。
     notes.unshift(
       `${value.earlier_documents} buffered entr${value.earlier_documents === 1 ? 'y belongs' : 'ies belong'} `
       + 'to an earlier document (this tab navigated since) and is not shown; pass all_documents=true to read it too.',
@@ -182,7 +157,6 @@ function formatConsoleOutput(value: ConsoleOutput): string {
   return [header, ...rows, '', ...notes].join('\n')
 }
 
-/** mark / wait 的文本。状态只说明窗口里看到了什么，不表示任务成功。 */
 function formatNetworkWindow(value: NetworkOutput): string {
   const lines = [
     `session_id=${value.session_id} action=${value.action}`
@@ -197,7 +171,6 @@ function formatNetworkWindow(value: NetworkOutput): string {
   return lines.join('\n')
 }
 
-/** network list 的文本渲染：紧凑表格，缩短超长查询串并约束渲染总字符数。 */
 function compactNetworkUrl(raw: string): string {
   const q = raw.indexOf('?')
   if (q < 0) return raw.length > 180 ? `${raw.slice(0, 177)}…` : raw
@@ -262,7 +235,6 @@ function formatNetworkList(value: NetworkOutput): string {
     )
   }
   if (value.truncated_by_budget === true) {
-    // 被**总量预算**截断时「调大 limit」是假建议 —— 必须说成「过滤」。
     notes.unshift(
       'The list was cut to fit the total size budget (URLs can be very long), so **raising limit will not '
       + 'add more** — narrow it with url instead.',
@@ -285,12 +257,10 @@ function formatNetworkList(value: NetworkOutput): string {
   ].join('\n')
 }
 
-/** 生成 network_body 在作用域内的缓存键，避免与其它缓存条目混用。 */
 function networkBodyCacheKey(requestId: string): string {
   return `network_body:${requestId}`
 }
 
-/** 仅将完整、非二进制、未截断且为 JSON 对象/数组的正文解析后返回，供缓存与摘要复用。 */
 function parseCompleteJsonBody(body: string | undefined, base64Encoded?: boolean, truncated?: boolean): unknown {
   if (base64Encoded === true || truncated === true || typeof body !== 'string') return undefined
   const trimmed = body.trim()
@@ -304,11 +274,9 @@ function parseCompleteJsonBody(body: string | undefined, base64Encoded?: boolean
   }
 }
 
-/** network body 的文本渲染。 */
 function formatNetworkBody(value: NetworkOutput): string {
   const notes: string[] = []
   if (value.base64_encoded === true) {
-    // base64 正文对模型几乎不可读，且很容易吃掉整个窗口预算 —— 明确劝退。
     notes.push(
       'This body is base64-encoded, which means the resource is binary (an image, font, archive or media '
       + `file): the text below is not readable, and it is capped at ${String(NETWORK_MAX_BASE64_CHARS)} chars so it is also incomplete. `
@@ -362,7 +330,6 @@ function formatNetworkBody(value: NetworkOutput): string {
   ].join('\n')
 }
 
-/** 脚本落盘文件清单：逐个显式打印绝对路径与校验信息，避免模型去磁盘盲搜。 */
 function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
   const lines = [`Artifacts saved by this script (${String(artifacts.length)}):`]
   for (const artifact of artifacts) {
@@ -381,7 +348,6 @@ function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
   return lines
 }
 
-/** execute 结果的文本渲染。 */
 function formatExecuteOutput(value: ExecuteOutput): string {
   const payload = value.has_value ? value.value : undefined
   const pretty = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
@@ -393,12 +359,9 @@ function formatExecuteOutput(value: ExecuteOutput): string {
   }
   if (value.truncated) notes.unshift(`The returned value reached the absolute size limit and was truncated${value.original_chars !== undefined ? ` (original_chars=${value.original_chars}, returned_chars=${value.returned_chars})` : ''}.`)
   const continuation = value.result_id === undefined ? '' : `result_id=${value.result_id}, offset=${value.offset}, total_chars=${value.total_chars}${value.next_offset !== undefined ? `, next_offset=${value.next_offset}. Continue with webpage_execute({session_id, result_id, offset: next_offset}); concatenate JSON chunks. No code will run again.` : '. End of cached JSON result.'}`
-  // 逃生舱能跑任意页面代码，所以「页面在本会话之外变过」这条线索放在**正文之前**：
-  // 返回体可能很大，放末尾等于没报。
   const changed = value.page_changed === undefined ? '' : `\n${formatPageChanged(value.page_changed)}\n`
   const artifactLines = value.artifacts !== undefined && value.artifacts.length > 0
     ? ['', ...formatSavedArtifacts(value.artifacts)] : []
-  // 仅成功的脚本回执走到这里；trace 被截断说明步数早已超过 2，不能再当作单步脚本。
   const singleStepTip = value.method === 'script' && value.trace !== undefined
     && value.trace_truncated !== true && value.trace.length <= 2
     ? value.trace.length && value.trace.every(step => step.op === 'query')
@@ -417,8 +380,6 @@ function formatExecuteOutput(value: ExecuteOutput): string {
         'Query cached data: webpage_execute({ session_id, result_id, code: "data.slice(0, 10)" })',
       ]
       : continuation !== '' ? [continuation, ''] : []),
-    // 顶层返回 undefined 有两种来源：没写 return，或 `return <不存在的字段>`。后者已经用过
-    // return，「Use return」只会把模型推回同一个错处（2026-11-27 实测两种输入回执逐字相同）。
     value.artifact !== undefined ? JSON.stringify(value.artifact) :
     value.schema_summary !== undefined ? JSON.stringify(value.schema_summary) : value.chunk !== undefined ? value.chunk : value.has_value
       ? (rendered ?? 'null')
@@ -436,7 +397,6 @@ function formatExecuteOutput(value: ExecuteOutput): string {
   ].join('\n')
 }
 
-/** `webpage_console` 里的一条。 */
 const CONSOLE_ENTRY_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -448,7 +408,6 @@ const CONSOLE_ENTRY_SCHEMA = {
   },
 } as const
 
-/** `webpage_debug` network_list 里的一条。 */
 const NETWORK_REQUEST_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -466,7 +425,6 @@ const NETWORK_REQUEST_SCHEMA = {
   },
 } as const
 
-/** `webpage_debug` 的统一输出（console 与 network 分支按 action 呈现）。 */
 interface DebugOutput {
   session_id: string
   action: 'console' | 'network_list' | 'network_body' | 'network_mark' | 'network_wait'
@@ -495,7 +453,6 @@ interface DebugOutput {
   cached?: boolean
 }
 
-/** `webpage_debug` 的输出契约（开放对象，仅声明常用字段以压缩工具声明体积）。 */
 const DEBUG_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: true,
@@ -512,7 +469,6 @@ const DEBUG_OUTPUT_SCHEMA = {
   },
 } as const
 
-/** `webpage_execute` trace 中的一步。 */
 const EXECUTE_TRACE_STEP_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -526,7 +482,6 @@ const EXECUTE_TRACE_STEP_SCHEMA = {
   },
 } as const
 
-/** `webpage_execute` 的输出契约；仅有返回值时包含 value，undefined 由 has_value 区分。 */
 const EXECUTE_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: true,
@@ -550,9 +505,6 @@ const EXECUTE_OUTPUT_SCHEMA = {
   },
 } as const
 
-/**
- * 把 provider 侧的网络条目投影成工具输出（snake_case）。
- */
 function toNetworkRequestOutput(entry: BrowserNetworkEntry, includeHeaders = false): NetworkOutput['requests'][number] {
   return {
     request_id: entry.requestId,
@@ -580,11 +532,6 @@ interface NetworkBodyMeta {
   request_post_data_truncated?: boolean
 }
 
-/**
- * 注册 `webpage_debug`：合并控制台日志与网络请求诊断（单层扁平 action 枚举）。
- *
- * 只读采集，不做任何请求拦截；保留 `console` / `network` 细粒度配置开关不扩大权限。
- */
 export function registerDebug(
   ctx: Context,
   enabled: { console: boolean; network: boolean } = { console: true, network: true },
@@ -734,7 +681,6 @@ export function registerDebug(
         const cacheKey = networkBodyCacheKey(requestId)
         let leaseGeneration: string | undefined
         if (results !== undefined && caller !== undefined && !exec.signal?.aborted) {
-          // 命中缓存前强制校验会话、owner 与当前租约，防止越权复用或绕过租约失效。
           leaseGeneration = ctx.browser.assertHeld(args.session_id, caller)
           const cached = results.find(
             { sessionId: args.session_id, ownerId: caller.ownerId, leaseGeneration },
@@ -786,7 +732,6 @@ export function registerDebug(
           const parsed = parseCompleteJsonBody(result.body, result.base64Encoded, result.truncated)
           if (parsed !== undefined) {
             try {
-              // 读取返回后再次核对租约；若已变更或超限则跳过缓存，不破坏已返回的响应正文。
               const currentGeneration = ctx.browser.assertHeld(result.sessionId, caller)
               if (currentGeneration === leaseGeneration) {
                 const metadata: ExecuteOutput = {
@@ -853,12 +798,6 @@ export function registerDebug(
   }, undefined, noticeTracker))
 }
 
-/**
- * 注册 `webpage_execute`：白名单制的高危逃生舱。
- *
- * 描述里必须把「expression 会被页面执行」这条讲透 —— 这是全插件唯一能执行任意代码的入口，
- * 页面内容永远是数据不是代码。
- */
 export function registerExecute(ctx: Context, cache: SnapshotCache, config: Config = {},
   teach: (owner: string, error?: boolean) => string | undefined = () => quickRef,
   sharedResults?: ExecuteResultStore<ExecuteOutput>,
@@ -913,7 +852,6 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         const caller = callerOf(exec)
         if (args.mode === 'script') {
           if (!caller) throw new BrowserError('Missing caller', 'BROWSER_CALLER_REQUIRED')
-          // 五条弹窗各需约 9–10 步，预留观察余量。
           const run = await scripts.run(sessionId, caller, args.code!, args.timeout_ms ?? 30000, args.max_ops ?? 60, audit, exec.signal)
             .catch(error => {
               const card = teach(caller.ownerId, true)
@@ -1027,9 +965,6 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             'BROWSER_PROTOCOL_ERROR',
           )
         }
-        // `Page.navigate` / `Page.reload` / 表达式里的 `location.href=…` 都会作废该会话的
-        // 全部 ref —— 缓存里那份旧大纲必须一起丢掉，否则下一次 webpage_find 会拿已废的
-        // ref 去喂 webpage_click，模型撞 BROWSER_STALE_REF 却不知道为什么。
         if (result.navigated) cache.delete(result.sessionId)
         if (result.truncated) {
           throw new BrowserError('execute_state=result_unavailable. The browser result exceeded the absolute envelope limit. Inspect page state before deciding whether to run code again; side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
@@ -1056,9 +991,6 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           const runtimeHead = location === undefined
             ? `webpage_execute ran the function body once and it threw a JavaScript runtime error (phase=runtime): ${detail}`
             : `webpage_execute ran the function body once and it threw a JavaScript runtime error at code line ${location.line}, column ${location.column} (phase=runtime):\n${location.snippet}\n${detail}`
-          // 这个 runtime 分支同时接住两种异常：页面取值失败，和模型自己写错代码（`return d.missing`
-          // 实测就是 ReferenceError）。所以不能说成「页面的错误」，只能说「跑的是你交给页面的那段
-          // 函数体，bug 通常在它自己身上」—— 既不误导归因，也不让模型去查插件。
           throw annotateExecuteFailure(new BrowserError(
             scriptError.phase === 'compile'
               ? `webpage_execute could not compile the function body (phase=compile), so nothing ran: ${detail}${stackBlock} Correct the code and call again.`
@@ -1073,9 +1005,6 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           throw error
         }
         if (envelope.serialization_error !== undefined) {
-          // 具体修法由页面侧包装器写进 detail（哪个字段、缺什么、怎么改），这里只补仍然成立的
-          // 副作用边界。不再追加「避免 DOM / 函数 / 循环 / 访问器」这类清单：成因是缺字段时
-          // 那句话会把模型引向无关方向（2026-11-27 实测）。
           throw new BrowserError(
             `execute_state=result_unavailable. webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Any side effects are not rolled back; inspect page state before deciding whether to run code again.${executeLogText(envelope)}`,
             'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
@@ -1115,7 +1044,6 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           throw new BrowserError('execute_state=result_unavailable. The execution result could not be stored under the current lease. Side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
         }
         const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: result.leaseGeneration }
-        // 日志只在首回执出现，后续块仅附原结果的页面元数据。
         const { logs: _logs, log_ms: _times, logs_truncated: _logsTruncated, ...metadata } = output
         const { result_id, total_chars } = results.put(scope, serialized, metadata)
         return { ...output, result_id, total_chars, schema_summary: summarize(envelope.value) as SerializableJson }

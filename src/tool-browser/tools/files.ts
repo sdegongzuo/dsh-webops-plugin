@@ -1,5 +1,3 @@
-/** `webpage_upload` / `webpage_download`：按需加载。普通文件不进视频下载器。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import { BrowserError } from '../../browser/index.ts'
 import { SESSION_ID_PARAMETER, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'

@@ -70,7 +70,6 @@ function sameSavedVideo(record, media) {
   if (record.url === media.url) return true
   if (!saved || !source || saved.id !== source.id) return false
   if (saved.index === source.index) return true
-  // 旧记录缺少媒体 ID，只有本次已验证单视频时才能合并帖子与附件地址。
   return media.verifiedSingleMedia === true && !source.index
 }
 
@@ -240,7 +239,6 @@ function reconcileTaskOnLoad(task) {
         : '上次传输已中断，暂无可续传数据，需重试下载。',
     }
   }
-  // 历史 failed / cancelled：按磁盘真实状态刷新可续传/需重试标记，避免暂存文件消失后误导用户。
   const next = {
     ...task,
     stagedFilePath: undefined,
@@ -266,7 +264,6 @@ function loadVideoDownloadTasks(app) {
     loaded = []
   }
 
-  // 兼容旧版仅存 video-download-history.json 的记录，不丢失既有已完成历史。
   const legacy = loadVideoDownloadHistory(app)
   if (!hasTaskFile || legacy.length > 0) {
     for (const [index, record] of legacy.entries()) {

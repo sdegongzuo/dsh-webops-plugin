@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest'
 import { METRICS_ENV, StaleRefMetrics } from './metrics.ts'
 import { RefRegistry } from './refs.ts'
 
-/** 每个用例使用独立新目录，保留落盘证据，不复用上一轮文件。 */
 async function tempDirectory(): Promise<string> {
   return await mkdtemp(join(tmpdir(), 'dsh-metrics-'))
 }
@@ -18,7 +17,6 @@ describe('StaleRefMetrics', () => {
 
     sink.noteRefCall('tab-1')
     sink.noteStale('tab-1', 'stale_document')
-    // 没有会话计数时 flush 也没什么可写 —— 关键是**不是**「写了一个空文件」。
     expect(await sink.flush('tab-1', 3)).toBeUndefined()
   })
 
@@ -26,7 +24,6 @@ describe('StaleRefMetrics', () => {
     const saved = process.env[METRICS_ENV]
     delete process.env[METRICS_ENV]
     try {
-      // 缺省实参走的是环境变量，所以这里断的正是「没设 = 关」这条纪律本身。
       expect(new StaleRefMetrics().active).toBe(false)
     } finally {
       if (saved !== undefined) process.env[METRICS_ENV] = saved
@@ -42,7 +39,6 @@ describe('StaleRefMetrics', () => {
     sink.noteStale('tab-1', 'stale_document')
     sink.noteStale('tab-1', 'detached')
     sink.noteStale('tab-1', 'detached')
-    // 另一个会话必须分开记 —— 「跨会话共用标签页」才看得出区别。
     sink.noteStale('tab-2', 'obsolete_epoch')
 
     const record = await sink.flush('tab-1', 7)
@@ -60,7 +56,6 @@ describe('StaleRefMetrics', () => {
     expect(first).toHaveLength(1)
     expect(JSON.parse(first[0] as string)).toMatchObject({ refCalls: 2, staleTotal: 3 })
 
-    // 追加语义：第二次 flush 是第二行，不是覆盖。
     await sink.flush('tab-1', 8)
     const second = (await readFile(file, 'utf8')).trim().split('\n')
     expect(second).toHaveLength(2)
@@ -109,7 +104,6 @@ describe('RefRegistry · P0 分桶钩子', () => {
   })
 
   it('stays silent for a form that never asked to be counted', () => {
-    // 不传钩子就是完全无副作用的默认形态（除 revalidate 之外的所有既有调用方都这么用）。
     const registry = new RefRegistry()
     registry.publish([{ role: 'button', name: 'Save', backendNodeId: 11 }], false)
     registry.invalidate()

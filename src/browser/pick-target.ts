@@ -1,5 +1,3 @@
-/** 把一次点选解析成当前快照里的 ref。解析不了就失败，不新造 ref，也不把只读锚点提升成可点击。 */
-
 export interface PickHit {
   readonly ok: boolean
   readonly reason?: string

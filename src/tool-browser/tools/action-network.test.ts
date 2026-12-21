@@ -148,7 +148,6 @@ it('AC-31: diffActionNetwork 同时提取新 API 与失败请求，健康页零�
     { request_id: 'nf', method: 'GET', error_text: 'net::ERR_FAILED', url: 'https://example.org/api/down' },
   ])
 
-  // diffPageErrors 支持按 seq 精确差集与无 seq 文档推进/锚点回退，并裁剪 >300 字符。
   const longMsg = 'E'.repeat(350)
   const seqDiff = diffPageErrors(
     { sessionId: 's', document: 1, maxSeq: 2, seenAnchors: new Set() },
@@ -176,7 +175,6 @@ it('AC-31: diffActionNetwork 同时提取新 API 与失败请求，健康页零�
   )
   expect(anchorDiff).toEqual([{ source: 'runtime', text: 'new boom' }])
 
-  // 端到端注册：健康页 0 字符额外噪声，出错页自动冒泡且失败不丢回执。
   const runScenario = async (mode: 'healthy' | 'errors' | 'consoleFail') => {
     const tools = new Map<string, ToolDefinition>()
     let netCall = 0

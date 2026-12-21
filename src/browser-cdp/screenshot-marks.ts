@@ -1,7 +1,3 @@
-/**
- * 视口标注的选择与漂移判断。编号只给可操作、可见、未被挡住的 ref。
- */
-
 import { paintMarkNumbers } from './png-image.ts'
 
 export const MARK_LIMIT = 12

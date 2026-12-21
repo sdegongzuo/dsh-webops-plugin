@@ -69,7 +69,6 @@ describe('视频预检', () => {
     expect(picked360.tracks).toBeUndefined()
     expect(picked360.format).toBe('18')
 
-    // 竖屏 Shorts 显示实际宽×高（如 1080×1920），而非 1920p
     const shortsInfo = {
       id: '-62C9R_41Sc',
       title: '竖屏 Shorts',
@@ -94,7 +93,6 @@ describe('视频预检', () => {
     const shorts720 = applyQualityOption(shorts, '136+140')
     expect(shorts720.details).toMatchObject({ isVertical: true, width: 720, height: 1280, resolutionLabel: '720×1280', size: 8_700_000 })
 
-    // 只有一档可用画质的 X 视频直接保留自动推荐单档，可直接确认
     const xSingleInfo = {
       id: '1744600643245899776',
       title: '单档 X 视频',

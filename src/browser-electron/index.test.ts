@@ -1,11 +1,3 @@
-/**
- * `browser-electron` 的单测：不 spawn 真的 Electron，用一个假通道顶上。
- *
- * 真机行为（窗口真的弹出来、CDP 命令真的通）由 `pnpm run smoke:window` 负责 ——
- * 单测要钉住的是「把桥翻译成 CdpTransport / CdpSocket」这一步的语义：
- * 句柄解析、事件搬运、命令往返、断连传播、以及 `available()` 的那道启用闸门。
- */
-
 import { describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import Module from 'node:module'
@@ -25,9 +17,6 @@ import { WindowCdpSocket } from './socket.ts'
 import { ElectronWindowTransport, tabHandle, tabIdFromHandle } from './transport.ts'
 import { resolveConfig } from './index.ts'
 
-// host.cjs 是纯 CommonJS（在 tsc / vite 转换范围之外）且顶层依赖 electron 运行时；
-// electron 包未安装也不能在纯 Node 里跑，所以用 Module._load 钩子顶掉 require('electron')，
-// 只测它可独立运行的部分（地址规范化、导航指令的空态忽略）。
 const fakeElectron = {
   app: {
     on: () => {}, whenReady: () => ({ then: () => {} }),
@@ -54,7 +43,6 @@ const hostModule = nodeRequire('./host.cjs') as {
 moduleWithLoad._load = nativeLoad
 const { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction } = hostModule
 
-/** 一个可编程的假窗口宿主（一个壳窗口、多个标签页）。 */
 class FakeHost implements TabHostChannel {
   readonly commands: { tabId: string; method: string; params: Record<string, unknown>; ticket?: unknown }[] = []
   readonly closedTabs: string[] = []
@@ -62,14 +50,12 @@ class FakeHost implements TabHostChannel {
   readonly activated: string[] = []
   disposed = false
   isClosed = false
-  /** 命令的固定结果；设成 Error 表示这条命令失败。 */
   respond: (tabId: string, method: string, params: Record<string, unknown>) => unknown = () => ({})
   private readonly eventListeners = new Map<string, Set<EventListener>>()
   private readonly takeoverListeners = new Set<TakeoverListener>()
   private readonly tabOpenedListeners = new Set<TabOpenedListener>()
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
   private readonly closeListeners = new Set<() => void>()
-  /** 输入权申请的应答；undefined = 拒（排队超时 / 取消）。 */
   inputTicket: InputTicket | undefined = {
     ticketId: 'tk-1', requestId: 'r1', tabId: 't1', epoch: 0, controlEpoch: 0, selectEpoch: 0, acquiredAt: 0,
   }
@@ -131,7 +117,6 @@ class FakeHost implements TabHostChannel {
     return result instanceof Error ? Promise.reject(result) : Promise.resolve(result)
   }
 
-  /** 标签条渲染出来的 `.tab` 节点数；`-1` 表示「没有标签条」。 */
   barRendered = -1
 
   bar(): Promise<BridgeTabBar> {
@@ -147,9 +132,7 @@ class FakeHost implements TabHostChannel {
     return Promise.resolve()
   }
 
-  /** 每次 DevTools 切换的动作序列，供断言。 */
   readonly devToolsToggles: string[] = []
-  /** 宿主回报的打开状态；`toggleDevTools` 每次翻转它。 */
   devToolsIsOpen = false
 
   toggleDevTools(): Promise<BridgeDevTools> {
@@ -164,7 +147,6 @@ class FakeHost implements TabHostChannel {
 
   closeTab(tabId: string): Promise<void> {
     this.closedTabs.push(tabId)
-    // 宿主关标签会上报 closed；桥把它翻成一次「断连」事件。
     this.emit(tabId, 'Inspector.detached', { reason: 'tab closed' })
     return Promise.resolve()
   }
@@ -188,15 +170,11 @@ class FakeHost implements TabHostChannel {
 
   private readonly controlListeners = new Set<ControlListener>()
 
-  /** 控制权被程序化切换过的序列（`op: 'control'` 的重放）；供断言。 */
   readonly controlSwitches: { tabId: string; holder: ControlHolder }[] = []
 
   setControl(tabId: string | undefined, holder: ControlHolder): Promise<BridgeControl> {
-    // 真宿主取「省略 tabId 就用前台标签」，假宿主照做：不开标签时用 `t1` 顶上，
-    // 让「没有会话」这类断言看到的是一个不存在的 id，而不是一句 `undefined`。
     const target = tabId ?? `t${String(Math.max(1, this.opened.length))}`
     this.controlSwitches.push({ tabId: target, holder })
-    // 真宿主先改状态、再上报；假宿主照同一顺序，否则「切完立刻读」的断言会看到旧值。
     this.emitControl(target, holder)
     return Promise.resolve({ tabId: target, holder })
   }
@@ -206,7 +184,6 @@ class FakeHost implements TabHostChannel {
     return () => { this.controlListeners.delete(listener) }
   }
 
-  /** 推一条控制权通知（宿主发的是 `{ type: 'control', tabId, holder }`）。 */
   emitControl(tabId: string, holder: ControlHolder): void {
     for (const listener of [...this.controlListeners]) listener(tabId, holder)
   }
@@ -248,34 +225,24 @@ class FakeHost implements TabHostChannel {
     return () => { this.closeListeners.delete(listener) }
   }
 
-  /** 推一条 CDP 事件给某个窗口的订阅者。 */
   emit(tabId: string, method: string, params: unknown): void {
     for (const listener of [...this.eventListeners.get(tabId) ?? []]) listener(method, params)
   }
 
-  /** 推一条人工接管通知（宿主发的是 `{ type: 'takeover', tabId, active }`）。 */
   emitTakeover(tabId: string, active: boolean): void {
     for (const listener of [...this.takeoverListeners]) listener(tabId, active)
   }
 
-  /**
-   * 推一条「宿主自己开的新标签」通报（宿主发的是无 command id 的 `{ type: 'opened' }`）。
-   *
-   * `openerTabId` 只有**页面弹窗**才有（`host.cjs` 的 `setWindowOpenHandler` 填的）；
-   * 标签条「+」开的标签不带这个字段 —— 缺省 `undefined` 就是在模拟后者。
-   */
   emitTabOpened(tabId: string, url: string, title = '', openerTabId?: string): void {
     for (const listener of [...this.tabOpenedListeners]) listener(tabId, url, title, openerTabId)
   }
 
-  /** 模拟整条通道断开。 */
   breakChannel(): void {
     this.isClosed = true
     for (const listener of [...this.closeListeners]) listener()
   }
 }
 
-/** 造一个把假宿主接进来的 transport。 */
 function transportFor(host: FakeHost): ElectronWindowTransport {
   return new ElectronWindowTransport(
     { electronPath: 'ignored', hostScript: 'ignored' },
@@ -283,8 +250,6 @@ function transportFor(host: FakeHost): ElectronWindowTransport {
   )
 }
 
-/** 让假宿主的 CDP 命令够 `provider.open` + `observe` 跑完：空白页 + 空 AX 树。 */
-/** 编程假页面的 CDP 应答：readyState 恒 complete；每个标签的元信息按 tabId 自定义。 */
 function wireFakePage(host: FakeHost, metaByTab: Record<string, { readonly url: string; readonly title: string }> = {}): void {
   host.respond = (tabId, method, params) => {
     if (method === 'Accessibility.getFullAXTree') return { nodes: [] }
@@ -361,7 +326,6 @@ describe('ElectronWindowTransport', () => {
       () => { count += 1; return Promise.resolve(count === 1 ? first : second) },
     )
     await transport.newTab('https://example.com/1')
-    // 只翻状态位、不走 breakChannel：模拟「断开发生了但订阅没赶上」。
     first.isClosed = true
     await transport.newTab('https://example.com/2')
     expect(count).toBe(2)
@@ -369,15 +333,6 @@ describe('ElectronWindowTransport', () => {
   })
 
   describe('ElectronWindowBridge（socket 级回包解析）', () => {
-    /**
-     * 造一对本机 socket：server 侧可编程回包，client 侧交给真桥。
-     * 回包 handler 必须在连接发生**之前**就位（传给 createServer）——
-     * Node 的 'connection' 事件不排队，事后挂监听会静默丢连接。
-     *
-     * 另外必须等 server 侧 accept 完成再返回：client 的 'connect' 早于
-     * server 的 'connection' 回调（本机 Node 26 实测稳定复现），
-     * 只等 'connect' 就把 undefined 的 serverSocket 交给用例。
-     */
     async function socketPair(
       onConnection: (socket: NetSocket) => void,
     ): Promise<{ server: ReturnType<typeof createServer>; client: NetSocket; serverSocket: NetSocket }> {
@@ -396,7 +351,6 @@ describe('ElectronWindowTransport', () => {
       return { server, client, serverSocket }
     }
 
-    /** 假子进程遵循 ChildProcess 的退出状态与事件契约。 */
     function fakeChild(): ChildProcess {
       const child = Object.assign(new EventEmitter(), {
         exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
@@ -421,7 +375,6 @@ describe('ElectronWindowTransport', () => {
           for (const line of chunk.split('\n')) {
             if (line.trim() === '') continue
             const command = JSON.parse(line) as { id: number; op: string }
-            // host.cjs 对未知 op 的真实回包形状：错误放在 message 字段，不放 error。
             socket.write(`${JSON.stringify({ type: 'error', id: command.id, message: `unknown op ${command.op}` })}\n`)
           }
         })
@@ -511,7 +464,6 @@ describe('ElectronWindowTransport', () => {
           for (const line of chunk.split('\n')) {
             if (line.trim() === '') continue
             const command = JSON.parse(line) as { id: number }
-            // 先推一条无 id 的告警（render-process-gone 的真实形状），再回正常应答。
             socket.write(`${JSON.stringify({ type: 'error', tabId: 't1', message: 'renderer gone: {}' })}\n`)
             socket.write(`${JSON.stringify({ type: 'list', id: command.id, tabs: [] })}\n`)
           }
@@ -524,19 +476,13 @@ describe('ElectronWindowTransport', () => {
     })
 
     it('解析 opened 通报里的 openerTabId，缺字段的（标签条「+」）报 undefined', async () => {
-      // 这一层是 `FakeHost` 覆盖不到的：`transportFor()` 直接把假宿主当 host channel 用，
-      // 绕过了 `ElectronWindowBridge.dispatch` 的消息解析。归属继承的入口正好在这里 ——
-      // 解析时把 `openerTabId` 当未知字段丢掉，弹窗就会被当成人工新建的页面
-      // （不进任何人的名下，也进不了可领取清单），而且全程不报错。
       const { server, client } = await socketPair((socket) => {
         socket.setEncoding('utf8')
         socket.on('data', (chunk: string) => {
           for (const line of chunk.split('\n')) {
             if (line.trim() === '') continue
             const command = JSON.parse(line) as { id: number }
-            // ① 页面弹窗：host.cjs 的 `setWindowOpenHandler` 会带 openerTabId。
             socket.write(`${JSON.stringify({ type: 'opened', tabId: 't9', url: 'https://example.com/pop', title: 'Pop', openerTabId: 't1' })}\n`)
-            // ② 标签条「+」开的标签：同一条通报，但没有这个字段。
             socket.write(`${JSON.stringify({ type: 'opened', tabId: 't10', url: 'https://example.com/new', title: 'New' })}\n`)
             socket.write(`${JSON.stringify({ type: 'list', id: command.id, tabs: [] })}\n`)
           }
@@ -546,7 +492,6 @@ describe('ElectronWindowTransport', () => {
       const seen: { tabId: string; opener: string | undefined }[] = []
       bridge.onTabOpened((tabId, _url, _title, openerTabId) => { seen.push({ tabId, opener: openerTabId }) })
 
-      // 借一次 `list` 把「先写通报、后写应答」这段排定好，避免断言跑在数据到达之前。
       await expect(bridge.list()).resolves.toEqual([])
 
       expect(seen).toEqual([
@@ -595,7 +540,6 @@ describe('ElectronWindowTransport', () => {
     const transport = transportFor(host)
     host.toggleDevTools = () => Promise.resolve({ action: 'opened', isOpen: false, tabId: undefined })
 
-    // 宿主回什么就传什么 —— 抹平成「成功」就等于把静默失败这个坑盖住了。
     await expect(transport.toggleDevTools()).resolves.toEqual({ action: 'opened', isOpen: false, tabId: undefined })
   })
 
@@ -698,7 +642,6 @@ describe('人工接管（takeover）通知通道', () => {
     wireFakePage(host)
     const provider = new ElectronBrowserProvider({}, transportFor(host), true)
     const session = await provider.open({})
-    // 订阅是异步挂上的（transport → bridge）；等一轮宏任务，别让测试靠时序侥幸。
     await new Promise(resolve => setTimeout(resolve, 0))
 
     const baseline = await provider.observe({ kind: 'snapshot', sessionId: session.id })
@@ -710,7 +653,6 @@ describe('人工接管（takeover）通知通道', () => {
     const during = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (during.kind !== 'snapshot') throw new Error('expected a snapshot')
     expect(during.takeover).toBe(true)
-    // 接管只加提示：纪元照常「每次 snapshot +1」，没有额外跳跃（[V31]）。
     expect(during.epoch).toBe(2)
 
     host.emitTakeover(session.id, false)
@@ -742,9 +684,6 @@ describe('人工接管（takeover）通知通道', () => {
       epochs.push(closed.epoch)
     }
 
-    // 10 次 snapshot → 纪元就是 1..10：人工开/关 DevTools 一次都没让它多跳。
-    // 这条现在必然通过（refs.invalidate() 只由地址变化触发，与 detach 无关），
-    // 它拦的是 P3 接入「观察失效」时顺手拿 Inspector.detached 推纪元的改法。
     expect(epochs).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
   })
 
@@ -767,9 +706,6 @@ describe('弹窗标签收编（tab opened 通报）', () => {
     const seen: { tabId: string; url: string; title: string; openerTabId: string | undefined }[] = []
     const unsubscribe = await transport.onTabOpened((tabId, url, title, openerTabId) => { seen.push({ tabId, url, title, openerTabId }) })
 
-    // 页面弹窗（带 opener）与标签条「+」（不带）各来一条：第 4 个参数必须原样透传，
-    // 不能因为「缺省就是 undefined」而被 bridge 丢成永远 undefined ——
-    // 丢了的话归属继承全链路静默失效（弹窗会被当成人工新建，进不了可领取清单）。
     host.emitTabOpened('t2', 'https://news.ycombinator.com/', 'Hacker News', 't1')
     unsubscribe()
     host.emitTabOpened('t3', 'https://example.com/', '', 't1')
@@ -795,12 +731,9 @@ describe('弹窗标签收编（tab opened 通报）', () => {
     wireFakePage(host, { t9: { url: 'https://news.ycombinator.com/', title: 'Hacker News' } })
     const provider = new ElectronBrowserProvider({}, transportFor(host), true)
     await provider.open({})
-    // 订阅是异步挂上的（transport → bridge）；等一轮宏任务，别让测试靠时序侥幸。
     await new Promise(resolve => setTimeout(resolve, 0))
 
     host.emitTabOpened('t9', 'https://news.ycombinator.com/', 'Hacker News')
-    // 收编是异步的（连接 → enable → 等加载 → 读元信息）；轮询到出现为止。
-    // `url` 现在是可选的（空闲清单不披露地址），这里只取它有没有值。
     let listed: { sessionId: string; url: string | undefined }[] = []
     for (let i = 0; i < 50; i++) {
       const result = await provider.tabs({ kind: 'list' })
@@ -827,18 +760,12 @@ describe('弹窗标签收编（tab opened 通报）', () => {
       if (result.tabs.some(t => t.sessionId === 't9')) break
       await new Promise(resolve => setTimeout(resolve, 20))
     }
-    // 收编后 execute 不应报「会话不存在」；命令应转发到 t9 的标签。
     const before = host.commands.filter(c => c.tabId === 't9').length
     await provider.execute({ sessionId: 't9', method: 'Runtime.evaluate', params: { expression: '1 + 1', returnByValue: true } })
-    // +1 是 evaluate 本身；再 +1 是 2026-09-17 补的导航检测 —— 表达式能改地址
-    // （`location.href = …`），不探一次就会报 navigated=false，让模型拿着已废的 ref 继续点。
     expect(host.commands.filter(c => c.tabId === 't9').length).toBe(before + 2)
   })
 
   it('把通报里的 openerTabId 一路带到归属通报（onSessionAdopted）', async () => {
-    // 这是「弹窗归属继承」在 provider 侧的最后一跳：宿主说「t9 是 t1 弹的」，
-    // provider 收编完必须把这个事实原样报出去，能力缝隙才好把 t9 登记成 t1 的子标签。
-    // 这里断的是 4 号参数真的穿过了 transport → provider（而不是在某一层被当默认值吃掉）。
     const host = new FakeHost()
     wireFakePage(host, { t9: { url: 'https://news.ycombinator.com/', title: 'Hacker News' } })
     const provider = new ElectronBrowserProvider({}, transportFor(host), true)
@@ -849,7 +776,6 @@ describe('弹窗标签收编（tab opened 通报）', () => {
 
     host.emitTabOpened('t9', 'https://news.ycombinator.com/', 'Hacker News', 't1')
 
-    // 收编是异步的（连接 → enable → 等加载）；轮询到通报为止，别让用例靠时序侥幸。
     for (let i = 0; i < 50 && adopted.length === 0; i++) {
       await new Promise(resolve => setTimeout(resolve, 20))
     }
@@ -857,8 +783,6 @@ describe('弹窗标签收编（tab opened 通报）', () => {
   })
 
   it('标签条「+」开的标签（无 opener）通报成 undefined，不会被猜成某个父标签', async () => {
-    // 反向验证：缺省值不能被当成「唯一受控标签就是父」。宿主没给 opener，
-    // 归属就是不继承 —— 猜一个父标签等于把人工新建的页面塞进别人手里。
     const host = new FakeHost()
     wireFakePage(host)
     const provider = new ElectronBrowserProvider({}, transportFor(host), true)
@@ -1011,12 +935,10 @@ describe('ElectronBrowserProvider', () => {
     const host = new FakeHost()
     const transport = transportFor(host)
     const provider = new ElectronBrowserProvider({}, transport, true)
-    // 先把桥起起来：没起过桥时 `transport.dispose()` 是空操作，测不到东西。
     await transport.version()
 
     await provider.dispose()
 
-    // 只关会话的话，桥上的 TCP socket 会一直活着 —— 脚本和桌面端就都退不掉。
     expect(host.disposed).toBe(true)
     expect(provider.sessionCount).toBe(0)
   })
@@ -1157,7 +1079,6 @@ describe('resolveHostLaunch（宿主启动参数）', () => {
     vi.stubEnv('windir', 'E:\\Windows')
     try {
       const { environment } = resolveHostLaunch(base)
-      // Windows 上 process.env 的键名大小写以实际存储为准（如 SYSTEMROOT），按不区分大小写取值。
       const pick = (name: string) => environment[Object.keys(environment).find(key => key.toUpperCase() === name) ?? name]
       expect(pick('SYSTEMDRIVE')).toBe('E:')
       expect(pick('PROGRAMDATA')).toBe('E:\\ProgramData')
@@ -1252,7 +1173,6 @@ describe('控制权（§6.5 人工接管按钮）通道', () => {
     wireFakePage(host)
     const provider = new ElectronBrowserProvider({ navigationTimeoutMs: 200 }, transportFor(host), true)
     const session = await provider.open({})
-    // 订阅是异步挂上的（transport → bridge）；等一轮宏任务，别让测试靠时序侥幸。
     await new Promise(resolve => setTimeout(resolve, 0))
 
     host.emitControl(session.id, 'human')
@@ -1271,10 +1191,6 @@ describe('控制权（§6.5 人工接管按钮）通道', () => {
     host.emitControl(session.id, 'human')
     host.emitControl(session.id, 'agent')
 
-    // 这里只断言「不再被**控制权**挡下」：`wireFakePage` 的假页面在
-    // `navigationSettled`（要读 `document.readyState` 与 `location.href` 的快照）上过不去，
-    // 真导航走不完整 —— 那是假页面的能力边界，不是闸门的问题。
-    // 完整的 J6 语义（恢复可写 + 接管前的 ref 一律不复用）在 `provider.test.ts` 用假 Chrome 钉住。
     const failure = await provider.navigate({ sessionId: session.id, url: 'https://example.com/other' })
       .then(() => undefined, (error: unknown) => error as { code?: string })
     expect(failure?.code).not.toBe('BROWSER_HUMAN_HOLDING')
@@ -1317,8 +1233,6 @@ describe('宿主启动失败的现场回执（2026-09-24 补：CI 上整 20s 超
   })
 
   it('host.cjs 必须宣布 host-loaded / host-ready（这两行是分诊的唯一依据）', () => {
-    // 断言的是「诊断契约」而不是实现：宿主脚本换成别的写法也行，但不能把这两条线丢了 ——
-    // 丢了之后「卡在 shell 模块加载」与「卡在 whenReady」在回执里长得一模一样。
     const source = readFileSync(fileURLToPath(new URL('./host.cjs', import.meta.url)), 'utf8')
     expect(source).toContain("announce('host-loaded')")
     expect(source).toContain("announce('host-ready')")
@@ -1326,17 +1240,11 @@ describe('宿主启动失败的现场回执（2026-09-24 补：CI 上整 20s 超
 })
 
 describe('打包资产清单（copy-assets 与 src 的一致性）', () => {
-  /**
-   * 漏搬一个 .cjs = 打包态 host.cjs require 不到兄弟模块，插件整个不加载
-   * （全部 webpage_* 消失，而单测全绿——构建脚本在 vitest include 之外）。
-   * 这条断言就是防这个：新增运行时资产忘了登记清单，这里立刻红。
-   */
   it('browser-electron 下每个运行时 .cjs/.html 都在 copy-assets 清单里', () => {
     const raw = readFileSync(
       fileURLToPath(new URL('../../scripts/copy-assets.mjs', import.meta.url)),
       'utf8',
     )
-    // 先剥行注释再匹配 —— 否则注释掉的条目会把守门骗过去（反向验证实测）。
     const script = raw.replace(/^\s*\/\/.*$/gm, '')
     const listed = [...script.matchAll(/'src\/browser-electron\/([^']+)'/g)].map(match => match[1])
     const here = fileURLToPath(new URL('.', import.meta.url))

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// 只读：切「轨迹」抓 c3 execute / c4 find / 打开的详情 URL。
 import { writeFileSync } from 'node:fs'
 import { fetchLoopback } from './loopback.mjs'
 

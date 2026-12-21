@@ -1,10 +1,3 @@
-/**
- * 悬停、点击、双击、右键和拖拽的瞄准与派发。
- *
- * 坐标、滚动、遮挡和输入权与原点击同一条路。默认左键单击仍只发按下和抬起。
- * 拖拽按下之后若失败或取消，在同一标签上补一次抬起，不把抬起发到别的页面。
- */
-
 import { BrowserError, type BrowserMutationResult, type BrowserPointerFact } from '../browser/types.ts'
 import type { CdpWindowTicket } from './protocol.ts'
 import type { RefTarget } from './refs.ts'
@@ -23,7 +16,6 @@ export interface PointerLease {
   release(): Promise<void>
 }
 
-/** provider 上已有的门禁与测量，指针动作只借用，不复制第二套。 */
 export interface PointerEnv {
   readonly commandTimeoutMs: number
   assertInteractive(target: RefTarget, action: string): void

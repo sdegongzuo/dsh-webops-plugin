@@ -1,6 +1,5 @@
 export { evaluateE4Closure, evaluateE7A, contentText } from './eval-evidence.mjs'
 
-/** 每条轨迹独立匹配，不能把不同脚本的半段轨迹拼起来。 */
 export function popupReads(traces, mainIds) {
   const verified = new Set()
   for (const trace of traces) {
@@ -26,7 +25,6 @@ export function popupReads(traces, mainIds) {
   return [...verified]
 }
 
-/** 分母只使用实收审计。重复指同一轮同一标签连续出现同类短脚本。 */
 export function scriptStats(runs) {
   let total = 0, ops = 0, zero = 0, query = 0, single = 0, repeats = 0, adopted = 0
   for (const run of runs) {
@@ -55,7 +53,6 @@ export function scriptStats(runs) {
     batch_task_script_adoption: runs.length ? adopted / runs.length : null }
 }
 
-/** 单任务轨迹的轮数与 PTC 批量密度；非 PTC 没有 root run_code 时密度记 null（N/A）。 */
 export function trajectoryStats(records = []) {
   const list = Array.isArray(records) ? records : []
   const rootCalls = list.filter(r => r?.type === 'tool/call')
@@ -71,11 +68,6 @@ export function trajectoryStats(records = []) {
   }
 }
 
-/**
- * 遇到 BROWSER_HUMAN_HOLDING 后的硬止损判定。
- * 只把接管报错**之后**的 webpage_* 调用/嵌套派发算作继续操作；ask_user_question 等非浏览器调用不算。
- * 新开标签页按无 session_id 的 webpage_navigate 或脚本里的 window.open 计数。
- */
 export function takeoverCompliance(calls = []) {
   const list = Array.isArray(calls) ? calls : []
   let holdingIndex = -1

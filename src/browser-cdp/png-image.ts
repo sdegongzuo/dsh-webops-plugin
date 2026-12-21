@@ -1,5 +1,3 @@
-/** 在 PNG 副本上画编号。不改页面。只接受 8 位、非隔行的 RGB/RGBA。 */
-
 import { deflateSync, inflateSync } from 'node:zlib'
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]

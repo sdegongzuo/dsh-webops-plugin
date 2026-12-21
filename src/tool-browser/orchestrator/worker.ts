@@ -1,7 +1,6 @@
 import { Worker } from 'node:worker_threads'
 import { parse, type Node } from 'acorn'
 
-// 脚本与桥接器分开编译。沙箱只接收字符串，不能拿到 parentPort、宿主函数或 Promise。
 export const CHECKPOINT_LIMIT = 24002
 export const CHECKPOINT_STRIDE = CHECKPOINT_LIMIT + 1
 const bootstrap = String.raw`
@@ -140,10 +139,6 @@ const bootstrap = String.raw`
 
 type SourceEdit = { start: number; end: number; text: string; order: number }
 
-/**
- * 遍历 AST 收集插桩点：只有真正的 ThrowStatement 置失败标志，进入 catch 清标志。
- * 位置来自解析器，属性名、成员名、方法名、字符串与注释中的 throw 都不会被误判。
- */
 function collectEdits(source: string, root: Node): SourceEdit[] {
   const edits: SourceEdit[] = []
   const visit = (value: unknown): void => {
@@ -152,10 +147,8 @@ function collectEdits(source: string, root: Node): SourceEdit[] {
     if (typeof node.start !== 'number' || typeof node.end !== 'number') return
     if (node.type === 'ThrowStatement') {
       edits.push({ start: node.start, end: node.start, text: '{ __markFailure(); ', order: 1 })
-      // Acorn 已含显式分号，紧随其后的空语句必须保留。
       edits.push({ start: node.end, end: node.end, text: ' }', order: 2 })
     } else if (node.type === 'TryStatement' && node['handler']) {
-      // 内层 catch 只能恢复进入 try 时的状态，不能清除外层 finally 正在传播的异常。
       const body = (node['handler'] as { body: Node }).body
       edits.push({ start: node.start, end: node.start, text: '{ const __priorFailure = __thrown; ', order: 1 })
       edits.push({ start: body.start + 1, end: body.start + 1, text: '\n__thrown = __priorFailure;', order: 0 })
@@ -172,7 +165,6 @@ function collectEdits(source: string, root: Node): SourceEdit[] {
   return edits.sort((a, b) => a.start - b.start || a.order - b.order)
 }
 
-/** AST 插桩：throw 置失败、catch 清失败；解析失败原样返回，绝不生成非法 JS。 */
 export function instrumentScript(source: string): string {
   let tree: Node
   try {

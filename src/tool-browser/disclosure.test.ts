@@ -1,11 +1,3 @@
-/**
- * 逐步披露的契约测试：状态属于对话、只展开不回缩、其他插件不受影响。
- *
- * 桩按「宿主可见性解析器」的形状搭：`tools.get(name, scope)` 反映该对话被
- * `restrict` 之后的可见集合（与模型工具清单、lookup、dispatch 同一份判据），
- * 因此这里的断言就是模型下一步真正看到的工具集。
- */
-
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -21,22 +13,13 @@ const SESSION = { id: 's1', url: 'https://example.com/', title: 'Example', epoch
 interface Agent {
   readonly id: string
   readonly ctx: unknown
-  /** 宿主 Session：投影按它隔离；每个对话一个独立对象。 */
   readonly session: unknown
 }
 
-/**
- * 宿主投影注册表的测试替身：按「注册定义 + 每会话事件日志」重放 fold。
- *
- * 它不用第二套语义 —— `stateOf` 走的是本插件注册时交上去的 `init` / `apply`，
- * 因此这条链路同时验了「注册表面可用」与「播种读的是投影」。
- */
 class FakeProjections implements SessionProjectionRegistryLike {
   readonly definitions = new Map<string, Parameters<SessionProjectionRegistryLike['register']>[0]>()
   readonly disposals: string[] = []
-  /** 每个会话已提交的事件日志（重启前发生的事都在这里）。 */
   readonly logs = new Map<unknown, { type: string; data: unknown }[]>()
-  /** 注入故障：让 `stateOf` 抛错。 */
   failRead = false
 
   register(definition: Parameters<SessionProjectionRegistryLike['register']>[0]): () => void {
@@ -47,7 +30,6 @@ class FakeProjections implements SessionProjectionRegistryLike {
     }
   }
 
-  /** 提交一条会话事件（宿主在工具结果入日志时做等价的事）。 */
   commit(session: unknown, event: { type: string; data: unknown }): void {
     const log = this.logs.get(session) ?? []
     log.push(event)
@@ -64,42 +46,31 @@ class FakeProjections implements SessionProjectionRegistryLike {
   }
 }
 
-/** 宿主 `tool/call` 事件（字段与上游一致）。 */
 function toolCall(callId: string, name: string, args: unknown): { type: 'tool/call'; data: unknown } {
   return { type: 'tool/call', data: { turn: 1, step: 1, callId, name, arguments: JSON.stringify(args) } }
 }
 
-/** 宿主 `tool/result` 事件。 */
 function toolResult(callId: string, isError = false): { type: 'tool/result'; data: unknown } {
   return { type: 'tool/result', data: { turn: 1, step: 1, message: { toolCallId: callId, isError } } }
 }
 
 interface TestBed {
   readonly tools: Map<string, ToolDefinition>
-  /** 每个对话被屏蔽的工具名；`restrict` 写它，disposer 清它。 */
   readonly hidden: Map<object, Set<string>>
   readonly restrictCalls: { agent: string; deny: string[] }[]
   readonly disposals: string[]
-  /** `restrict` 抛错时的留痕：屏蔽装不上必须可见，不能静默。 */
   readonly warnings: string[]
-  /** 让 `restrict` 抛错，验证失败不静默也不阻断。 */
   failRestrict: boolean
   createAgent(id: string): Agent
-  /** 重启 / fork：复用旧 session 对象新建 agent，恢复只能来自投影。 */
   createRestoredAgent(id: string, session: unknown): Agent
   emit(event: string, payload: unknown): void
   visible(agent: Agent): string[]
-  /** 宿主内置工具在该对话里还剩哪些可见 —— 屏蔽是否真的落到宿主工具上。 */
   hostVisible(agent: Agent): string[]
   prompt(agent: Agent): string
   run(agent: Agent, toolName: string, args: Record<string, unknown>): Promise<unknown>
-  /** 让 `webpage_open` 失败，用来验证「失败不提升」。 */
   failOpen: boolean
-  /** `apply()` 之前就已存在的对话（不派发 agent/created）。 */
   existing: Agent[]
-  /** 宿主投影注册表替身；`null` 表示部署未组装投影服务。 */
   projections: FakeProjections | null
-  /** 跑一遍插件卸载的清理（屏蔽、内存状态、投影注册）。 */
   unload(): void
 }
 
@@ -107,13 +78,10 @@ function mount(
   config: Config = {},
   preExisting: readonly string[] = [],
   projections: FakeProjections | null = new FakeProjections(),
-  /** 模拟宿主已注册的内置工具（真实宿主有 `web_fetch`）；空数组表示宿主没这个工具。 */
   hostTools: readonly string[] = ['web_fetch'],
-  /** 模拟 PTC 根注册表：tools.get() 仅对 run_code 返回定义，对所有程序内绑定返回 undefined。 */
   ptcMode = false,
 ): TestBed {
   const tools = new Map<string, ToolDefinition>()
-  /** 宿主内置工具名：不在 `tools` 里，但在同一条可见性继承面上。 */
   const builtin = new Set<string>(hostTools)
   const hidden = new Map<object, Set<string>>()
   const restrictCalls: { agent: string; deny: string[] }[] = []
@@ -123,7 +91,6 @@ function mount(
   const cleanups: (() => void)[] = []
   const agents: Agent[] = []
   let sections: { text: unknown }[] = []
-  /** 造一个对话：scoped `restrict` 只作用于它自己的 hidden。 */
   const record = (id: string, session: unknown = { id }): Agent => {
     const set = new Set<string>()
     const agent: Agent = {
@@ -134,7 +101,6 @@ function mount(
           restrict: ({ deny }: { deny?: readonly string[] }) => {
             if (bed.failRestrict) throw new Error('restrict 不可用（桩）')
             const names = [...deny ?? []]
-            // 真实宿主的行为：`restrict` 只认继承面上的工具名，混进未知名整次调用失败。
             const unknown = names.filter(name => !tools.has(name) && !builtin.has(name))
             if (unknown.length > 0) throw new Error(`unknown tool: ${unknown.join(', ')}`)
             restrictCalls.push({ agent: id, deny: names })
@@ -166,10 +132,6 @@ function mount(
       bed.emit('agent/created', { agent })
       return agent
     },
-    /**
-     * 重启 / fork 后的对话：复用**上一代进程的同一个 session 对象**（日志里
-     * 已有历史事件），agent 与 scoped ctx 都是新建的 —— 恢复只能来自投影。
-     */
     createRestoredAgent(id: string, session: unknown): Agent {
       const agent = record(id, session)
       agents.push(agent)
@@ -211,7 +173,6 @@ function mount(
         if (ptcMode) return name === 'run_code' ? { name: 'run_code' } as ToolDefinition : undefined
         const set = scope === undefined ? undefined : hidden.get(scope as object)
         if (set !== undefined && set.has(name)) return undefined
-        // 宿主内置工具也在继承面上，只是定义不归本插件管：判据只需「能不能解析到」。
         return tools.get(name) ?? (builtin.has(name) ? { name } as ToolDefinition : undefined)
       },
     },
@@ -233,8 +194,6 @@ function mount(
       }),
     },
     attachments: { saveImage: () => Promise.resolve({}) },
-    // 兼容 cordis effect 的两种形态：纯工厂（返回 disposer）与 generator
-    // （yield 出一串 disposer）。这里不跑 generator 本体，只在卸载时驱动它。
     effect: (factory: () => unknown) => {
       const produced = factory()
       const cleanup = typeof produced === 'function'
@@ -261,7 +220,6 @@ function mount(
     logger: { warn: (message: string) => { warnings.push(message) } },
   } as unknown as Context
   sections = []
-  // 插件加载晚于 agent 创建时的形态：这些对话只出现在列表里，不会有 agent/created。
   const existing = preExisting.map(id => {
     const agent = record(id)
     agents.push(agent)
@@ -279,7 +237,6 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
     expect(bed.visible(alice)).toEqual(INITIAL_STAGE)
-    // 两次：网页工具披露一次、宿主内置抓取工具一次（后者不随阶段变化）。
     expect(bed.restrictCalls).toHaveLength(2)
     expect(bed.restrictCalls[0]?.deny).not.toContain('webpage_tools')
   })
@@ -303,7 +260,6 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const bed = mount({}, [], new FakeProjections(), [])
     const alice = bed.createAgent('alice')
     expect(bed.warnings.some(message => message.includes('host tool mask failed'))).toBe(true)
-    // 反向验证：未知名若混进网页工具那次 restrict，整批屏蔽会被打掉（16 项全可见）。
     expect(bed.visible(alice)).toEqual(INITIAL_STAGE)
     expect(bed.restrictCalls.every(call => !call.deny.includes('web_fetch'))).toBe(true)
   })
@@ -325,7 +281,6 @@ describe('逐步披露：工具按对话分阶段可见', () => {
       'webpage_execute', 'webpage_input', 'webpage_mouse', 'webpage_navigate',
       'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_wait',
     ])
-    // 创建时 2 次（网页 + 宿主），navigate 成功重算网页那次（先释放旧的）。
     expect(bed.restrictCalls).toHaveLength(3)
     expect(bed.disposals).toEqual(['alice'])
   })
@@ -393,7 +348,6 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const value = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find'], session_id: 's1' }) as { loaded: string[] }
     expect(value.loaded).toEqual(['webpage_find'])
     expect(bed.visible(alice)).toContain('webpage_find')
-    // 只放宽这一个字段：其他未知字段照样整次拒绝。
     await expect(bed.run(alice, 'webpage_tools', { tools: ['webpage_element'], tab: 't1' }))
       .rejects.toThrow(/BROWSER_INVALID_PARAMS/)
     expect(bed.visible(alice)).not.toContain('webpage_element')
@@ -430,7 +384,6 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
     bed.emit('agent/disposed', { agent: alice })
-    // 网页披露一层、宿主内置一层，两层都要释放。
     expect(bed.disposals).toEqual(['alice', 'alice'])
     expect(bed.hidden.get(alice)?.size).toBe(0)
     expect(bed.hostVisible(alice)).toEqual(['web_fetch'])
@@ -482,8 +435,6 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     }
 
     const alice = bed.createAgent('alice')
-    // navigate 展开基础工具后，顺手把已可见基础工具 webpage_snapshot 与扩展工具 webpage_find 一起传给 webpage_tools：
-    // 不应整批报错，而是将 webpage_snapshot 归入 already_visible，正常加载 webpage_find。
     await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
     const res = await bed.run(alice, 'webpage_tools', { tools: ['webpage_snapshot', 'webpage_find'] }) as {
       loaded: string[]
@@ -492,10 +443,8 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     expect(res.loaded).toEqual(['webpage_find'])
     expect(res.already_visible).toEqual(['webpage_snapshot'])
 
-    // 非本插件未知工具仍严格拒绝
     await expect(bed.run(alice, 'webpage_tools', { tools: ['bash'] })).rejects.toThrow(/BROWSER_INVALID_PARAMS/)
 
-    // 未解锁基础工具的新对话传入 webpage_snapshot 仍应拒绝（不绕过阶段展开）
     const bob = bed.createAgent('bob')
     await expect(bed.run(bob, 'webpage_tools', { tools: ['webpage_snapshot'] })).rejects.toThrow(/BROWSER_INVALID_PARAMS/)
   })
@@ -510,13 +459,11 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
   it('重启后恢复：新对话从投影拿回已展开的状态，不用重新加载', () => {
     const projections = new FakeProjections()
     const bed = mount({}, [], projections)
-    // 上一代进程里发生过的事：navigate 成功 + 加载过 find。
     const session = { id: 'restarted' }
     projections.commit(session, toolCall('c1', 'webpage_navigate', { url: 'https://example.com/' }))
     projections.commit(session, toolResult('c1'))
     projections.commit(session, toolCall('c2', 'webpage_tools', { tools: ['webpage_find'] }))
     projections.commit(session, toolResult('c2'))
-    // 重启后的新对话：同样一个 session 对象，agent 是新建的。
     const agent = bed.createRestoredAgent('restarted', session)
     expect(bed.visible(agent)).toContain('webpage_snapshot')
     expect(bed.visible(agent)).toContain('webpage_find')
@@ -549,7 +496,6 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     const bed = mount({}, [], projections)
     const alice = bed.createAgent('alice')
     await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] })
-    // 播种之后再往日志里补事件（真实里对应别的进程/回放路径），不得回缩或改判。
     projections.commit(alice.session, toolCall('c9', 'webpage_open', { url: 'https://example.com/' }))
     projections.commit(alice.session, toolResult('c9'))
     expect(bed.visible(alice)).not.toContain('webpage_snapshot')
@@ -587,7 +533,6 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
   it('PTC 模式下同样按阶段披露：首轮只放行初始工具，navigate 解锁基础组，下一次 run_code 才可调用', async () => {
     const bed = mount({}, [], new FakeProjections(), ['web_fetch'], true)
     const alice = bed.createAgent('alice')
-    // 网页工具按阶段屏蔽（初始 3 项可见），宿主 web_fetch 独立屏蔽。
     expect(bed.visible(alice)).toEqual(INITIAL_STAGE)
     expect(bed.restrictCalls.filter(call => call.agent === 'alice')).toHaveLength(2)
     expect(bed.prompt(alice)).toContain('web_fetch is unavailable here')
@@ -667,7 +612,6 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
       const bed = mount({ progressiveDisclosure: false }, [], new FakeProjections(), ['web_fetch'], ptcMode)
       const alice = bed.createAgent('alice')
 
-      // 不装网页工具掩码，仅保留宿主 web_fetch 的独立掩码。
       expect(bed.visible(alice)).toEqual([...bed.tools.keys()].sort())
       expect(bed.hostVisible(alice)).toEqual([])
       expect(bed.restrictCalls.filter(call => call.agent === 'alice').map(call => call.deny)).toEqual([['web_fetch']])
@@ -679,7 +623,6 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
       expect(prompt).toContain('webpage_snapshot gives a compact accessibility outline')
       expect(prompt).toContain('webpage_debug console/network_list')
 
-      // navigate 与 webpage_tools 均幂等，不触发新的 restrict 或解锁列表。
       const first = await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' }) as { unlocked_tools?: string[] }
       expect(first.unlocked_tools).toBeUndefined()
       const loaded = await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] }) as {

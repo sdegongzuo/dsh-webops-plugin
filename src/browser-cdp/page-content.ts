@@ -1,10 +1,3 @@
-/**
- * 通用只读正文提取器（AC-27）：在页面内执行轻量 DOM 蒸馏脚本，跳过 AX 全树与布局快照。
- *
- * 100% 通用化，不包含任何站点域名特判。
- * 保持纯只读：不修改 DOM、不触碰 ref 纪元、不清除交还后 needsReobserve、不重置 dirty。
- */
-
 import { BrowserError } from '../browser/types.ts'
 
 export const DEFAULT_CONTENT_MAX_CHARS = 16_000
@@ -14,9 +7,7 @@ const MIN_CONTENT_MAX_CHARS = 200
 const MIN_READONLY_TEXTAREA_CHARS = 20
 
 export interface ContentDistillOptions {
-  /** 大小写不敏感的章节标题子串筛选。 */
   readonly section?: string
-  /** 正文字符预算（默认 24_000，硬上限 60_000）。 */
   readonly maxChars?: number
 }
 
@@ -29,16 +20,11 @@ export interface ContentDistillResult {
   readonly sectionMatched?: boolean
 }
 
-/** 将调用方给出的字符上限夹紧到安全范围。 */
 export function resolveContentMaxChars(maxChars?: number): number {
   if (typeof maxChars !== 'number' || !Number.isFinite(maxChars)) return DEFAULT_CONTENT_MAX_CHARS
   return Math.max(MIN_CONTENT_MAX_CHARS, Math.min(Math.floor(maxChars), MAX_CONTENT_MAX_CHARS))
 }
 
-/**
- * 构建可在 `Runtime.evaluate(..., { returnByValue: true })` 中直接执行的只读 DOM 蒸馏表达式。
- * 以纯字符串模板保存，避免打包器向函数体注入 `__name` 等宿主辅助函数。
- */
 export function buildContentDistillExpression(options?: ContentDistillOptions): string {
   const payload = {
     section: options?.section !== undefined && options.section.trim().length > 0 ? options.section.trim() : null,
@@ -875,7 +861,6 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
 })(${JSON.stringify(payload)})`
 }
 
-/** 校验并收窄页面蒸馏脚本返回值。 */
 export function parseContentDistillResult(value: unknown, section?: string): ContentDistillResult {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new BrowserError('page content extractor returned an invalid payload', 'BROWSER_PROTOCOL_ERROR')

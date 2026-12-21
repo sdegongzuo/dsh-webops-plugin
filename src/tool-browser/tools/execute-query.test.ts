@@ -45,7 +45,6 @@ it('缓存查询同时接受裸同步表达式与带 return 的函数体，结�
   const statementBody = await queryResult(text, 'const picked = data.filter(x => x.id > 1); return picked.slice(0, 2)')
   expect(statementBody).toBe(await queryResult(text, 'data.filter(x => x.id > 1).slice(0, 2)'))
 
-  // 表达式编译成功时不得再按函数体执行一遍，否则 push 会执行两次。
   expect(await queryResult('[1,2]', '(data.push(3), data.length)')).toBe('3')
   expect(await queryResult('[1,2]', 'data.push(3); return data.length')).toBe('3')
 })

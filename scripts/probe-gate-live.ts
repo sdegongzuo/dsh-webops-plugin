@@ -1,21 +1,3 @@
-/**
- * 真机门探针：对着**真 Chrome** 验写前门（方案 §5.1 的 J1 / J2），非常驻自检。
- *
- * 为什么需要它：`provider.test.ts` 那批用例全跑在 fake-CDP 上，「真机上门到底拦不拦」这件事
- * 只能由真浏览器回答。这里刻意走**旁路**改页面（自己开一条 WebSocket 发 `Runtime.evaluate`，
- * 不经过 provider），因为「人工在两轮之间动了页面」的本质就是**插件不参与**。
- * 判据不止「报了 stale」：还要读回页面里的 `__clicked` 计数器，证明**动作真的没落到页面上**。
- *
- * 跑法（端点必须是一台**能开标签页的真 Chrome**，先自己起一个）：
- *   "<真 Chrome>" --headless=new --remote-debugging-port=9444 \
- *     --user-data-dir=<工作区外的一次性目录> about:blank &
- *   DSH_CDP_ENDPOINT=http://127.0.0.1:9444 node node_modules/tsx/dist/cli.mjs scripts/probe-gate-live.ts
- *
- * ⚠️ **不给端点默认值**：本机 9222/9333 常年被桌面端 Electron 占着，它同样会 `/json/version` 200
- * 却不实现 `PUT /json/new` —— 拿它当端点，这组会带着假前提跑出一个看着可信、其实无意义的结论。
- * 与 `live.test.ts` 的「认不出真 Chrome 就跳过」是同一个坑的两种表现：**别把 skip 当绿**。
- */
-
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -55,7 +37,6 @@ function check(name: string, ok: boolean, detail: string): void {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name} —— ${detail}`)
 }
 
-/** 不经 provider 的 CDP 通道：读页面里的真实状态 / 触发「人工操作」。 */
 class SideChannel {
   private readonly socket: WebSocket
 
@@ -109,7 +90,6 @@ class SideChannel {
   }
 }
 
-/** 把错误摊开成「code + message」，判据按 code 判，别去正则匹配 `String(error)`。 */
 function shape(error: unknown): { code: string; message: string } {
   const e = error as { code?: unknown; message?: unknown } | undefined
   return {
@@ -135,7 +115,6 @@ async function main(): Promise<void> {
     const pageUrl = session.url ?? baseUrl
     side = await SideChannel.attach(pageUrl)
 
-    // 基线：证明「真点下去会命中」，否则后面「没命中」证明不了任何事。
     const first = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (first.kind !== 'snapshot') throw new Error('expected a snapshot')
     const ref = first.refs.find(entry => entry.role === 'button')?.ref
@@ -146,7 +125,6 @@ async function main(): Promise<void> {
     check('基线：未被拦的点击真的落到页面上', clickedBaseline === 1,
       `__clicked=${String(clickedBaseline)}（应为 1）`)
 
-    // —— 粗门：人工换了 SPA 路由，地址变了、文档没换 ——
     await side.evaluate('window.__spa()')
     const coarse = await provider.mutate({ kind: 'click', sessionId: session.id, ref })
       .then(() => undefined)
@@ -159,7 +137,6 @@ async function main(): Promise<void> {
     check('J1 动作未发出（粗门）', clickedAfterCoarse === 1,
       `__clicked=${String(clickedAfterCoarse)}（应仍是 1）`)
 
-    // 门作废纪元之后，重拍 + 点同一处必须能成功（否则「拦下」等于「永久点不动」= 违 J2）。
     const second = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (second.kind !== 'snapshot') throw new Error('expected a snapshot')
     const ref2 = second.refs.find(entry => entry.role === 'button')?.ref
@@ -169,7 +146,6 @@ async function main(): Promise<void> {
     check('J2 重拍后同一处照样点得动', clickedAfterResnapshot === 2,
       `__clicked=${String(clickedAfterResnapshot)}（应为 2）`)
 
-    // —— 细门：地址不变、节点被摘掉 ——
     const third = await provider.observe({ kind: 'snapshot', sessionId: session.id })
     if (third.kind !== 'snapshot') throw new Error('expected a snapshot')
     const ref3 = third.refs.find(entry => entry.role === 'button')?.ref
@@ -178,26 +154,19 @@ async function main(): Promise<void> {
     const fine = await provider.mutate({ kind: 'click', sessionId: session.id, ref: ref3 })
       .then(() => undefined)
       .catch((error: unknown) => error)
-    // 读的是「节点还找得到吗」的**反面**：true = 确实已被摘掉。
     const detached = await side.evaluate('document.getElementById("submit") === null')
     const clickedAfterFine = await side.evaluate('window.__clicked')
     const fineShape = shape(fine)
-    // 注意分辨是哪一道门报的：门还没跑就被 `DOM.resolveNode` 兜住，话术是
-    // "no longer attached to the document"，门的细门话术是 "was removed from the document"。
     check('细门拦下节点被摘掉后的点击',
       fineShape.code === 'BROWSER_STALE_REF' && /was removed from the document/.test(fineShape.message),
       `${fineShape.code} / ${fineShape.message}（节点确实已摘：${String(detached)}）`)
     check('J1 动作未发出（细门）', clickedAfterFine === 2,
       `__clicked=${String(clickedAfterFine)}（应仍是 2）`)
   } catch (error: unknown) {
-    // 探针自己被异常掀掉也要成为一项结论 —— 沉默的崩溃不等于通过。
     const crashed = shape(error)
     check('门用例全程无异常', false, `${crashed.code} / ${crashed.message}`)
   }
   side?.close()
-  // dispose 恒报一项：**只在失败时才打印等于「没结论」**，静默通过和静默没跑长得一样。
-  // 判据两半：dispose 不抛，且标签页真的没了（旧缺陷里标签页本来也是关掉的，
-  // 只查后者会把假红修成假绿）。
   {
     let disposeError: unknown
     try {

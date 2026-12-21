@@ -135,7 +135,6 @@
       badge.textContent = item.actor === 'human' ? '人工' : 'Agent'
       li.appendChild(badge)
 
-      // 用 mousedown + preventDefault：避免先让地址栏失焦把下拉关掉。
       li.addEventListener('mousedown', (event) => {
         event.preventDefault()
         send('select', { url: item.url })

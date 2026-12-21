@@ -1,12 +1,3 @@
-/**
- * 网页窗口的浏览历史与最近关闭标签页管理。
- *
- * 持久化到 `app.getPath('userData')/browser-history.json`，跟随便携版浏览器
- * profile 目录隔离与保留，不读写 Chromium 自身的 SQLite History 文件。
- *
- * @module dsh-webops-plugin/browser-electron/browser-history
- */
-
 const { randomUUID } = require('node:crypto')
 const { mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs')
 const { dirname, join } = require('node:path')
@@ -127,18 +118,6 @@ function scoreSuggestion(item, tokens, rawQuery, now) {
   return score + recencyBonus + freqBonus
 }
 
-/**
- * 创建浏览历史管理器。
- *
- * @param {object} options
- * @param {object} [options.app] - Electron app 对象（提供 getPath('userData')）。
- * @param {string} [options.storageDir] - 显式指定存储目录（测试用）。
- * @param {number} [options.maxEntries] - 最大保留条数，默认 2000。
- * @param {number} [options.maxClosedTabs] - 最近关闭标签最大条数，默认 20。
- * @param {number} [options.saveDebounceMs] - 防抖落盘延迟，默认 300ms。
- * @param {() => number} [options.now] - 时间源（测试用）。
- * @param {() => void} [options.onChange] - 历史或最近关闭栈变化时的回调。
- */
 function createBrowserHistory(options = {}) {
   const filePath = historyFilePath(options.app, options.storageDir)
   const maxEntries = options.maxEntries ?? MAX_ENTRIES
@@ -166,7 +145,6 @@ function createBrowserHistory(options = {}) {
     try {
       writeEntriesAtomic(filePath, entries)
     } catch {
-      // 磁盘写入失败时不崩宿主进程。
     }
   }
 
@@ -183,10 +161,6 @@ function createBrowserHistory(options = {}) {
     }, saveDebounceMs)
   }
 
-  /**
-   * 记录一次导航访问。
-   * 仅记录 http(s) 地址；若最近一条相同 URL 在去重窗口内，合并为同一条。
-   */
   function recordVisit({ url, title, actor }) {
     if (!isRecordableUrl(url)) return undefined
     const cleanUrl = url.trim()
@@ -220,9 +194,6 @@ function createBrowserHistory(options = {}) {
     return entry
   }
 
-  /**
-   * 页面标题延迟到达时，回填最近一条匹配该 URL 的记录。
-   */
   function updateTitle(url, title) {
     if (!isRecordableUrl(url)) return false
     const cleanUrl = url.trim()
@@ -236,9 +207,6 @@ function createBrowserHistory(options = {}) {
     return true
   }
 
-  /**
-   * 按关键词与来源查询历史列表（倒序）。
-   */
   function query({ search = '', actor = 'all', limit = 300 } = {}) {
     const needle = String(search ?? '').trim().toLowerCase()
     const tokens = needle === '' ? [] : needle.split(/\s+/).filter(Boolean)
@@ -256,9 +224,6 @@ function createBrowserHistory(options = {}) {
     return result
   }
 
-  /**
-   * 地址栏联想建议：按 URL 去重（汇总访问次数），结合匹配位置、时效与频次排序。
-   */
   function suggest(rawInput = '', limit = 8) {
     const rawQuery = String(rawInput ?? '').trim().toLowerCase()
     const tokens = rawQuery === '' ? [] : rawQuery.split(/\s+/).filter(Boolean)

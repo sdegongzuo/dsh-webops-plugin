@@ -121,33 +121,22 @@ describe('editable-visibility', () => {
   it('综合属性、可见性、几何、交互性与上下文过滤辅助框，同时保留真实编辑器、小控件、上传、透明覆盖层和屏幕外可滚动控件', () => {
     const nodes: MockNode[] = [
       { id: 100, parent: -1, tag: 'BODY', bounds: [0, 0, 1280, 4000] },
-      // 容器：B站简介结构（744x158 真实编辑器 + ql-clipboard + 4x4 opacity:0 辅助框）
       { id: 200, parent: 0, tag: 'DIV', bounds: [20, 200, 744, 180] },
       { id: 29, parent: 1, tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [20, 200, 744, 158] },
       { id: 33, parent: 1, tag: 'DIV', attrs: { contenteditable: 'true', tabindex: '-1' }, bounds: [-100000, 200, 1, 1], styles: { position: 'absolute' } },
       { id: 3, parent: 1, tag: 'INPUT', attrs: { type: 'text' }, bounds: [20, 358, 4, 4], styles: { opacity: '0', position: 'absolute' } },
-      // 即使辅助框 opacity=1 且 position=relative，只要极小且与真实可见编辑器同容器仍判定隐藏
       { id: 4, parent: 1, tag: 'INPUT', attrs: { type: 'text' }, bounds: [20, 358, 4, 4], styles: { opacity: '1', position: 'relative' } },
-      // sr-only clip 文本框
       { id: 6, parent: 0, tag: 'INPUT', attrs: { type: 'text' }, bounds: [0, 0, 9, 7], styles: { clip: 'rect(0px, 0px, 0px, 0px)' } },
-      // clip-path 隐藏富文本
       { id: 24, parent: 0, tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [20, 400, 100, 40], styles: { 'clip-path': 'inset(50%)' } },
-      // 零尺寸与 visibility:hidden 与无布局节点
       { id: 116, parent: 0, tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [20, 450, 0, 0] },
       { id: 114, parent: 0, tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [20, 450, 100, 40], styles: { visibility: 'hidden' } },
       { id: 112, parent: 0, tag: 'DIV', attrs: { contenteditable: 'true' } },
-      // 祖先 opacity:0
       { id: 300, parent: 0, tag: 'DIV', bounds: [20, 500, 200, 40], styles: { opacity: '0' } },
       { id: 301, parent: 11, tag: 'INPUT', attrs: { type: 'text' }, bounds: [20, 500, 170, 22] },
-      // 透明全尺寸覆盖代码编辑器（自身 opacity:0、父 opacity:1、pointer-events:auto）→ 保留！
       { id: 400, parent: 0, tag: 'TEXTAREA', bounds: [20, 600, 406, 126], styles: { opacity: '0', position: 'absolute', 'pointer-events': 'auto' } },
-      // 正常小 OTP 输入框（36x38）→ 保留！
       { id: 5, parent: 0, tag: 'INPUT', attrs: { type: 'text', maxlength: '1' }, bounds: [20, 750, 36, 38] },
-      // 1x1 隐藏文件上传框（永不过滤）→ 保留！
       { id: 99, parent: 0, tag: 'INPUT', attrs: { type: 'file' }, bounds: [20, 800, 1, 1], styles: { opacity: '0' } },
-      // 屏幕外可滚动真实编辑器（正坐标 y=3135）→ 保留！
       { id: 103, parent: 0, tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [20, 3135, 402, 82] },
-      // 独立极小可见输入框（无隐藏信号、无相邻大编辑器）→ 不按单一尺寸阈值盲杀！
       { id: 500, parent: 0, tag: 'INPUT', attrs: { type: 'text' }, bounds: [20, 900, 4, 4] },
     ]
     const candidates = new Set([29, 33, 3, 4, 6, 24, 116, 114, 112, 301, 400, 5, 99, 103, 500])
@@ -176,9 +165,7 @@ describe('editable-visibility', () => {
       { id: 1, parent: -1, tag: 'BODY', bounds: [0, 0, 2560, 1600] },
       { id: 10, parent: 0, tag: 'DIV', bounds: [40, 400, 1488, 360] },
       { id: 29, parent: 1, tag: 'DIV', attrs: { contenteditable: 'true' }, bounds: [40, 400, 1488, 316] },
-      // 4x4 CSS 在 DPR=2 下 bounds 为 8x8
       { id: 3, parent: 1, tag: 'INPUT', attrs: { type: 'text' }, bounds: [40, 716, 8, 8], styles: { opacity: '1', position: 'relative' } },
-      // 36x38 CSS 在 DPR=2 下 bounds 为 72x76
       { id: 5, parent: 0, tag: 'INPUT', attrs: { type: 'text' }, bounds: [40, 1000, 72, 76] },
     ]
     const hidden = classifyHiddenEditableNodes(makeSnapshot(nodes), new Set([29, 3, 5]), 2)

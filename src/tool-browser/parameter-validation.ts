@@ -1,5 +1,3 @@
-/** 网页工具参数契约：按公开 schema 验证基础形状，再补少量跨字段与范围语义。 */
-
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { BrowserError } from '../browser/index.ts'
 import { MAX_P2_LIMIT, MAX_WAIT_TIME_MS } from '../browser-cdp/provider-config.ts'
@@ -7,18 +5,6 @@ import { MAX_SNAPSHOT_LINES, MAX_TAIL_LINES } from '../browser-cdp/snapshot.ts'
 import { MAX_FIND_LIMIT } from './snapshot-cache.ts'
 import { EXECUTE_RESULT_PAGE_MAX_CHARS, EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../browser/execute-limits.ts'
 
-/**
- * 布尔字段被写成字符串（`"observe":"true"`）是稳定复现的模型误区：2026-10-18 的 S15 同壳
- * 对照里，候选侧唯一一次派发前拒绝就是它（`"observe" must be a boolean`），整次调用作废、
- * 只能重来。schema 严格类型本身没错，但为一个引号丢掉一次完整调用代价明显更高，所以只对这
- * **一种形状**做窄归一化：字符串 `true`/`false`（去空白、不区分大小写）换成布尔值，其他
- * 字符串（`"yes"`、`"1"`）照旧按类型错误拒绝，不猜语义。
- *
- * 必须**返回副本**、绝不就地改写入参：打包态的宿主传进来的 args 是冻结对象，就地赋值直接抛
- * `Cannot assign to read only property 'observe'`（2026-10-18 实测，对照组一例就是这么炸的：
- * `region_ref` + `observe:"true"`），把一次可救的参数误区变成一次真正的工具错误。
- * 调用方必须拿返回值去执行，否则会出现「校验通过、执行仍读到字符串」的分叉。
- */
 const BOOLEAN_TEXT: ReadonlyMap<string, boolean> = new Map([['true', true], ['false', false]])
 
 export function normalizeToolArguments(schema: Record<string, unknown>, args: unknown): unknown {
@@ -39,7 +25,6 @@ export function normalizeToolArguments(schema: Record<string, unknown>, args: un
   return copy ?? args
 }
 
-/** 在网页工具执行和任何浏览器服务调用前验证参数。 */
 export function validateToolArguments(toolName: string, schema: Record<string, unknown>, args: unknown): void {
   const properties = schema['properties']
   if (args !== null && typeof args === 'object' && !Array.isArray(args)
@@ -54,8 +39,6 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
             ? ' webpage_wait 默认返回观察，请去掉 observe；若要等动作后的页面安静请改用 click/press/select 的 observe=true。'
             : ' 示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。')
           : ''
-      // 会话 07e69431 的 fill 被传 observe:"true" 后只拿到「允许字段」列表，模型下一步仍不知道
-      // 该把观察放在哪个工具上；这里给出可直接照做的纠正路径（不改 schema、不隐式修正参数）。
       throwInvalidParams(toolName, `未知字段 ${unknown.map(key => `"${key}"`).join(', ')}；允许字段：${allowed.join(', ') || '(无)'}。${example}`)
     }
   }
@@ -134,7 +117,6 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
       }
       if (args.view === 'content' || args.section !== undefined) {
-        // max_lines 不再硬拒（仅在 content 渲染中忽略并提示），避免误传时打断整批 Promise.all。
         const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full']
           .filter(field => args[field] !== undefined)
         if (conflicts.length > 0) {

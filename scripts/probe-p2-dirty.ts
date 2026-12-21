@@ -1,61 +1,3 @@
-/**
- * P2 跨轮次脏累加器的**真机**走查（方案 §6.2 ①②、§6.3 去重、D-19）。
- *
- * ## 为什么单测不够，非要真机走一遍
- *
- * `provider.test.ts` 里的假 Chrome 是**我说事件会发、它才发**的：夹具里
- * `Page.navigatedWithinDocument` 什么时候来、带什么 `url`，全由我写死。而 P2 这一整条
- * 判据都建立在「事件线上的地址」与「轮询线上读到的地址」是不是**同一个字符串**上 ——
- * 这正是夹具最不可能证伪的一格：真 Chrome 给事件的 `url` 可能归一化（补斜杠、去尾 `#`、
- * 编码 `+` / `%20`），只要差一个字符，去重判据就整条失效，而单测全绿。
- *
- * 所以本探针的观测面是**两条线各报什么**：旁路 WebSocket 自己订阅同一份事件流（与 provider
- * 各自一条 session，互不干扰），于是每一步都能对照「事件线看到了什么」与「回执写了什么」。
- *
- * ## 五个断言（先写下期望，再看实测）
- *
- * | # | 施加者 | 动作 | 期望 |
- * |---|---|---|---|
- * | A | 旁路（= 本会话之外） | `location.href = '/human-page'` | 回执 `pageChanged.navigated ≥ 1`，`route.to` 命中新地址 |
- * | B | —— | 紧接着再拍一次全量快照 | `pageChanged` **缺席**（锚点已前移，同一笔账不许报两遍） |
- * | C | 旁路 | `location.hash = '#human'` | `pageChanged.withinDocument ≥ 1`，且 `navigated` 仍为 0 |
- * | D | 旁路改地址 + **本会话**点一下 | `replaceState` 只换 query，再点一个不导航的按钮 | **同一个变化只进一个桶**：`withinDocument` 有、`addressDrift` 没有 |
- * | D2 | 旁路改 path（**反向验证**） | `replaceState` 换 path（还是同一份文档），再走一次 ref 动作 | 门必须拒：`BROWSER_STALE_REF(stale_document)` |
- * | E | **本会话自己点击** | 页面脚本 `replaceState` 只换 query | `navigated === false`，且回执**不许**出现 `addressDrift` |
- * | F | **本会话自己点击** | 页面脚本 `location.href = '/from-click'` | `navigated === true`，`pageChanged` 缺席 |
- * | G | 全程 | —— | 任何回执都**没有** `takeoverWindow`（直连 cdp provider 没有这条信号通道） |
- *
- * ### E 那条为什么要看旁路的事件读数才能判
- *
- * 「自己点击引发的仅 query 变」有两种可能的真机形态，**判据相反**：
- *
- * - 真 Chrome **发**了 `Page.navigatedWithinDocument` → 事件线被赊账抵掉，轮询线必须认出
- *   是**同一次**变化而不再记一笔 → 回执里 `addressDrift` 应当**缺席**。
- *   修前它记了一笔，回执于是渲染成「PAGE CHANGED **OUTSIDE THIS SESSION** … 重拍一次全量快照」
- *   —— 归因说反，还让模型为一次遥测抖动白付 ≈5500 字符（正是 D-19 要省的那笔）。
- * - 真 Chrome **不发**（query-only 的 `replaceState` 不算 same-document navigation）→
- *   事件线从未见过它，轮询线是这个变化**唯一的观测者** → `addressDrift` **应当出现**，
- *   而且这就是它作为兜底桶存在的意义。此时若缺席才是 bug（模型对一次「同 path 换参数」
- *   完全失明，而 D-19 特意没有作废纪元）。
- *
- * 所以 E 的判据是**条件式**的，两边都写死在探针里 —— 不替 Chrome 假定行为。
- *
- * F 是 E 的**反向验证**：同样的施加者（本会话自己点击）、同样「地址变了」，
- * 但换文档那一档必须与 E 形态不同（`navigated: true`）。两行同时绿才说明读数是有分辨力的，
- * 而不是「反正都报 false」。
- *
- * ## 跑法
- *
- *   "<真 Chrome>" --headless=new --remote-debugging-port=9447 \
- *     --user-data-dir=<工作区外的一次性目录> about:blank &
- *   DSH_CDP_ENDPOINT=http://127.0.0.1:9447 node node_modules/tsx/dist/cli.mjs \
- *     scripts/probe-p2-dirty.ts
- *
- * ⚠️ 与 `probe-gate-live.ts` / `probe-within-document.ts` 同一个坑：本机 9222/9333 常年被
- * 桌面端 Electron 占着，它 `/json/version` 同样回 200 却**不实现** `PUT /json/new` ——
- * 别把那种端点当真 Chrome（症状是 `open()` 报「refuses to create tabs」）。
- */
-
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -73,10 +15,6 @@ if (rawEndpoint === undefined || rawEndpoint.length === 0) {
 }
 const ENDPOINT = validateEndpoint(rawEndpoint)
 
-/**
- * 夹具页。四个按钮各自对应一种「地址变化」，**全部由页面脚本自己完成** ——
- * 探针点它们时，变化就是「本会话自己引发的」那一类（赊账该抵掉的那一类）。
- */
 const FIXTURE_HTML = `<!doctype html>
 <html lang="zh">
   <head><meta charset="utf-8"><title>p2 dirty fixture</title></head>
@@ -108,18 +46,11 @@ const FIXTURE_HTML = `<!doctype html>
 </html>
 `
 
-/** 一条入站 CDP 事件。 */
 interface Wire {
   readonly method: string
   readonly params?: { frame?: { url?: string }; url?: string }
 }
 
-/**
- * 旁路连接：与 provider 各自一条 session，**互不干扰**。
- *
- * 它同时是两件事：**观测面**（自己订阅同一份事件流，看真 Chrome 到底发了什么）与
- * **施加者**（`Runtime.evaluate` 直接从外面改页面 —— 对 provider 来说就是「本会话之外」）。
- */
 class SideChannel {
   private readonly socket: WebSocket
   private readonly events: Wire[] = []
@@ -128,7 +59,7 @@ class SideChannel {
     this.socket = socket
     socket.addEventListener('message', (event: MessageEvent) => {
       const msg = JSON.parse(String(event.data)) as Wire & { id?: number }
-      if (typeof msg.id === 'number') return // 命令回执不是事件
+      if (typeof msg.id === 'number') return
       if (typeof msg.method === 'string') this.events.push(msg)
     })
   }
@@ -151,7 +82,6 @@ class SideChannel {
     return new SideChannel(socket)
   }
 
-  /** 发命令并等它自己的回执（**不是**等事件）。 */
   async send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const id = Math.floor(Math.random() * 1e9)
     return await new Promise<unknown>((resolve, reject) => {
@@ -171,7 +101,6 @@ class SideChannel {
     })
   }
 
-  /** 取走某个时间点之后累积的事件（消费型，避免上一动作的事件混进下一动作）。 */
   drain(): Wire[] {
     const taken = [...this.events]
     this.events.length = 0
@@ -187,19 +116,16 @@ function delay(ms: number): Promise<void> {
   return new Promise(resolve => { setTimeout(resolve, ms) })
 }
 
-/** 一条判据的读数。 */
 interface Check {
   readonly name: string
   readonly ok: boolean
   readonly detail: string
 }
 
-/** 把回执里的 `pageChanged` 变成一行好读的读数；缺席时明说「缺席」。 */
 function showChanged(changed: BrowserPageChanged | undefined): string {
   return changed === undefined ? '缺席' : JSON.stringify(changed)
 }
 
-/** 事件流里的两条导航事件，压成 `withinDocument:/soft` 这种短标签。 */
 function showEvents(events: readonly Wire[]): string {
   const navs = events
     .filter(event => event.method === 'Page.frameNavigated' || event.method === 'Page.navigatedWithinDocument')
@@ -229,8 +155,6 @@ async function main(): Promise<void> {
     const session = await provider.open({ url: baseUrl })
     const sessionId = session.id
     side = await SideChannel.attach(session.url ?? baseUrl)
-    // `Page` 域必须先 enable，否则**一个事件都收不到** —— 而「事件线看到了什么」正是本探针
-    // 判据的一半。漏了这一步会把「没在听」误读成「Chrome 没发」。
     await side.send('Page.enable')
     await delay(300)
     side.drain()
@@ -241,7 +165,6 @@ async function main(): Promise<void> {
       return observed
     }
 
-    /** 按可访问性名称取一个 ref；取不到时把当前 ref 表打出来，别猜。 */
     const refNamed = (shot: BrowserSnapshot, name: string): string => {
       const found = shot.refs.find(entry => entry.name === name)
       if (found === undefined) {
@@ -251,7 +174,6 @@ async function main(): Promise<void> {
       return found.ref
     }
 
-    /** 从外面改页面（对 provider 而言就是「本会话之外」），返回这段时间里的事件线读数。 */
     const outside = async (expression: string, settleMs = 800): Promise<Wire[]> => {
       side?.drain()
       await side?.send('Runtime.evaluate', { expression, returnByValue: true })
@@ -261,11 +183,9 @@ async function main(): Promise<void> {
 
     console.log(`\n=== P2 脏累加器真机走查（${ENDPOINT}）===`)
 
-    // ---------- 锚点 ----------
     const first = await snapshot()
     console.log(`  锚点：epoch=${String(first.epoch)} url=${first.url}`)
 
-    // ---------- A. 外部硬导航 ----------
     const aEvents = await outside('location.href = "/human-page"', 1200)
     const a = await snapshot()
     console.log(`  A 事件线：${showEvents(aEvents)}\n  A 回执：pageChanged=${showChanged(a.pageChanged)}`)
@@ -275,7 +195,6 @@ async function main(): Promise<void> {
       `pageChanged=${showChanged(a.pageChanged)}`,
     )
 
-    // ---------- B. 锚点前移 ----------
     const b = await snapshot()
     check(
       'B 全量快照后锚点前移：紧接着再拍一次必须干净（同一笔账不许报两遍）',
@@ -283,7 +202,6 @@ async function main(): Promise<void> {
       `pageChanged=${showChanged(b.pageChanged)}`,
     )
 
-    // ---------- C. 外部 hash 变更 ----------
     const cEvents = await outside('location.hash = "#human"')
     const c = await snapshot()
     console.log(`  C 事件线：${showEvents(cEvents)}\n  C 回执：pageChanged=${showChanged(c.pageChanged)}`)
@@ -293,8 +211,6 @@ async function main(): Promise<void> {
       `pageChanged=${showChanged(c.pageChanged)}`,
     )
 
-    // ---------- D. 外部仅 query 变 + 本会话点一下（两个桶不许各记一笔） ----------
-    // 表达式按 `location.pathname` 拼：只换 query、**保住 path** —— 这才是 D-19 那一档。
     const dEvents = await outside('history.replaceState({}, "", location.pathname + "?sxsrf=HUMAN")')
     const dRef = refNamed(c, 'noop')
     const d = await provider.mutate({ kind: 'click', sessionId, ref: dRef })
@@ -307,9 +223,6 @@ async function main(): Promise<void> {
       + '（addressDrift 若出现，说明两条线各记了一笔）',
     )
 
-    // ---------- D2. 反向验证：同文档**换 path** 照旧作废（D-19 的放宽只针对 query/hash） ----------
-    // 与 D 只差一个 path：同样的施加者、同样的同文档软导航。允许 D 通过、却必须拦住 D2，
-    // 这条界线只有两行同时绿才算真的立住（否则「放宽」可能已经放宽到了换文档那一档）。
     const d2Anchor = await snapshot()
     const d2Ref = refNamed(d2Anchor, 'noop')
     const d2Events = await outside('history.replaceState({}, "", location.pathname + "-elsewhere")')
@@ -329,7 +242,6 @@ async function main(): Promise<void> {
       `${String(d2.code)}/${String(d2.reason)} —— ${d2.message.slice(0, 140)}`,
     )
 
-    // ---------- E. 自己点击 → 页面脚本只换 query ----------
     const anchorE = await snapshot()
     const eRef = refNamed(anchorE, 'agent-drift')
     side.drain()
@@ -349,14 +261,12 @@ async function main(): Promise<void> {
       `事件线到过 withinDocument=${String(eSawEvent)}（${showEvents(eEvents)}）`
       + `；pageChanged=${showChanged(e.pageChanged)}`,
     )
-    // 地址确实变了、但纪元没被作废 —— D-19 的口径：变化如实呈现在回执自己的 `url` 上。
     check(
       'E″ D-19：仅 query 变不作废 ref 纪元（旧 ref 仍可用，模型不必白重拍）',
       e.url.includes('sxsrf=AGENT') && e.epoch === anchorE.epoch,
       `url=${e.url} epoch=${String(e.epoch)}（点击前 epoch=${String(anchorE.epoch)}）`,
     )
 
-    // ---------- F. 反向验证：自己点击引发**真导航** ----------
     const anchorF = await snapshot()
     const fRef = refNamed(anchorF, 'agent-nav')
     side.drain()
@@ -370,7 +280,6 @@ async function main(): Promise<void> {
       `navigated=${String(f.navigated)} pageChanged=${showChanged(f.pageChanged)}`,
     )
 
-    // ---------- G. 全部回执都没有 takeoverWindow ----------
     const receipts: { label: string; changed: BrowserPageChanged | undefined }[] = [
       { label: 'A 快照', changed: a.pageChanged },
       { label: 'C 快照', changed: c.pageChanged },
@@ -395,7 +304,6 @@ async function main(): Promise<void> {
   await server.closeAllConnections()
   await new Promise<void>(resolve => { server.close(() => { resolve() }) })
 
-  // ---------- 总账 ----------
   console.log('\n=== 总账 ===')
   for (const entry of checks) console.log(`${entry.ok ? 'PASS' : 'FAIL'} ${entry.name}`)
   const failed = checks.filter(entry => !entry.ok)

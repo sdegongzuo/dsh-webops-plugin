@@ -1,5 +1,3 @@
-/** 标签列表、占用、移交与关闭：回执和关联缓存失效。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import { type NoticeTracker, type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
@@ -9,34 +7,22 @@ import { SNAPSHOT_BRIEF_SCHEMA, type SnapshotOutput, formatSnapshotOutput, remem
 import type { BrowserTabsRequest } from '../../browser/index.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 
-/** `webpage_tabs` 的输出。 */
 interface TabsOutput {
   action: 'list' | 'activate' | 'close' | 'claim' | 'release' | 'handoff'
   session_id?: string
-  /** 批量关闭时成功关闭的标签 id。 */
   closed_session_ids?: string[]
-  /** 批量关闭时部分失败的标签错误摘要。 */
   close_errors?: string[]
   tabs: TabOutput[]
-  /** `handoff` 才有的一次性移交码。**只出现在这一条回执里**。 */
   handoff_code?: string
-  /** 首次 claim 展开基础组时列出新可用工具名。 */
   unlocked_tools?: string[]
-  /** activate 切回标签时，提示该标签已有可用快照缓存，可直接 webpage_find 或 region_ref。 */
   snapshot_cached?: boolean
-  /** 缓存中是否包含整页大纲（true 时才提示 scope="full"）。 */
   full_snapshot_cached?: boolean
-  /** 认领交还标签时自动采集的完整快照。 */
   snapshot?: SnapshotOutput
-  /** 自动完整观察失败时的错误；租约已保留但写入仍受限。 */
   observation_error?: { code: string; message: string }
-  /** 自动观察后的写就绪状态：失败或同 PTC 批次未审阅时为 false。 */
   write_ready?: boolean
-  /** 弹窗家族中除目标外仍待重观察的子标签 id。 */
   reobserve_pending_session_ids?: string[]
 }
 
-/** 一条清单行的渲染：标签 id、前台标记、地址与标题、剩余租期。 */
 function formatTabRow(tab: TabOutput): string {
   const where = tab.url === undefined
     ? ''
@@ -49,20 +35,12 @@ function formatTabRow(tab: TabOutput): string {
   return `- session_id=${tab.session_id}${tab.active === true ? ' [foreground]' : ''}${where}${lease}`
 }
 
-/** 剩余租期的可读形态。秒级精度足够 —— 模型要的是「还早 / 快到了」。 */
 function formatLeaseRemaining(remainingMs: number): string {
   const minutes = Math.round(remainingMs / 60_000)
   if (minutes >= 1) return `${String(minutes)}m`
   return `${String(Math.max(1, Math.round(remainingMs / 1000)))}s`
 }
 
-/**
- * 标签页清单的文本渲染。
- *
- * 两条分支的**差别是刻意的**（实施方案 §4）：
- * - 默认清单只列本对话占用的标签，带地址、标题与剩余租期；
- * - `scope=available` 只给标签 id —— 领取之前不披露别人页面上有什么。
- */
 function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): string {
   if (scope === 'available') {
     const rows = value.tabs.length === 0
@@ -147,7 +125,6 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
   }
   const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
   if (unlocked.length > 0) notes.push(unlocked)
-  // close / release / handoff 不返回页面正文或标题；list 只含标签元信息，用短声明省重复噪声。
   if (value.action === 'list') {
     notes.push(SHORT_UNTRUSTED_NOTICE)
   } else if (value.action !== 'close' && value.action !== 'release' && value.action !== 'handoff') {
@@ -156,7 +133,6 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
   return [header, ...rows, '', ...notes].join('\n')
 }
 
-/** `webpage_tabs` 的输出。 */
 const TABS_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: true,
@@ -169,18 +145,6 @@ const TABS_OUTPUT_SCHEMA = {
   },
 } as const
 
-/**
- * 注册 `webpage_tabs`：受控标签页的 list / activate / close。
- *
- * 所有权边界与 P0 一致 —— 清单里只有**本插件自己开**的标签页；用户的标签页
- * 既不出现也不会被关掉。
- *
- * 领取（claim）**成功**才把该对话提升到基础组（逐步披露）：claim 失败不提升。
- *
- * @param ctx - 上下文；其 `browser` 服务执行标签页操作。
- * @param cache - find 的 snapshot 缓存；close 成功即删对应会话的大纲。
- * @param disclosure - 逐步披露控制器；缺省时不接线。
- */
 export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: ToolDisclosure, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_tabs',
@@ -199,7 +163,6 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
     },
     output: {
       schema: TABS_OUTPUT_SCHEMA,
-      // schema DSL 的 value 类型把 action 推成 string；这里收口成具体形态。
       render: (args, value) => [{
         type: 'text',
         text: formatTabsOutput(value as unknown as TabsOutput, args.scope === 'available' ? 'available' : undefined),
@@ -251,11 +214,6 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
             sessionId: args.session_id as string,
           }
       const result = await ctx.browser.tabs(request, callerOf(exec), exec.signal)
-      // 归属一变，本地缓存的那份大纲就属于上一个主人了：claimed 的人不该看到它，
-      // released / handed off 的人也不该留着它（门禁虽然拦得住，但留着只会误导）。
-      // 逐个删 `affectedSessionIds`：迁移是整个弹窗家族一起做的，只删请求目标会把旧主人
-      // 拍的子标签快照留给新主人 —— 它能跳过「先拍快照」这一步，直接检索别人的大纲（§3.2）。
-      // `close` 不填这个字段（只摘目标一条记录），所以用 `sessionId` 兜底。
       if (result.action === 'close' || result.action === 'claim'
         || result.action === 'release' || result.action === 'handoff') {
         const affected = result.affectedSessionIds
@@ -265,7 +223,6 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       const snapshot = result.action === 'claim' && result.snapshot !== undefined
         ? rememberBrowserSnapshot(cache, result.snapshot)
         : undefined
-      // 领到标签等价于「进入网页任务」：基础组（含 snapshot）随之展开。
       const unlocked = result.action === 'claim' ? disclosure?.markOpened(exec.agent) : undefined
       const cachedEntry = result.action === 'activate' && result.sessionId !== undefined
         ? cache.get(result.sessionId)

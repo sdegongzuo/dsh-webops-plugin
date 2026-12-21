@@ -2,12 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { LIVE_BINDING_CAP, RefAllocator, RefRegistry } from './refs.ts'
 import type { RefAnchor } from './execute-anchor.ts'
 
-/** 一行可操作元素的候选登记项。 */
 function target(role: string, name: string, backendNodeId: number): { role: string; name: string; backendNodeId: number } {
   return { role, name, backendNodeId }
 }
 
-/** 构造 mintExecute 所需的执行锚点（测试不关心 textHash 具体值）。 */
 function mintAnchor(idOrName: string): RefAnchor {
   return { tag: 'button', role: 'button', textHash: 0, idOrName }
 }
@@ -59,7 +57,6 @@ describe('RefRegistry', () => {
   it('never reuses a ref number, so an obsolete ref can never hit a different element', () => {
     const registry = new RefRegistry()
     const first = registry.publish([target('button', 'Save', 11)], false)
-    // 第二次 snapshot 如果从 e1 重新编号，模型拿着上一次的 e1 就会静默点到「另一个元素」。
     const second = registry.publish([target('link', 'Cancel', 22)], false)
 
     expect(first.refs[0]?.ref).toBe('e1')
@@ -76,7 +73,6 @@ describe('RefRegistry', () => {
     expect(epoch).toBe(2)
     expect(registry.currentEpoch).toBe(2)
     expect(registry.list()).toEqual([])
-    // 观察过就不该再报 SNAPSHOT_REQUIRED：正确诊断是「这个 ref 过时了」。
     expect(() => registry.resolve('e1')).toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
   })
 
@@ -123,7 +119,6 @@ describe('RefRegistry', () => {
   it('publish never reports a rebind — 全页快照一律发新号（D-5 只在 adopt 那条路上成立）', () => {
     const registry = new RefRegistry()
     expect(registry.publish([target('button', 'Save', 11)], false).rebound).toEqual([])
-    // 同一个 semanticKey 再来一次也是新号，不是「复用旧号换了指针」。
     const again = registry.publish([target('button', 'Save', 11)], false)
     expect(again.refs[0]?.ref).toBe('e2')
     expect(again.rebound).toEqual([])
@@ -133,8 +128,6 @@ describe('RefRegistry', () => {
     const registry = new RefRegistry()
     registry.publish([{ ...target('button', '下一页', 11), ancestorPath: 'main>nav' }], false)
 
-    // 同一个 role + name + 祖先后，**另一个节点**：唯一命中 → 复用 e1、就地改写指针。
-    // 这正是 §5.2 那条七步链第 5 步，而写前门两道门（地址、isConnected）全绿。
     const adopted = registry.adopt([{ ...target('button', '下一页', 4788), ancestorPath: 'main>nav' }])
 
     expect(adopted.refs[0]?.ref).toBe('e1')
@@ -146,7 +139,6 @@ describe('RefRegistry', () => {
     const registry = new RefRegistry()
     registry.publish([{ ...target('button', 'Save', 11), ancestorPath: 'form' }], false)
 
-    // 区域快照又一次覆盖到同一个元素：号没变、指针也没变 —— 报成 rebound 就是噪声。
     const adopted = registry.adopt([{ ...target('button', 'Save', 11), ancestorPath: 'form' }])
 
     expect(adopted.refs[0]?.ref).toBe('e1')
@@ -169,7 +161,6 @@ describe('RefRegistry', () => {
       ancestorPath: 'list',
     }))
     registry.publish(rows, false)
-    // 最旧的一条被软淘汰：指针丢了，号还在 `evicted` 里。
     expect(() => registry.resolve('e1')).toThrow(expect.objectContaining({ code: 'BROWSER_STALE_REF' }))
 
     const adopted = registry.adopt([{ ...target('button', 'Row 0', 9999), ancestorPath: 'list' }])
@@ -429,13 +420,11 @@ describe('RefRegistry', () => {
 
   it('records the page url on the epoch it published and clears it when the epoch dies', () => {
     const registry = new RefRegistry()
-    // 还没观察过 → 没有地址可比，写前门此时应当放行（不能拿 undefined 当证据去拦）。
     expect(registry.publishedUrl).toBeUndefined()
 
     registry.publish([target('button', 'Save', 11)], false, 'loader-1', 'https://example.com/a')
     expect(registry.publishedUrl).toBe('https://example.com/a')
 
-    // 区域快照走 adopt：不推进纪元，也就不能改写纪元地址。
     registry.adopt([target('button', 'Draft', 12)])
     expect(registry.publishedUrl).toBe('https://example.com/a')
 
@@ -450,11 +439,9 @@ describe('RefRegistry', () => {
     const archived = registry.archived('e1')
     if (archived === undefined) throw new Error('expected the ref to be archived')
 
-    // 写前门作废纪元之后，revalidate 恢复回来的 ref 若没有地址可比，粗门就对这一纪元永久放行。
     registry.restore([archived.target], 'https://example.com/b')
     expect(registry.publishedUrl).toBe('https://example.com/b')
 
-    // 已有值一律不覆盖：纪元地址的语义是「发布时刻」，后续恢复不得改写它。
     registry.restore([archived.target], 'https://example.com/c')
     expect(registry.publishedUrl).toBe('https://example.com/b')
   })
@@ -474,8 +461,6 @@ describe('RefRegistry', () => {
 
   it('normalises an empty publish url to no evidence, so restore can still refill it', () => {
     const registry = new RefRegistry()
-    // `readPageMeta` 读不到地址时回空串（不是 undefined）。空串必须归一成「没证据」，
-    // 否则它会以「已有值」的身份挡住 restore 的回填 —— 那条链正是「被拦一次就永久关掉粗门」。
     registry.publish([target('button', 'Save', 11)], false, 'loader-1', '')
     expect(registry.publishedUrl).toBeUndefined()
 
@@ -534,18 +519,14 @@ describe('RefRegistry', () => {
     const registry = new RefRegistry()
     registry.publish([target('button', '占位', 1)], false, 'loader-a')
 
-    // 257 个动态 mint 让第一条动态 ref 进入 retiredDynamic。
     const mints = Array.from({ length: 257 }, (_, index) =>
       registry.mintExecute(100 + index, mintAnchor('dynamic')))
     const retired = mints[0]?.ref ?? ''
     expect(() => registry.resolve(retired)).toThrow(expect.objectContaining({ code: 'BROWSER_EXECUTE_REF_STALE' }))
 
-    // 把同一个 ref 号作为普通快照 ref 装回当前纪元（restore 不清空 retiredDynamic）。
     registry.restore([{ ref: retired, role: 'button', name: '普通快照', backendNodeId: 777, semanticKey: 'snapshot-key' }])
     expect(registry.resolve(retired).backendNodeId).toBe(777)
 
-    // adopt 大量 rows 触发 trimLive 软淘汰这条普通快照 ref：它现在应报 obsolete_epoch，
-    // 而不是 BROWSER_EXECUTE_REF_STALE（后者只属于动态 mint 失效）。
     const rows = Array.from({ length: LIVE_BINDING_CAP + 2 }, (_, index) => ({
       ...target('button', `Row ${String(index)}`, 10000 + index),
       ancestorPath: `n${String(index)}`,

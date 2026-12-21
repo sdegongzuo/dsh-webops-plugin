@@ -1,4 +1,3 @@
-/** 用真实 Electron 验证宿主效果层；由本机配置指定的 Electron 执行，不清理文件。 */
 const { app, BrowserWindow } = require('electron')
 const net = require('node:net')
 const assert = require('node:assert/strict')
@@ -16,7 +15,7 @@ process.stdout.write = (chunk, ...args) => {
       originalWrite(`${String(error.stack)}\n`)
       app.exit(1)
     })
-  } catch { /* 诊断行原样输出。 */ }
+  } catch {  }
   return originalWrite(chunk, ...args)
 }
 require('../src/browser-electron/host.cjs')
@@ -52,7 +51,6 @@ async function run(address) {
   await request({ op: 'activate', tabId })
   const cdp = async (method, params) => (await request({ op: 'cdp', tabId, method, params })).result
   const evaluate = async expression => (await cdp('Runtime.evaluate', { expression, returnByValue: true })).result.value
-  // 与 provider 初始化一致，明确网页视口，避免原始 CDP 夹具停在 0×0。
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1200, height: 784, deviceScaleFactor: 1, mobile: false })
   await new Promise(resolve => setTimeout(resolve, 400))
   const overlay = BrowserWindow.getAllWindows().find(window => window.getParentWindow())

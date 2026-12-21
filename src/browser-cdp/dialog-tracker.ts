@@ -1,8 +1,3 @@
-/**
- * 一个标签上的 JS 弹框。事件在 Page.enable 之前订阅。
- * 弹框打开时中止还在等页面 JS 的命令，不取消已经派发出去的页面动作。
- */
-
 import { BrowserError } from '../browser/types.ts'
 import type { CdpConnection } from './protocol.ts'
 

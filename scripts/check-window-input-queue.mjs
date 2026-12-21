@@ -1,13 +1,4 @@
 #!/usr/bin/env node
-/**
- * 穷尽检查一个窗口的输入权。直接驱动 src/browser-electron/window-input-queue.cjs，
- * 不用手写的第二份状态机代替实现。
- *
- * 用法：node scripts/check-window-input-queue.mjs
- * 通过 exit 0；发现打破不变量的操作顺序 exit 1。
- *
- * 覆盖与边界写在输出里，也写在 .cursor/skills/verify-window-input-queue/SKILL.md。
- */
 
 import { createRequire } from 'node:module'
 
@@ -22,7 +13,6 @@ const MAX_CONTROL_EPOCH = 3
 const MAX_WINDOW_EPOCH = 2
 const MAX_STATES = 100_000
 
-/** @type {Map<number, () => void>} */
 let timers = new Map()
 let timerSeq = 1
 
@@ -125,7 +115,6 @@ function legalUnblock(action, before) {
 }
 
 function fingerprint(queue, human, boxes) {
-  /** @type {Record<string, string>} */
   const verdicts = {}
   for (const [requestId, box] of boxes) {
     if (!box.settled) verdicts[requestId] = 'waiting'
@@ -154,7 +143,6 @@ function fingerprint(queue, human, boxes) {
 }
 
 function enabled(queue, human, boxes) {
-  /** @type {Array<Record<string, unknown>>} */
   const actions = []
   for (const request of REQUESTS) {
     if (!boxes.has(request.requestId)) {
@@ -217,9 +205,6 @@ function enabled(queue, human, boxes) {
   return actions
 }
 
-/**
- * @param {Array<Record<string, unknown>>} actions
- */
 async function replay(actions) {
   installTimers()
   const human = { on: false }
@@ -227,13 +212,9 @@ async function replay(actions) {
     now: () => 1_700_000_000_000,
     humanForegroundAllows: () => human.on,
   })
-  /** @type {Map<string, { settled: boolean, value: Record<string, unknown> | undefined }>} */
   const boxes = new Map()
-  /** @type {Array<{ requestId: string, ticket: Record<string, unknown> }>} */
   const tickets = []
-  /** @type {Set<string>} */
   let okNow = new Set()
-  /** @type {Set<string>} */
   const onceNonOk = new Set()
 
   const fail = (text) => ({ text, queue, human, boxes, tickets })
@@ -274,7 +255,6 @@ async function replay(actions) {
       const verdict = queue.verifyTicket(queue.current.view, queue.current.tabId)
       if (verdict !== 'blocked') violation = 'blocked 的当前票没有被投递门拒绝'
     }
-    /** @type {Set<string>} */
     const nextOk = new Set()
     for (const item of tickets) {
       const verdict = queue.verifyTicket(item.ticket, item.ticket.tabId)
@@ -411,7 +391,6 @@ async function runWrite(queue, human, cancelAfter) {
 }
 
 function pathOf(nodes, index) {
-  /** @type {Array<Record<string, unknown>>} */
   const actions = []
   for (let cursor = index; cursor >= 0; cursor = nodes[cursor].parent) {
     if (nodes[cursor].action !== null) actions.push(nodes[cursor].action)
@@ -421,7 +400,6 @@ function pathOf(nodes, index) {
 }
 
 async function search() {
-  /** @type {Array<{ parent: number, action: Record<string, unknown> | null }>} */
   const nodes = [{ parent: -1, action: null }]
   const seen = new Set()
   let cursor = 0

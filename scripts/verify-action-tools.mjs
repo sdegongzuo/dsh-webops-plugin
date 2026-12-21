@@ -1,4 +1,3 @@
-/** 在真实便携版 exe 上运行本轮构建的 provider；不修改安装目录、不清理文件。 */
 import assert from 'node:assert/strict'
 import { createServer, get } from 'node:http'
 import { mkdirSync, copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -21,7 +20,6 @@ for (const name of ['host.cjs', 'action-overlay.cjs', 'action-overlay.html', 'ta
   }
 }
 if (installed) {
-  // 复刻打包宿主的共享依赖解析；只读安装目录，不增添软链或改 profile。
   const runtimeRequire = createRequire(join(portableTestDir(), 'app/resources/dsh/package.json'))
   registerHooks({ resolve(specifier, context, nextResolve) {
     if (specifier.startsWith('@deepseek-ai/') && context.parentURL?.startsWith(pathToFileURL(buildDir).href)) {
@@ -82,7 +80,6 @@ const refOf = (snapshot, name) => {
 }
 async function action(request, phase, shotName) {
   const operation = provider.mutate({ sessionId: session.id, ...request })
-  // 注册拒绝处理，避免观察窗口期间把失败误报为未处理拒绝。
   operation.catch(() => {})
   await delay(240)
   const state = await diagnostic()

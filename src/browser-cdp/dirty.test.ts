@@ -3,10 +3,6 @@ import { documentIdentity, sameDocumentIdentity, SELF_NAVIGATION_TTL_MS, Session
 import type { BrowserPageChanged } from '../browser/types.ts'
 import type { CdpConnection } from './protocol.ts'
 
-/**
- * 一条只实现 `on` 的假连接 —— `SessionDirtyTracker` 一行 CDP 命令都不发，只订阅两个事件。
- * 断言的对象是**事件 → 计数**这条链，所以不需要真的协议栈。
- */
 class FakeConnection {
   private readonly listeners = new Map<string, Set<(params: unknown) => void>>()
 
@@ -20,12 +16,10 @@ class FakeConnection {
     }
   }
 
-  /** 派发一条 CDP 事件。 */
   emit(method: string, params: unknown): void {
     for (const listener of [...this.listeners.get(method) ?? []]) listener(params)
   }
 
-  /** 当前订阅总数（`dispose` 的断言用）。 */
   get subscriptionCount(): number {
     let total = 0
     for (const set of this.listeners.values()) total += set.size
@@ -33,12 +27,10 @@ class FakeConnection {
   }
 }
 
-/** 主 frame 真导航。 */
 function hardNavigate(connection: FakeConnection, url: string): void {
   connection.emit('Page.frameNavigated', { frame: { id: 'frame-1', loaderId: 'l-2', url } })
 }
 
-/** 主 frame 软导航。 */
 function softNavigate(connection: FakeConnection, url: string): void {
   connection.emit('Page.navigatedWithinDocument', { frameId: 'frame-1', url })
 }
@@ -93,7 +85,6 @@ describe('SessionDirtyTracker', () => {
 
     const report = tracker.report()
     expect(report).toMatchObject({ navigated: 1, withinDocument: 2 })
-    // 最近一次是那个真导航，所以 route 是软导航后的地址 → 新文档。
     expect(report?.route).toEqual({ from: 'https://start.test/b', to: 'https://other.test/c' })
   })
 
@@ -108,7 +99,6 @@ describe('SessionDirtyTracker', () => {
 
   it('takeoverWindow 在收到过真实信号之前整条缺席 —— 「观察不到」不等于「观察到 0 次」', () => {
     hardNavigate(connection, 'https://start.test/next')
-    // 直连外部 Chrome 的 provider 没有这条通道；这一格以前会被印成 0，那是给噪声加喇叭。
     expect(tracker.report()).not.toHaveProperty('takeoverWindow')
 
     tracker.noteTakeoverWindow()
@@ -120,7 +110,6 @@ describe('SessionDirtyTracker', () => {
     hardNavigate(connection, 'https://start.test/next')
 
     expect(tracker.report()).toBeUndefined()
-    // 一次动作只抵一次：紧接着的第二次换文档是真·外部变化。
     hardNavigate(connection, 'https://start.test/next-2')
     expect(tracker.report()).toMatchObject({ navigated: 1 })
   })
@@ -142,7 +131,6 @@ describe('SessionDirtyTracker', () => {
   it('reset 清计数但不清赊账 —— 建会话时迟到几毫秒的事件仍要被抵掉', () => {
     tracker.expectSelfNavigation()
     tracker.reset()
-    // 这正是 open() / webpage_navigate 的形状：先记赊账、再 reset，事件的到达时刻不确定。
     hardNavigate(connection, 'https://start.test/landed')
 
     expect(tracker.report()).toBeUndefined()
@@ -167,30 +155,23 @@ describe('SessionDirtyTracker', () => {
   })
 
   it('事件线报过的地址，轮询线不重复记 —— 同一次变化只进一个桶（§6.3 去重）', () => {
-    // 外部软导航：事件线计数并前移游标。
     softNavigate(connection, 'https://a.test/p?x=2')
     expect(tracker.report()).toMatchObject({ withinDocument: 1 })
 
-    // 轮询线（写前门 / `detectNavigation`）随后也读到「地址与纪元不同」——
-    // 这是**同一次**变化，不许在两个桶里各记一笔。
     tracker.noteAddressDrift('https://a.test/p?x=1', 'https://a.test/p?x=2')
     expect(tracker.report()?.addressDrift).toBeUndefined()
   })
 
   it('自己引发的软导航被抵掉之后，轮询线也不许把它算成「外部变化」（2026-09-19 实测的归因反了）', () => {
-    // 点击前记的赊账，命中随动作到达的软导航事件 → 事件线静默（§6.3 要求与 `detectNavigation` 去重）。
     tracker.expectSelfNavigation()
     softNavigate(connection, 'https://www.google.com/search?q=cat&sxsrf=BBB')
 
-    // 修前：轮询线在这里又数一笔 `addressDrift`，回执于是宣称「页面在**本会话之外**变过」，
-    // 并让模型为一次遥测抖动白付一次全量重拍（中位 ≈5500 字符）——正是 D-19 要省的那笔。
     tracker.noteAddressDrift(
       'https://www.google.com/search?q=cat&sxsrf=AAA',
       'https://www.google.com/search?q=cat&sxsrf=BBB',
     )
     expect(tracker.report()).toBeUndefined()
 
-    // 反向验证：**事件没到**时（游标还停在旧地址），轮询线照旧是这个变化唯一的观测者。
     tracker.noteAddressDrift(
       'https://www.google.com/search?q=cat&sxsrf=AAA',
       'https://www.google.com/search?q=cat&sxsrf=CCC',

@@ -1,19 +1,7 @@
-/**
- * 可编辑节点的可见性与辅助输入综合判定（纯函数）。
- *
- * 结合编辑属性、计算样式可见性、CSS 几何尺寸、可交互性与同容器上下文，
- * 过滤隐藏的辅助输入框（如富文本编辑器的 4×4 隐藏输入代理、剪贴板代理、
- * 屏幕阅读器裁剪框、零尺寸或负坐标停放节点），不依赖任何网站或框架专用选择器，
- * 也不使用单一尺寸阈值误伤正常小控件、文件上传框、原生输入框或屏幕外可滚动编辑器。
- *
- * @module dsh-webops-plugin/browser-cdp/editable-visibility
- */
-
 import type { AxNode } from './snapshot.ts'
 import { boundsToBox } from './snapshot.ts'
 import type { CaptureSnapshotResult } from './provider-session.ts'
 
-/** 判定可编辑节点可见性时向 `DOMSnapshot.captureSnapshot` 请求的计算样式。 */
 export const EDITABLE_COMPUTED_STYLES = [
   'display',
   'visibility',
@@ -40,7 +28,6 @@ const STYLE_Z_INDEX = 9
 const TEXT_WIDGET_ROLES = new Set(['textbox', 'searchbox'])
 const NON_HOST_TEXT_ROLES = new Set(['statictext', 'inlinetextbox', 'linebreak', 'caret'])
 
-/** 从 AX 节点读取 `editable` 属性（仅认 Chromium 的 `richtext` / `plaintext`）。 */
 function editableKindOf(node: AxNode): 'richtext' | 'plaintext' | undefined {
   for (const property of node.properties ?? []) {
     if (property.name?.toLowerCase() !== 'editable') continue
@@ -59,10 +46,6 @@ function isFocusable(node: AxNode): boolean {
   return false
 }
 
-/**
- * 收集 AX 树中需要做布局可见性核查的可编辑候选节点 `backendDOMNodeId`。
- * 没有任何候选时调用方可以跳过 `DOMSnapshot.captureSnapshot`，零额外 CDP 开销。
- */
 export function findEditableCandidateIds(nodes: readonly AxNode[]): Set<number> {
   const ids = new Set<number>()
   for (const node of nodes) {
@@ -79,7 +62,6 @@ export function findEditableCandidateIds(nodes: readonly AxNode[]): Set<number> 
   return ids
 }
 
-/** 判断 CSS `clip: rect(...)` 是否把元素裁到 ≤ 1px。 */
 export function isCollapsedClip(raw: string): boolean {
   const match = /^rect\(\s*([^,\s)]+)\s*,?\s*([^,\s)]+)\s*,?\s*([^,\s)]+)\s*,?\s*([^,\s)]+)\s*\)$/iu.exec(raw.trim())
   if (match === null) return false
@@ -91,7 +73,6 @@ export function isCollapsedClip(raw: string): boolean {
   return right - left <= 1 || bottom - top <= 1
 }
 
-/** 判断 CSS `clip-path` 是否把元素完全裁空（常见 `sr-only` 模式）。 */
 export function isCollapsedClipPath(raw: string): boolean {
   const value = raw.trim().toLowerCase()
   if (value === '' || value === 'none') return false
@@ -178,10 +159,6 @@ function isTinyBox(width: number, height: number): boolean {
   return (Math.min(width, height) <= 6 && Math.max(width, height) <= 12) || width * height <= 36
 }
 
-/**
- * 基于 `DOMSnapshot.captureSnapshot` 判定哪些可编辑候选节点属于隐藏或辅助代理节点。
- * 返回应当从快照 ref 与大纲中过滤掉的 `backendDOMNodeId` 集合。
- */
 export function classifyHiddenEditableNodes(
   captured: CaptureSnapshotResult,
   candidateIds: ReadonlySet<number>,
@@ -238,7 +215,6 @@ export function classifyHiddenEditableNodes(
       const tag = strings[nodeNames[domIndex] ?? -1]?.toUpperCase() ?? ''
       if (tag === 'INPUT') {
         const inputType = readAttr(attributes, strings, domIndex, 'type')?.toLowerCase() ?? 'text'
-        // 永不过滤文件上传框或其他非文本型 input。
         if (inputType === 'file' || inputType === 'checkbox' || inputType === 'radio'
           || inputType === 'button' || inputType === 'submit' || inputType === 'reset'
           || inputType === 'image' || inputType === 'range' || inputType === 'color') {
@@ -252,7 +228,6 @@ export function classifyHiddenEditableNodes(
         continue
       }
 
-      // 沿 parentIndex 向上追溯，记录自身 + 最多 40 层祖先。
       const ancestors: number[] = []
       const seen = new Set<number>()
       let cursor = domIndex
@@ -296,8 +271,6 @@ export function classifyHiddenEditableNodes(
         if (pointerEvents === 'none') pointerEventsNone = true
         if (position === 'absolute' || position === 'fixed') {
           positionedOutOfFlow = true
-          // 绝对/固定定位且被停放在远负坐标之外（如 Quill 的 ql-clipboard left:-100000px）。
-          // 正坐标（视口下方可滚动区域）不会命中此条件。
           if (box.x + box.width <= -100 || box.y + box.height <= -100) {
             definiteHidden = true
             break
@@ -316,8 +289,6 @@ export function classifyHiddenEditableNodes(
         if (hop === 0 && zIndex !== undefined && zIndex < 0) zIndexNegative = true
       }
 
-      // 祖先完全透明（opacity:0）通常意味着整块隐藏；
-      // 自身 opacity:0 但尺寸正常且 pointer-events 可交互（如透明覆盖代码编辑器）则保留。
       if (!definiteHidden && (ancestorOpacityZero || (selfOpacity <= 0.01 && (pointerEventsNone || box.width < 40 || box.height < 16)))) {
         definiteHidden = true
       }
@@ -349,7 +320,6 @@ export function classifyHiddenEditableNodes(
       })
     }
 
-    // 第二遍：结合「同局部容器（不含 BODY/HTML）存在更大的可见编辑宿主」上下文判定极小辅助输入框。
     const isDocumentRoot = (nodeIndex: number): boolean => {
       const tag = strings[nodeNames[nodeIndex] ?? -1]?.toUpperCase() ?? ''
       return tag === 'BODY' || tag === 'HTML' || tag === '#DOCUMENT'

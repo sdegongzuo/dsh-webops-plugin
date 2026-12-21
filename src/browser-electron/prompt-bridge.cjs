@@ -1,17 +1,7 @@
-/**
- * Electron 的 WebContentsView 会把 window.alert / confirm 弹成挂载在主壳窗口上的原生 OS
- * 模态框（切标签也浮在最外层，且 CDP Page.handleJavaScriptDialog 无法消除残留窗口），同时不把
- * window.prompt 交给 CDP。这里在 agent 控制期间用本机回环把三类同步 JS 弹框统一接成
- * Page.javascriptDialogOpening / Page.handleJavaScriptDialog，不自动接受；人工接管（human）
- * 时直接 passthrough 走原生弹框。正文用 text/plain，避免同步 XHR 先发预检。
- */
-
 const http = require('node:http')
 
 function createPromptBridge(send) {
-  /** @type {Map<string, { res: import('node:http').ServerResponse, timer: NodeJS.Timeout, defaultText: string }>} */
   const waits = new Map()
-  /** @type {Map<string, { urlOf: () => string, shouldBridge: () => boolean }>} */
   const tabs = new Map()
   let ready
   const starting = new Promise(resolve => { ready = resolve })
@@ -124,8 +114,8 @@ function createPromptBridge(send) {
         + '   if (r && r.passthrough && typeof origPrompt === "function") return origPrompt.call(window, message, defaultText);'
         + '   return r && r.accept === true ? String(r.text == null ? "" : r.text) : null;'
         + ' }; })()'
-      try { await sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: expression }) } catch { /* 下一份文档可能装不上，当前文档仍靠 evaluate */ }
-      try { await sendCommand('Runtime.evaluate', { expression, returnByValue: true }) } catch { /* 页面还没出来时下一次导航会再装 */ }
+      try { await sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: expression }) } catch {  }
+      try { await sendCommand('Runtime.evaluate', { expression, returnByValue: true }) } catch {  }
     },
     answer(tabId, params) {
       const pending = waits.get(tabId)

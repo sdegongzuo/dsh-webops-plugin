@@ -1,7 +1,3 @@
-/**
- * 动作之后的网络证据。只说明时间窗口里出现了什么，不把 HTTP 状态升级成任务成功。
- */
-
 import type { NetworkEntry } from './network.ts'
 
 export type NetworkEvidenceStatus = 'none' | 'headers' | 'finished' | 'failed' | 'timeout' | 'insufficient'

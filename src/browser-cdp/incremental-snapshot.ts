@@ -1,11 +1,7 @@
-/** 可选增量快照：只比较模型看见的大纲行，基线留在会话内存。 */
-
 import type { OutlineLine } from './snapshot.ts'
 
-/** 候选阈值。低于它就退回全量，避免半页重建被说成小 diff。 */
 export const INCREMENTAL_MIN_SURVIVAL = 0.5
 
-/** 无法观察宿主压缩，满这么多次增量就强制再给一份全量。 */
 export const INCREMENTAL_FULL_EVERY = 8
 
 export interface IncrementalUnit {
@@ -19,7 +15,6 @@ export interface IncrementalUnit {
   readonly name?: string
 }
 
-/** 上一次已经返回给模型的视图。不写入磁盘。 */
 export interface IncrementalBaseline {
   readonly controlGeneration: number
   readonly scope: string
@@ -78,7 +73,6 @@ interface ProjectionInput {
   readonly refs: readonly IncrementalRef[]
 }
 
-/** 从模型可见行（以及只存在于折叠底稿里的行）抽出比较单元。 */
 export function unitsFromLines(
   lines: readonly OutlineLine[],
   refs: readonly IncrementalRef[],
@@ -110,11 +104,6 @@ export function documentPathOf(url: string): string {
   }
 }
 
-/**
- * 决定这次回执是全量还是 diff，并给出下一次要用的基线。
- *
- * 基线保存的是完整视图，不是 diff 本身：模型被假定还握着未重印的行。
- */
 export function projectIncremental(previous: IncrementalBaseline | undefined, input: ProjectionInput): IncrementalProjection {
   const stored = (step: number): IncrementalBaseline => ({
     controlGeneration: input.controlGeneration,

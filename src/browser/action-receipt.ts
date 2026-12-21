@@ -1,11 +1,3 @@
-/**
- * 写操作失败回执。hint 就是错误码表里的 Recovery 句，不从页面、堆栈或参数另造一句。
- *
- * 模型看见的是 message 末尾这一句固定后缀。诊断只认这一处，正文里的同形文字不算。
- * 宿主在插件 execute 之前按 schema 拒绝的调用到不了这里，回执不会带这个后缀；
- * 摘不到后缀时必须保持未知，不能说成插件已确认未派发。
- */
-
 import type { BrowserErrorCode } from './types.ts'
 
 export type ActionSentFact = 'true' | 'false' | 'unknown'
@@ -86,7 +78,6 @@ export function receiptFor(
   }
 }
 
-/** 准备动作与目标动作分开。目前只有遮挡点击会在派发前滚动。 */
 export function preparationSentence(code: string): string {
   return code === 'BROWSER_TARGET_OCCLUDED' ? ' preparation=scrolled_not_clicked.' : ''
 }
@@ -103,10 +94,6 @@ export function receiptFromHeader(header: string): ActionReceiptFact | undefined
   return { actionSent: matched[1] as ActionSentFact, retry: matched[2] as RetryAdvice }
 }
 
-/**
- * 从折叠回执的可信后缀读取事实。整段里这句只能出现一次，且必须贴在 Recovery 之前。
- * 出现两次说明正文也抄了一份，分不清，返回未知。
- */
 export function receiptFromFolded(body: string, recoverySuffix: string | undefined): ActionReceiptFact | undefined {
   const occurrences = body.match(/ action_sent=(?:true|false|unknown) retry=(?:never|reobserve|retry)\./g)
   if (occurrences?.length !== 1) return undefined

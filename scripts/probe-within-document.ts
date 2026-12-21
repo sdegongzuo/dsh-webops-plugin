@@ -1,44 +1,3 @@
-/**
- * `Page.navigatedWithinDocument` 覆盖面探针（真机，无头 Chrome）。
- *
- * ## 为什么需要它（方案 §6.3 挂着的那条 `[ ]` 未实测）
- *
- * P2 的 §6.2 ① 要按**三种来源**给「页面变过」分桶：`Page.frameNavigated`（真导航）/
- * `Page.navigatedWithinDocument`（同文档软导航）/ takeover 窗口。其中第二个桶的**覆盖面是未知的**：
- * CDP 文档只承诺它在「same-document navigation」时发，但**哪些 JS 手段算**没写清 ——
- * `history.pushState` / `history.replaceState` / 改 `location.hash` 三者是不是都算？
- * 方案 §6.3 原话：「落地前要用 live 组验一次，**别照 CDP 文档的承诺写进回执文案**」。
- *
- * 没验就写文案的代价很具体：如果 `replaceState` 根本不发事件，那么**改了历史记录却没换文档**
- * 这一类（tab 切换常用它）就会静默漏掉，而回执却对模型宣称「页面没变过」——
- * 一个**说反了**的信号比没有信号更糟（§6.3 已为同类问题写过一次：自相矛盾的提示比没有提示更糟）。
- *
- * ## 判据
- *
- * 对每个动作，记录三个事件**有没有到**：`Page.frameNavigated` / `Page.navigatedWithinDocument` /
- * `Page.loadEventFired`。四个动作的期望形态（**先写下来，再看实测对不对**）：
- *
- * | 动作 | 期望 |
- * |---|---|
- * | `pushState` | withinDocument ✅ / frameNavigated ❌ |
- * | `replaceState` | **未知 —— 这正是要测的** |
- * | 改 `location.hash` | withinDocument ✅ / frameNavigated ❌ |
- * | 真导航（`location.href=` 另一个路径） | frameNavigated ✅ + loadEventFired ✅ |
- *
- * 真导航那一行是**反向验证**：它必须与前三行形态不同，否则说明探针根本没在听事件
- * （「全都没发」这种结果，既可能是真的，也可能是监听没装上 —— 必须能区分）。
- *
- * ## 跑法
- *
- *   "<真 Chrome>" --headless=new --remote-debugging-port=9446 \
- *     --user-data-dir=<工作区外的一次性目录> about:blank &
- *   DSH_CDP_ENDPOINT=http://127.0.0.1:9446 node node_modules/tsx/dist/cli.mjs \
- *     scripts/probe-within-document.ts
- *
- * ⚠️ 与 `probe-gate-live.ts` 同一个坑：本机 9222/9333 常年被桌面端 Electron 占着，
- * 它 `/json/version` 同样回 200 却**不实现** `PUT /json/new` —— 别把那种端点当真 Chrome。
- */
-
 import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -68,13 +27,11 @@ const FIXTURE_HTML = `<!doctype html>
 </html>
 `
 
-/** 一条入站 CDP 事件。 */
 interface Wire {
   readonly method: string
   readonly params?: { frame?: { url?: string }; url?: string }
 }
 
-/** 记事件、也能发命令的旁路连接（与 provider 各自一条 session，互不干扰）。 */
 class SideChannel {
   private readonly socket: WebSocket
   private readonly events: Wire[] = []
@@ -83,7 +40,7 @@ class SideChannel {
     this.socket = socket
     socket.addEventListener('message', (event: MessageEvent) => {
       const msg = JSON.parse(String(event.data)) as Wire & { id?: number }
-      if (typeof msg.id === 'number') return // 命令回执不是事件
+      if (typeof msg.id === 'number') return
       if (typeof msg.method === 'string') this.events.push(msg)
     })
   }
@@ -106,7 +63,6 @@ class SideChannel {
     return new SideChannel(socket)
   }
 
-  /** 发命令并等它自己的回执（**不是**等事件）。 */
   async send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const id = Math.floor(Math.random() * 1e9)
     return await new Promise<unknown>((resolve, reject) => {
@@ -126,7 +82,6 @@ class SideChannel {
     })
   }
 
-  /** 取走某个时间点之后累积的事件（消费型，避免上一动作的事件混进下一动作）。 */
   drain(): Wire[] {
     const taken = [...this.events]
     this.events.length = 0
@@ -144,7 +99,6 @@ function delay(ms: number): Promise<void> {
 
 const FLAGS = ['Page.frameNavigated', 'Page.navigatedWithinDocument', 'Page.loadEventFired'] as const
 
-/** 一个动作的结果：三个事件各自有没有到。 */
 interface Row {
   readonly action: string
   readonly fired: Record<string, boolean>
@@ -168,12 +122,10 @@ async function main(): Promise<void> {
     const session = await provider.open({ url: baseUrl })
     const pageUrl = session.url ?? baseUrl
     side = await SideChannel.attach(pageUrl)
-    // Page 域**必须**先 enable，否则一个事件都收不到 —— 而「一个事件都收不到」正是本探针的观测面，
-    // 漏了这一步会把「没在听」误读成「不发事件」。真导航那一行的反向验证就是防这个。
     await side.send('Page.enable')
     await side.send('Runtime.enable')
     await delay(300)
-    side.drain() // 丢掉 enable 时的存量事件
+    side.drain()
 
     const drive = async (action: string, expression: string, settleMs = 900): Promise<void> => {
       await side!.send('Runtime.evaluate', { expression, returnByValue: true })
@@ -194,7 +146,6 @@ async function main(): Promise<void> {
     await drive('history.pushState', 'window.__push()')
     await drive('history.replaceState', 'window.__replace()')
     await drive('location.hash = ...', 'window.__hash()')
-    // 反向验证：真导航必须与上面三行**形态不同**，否则「全都没发」分不清是被测行为还是监听没装上。
     await drive('真导航（location.href）', 'window.__hard()', 1500)
   } catch (error: unknown) {
     console.log(`\nFAIL 探针本身出错：${error instanceof Error ? error.message : String(error)}`)
@@ -204,7 +155,6 @@ async function main(): Promise<void> {
   await server.closeAllConnections()
   await new Promise<void>(resolve => server.close(() => { resolve() }))
 
-  // ---------- 判据 ----------
   console.log('\n=== 读数与判据 ===')
   const byAction = new Map(rows.map(row => [row.action, row]))
   const checks: { name: string; ok: boolean; detail: string }[] = []

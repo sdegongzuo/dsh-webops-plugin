@@ -1,42 +1,3 @@
-/**
- * P4 门禁探针：对给定页面**连拍两次全量 snapshot**，量 §4 的第 2、3 个数。
- *
- * ## 为什么需要它
- *
- * §4 把这两个数归在「scripted 走查」那一档，而 D-7=B 的自计（`src/browser-cdp/metrics.ts`）
- * **只覆盖 `BROWSER_STALE_REF` 的分桶**，不记快照体积。没有这个脚本，P4 的裁决就永远缺依据
- * —— §8 的两道门禁（收益上限、行文本不变率 ≥80%）都算不出来（见方案 §13 D-15）。
- *
- * ## 量的两个数
- *
- * 1. **单次全量 snapshot 的模型可见体积** —— 取 `BrowserSnapshot.outline` 的字符数与行数。
- *    用**字符数**而不是「token 数」：精确 token 要目标模型的 tokenizer，而 P4 的收益上限要的是
- *    **可比体积**（§4：页面本身只有 3KB 级 → P4 直接出局），字符数够用且零依赖。
- *    ⚠️ `fullOutline` **不算体积** —— 它不进模型上下文（见 `BrowserSnapshot` 的字段注释）。
- * 2. **连拍两次的行文本不变率** —— 两次 `outline` 的行**多重集合**交集 ÷ 第一次行数。
- *    用行文本而不是 `backendNodeId` 存活率：改 `value` 时后者存活、前者已变
- *    （`snapshot.ts:338` 把 `value="…"` 印进行文本）。这是 §4 的纪律 —— 口径混报本仓库付过两次代价。
- *    ⚠️ 比较前**必须剥掉行尾的 `[ref=eN]`**（见 `stripRefMarks`）：每次全量 snapshot 都重编纪元，
- *    ref 号天然每次都变，不剥会把一个毫秒级没变的静态页量成 66.7% —— 实测踩过。
- *
- * ## 跑法（端点必须是一台**能开标签页的真 Chrome**）
- *
- *   "<真 Chrome>" --headless=new --remote-debugging-port=9444 \
- *     --user-data-dir=<工作区外的一次性目录> about:blank &
- *   DSH_CDP_ENDPOINT=http://127.0.0.1:9444 node node_modules/tsx/dist/cli.mjs \
- *     scripts/probe-p4-gate.ts <url> [<url>...]
- *
- *   可选：`--wait=1500`（两次快照的间隔毫秒，默认 1500）或 `P4_WAIT_MS`。
- *
- * ## 两条纪律
- *
- * - **公开页面跑出来的数只能当工具的体检，不得用来裁决 P4** —— 它没有目标站点的代表性。
- *   §4 的裁决只认主上给的目标站点 URL。
- * - 与 `probe-gate-live.ts` 同一个坑：本机 9222/9333 常年被桌面端 Electron 占着，它
- *   `/json/version` 同样回 200 却**不实现** `PUT /json/new` —— 拿它当端点会跑出一个看着
- *   可信、其实无意义的结果。**别把那种端点当真 Chrome。**
- */
-
 import { CdpBrowserProvider } from '../src/browser-cdp/provider.ts'
 import { validateEndpoint } from '../src/browser-cdp/url-policy.ts'
 
@@ -65,9 +26,7 @@ if (!Number.isFinite(WAIT_MS) || WAIT_MS < 0) {
   process.exit(1)
 }
 
-/** §8 的第二道门禁：行文本不变率 ≥ 80% 才值得做 diff。 */
 const STABILITY_TARGET = 0.8
-/** §4 的体积参考线：页面本身只有 3KB 级 → P4 直接出局（单位：outline 字符数）。 */
 const SIZE_FLOOR_CHARS = 3000
 
 interface SnapshotSize {
@@ -101,7 +60,6 @@ for (const url of URLs) {
 report(results)
 process.exit(results.every(result => result.ok) ? 0 : 1)
 
-/** 一次完整测量：开页面 → 拍两次 → 关页面。**单次失败不中断其余的 URL**。 */
 async function measure(provider: CdpBrowserProvider, url: string): Promise<Measurement> {
   console.log(`\n[测量] ${url}`)
   try {
@@ -123,7 +81,6 @@ async function measure(provider: CdpBrowserProvider, url: string): Promise<Measu
       await provider.close(session.id).catch(() => undefined)
     }
   } catch (error) {
-    // 单个页面挂了不该把整轮测量带走 —— 记下原文，继续下一个。
     return { url, ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
@@ -138,10 +95,6 @@ function sizeOf(outline: string, refs: number, truncated: boolean, dropped: numb
   }
 }
 
-/**
- * 行文本不变率。用**多重集合**而不是集合：重复行（列表、同名控件）本身是信息，
- * 折成集合会把「少了 5 个重复行」看成没变。
- */
 function lineStability(first: string, second: string): number {
   const before = countLines(stripRefMarks(first))
   const after = countLines(stripRefMarks(second))
@@ -151,22 +104,9 @@ function lineStability(first: string, second: string): number {
     total += count
     stable += Math.min(count, after.get(line) ?? 0)
   }
-  // 两边都空（空白页）时算「没变化」而不是 NaN —— 分母为零不该被读成「不稳定」。
   return total === 0 ? 1 : stable / total
 }
 
-/**
- * 剥掉行尾的 `[ref=eN]` 标记。
- *
- * ⚠️ **这一步不能省**，实测（2026-09-19）：`example.com` 这种纯静态页两次快照的 outline
- * 唯一差异就是 ref 号 —— `[ref=e1]` → `[ref=e2]`，因为**每次全量 snapshot 都重编纪元**
- * （那次实测 epoch 1 → 2）。不剥的话，一个毫秒级没变的页面会被量成 **66.7%**
- * （3 行里 1 行不同），把不变率压低一个恒定噪声底，P4 的门禁就直接被判成不达标。
- *
- * §4 要量的是**内容**变没变，而 ref 号是定位标记、天然每次都变 —— 它属于「指哪儿」，
- * 不属于「长什么样」。形态来自 `snapshot.ts:732`：
- * ``${indent}- ${line.text} [ref=${target.ref}]``。
- */
 function stripRefMarks(outline: string): string {
   return outline.replaceAll(/ \[ref=[^\]]*\]/g, '')
 }

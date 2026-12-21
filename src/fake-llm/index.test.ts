@@ -11,13 +11,6 @@ import {
   lastRef,
 } from './index.ts'
 
-/**
- * 最小假的 cordis 上下文：只记录 `ctx.on` 注册了什么。
- *
- * 这个闸门是 2026-09-14 那次事故的回归测试 —— v0.2.0 的出货包把 `fake-llm` 行带了出去，
- * 而它的 `llm/stream` 监听器不调 `next()`（waterfall 短路），于是每个用户的真实对话都被
- * 换成了脚本回放。断言「不置环境变量就不注册监听器」比断言「注册了」更重要。
- */
 function recordingContext(events: string[]): Context {
   return {
     on: (event: string) => {

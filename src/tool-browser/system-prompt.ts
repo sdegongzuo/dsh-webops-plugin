@@ -1,33 +1,9 @@
-/** 模型侧网页操作约定；提示文本与工具实现拆开维护。 */
-
 import type { Context } from '@deepseek-ai/cordis'
 import { TOOL_BROWSER_SECTION_ORDER, UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
 import { CROSS_LAYER_WARNING } from './cross-layer.ts'
 import type { ToolDisclosure } from './disclosure.ts'
 
-/**
- * 注册网页提示分段。
- *
- * 文本按**该对话当前可见**的工具拼接（逐步披露）：初始阶段只讲 open / tabs / execute 与
- * 加载入口，基础操作随 open 或 claim 成功展开，长页搜索、滚动定位、截图、console、network
- * 各自只在对应工具可见时出现。不可信内容边界与标签归属不受分段影响。
- *
- * 可见性判据只用 `ctx.tools.get(name, scope)` —— 它与模型工具清单、lookup、dispatch
- * 共用宿主的同一可见性解析器：屏蔽一变，下一次请求的提示与工具清单同时变。
- * 各句原文不变，只是按可见性取舍；顺序沿用基线。
- *
- * 0.2.3-alpha.3 起 `ctx.tools.get()` 在没有可用根注册表时**抛** `TOOL_REGISTRY_UNAVAILABLE`
- * （alpha.2 只返回 undefined）。这段 text 每次组装提示词都会跑，抛出去会连带把整个
- * `tool:browser` 分段打掉 —— 所以这里兜住：抛错按「不可见」处理，并按会话留一次 warn。
- * 判据仍是同一个解析器，只是把「宿主还没装根注册表」当成「现在没有工具可见」。
- */
 
-/**
- * 「宿主没有可用根注册表」的留痕闸门：每个对话（scope）只警告一次。
- *
- * 提示词每轮都重算，逐次 warn 会把日志刷满；而这个状态是宿主组装问题，留一次痕就够定位。
- * 闸门在**注册时**建一次（不能在 `text` 里建，否则每次渲染都是新的一份，等于没有去重）。
- */
 function createUnavailableWarner(ctx: Context): (error: unknown, scope: unknown) => void {
   const warned = new WeakSet<object>()
   let warnedUnscoped = false
@@ -45,12 +21,6 @@ function createUnavailableWarner(ctx: Context): (error: unknown, scope: unknown)
   }
 }
 
-/**
- * 造一个「这个名字该对话现在可见吗」的判定函数。
- *
- * `ctx.tools.get()` 在 0.2.3-alpha.3 里会抛 `TOOL_REGISTRY_UNAVAILABLE`（选的根注册表缺失或已
- * 卸载），而 alpha.2 只返回 `undefined`。这里把它折成 `false` 并交给闸门留痕。
- */
 function visibleResolver(
   ctx: Context,
   scope: Parameters<Context['tools']['get']>[1],
@@ -61,7 +31,6 @@ function visibleResolver(
   const isProgrammatic = (): boolean => {
     if (disclosure !== undefined) return disclosure.programmatic(scope)
     try {
-      // 未接线披露（单测/极端裁剪）：程序化根只暴露 `run_code`，绑定工具直接不可见。
       return ctx.tools.get('run_code', scope) !== undefined
     } catch (error: unknown) {
       warnUnavailable(error, scope)
@@ -72,7 +41,6 @@ function visibleResolver(
   const visible = (name: string): boolean => {
     if (programmatic) {
       if (name === 'web_fetch') return !webFetchHidden
-      // 程序化根下 ctx.tools.get() 只解析 run_code，网页工具可见性以披露控制器为准。
       return disclosure?.visible(scope).has(name) ?? false
     }
     try {
@@ -104,16 +72,12 @@ export function registerSystemPrompt(
         UNTRUSTED_PAGE_CONTENT_NOTICE,
         '并发与收尾：多只读页同轮 new_tab=true 并发并沿用返回 session_id（勿猜 ID）；写文件与 webpage_tabs(action="close", session_ids=[...]) 同轮完成（写完免回读）。',
         'Tool receipts may include duration_ms: monotonic wall time of this tool call (excludes model thinking, includes all waits inside this call).',
-        // 判据与工具清单同源：web_fetch 真的看不见（被本插件屏蔽掉）才说这句，
-        // 屏蔽没装上时这句话也不该出现，否则模型会对着一个还能用的工具被要求别用。
         ...!visible('web_fetch') && visible('webpage_navigate')
           ? ['web_fetch is unavailable here: to read a page, use webpage_navigate(url, view="content") (add section="..." to narrow).']
           : [],
-        // PTC 的绑定按模型步冻结：本次 run_code 内才解锁的工具，下一步才出现在 SDK 与可见集里。
         ...progressive && programmatic && (visible('webpage_navigate') || visible('webpage_tools'))
           ? ['In run_code, tools unlocked by a call (after a successful webpage_navigate/claim or webpage_tools) become callable in the next run_code, not inside the same program.']
           : [],
-        // 初始阶段：模型还没拿到基础组，必须知道下一步怎么拿到，而不是只看到四项就去猜工具名。
         ...visible('webpage_snapshot')
           ? []
           : ['Webpage tools appear in stages. Available now: webpage_navigate and webpage_tabs. '
@@ -150,7 +114,6 @@ export function registerSystemPrompt(
           ? ['An empty title means <title> is absent or still loading; it does not prove navigation failed.',
             '收到 BROWSER_HUMAN_HOLDING 时立即停止所有浏览器操作并回报已完成进度，严禁新建标签页或重试绕过。']
           : [],
-        // 下面五条是 2026-09-19 从真机弯路里捞出来的动作顺序（方案 B2-c），每条都对应一次具体的错路：
         ...visible('webpage_input')
           ? ['Search boxes with autocomplete: webpage_input action=fill, then action=press key Enter on the SAME ref. A click can let the suggestion list overwrite the value you just filled.']
           : [],

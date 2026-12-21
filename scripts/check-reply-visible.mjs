@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 只读检查：连渲染进程 CDP，读聊天 DOM 最后一段 assistant 回复文本，
-// 确认 fake-llm 动态证据收尾（打开谷歌 → AI 模式 → 提问）是否可见。
 import { writeFileSync } from 'node:fs'
 import { fetchLoopback } from './loopback.mjs'
 
@@ -31,8 +29,6 @@ const call = (method, params = {}) => new Promise((resolve, reject) => {
   socket.send(JSON.stringify({ id, method, params }))
 })
 
-// 用 innerText 全文，不要只收「无子节点的叶子」：markdown 会把「详情页：<url>」拆成
-// 文本节点 + <a>，叶子过滤会把证据行整行漏掉（2026-09-14 假阴性的真因）。
 const expr = `(() => document.body.innerText)()`
 
 const { result } = await call('Runtime.evaluate', { expression: expr, returnByValue: true })

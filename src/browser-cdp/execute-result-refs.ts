@@ -1,4 +1,3 @@
-/** 把网页执行的节点占位转换为当前快照里的真实 ref。 */
 import type { RefTarget } from './refs.ts'
 import { READ_ANCHOR, parseAnchor } from './execute-anchor.ts'
 import { BrowserError } from '../browser/types.ts'
@@ -15,7 +14,6 @@ function invalidTarget(detail: string): BrowserError {
   )
 }
 
-// 这里只传递普通数据字段，DOM 句柄必须独立读取，不能让 CDP 把它静默变成 {}。
 const READ_ENVELOPE_FUNCTION = `function(){ const {ref_nodes, ...data} = this; return data; }`
 const READ_REFERENCE_FUNCTION = `function(index) {
   const node = this.ref_nodes[index];
@@ -62,7 +60,6 @@ export function assertExecuteRefScope(session: SessionState, scope: ExecuteRefSc
   }
 }
 
-/** 读取包装器的远端信封，逐个按真实 backendNodeId 查当前 ref 表。 */
 export async function readExecuteEnvelope(
   session: SessionState,
   raw: unknown,
@@ -128,7 +125,6 @@ export async function readExecuteEnvelope(
       }
       record['value'] = replaceReference(record['value'], path as PathPart[], target.ref, scope.query)
     }
-    // 前几项在解析后可能被异步重渲染摘除，返回前一起复查。
     const checked = await send<CallFunctionResult>('Runtime.callFunctionOn', {
       objectId, functionDeclaration: CHECK_REFERENCES_FUNCTION, returnByValue: true, objectGroup,
     })

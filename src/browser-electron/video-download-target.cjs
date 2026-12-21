@@ -5,7 +5,7 @@ function parseWebUrl(value) {
   try {
     const url = new URL(value)
     if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.port) return url
-  } catch { /* 地址可能是空白页、未加载或站点返回的坏链接。 */ }
+  } catch {  }
   return undefined
 }
 
@@ -29,7 +29,6 @@ function classifyVideoPage(value) {
   return undefined
 }
 
-// 此函数在网页的隔离世界运行。只读取播放器与帖子链接，主进程随后独立校验地址。
 function collectXVideoPosts() {
   const postRoots = 'article, [data-testid="tweet"]'
   const mediaLinks = 'a[href*="/status/"][href*="/video/"]'
@@ -47,7 +46,6 @@ function collectXVideoPosts() {
   function attachedVideo(video, root) {
     const wrapping = postLink(video.closest(mediaLinks))
     if (wrapping?.index) return wrapping
-    // 引用帖和媒体查看器的播放器可能没有 tweet 标记。只在该播放器附近找独立附件链接。
     let parent = video.parentElement
     for (let depth = 0; parent && parent !== root && depth < 6; depth++, parent = parent.parentElement) {
       if (parent.querySelectorAll('video').length !== 1) break
@@ -70,7 +68,6 @@ function collectXVideoPosts() {
       const post = postLink(anchor)
       if (post && !post.index) links.set(post.id, post)
     }
-    // 播放时 X 会移除播放器里的附件链接。此时只采信最近文章里唯一的帖子地址。
     return links.size === 1 ? links.values().next().value : undefined
   }
 
@@ -175,7 +172,6 @@ function resolveVideoTarget(pageUrl, snapshot = []) {
       : '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。',
   }
 
-  // X 可能只挂载一个播放器，页面中的顺序无法证明附件序号。无明确附件地址时，请下载器确认帖子只有一个视频。
   const ranked = entry.videos.filter(video => video.visible !== false && (video.playing || video.visible))
     .sort((a, b) => priority(b) - priority(a))
   if (ranked[0]?.target && (ranked.length === 1 || priority(ranked[0]) - priority(ranked[1]) >= 0.16)) {
@@ -192,7 +188,6 @@ function resolveVideoTarget(pageUrl, snapshot = []) {
 function matchesPreparedVideo(target, prepared) {
   if (target.mediaIndex !== prepared.mediaIndex) return false
   if (target.url === prepared.url) return true
-  // 原帖已经由下载器核实仅有一个视频。播放器显隐附件链接时仍然是已确认的目标。
   return prepared.verifiedSingleMedia === true && /^https:\/\/x\.com\/i\/web\/status\/\d+$/.test(prepared.url)
     && target.url.replace(/\/video\/[1-9]\d?$/, '') === prepared.url
 }

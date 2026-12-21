@@ -8,7 +8,6 @@ const nodeRequire = createRequire(import.meta.url)
 const queueModule: any = nodeRequire('./window-input-queue.cjs')
 const { WindowInputQueue, PREPARING, QUEUED } = queueModule
 
-/** 起一个队列；时间源可注入，撤销回调收集到数组里。 */
 function makeQueue(options: Record<string, unknown> = {}) {
   const revoked: Record<string, unknown>[] = []
   const queue = new WindowInputQueue({
@@ -52,7 +51,6 @@ describe('窗口输入权：获取与释放', () => {
     const first = await queue.acquire({ requestId: 'r1', tabId: 't1', budgetMs: 1000 })
     queue.release(first.ticket!.ticketId as string)
     const second = await queue.acquire({ requestId: 'r2', tabId: 't1', budgetMs: 1000 })
-    // 旧票再来一次 release：idle（已释放）与 stale（新票在位）都必须拒绝。
     expect(queue.release(first.ticket!.ticketId as string).ok).toBe(false)
     expect(queue.release('never-existed').ok).toBe(false)
     expect(second.status).toBe('acquired')
@@ -60,14 +58,10 @@ describe('窗口输入权：获取与释放', () => {
 
   it('窗口级申请（空 tabId，open 展示段）：可取票；验票不按标签存在性拒绝', async () => {
     const { queue } = makeQueue()
-    // open 的展示段先取票再建标签：tabId 为空串（宿主 acquire-input 不许把它当
-    // unknown-tab，否则票永远拿不到、静默回退无票路径）。
     const first = await queue.acquire({ requestId: 'wi-window-1', tabId: '', budgetMs: 1000 })
     expect(first.status).toBe('acquired')
     expect(first.ticket!.tabId).toBe('')
-    // 展示段是宿主写路径：验票不传 tabId（标签建好后才知 id）。
     expect(queue.verifyTicket(first.ticket, undefined)).toBe('ok')
-    // 显式传了别的 tabId 仍然 tab-mismatch —— 窗口级票不冒领具体标签。
     expect(queue.verifyTicket(first.ticket, 'whatever-tab')).toBe('tab-mismatch')
   })
 })
@@ -114,7 +108,6 @@ describe('窗口输入权：撤销', () => {
 
     const secondResult = await second
     expect(secondResult.status).toBe('acquired')
-    // 新票绑定新的控制代次。
     expect(secondResult.ticket!.controlEpoch).toBe(1)
   })
 
@@ -136,14 +129,11 @@ describe('窗口输入权：撤销', () => {
     await expect(queue.cancel(ticketId)).resolves.toEqual({ status: 'blocked', stage: 'dispatching' })
 
     queue.bumpControlEpoch()
-    // 通报照发：blocked = 已派发、结果未知（方案 §6：保持 blocked 并报告状态未知）。
     expect(revoked).toHaveLength(1)
     expect(revoked[0]).toMatchObject({ stage: 'blocked', dispatched: true, reason: 'control-changed' })
-    // 窗口保持暂停：旧输入可能还会落到人工接管的页面上，不交给下一动作。
     expect(queue.status().blocked).toBe(true)
     expect(queue.status().current!.stage).toBe('blocked')
 
-    // 只有带证据的恢复命令能解除（撤销本身不放权）。
     expect(queue.resolveBlocked(ticketId, 'settled')).toBe(false)
     queue.noteSettled(ticketId)
     expect(queue.resolveBlocked(ticketId, 'settled')).toBe(true)
@@ -172,7 +162,6 @@ describe('窗口输入权：投递门', () => {
     expect(queue.verifyTicket(ticket, 't1')).toBe('ok')
 
     queue.noteDispatched(ticket.ticketId as string)
-    // dispatching 中取消 → blocked；此时窗口暂停新的前台动作。
     await expect(queue.cancel(ticket.ticketId as string)).resolves.toEqual({
       status: 'blocked',
       stage: 'dispatching',
@@ -186,11 +175,8 @@ describe('窗口输入权：投递门', () => {
     const first = await queue.acquire({ requestId: 'r1', tabId: 't1', budgetMs: 1000 })
     const ticket = first.ticket!
     queue.noteHumanSelect()
-    // 选择代次只栅自动展示，不栅输入派发（方案 §6：普通切换不是接管，
-    // 在短临界区结束后才应用；宿主的写队列把人工选择排到当前输入权释放之后）。
     expect(queue.verifyTicket(ticket, 't1')).toBe('ok')
     expect(queue.autoDisplayEpochAllowed(ticket.selectEpoch as number)).toBe(false)
-    // 控制代次变化（人工接管）才立即废票。
     queue.bumpControlEpoch()
     expect(queue.verifyTicket(ticket, 't1')).toBe('stale-ticket')
   })
@@ -203,12 +189,10 @@ describe('窗口输入权：投递门', () => {
     await queue.cancel(ticketId)
     expect(queue.status().blocked).toBe(true)
 
-    // 无证据 / 假证据一律拒绝。
     expect(queue.resolveBlocked(ticketId, 'reconnected')).toBe(false)
     expect(queue.resolveBlocked(ticketId, '')).toBe(false)
     expect(queue.status().blocked).toBe(true)
 
-    // 真证据：旧输入已 settle 且收尾完成。
     expect(queue.resolveBlocked(ticketId, 'settled')).toBe(false)
     queue.noteSettled(ticketId)
     expect(queue.resolveBlocked(ticketId, 'settled')).toBe(true)
@@ -239,10 +223,8 @@ describe('窗口输入权：取消的准备阶段', () => {
     const ticketId = first.ticket!.ticketId as string
 
     const applied: string[] = []
-    // 先让一个带票写实际执行完（取消前已完成，不该被追认作废）。
     const writeA = queue.enqueueWindowWrite(async () => { applied.push('a') }, { ticket: { ...first.ticket } })
     await writeA
-    // 再排一个：取消后它必须被迟到栅栏拒绝，不能落地。
     const writeB = queue.enqueueWindowWrite(async () => { applied.push('b') }, { ticket: { ...first.ticket } })
 
     const cancelResult = await queue.cancel(ticketId)
@@ -250,11 +232,9 @@ describe('窗口输入权：取消的准备阶段', () => {
 
     expect(cancelResult.status).toBe('cancelled')
     expect(applied).toEqual(['a'])
-    // 取消返回后，同一张旧票再来写也无效（迟到授权明确拒绝）。
     const writeC = queue.enqueueWindowWrite(async () => { applied.push('c') }, { ticket: { ...first.ticket } })
     await writeC
     expect(applied).toEqual(['a'])
-    // 取消后窗口空闲，下一动作能拿到权。
     const next = await queue.acquire({ requestId: 'r2', tabId: 't1', budgetMs: 1000 })
     expect(next.status).toBe('acquired')
   })
@@ -459,7 +439,6 @@ describe('实测回归：窗口占用与终止事实', () => {
     const idB = second.ticket.ticketId
     queue.noteDispatched(idB, 'Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyA' })
 
-    // A 的旧 mousePressed 响应在弹框关闭后迟到回来，必须被忽略，不能影响 B 的在途计数
     expect(queue.noteSettled(idA, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })).toBe(false)
     expect(queue.status().current).toMatchObject({ requestId: 'b-type', tabId: 't2', inFlight: 1, pressed: 1 })
     queue.noteSettled(idB, 'Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyA' })
