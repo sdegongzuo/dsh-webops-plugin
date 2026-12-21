@@ -41,6 +41,7 @@ import {
   type BrowserDownloadRequest,
   type BrowserDownloadResult,
   type BrowserTextBaseline,
+  type BrowserKeyModifier,
 } from '../browser/types.ts'
 import { RefAllocator, RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
@@ -78,24 +79,10 @@ import { PageNodes } from './page-nodes.ts'
 import { PageExecution } from './page-execution.ts'
 import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
-import { normalizeLimit, describeKey } from './provider-helpers.ts'
+import { normalizeLimit, describeKey, rejectFill } from './provider-helpers.ts'
+import { dispatchKeyPress } from './keyboard-actions.ts'
 import { FILL_FUNCTION } from './page-scripts.ts'
 import { performClick, performDrag, performHover, type PointerEnv } from './pointer-actions.ts'
-
-function rejectFill(kind: unknown): BrowserError {
-  const reason = kind === 'disabled'
-    ? 'the control is disabled'
-    : kind === 'readonly'
-      ? 'the control is read-only'
-      : kind === 'maxlength'
-        ? 'the text is longer than the control maxlength (UTF-16 code units)'
-        : 'the target does not accept text'
-  return new BrowserError(
-    `webpage_input action=fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
-    'BROWSER_FILL_REJECTED',
-    { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
-  )
-}
 
 export {
   CDP_PROVIDER_ID,
@@ -869,7 +856,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       case 'fill':
         return this.fill(session, request.ref, request.value, signal, executionBatch)
       case 'press':
-        return this.press(session, request.ref, request.key, signal, executionBatch)
+        return this.press(session, request.ref, request.key, request.modifiers, signal, executionBatch)
       case 'scroll':
         return this.scroll(session, request.ref, request.deltaX, request.deltaY, signal)
       case 'wait':
@@ -985,6 +972,13 @@ export class CdpBrowserProvider implements BrowserProvider {
         body: body.body,
         base64Encoded: body.base64Encoded,
         truncated: body.truncated,
+        ...body.method !== undefined ? { requestMethod: body.method } : {},
+        ...body.url !== undefined ? { requestUrl: body.url } : {},
+        ...body.status !== undefined ? { httpStatus: body.status } : {},
+        ...body.requestHeaders !== undefined ? { requestHeaders: body.requestHeaders } : {},
+        ...body.responseHeaders !== undefined ? { responseHeaders: body.responseHeaders } : {},
+        ...body.postData !== undefined ? { requestPostData: body.postData } : {},
+        ...body.postDataTruncated !== undefined ? { requestPostDataTruncated: body.postDataTruncated } : {},
       }
     }
     if (request.scriptWindow) {
@@ -1632,11 +1626,12 @@ export class CdpBrowserProvider implements BrowserProvider {
     session: SessionState,
     ref: string,
     key: string,
+    modifiers?: readonly BrowserKeyModifier[],
     signal?: AbortSignal,
     executionBatch?: symbol,
   ): Promise<BrowserMutationResult> {
     const beforeUrl = session.url
-    const keyInfo = describeKey(key)
+    describeKey(key)
     this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=press')
     let objectId: string | undefined
     try {
@@ -1662,23 +1657,13 @@ export class CdpBrowserProvider implements BrowserProvider {
         )
         await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
         this.assertWritable(session, false, true, executionBatch)
-        this.assertInputNotRevoked(lease)
-        await session.connection.send('Input.dispatchKeyEvent', {
-          type: 'keyDown',
-          key: keyInfo.key,
-          code: keyInfo.code,
-          windowsVirtualKeyCode: keyInfo.virtualKeyCode,
-          nativeVirtualKeyCode: keyInfo.virtualKeyCode,
-          ...keyInfo.text !== undefined ? { text: keyInfo.text } : {},
-        }, options)
-        this.assertInputNotRevoked(lease)
-        await session.connection.send('Input.dispatchKeyEvent', {
-          type: 'keyUp',
-          key: keyInfo.key,
-          code: keyInfo.code,
-          windowsVirtualKeyCode: keyInfo.virtualKeyCode,
-          nativeVirtualKeyCode: keyInfo.virtualKeyCode,
-        }, options)
+        await dispatchKeyPress(
+          session.connection,
+          key,
+          modifiers,
+          options,
+          () => { this.assertInputNotRevoked(lease) },
+        )
       } catch (error) {
         this.assertInputNotRevoked(lease)
         throw error

@@ -1,9 +1,25 @@
 /** provider 的纯值转换、按键描述、几何判定与图片尺寸读取。 */
 
-import { BrowserError } from '../browser/types.ts'
+import { BrowserError, type BrowserKeyModifier } from '../browser/types.ts'
 import { type AxNode, DEFAULT_SNAPSHOT_LIMITS, type BoxRect } from './snapshot.ts'
 import { DEFAULT_P2_LIMIT, MAX_P2_LIMIT, EXECUTE_MAX_RESULT_CHARS } from './provider-config.ts'
 import type { LayoutMetricsResult } from './provider-session.ts'
+
+/** 把 `fill` 拒绝原因折成结构化 `BROWSER_FILL_REJECTED`。 */
+export function rejectFill(kind: unknown): BrowserError {
+  const reason = kind === 'disabled'
+    ? 'the control is disabled'
+    : kind === 'readonly'
+      ? 'the control is read-only'
+      : kind === 'maxlength'
+        ? 'the text is longer than the control maxlength (UTF-16 code units)'
+        : 'the target does not accept text'
+  return new BrowserError(
+    `webpage_input action=fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
+    'BROWSER_FILL_REJECTED',
+    { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+  )
+}
 
 /**
  * 空格键的键参数。
@@ -112,6 +128,58 @@ export function describeKey(key: string): { key: string; code: string; virtualKe
     + 'ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, Space) or a single character',
     'BROWSER_PROTOCOL_ERROR',
   )
+}
+
+/** 修饰键的 CDP 描述与位掩码（`Alt=1, Control=2, Meta=4, Shift=8`）。 */
+export interface KeyModifierSpec {
+  readonly modifier: BrowserKeyModifier
+  readonly key: string
+  readonly code: string
+  readonly virtualKeyCode: number
+  readonly bit: number
+}
+
+const MODIFIER_SPECS: Readonly<Record<BrowserKeyModifier, KeyModifierSpec>> = {
+  Alt: { modifier: 'Alt', key: 'Alt', code: 'AltLeft', virtualKeyCode: 18, bit: 1 },
+  Control: { modifier: 'Control', key: 'Control', code: 'ControlLeft', virtualKeyCode: 17, bit: 2 },
+  Meta: { modifier: 'Meta', key: 'Meta', code: 'MetaLeft', virtualKeyCode: 91, bit: 4 },
+  Shift: { modifier: 'Shift', key: 'Shift', code: 'ShiftLeft', virtualKeyCode: 16, bit: 8 },
+}
+
+const EDIT_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  a: ['selectAll'],
+  c: ['copy'],
+  v: ['paste'],
+  x: ['cut'],
+  z: ['undo'],
+}
+
+/** 规范化修饰键列表并计算 CDP `modifiers` 位掩码（去重保序）。 */
+export function normalizeModifiers(modifiers?: readonly BrowserKeyModifier[]): { list: KeyModifierSpec[]; mask: number } {
+  if (modifiers === undefined || modifiers.length === 0) return { list: [], mask: 0 }
+  const seen = new Set<BrowserKeyModifier>()
+  const list: KeyModifierSpec[] = []
+  let mask = 0
+  for (const mod of modifiers) {
+    const spec = MODIFIER_SPECS[mod]
+    if (spec === undefined || seen.has(mod)) continue
+    seen.add(mod)
+    list.push(spec)
+    mask |= spec.bit
+  }
+  return { list, mask }
+}
+
+/** 标准编辑组合键（Ctrl/Meta + a/c/v/x/z，以及 Ctrl/Meta+Shift+z 的 redo；排除 Alt）对应的 CDP `commands`。 */
+export function commandForShortcut(key: string, modifiers?: readonly BrowserKeyModifier[]): readonly string[] | undefined {
+  if (modifiers === undefined || modifiers.length === 0 || key.length !== 1) return undefined
+  const hasPrimary = modifiers.includes('Control') || modifiers.includes('Meta')
+  if (!hasPrimary || modifiers.includes('Alt')) return undefined
+  const lower = key.toLowerCase()
+  if (modifiers.includes('Shift')) {
+    return lower === 'z' ? ['redo'] : undefined
+  }
+  return EDIT_COMMANDS[lower]
 }
 
 /** 收窄 `limit`：缺省 / 非法落到默认值，过大压到 {@link MAX_P2_LIMIT}。 */

@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { parse } from 'acorn'
 import type { PopupTrigger } from '../../browser/index.ts'
-import { BrowserError, type BrowserCaller, type BrowserMutationRequest } from '../../browser/types.ts'
+import { BrowserError, type BrowserCaller, type BrowserKeyModifier, type BrowserMutationRequest } from '../../browser/types.ts'
 import { rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import type { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
@@ -411,7 +411,30 @@ function mutation(sessionId: string, op: string, [a,b]: unknown[]): BrowserMutat
   switch (op) {
     case 'click': return { kind: 'click', sessionId, ref: string(a), ...waitText }
     case 'fill': return { kind: 'fill', sessionId, ref: string(a), value: string(b) }
-    case 'press': return { kind: 'press', sessionId, ref: string(record(b)['ref']), key: string(a), ...waitText }
+    case 'press': {
+      const rawMods = record(b)['modifiers']
+      let modifiers: BrowserKeyModifier[] | undefined
+      if (rawMods !== undefined) {
+        const valid = ['Alt', 'Control', 'Meta', 'Shift']
+        if (!Array.isArray(rawMods)) return invalid('modifiers must be an array')
+        const seen = new Set<string>()
+        modifiers = []
+        for (const item of rawMods) {
+          if (typeof item !== 'string' || !valid.includes(item)) return invalid('Invalid modifier: ' + String(item))
+          if (seen.has(item)) return invalid('Duplicate modifier: ' + item)
+          seen.add(item)
+          modifiers.push(item as BrowserKeyModifier)
+        }
+      }
+      return {
+        kind: 'press',
+        sessionId,
+        ref: string(record(b)['ref']),
+        key: string(a),
+        ...(modifiers !== undefined && modifiers.length > 0 ? { modifiers } : {}),
+        ...waitText,
+      }
+    }
     case 'scroll': {
       const amount = Number(opts['amount'] ?? 600)
       if (!Number.isFinite(amount) || amount <= 0 || amount > 10000) return invalid('Invalid scroll amount')

@@ -16,17 +16,24 @@ import {
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS } from '../config.ts'
-import { BrowserError, type BrowserMutationRequest, type BrowserMutationResult } from '../../browser/index.ts'
+import { BrowserError, type BrowserKeyModifier, type BrowserMutationRequest, type BrowserMutationResult } from '../../browser/index.ts'
 import { noteStall } from '../stall-hint.ts'
 import {
+  FAILED_REQUESTS_SCHEMA,
   NETWORK_REQUESTS_SCHEMA,
+  PAGE_ERRORS_SCHEMA,
   SNAPSHOT_OUTPUT_SCHEMA,
+  captureConsoleBaseline,
   captureNetworkBaseline,
   formatNetworkRequests,
+  formatRuntimeErrors,
   formatSnapshotOutput,
-  observeActionNetworkRequests,
+  observeActionNetwork,
+  observeActionPageErrors,
   rememberBrowserSnapshot,
+  type FailedRequestSummary,
   type NetworkRequestSummary,
+  type PageErrorSummary,
   type SnapshotOutput,
 } from './observation.ts'
 
@@ -112,6 +119,8 @@ const MUTATION_OUTPUT_SCHEMA = {
     opened_tab_snapshot: SNAPSHOT_OUTPUT_SCHEMA,
     // click / press 的 observe=true 或 wait_text 且观察成功时复用导航的近期 API 请求摘要结构。
     network_requests: NETWORK_REQUESTS_SCHEMA,
+    page_errors: PAGE_ERRORS_SCHEMA,
+    failed_requests: FAILED_REQUESTS_SCHEMA,
     action_dispatched: { type: 'boolean' },
     // 等待后的完成证据与附观察分开：前者严格区分页面安静/新内容/本轮完成，后者只是读取范围。
     completion: COMPLETION_OUTPUT_SCHEMA,
@@ -190,6 +199,7 @@ function registerMutationTool(
     parameters: ParameterSchemaSpec
     timeoutMs: number
     networkSummary?: boolean
+    consoleSummary?: boolean
     build: (args: Record<string, unknown>, sessionId: string) => BrowserMutationRequest
     presentTitle: (args: Record<string, unknown>) => string
   },
@@ -205,6 +215,8 @@ function registerMutationTool(
           snapshot?: SnapshotOutput
           opened_tab_snapshot?: SnapshotOutput
           network_requests?: NetworkRequestSummary[]
+          page_errors?: PageErrorSummary[]
+          failed_requests?: FailedRequestSummary[]
         }
         const hasSnapshot = mutation.snapshot !== undefined
         const full = hasSnapshot && (mutation.snapshot?.scope === undefined || mutation.snapshot.scope === 'full')
@@ -214,12 +226,15 @@ function registerMutationTool(
         const network = hasSnapshot && mutation.observation_error === undefined
           ? formatNetworkRequests(mutation.network_requests, 'action')
           : ''
+        const errors = hasSnapshot && mutation.observation_error === undefined
+          ? formatRuntimeErrors(mutation.page_errors, mutation.failed_requests)
+          : ''
         const openedTabBlock = mutation.opened_tab_snapshot === undefined
           ? ''
           : `\n\nObservation of newly opened tab (session_id=${mutation.opened_tab_snapshot.session_id}):\n${formatSnapshotOutput(mutation.opened_tab_snapshot, true)}`
         return [{ type: 'text', text: mutation.snapshot === undefined
           ? `${completion}${text}${openedTabBlock}`
-          : `${completion}${text}${network}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}${openedTabBlock}` }]
+          : `${completion}${text}${network}${errors}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}${openedTabBlock}` }]
       },
     },
     timeoutMs: spec.timeoutMs,
@@ -228,12 +243,16 @@ function registerMutationTool(
       const sessionId = args['session_id'] as string
       // 先构造请求并完成启用/禁用校验，确保被禁用的动作不会触碰网络采集接口。
       const request = spec.build(args, sessionId)
-      const trackNetwork = spec.networkSummary === true
-        && (request.kind === 'click' || request.kind === 'press')
+      const shouldTrack = (request.kind === 'click' || request.kind === 'press')
         && (request.observe === true || request.waitText !== undefined)
+      const trackNetwork = spec.networkSummary === true && shouldTrack
+      const trackConsole = spec.consoleSummary === true && shouldTrack
       // 派发前取可靠基线；不引入轮询或重复派发。
       const networkBaseline = trackNetwork
         ? await captureNetworkBaseline(ctx, sessionId, exec)
+        : undefined
+      const consoleBaseline = trackConsole
+        ? await captureConsoleBaseline(ctx, sessionId, exec)
         : undefined
       const result = await ctx.browser.mutate(request, callerOf(exec), exec.signal)
       // 导航过的会话，其 ref 与 find 缓存里的旧大纲一起作废（理由同 registerExecute）。
@@ -246,11 +265,12 @@ function registerMutationTool(
         throw new Error('webpage_wait completed without its required full snapshot')
       }
       // 仅在 observe=true 或 wait_text 且观察成功（有快照且无 observationError）时读取一次差集；失败不丢已派发回执。
-      const networkRequests = trackNetwork
-        && networkBaseline !== undefined
-        && snapshot !== undefined
-        && result.observationError === undefined
-        ? await observeActionNetworkRequests(ctx, result.sessionId, exec, networkBaseline)
+      const canDiff = snapshot !== undefined && result.observationError === undefined
+      const networkDiff = trackNetwork && networkBaseline !== undefined && canDiff
+        ? await observeActionNetwork(ctx, result.sessionId, exec, networkBaseline)
+        : {}
+      const pageErrors = trackConsole && consoleBaseline !== undefined && canDiff
+        ? await observeActionPageErrors(ctx, result.sessionId, exec, consoleBaseline)
         : undefined
       const completion: CompletionOutput | undefined = result.completion === undefined ? undefined : {
         condition: result.completion.condition,
@@ -279,7 +299,9 @@ function registerMutationTool(
         ...result.signals !== undefined ? { signals: result.signals } : {},
         ...snapshot !== undefined ? { snapshot } : {},
         ...openedTabSnapshot !== undefined ? { opened_tab_snapshot: openedTabSnapshot } : {},
-        ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
+        ...networkDiff.network_requests !== undefined ? { network_requests: networkDiff.network_requests } : {},
+        ...pageErrors !== undefined ? { page_errors: pageErrors } : {},
+        ...networkDiff.failed_requests !== undefined ? { failed_requests: networkDiff.failed_requests } : {},
         ...result.openedTabs !== undefined ? { opened_tabs: result.openedTabs.map(toTabOutput) } : {},
         ...result.target !== undefined ? { target: result.target } : {},
         ...result.inputKind !== undefined ? { input_kind: result.inputKind } : {},
@@ -332,7 +354,7 @@ function stallHintFor(owner: string, ref: string, result: BrowserMutationResult)
 export function registerMutations(
   ctx: Context,
   cache: SnapshotCache,
-  enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean },
+  enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean; consoleSummary?: boolean },
 ): void {
   // 四个 ref 工具共用的失效提示。**刻意只留「判据 + 失败码 + 下一步」**：逐工具再重复
   // "from the latest webpage_snapshot" 是纯浪费（每个工具的 ref 参数描述里已经写了），
@@ -343,6 +365,7 @@ export function registerMutations(
     name: 'webpage_mouse',
     action: 'click',
     networkSummary: enabled.networkSummary === true,
+    consoleSummary: enabled.consoleSummary === true,
     description:
       'click/hover/drag/scroll (action required; no observe on scroll). opened_tabs lists new tabs. '
       + STALE_NOTICE,
@@ -419,6 +442,7 @@ export function registerMutations(
     name: 'webpage_input',
     action: 'fill',
     networkSummary: enabled.networkSummary === true,
+    consoleSummary: enabled.consoleSummary === true,
     description:
       'fill/select/press (action required). fill replaces ("" clears, contenteditable); press: named key/ASCII (observe/wait press only). '
       + STALE_NOTICE,
@@ -428,6 +452,7 @@ export function registerMutations(
       ref: { type: 'string', required: true, description: 'Target ref.' },
       value: { type: 'string', description: 'fill/select text ("" clears).' },
       key: { type: 'string', description: 'press key or 1 ASCII char.' },
+      modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] }, description: 'press modifiers.' },
       ...POST_ACTION_PARAMETERS,
     },
     timeoutMs: BROWSER_WAIT_TIMEOUT_MS,
@@ -436,7 +461,17 @@ export function registerMutations(
       if ((action === 'fill' || action === 'select') && !enabled.fill) refuseDisabled('webpage_input', String(action))
       if (action === 'press' && !enabled.press) refuseDisabled('webpage_input', 'press')
       if (action === 'press') {
-        return { kind: 'press', sessionId, ref: args['ref'] as string, key: args['key'] as string, ...postActionOptions(args) }
+        const modifiers = Array.isArray(args['modifiers']) && args['modifiers'].length > 0
+          ? args['modifiers'] as BrowserKeyModifier[]
+          : undefined
+        return {
+          kind: 'press',
+          sessionId,
+          ref: args['ref'] as string,
+          key: args['key'] as string,
+          ...modifiers !== undefined ? { modifiers } : {},
+          ...postActionOptions(args),
+        }
       }
       if (action === 'select') {
         return { kind: 'fill', sessionId, ref: args['ref'] as string, value: args['value'] as string, ...postActionOptions(args) }
@@ -445,7 +480,13 @@ export function registerMutations(
     },
     presentTitle: args => {
       const action = args['action']
-      if (action === 'press') return `Press ${String(args['key'])} on ${String(args['ref'])}`
+      if (action === 'press') {
+        const mods = Array.isArray(args['modifiers'])
+          ? args['modifiers'].filter((m): m is string => typeof m === 'string')
+          : []
+        const combo = mods.length > 0 ? `${mods.join('+')}+${String(args['key'])}` : String(args['key'])
+        return `Press ${combo} on ${String(args['ref'])}`
+      }
       if (action === 'select') return `Select ${String(args['ref'])}`
       return `Fill ${String(args['ref'])}`
     },

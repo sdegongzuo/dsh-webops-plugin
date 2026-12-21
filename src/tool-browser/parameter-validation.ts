@@ -290,6 +290,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
 }
 
 const NAMED_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Space', ' ']
+const VALID_MODIFIERS = ['Alt', 'Control', 'Meta', 'Shift']
 const OBSERVE_FIELDS = ['observe', 'wait_text', 'timeout_ms', 'region_ref'] as const
 
 function observeParameterErrors(
@@ -405,8 +406,27 @@ function inputParameterErrors(
   if (action === 'press') {
     if (args.value !== undefined) errors.push('press 不能提供 value')
     errors.push(...keyErrors(args.key))
+    if (args.modifiers !== undefined) {
+      if (!Array.isArray(args.modifiers)) {
+        errors.push('modifiers 必须是字符串数组')
+      } else {
+        const seen = new Set<string>()
+        for (const item of args.modifiers) {
+          if (typeof item !== 'string' || !VALID_MODIFIERS.includes(item)) {
+            errors.push(`modifiers 包含不支持的值 "${String(item)}"；允许：${VALID_MODIFIERS.join(', ')}`)
+            break
+          }
+          if (seen.has(item)) {
+            errors.push(`modifiers 不允许重复项 "${item}"`)
+            break
+          }
+          seen.add(item)
+        }
+      }
+    }
   } else {
     if (args.key !== undefined) errors.push(`${String(action)} 不能提供 key`)
+    if (args.modifiers !== undefined) errors.push(`modifiers 仅在 action=press 时允许`)
     if (typeof args.value !== 'string') errors.push(`${String(action)} 必须提供 value；清空请传 value:""`)
   }
   return errors

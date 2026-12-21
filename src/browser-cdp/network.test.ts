@@ -3,8 +3,13 @@ import {
   NETWORK_LIST_MAX_CHARS,
   NETWORK_MAX_BASE64_CHARS,
   NETWORK_MAX_BODY_CHARS,
+  NETWORK_MAX_HEADERS,
+  NETWORK_MAX_HEADER_VALUE_CHARS,
+  NETWORK_MAX_POST_DATA_CHARS,
   NETWORK_TABLE_CAPACITY,
   NetworkCollector,
+  redactHeaders,
+  redactPostData,
 } from './network.ts'
 import { CdpConnection } from './protocol.ts'
 import type { CdpSocket } from './protocol.ts'
@@ -114,7 +119,13 @@ describe('NetworkCollector', () => {
     socket.emit('Network.requestWillBeSent', requestEvent('37668.2', 'GET', 'https://api.example.com/ping'))
 
     const result = await collector.body('37668.2', { timeoutMs: 100 })
-    expect(result).toEqual({ body: 'pong', base64Encoded: false, truncated: false })
+    expect(result).toEqual({
+      body: 'pong',
+      base64Encoded: false,
+      truncated: false,
+      method: 'GET',
+      url: 'https://api.example.com/ping',
+    })
     // 发出的就是事件里原样的 id —— 不存在任何映射表。
     const call = socket.sent.find(entry => entry.method === 'Network.getResponseBody')
     expect(call?.params).toEqual({ requestId: '37668.2' })
@@ -363,5 +374,134 @@ describe('NetworkCollector', () => {
     socket.emit('Network.loadingFinished', { requestId: 'redir' })
     expect(collector.get('old')).toMatchObject({ seq: mark.seq })
     expect(collector.get('redir')).toMatchObject({ seq: mark.seq + 1, phase: 'finished', status: 200 })
+  })
+
+  it('redacts sensitive headers and bounds header count and value length (AC-33)', () => {
+    const raw: Record<string, string> = {
+      Authorization: 'Bearer super-secret',
+      'Proxy-Authorization': 'Basic abc',
+      Cookie: 'sid=123',
+      'Set-Cookie': 'sid=456; HttpOnly',
+      'X-API-Key': 'key-1',
+      'X-Auth-Token': 'tok-1',
+      'X-CSRF-Token': 'csrf-1',
+      'X-XSRF-Token': 'xsrf-1',
+      'X-Session-Id': 'sess-1',
+      'Content-Type': 'application/json',
+      'X-Long': 'v'.repeat(NETWORK_MAX_HEADER_VALUE_CHARS + 50),
+    }
+    for (let i = 0; i < 50; i += 1) raw[`X-Custom-${i}`] = `val-${i}`
+    const redacted = redactHeaders(raw)!
+    expect(Object.keys(redacted).length).toBe(NETWORK_MAX_HEADERS)
+    expect(redacted['Authorization']).toBe('[REDACTED]')
+    expect(redacted['Proxy-Authorization']).toBe('[REDACTED]')
+    expect(redacted['Cookie']).toBe('[REDACTED]')
+    expect(redacted['Set-Cookie']).toBe('[REDACTED]')
+    expect(redacted['X-API-Key']).toBe('[REDACTED]')
+    expect(redacted['X-Auth-Token']).toBe('[REDACTED]')
+    expect(redacted['X-CSRF-Token']).toBe('[REDACTED]')
+    expect(redacted['X-XSRF-Token']).toBe('[REDACTED]')
+    expect(redacted['X-Session-Id']).toBe('[REDACTED]')
+    expect(redacted['Content-Type']).toBe('application/json')
+    expect(redacted['X-Long']).toBe(`${'v'.repeat(NETWORK_MAX_HEADER_VALUE_CHARS)}…`)
+    expect(redactHeaders(null)).toBeUndefined()
+    expect(redactHeaders({})).toBeUndefined()
+  })
+
+  it('redacts sensitive JSON and form-urlencoded postData and truncates oversized bodies (AC-33)', () => {
+    const json = redactPostData(JSON.stringify({
+      email: 'alice@example.com',
+      password: 'pw',
+      nested: { api_key: 'k', accessToken: 't', newPassword: 'np', csrfToken: 'ct', note: 'keep' },
+      items: [{ client_secret: 's', name: 'ok' }],
+    }), 'application/json')
+    expect(json.truncated).toBe(false)
+    expect(JSON.parse(json.text)).toEqual({
+      email: 'alice@example.com',
+      password: '[REDACTED]',
+      nested: { api_key: '[REDACTED]', accessToken: '[REDACTED]', newPassword: '[REDACTED]', csrfToken: '[REDACTED]', note: 'keep' },
+      items: [{ client_secret: '[REDACTED]', name: 'ok' }],
+    })
+
+    const form = redactPostData('user=bob&password=secret&token=abc&user[password]=nested&auth.token=dot', 'application/x-www-form-urlencoded')
+    expect(form.truncated).toBe(false)
+    expect(form.text).toBe('user=bob&password=[REDACTED]&token=[REDACTED]&user%5Bpassword%5D=[REDACTED]&auth.token=[REDACTED]')
+
+    const malformedJson = redactPostData('{"email":"a@b.com","password":"pw-truncated","apiKey":"k1","nested":', 'application/json')
+    expect(malformedJson.truncated).toBe(false)
+    expect(malformedJson.text).toBe('{"email":"a@b.com","password":"[REDACTED]","apiKey":"[REDACTED]","nested":')
+
+    const big = redactPostData('a'.repeat(NETWORK_MAX_POST_DATA_CHARS + 123), 'text/plain')
+    expect(big.truncated).toBe(true)
+    expect(big.text).toContain('truncated 123 chars')
+  })
+
+  it('stores redacted headers/postData and falls back to Network.getRequestPostData best-effort (AC-33)', async () => {
+    const customSocket = new class extends EventSocket {
+      postDataResult: { ok: boolean; data?: string } = { ok: true, data: '{"user":"a","password":"secret"}' }
+      override send(data: string): void {
+        const request = JSON.parse(data) as { id: number; method: string; params?: Record<string, unknown> }
+        this.sent.push({ method: request.method, params: request.params ?? {} })
+        queueMicrotask(() => {
+          if (request.method === 'Network.getRequestPostData') {
+            if (this.postDataResult.ok) {
+              this['dispatch']('message', { data: JSON.stringify({ id: request.id, result: { postData: this.postDataResult.data } }) })
+            } else {
+              this['dispatch']('message', { data: JSON.stringify({ id: request.id, error: { code: -32000, message: 'No post data' } }) })
+            }
+            return
+          }
+          const result = request.method === 'Network.getResponseBody'
+            ? { body: '{"error":"invalid"}', base64Encoded: false }
+            : {}
+          this['dispatch']('message', { data: JSON.stringify({ id: request.id, result }) })
+        })
+      }
+    }()
+    const collector = new NetworkCollector(new CdpConnection(customSocket))
+
+    customSocket.emit('Network.requestWillBeSent', {
+      requestId: 'p1',
+      request: {
+        method: 'POST',
+        url: 'https://api.example.com/submit',
+        headers: { Authorization: 'Bearer tok', 'Content-Type': 'application/json' },
+        postData: '{"amount":-5,"api_key":"k-secret"}',
+      },
+    })
+    customSocket.emit('Network.responseReceived', {
+      requestId: 'p1',
+      response: { url: 'https://api.example.com/submit', status: 422, mimeType: 'application/json', headers: { 'Set-Cookie': 'a=b', 'X-Trace': 't1' } },
+    })
+    expect(collector.list(10).requests[0]?.hasPostData).toBe(true)
+    const b1 = await collector.body('p1', { timeoutMs: 100 })
+    expect(b1).toMatchObject({
+      method: 'POST',
+      url: 'https://api.example.com/submit',
+      status: 422,
+      requestHeaders: { Authorization: '[REDACTED]', 'Content-Type': 'application/json' },
+      responseHeaders: { 'Set-Cookie': '[REDACTED]', 'X-Trace': 't1' },
+      postData: '{"amount":-5,"api_key":"[REDACTED]"}',
+      postDataTruncated: false,
+    })
+
+    // hasPostData=true 且无 inline postData → best-effort 调 getRequestPostData 并脱敏。
+    customSocket.emit('Network.requestWillBeSent', {
+      requestId: 'p2',
+      request: { method: 'POST', url: 'https://api.example.com/login', hasPostData: true, headers: { 'Content-Type': 'application/json' } },
+    })
+    const b2 = await collector.body('p2', { timeoutMs: 100 })
+    expect(b2.postData).toBe('{"user":"a","password":"[REDACTED]"}')
+    expect(customSocket.sent.some(c => c.method === 'Network.getRequestPostData' && c.params['requestId'] === 'p2')).toBe(true)
+
+    // getRequestPostData 失败不影响响应体返回。
+    customSocket.postDataResult = { ok: false }
+    customSocket.emit('Network.requestWillBeSent', {
+      requestId: 'p3',
+      request: { method: 'POST', url: 'https://api.example.com/fail', hasPostData: true },
+    })
+    const b3 = await collector.body('p3', { timeoutMs: 100 })
+    expect(b3.body).toBe('{"error":"invalid"}')
+    expect(b3.postData).toBeUndefined()
   })
 })

@@ -95,6 +95,8 @@ export interface ConsoleEntry {
   readonly source: 'runtime' | 'log'
   /** 采集到这条时该标签页处于第几个文档（0 起；导航一次 +1）。 */
   readonly document: number
+  /** 单调自增序号（1 起），供运行期错误差集精确比对。 */
+  readonly seq: number
 }
 
 /** 读取时的过滤条件。 */
@@ -200,13 +202,16 @@ export class ConsoleCollector {
   private replayTruncated = false
   /** 当前文档序号（0 起）；provider 每次观察到导航就 +1。 */
   private document = 0
+  /** 条目单调自增序号（1 起）。 */
+  private nextSeq = 0
 
   /**
-   * @param connection - 该会话的 CDP 连接；构造时立即订阅两个事件。
+   * @param connection - 该会话的 CDP 连接；构造时立即订阅三个事件。
    */
   constructor(connection: CdpConnection) {
     this.connection = connection
     this.unsubscribes.push(connection.on('Runtime.consoleAPICalled', params => this.onConsoleApi(params)))
+    this.unsubscribes.push(connection.on('Runtime.exceptionThrown', params => this.onExceptionThrown(params)))
     this.unsubscribes.push(connection.on('Log.entryAdded', params => this.onLogEntry(params)))
   }
 
@@ -302,7 +307,7 @@ export class ConsoleCollector {
   }
 
   /** 一条入站条目：过高水位或进提示桶。 */
-  private accept(entry: Omit<ConsoleEntry, 'document'>, bucket: string): void {
+  private accept(entry: Omit<ConsoleEntry, 'document' | 'seq'>, bucket: string): void {
     const { timestamp } = entry
     if (timestamp > 0) {
       const watermark = this.watermarks.get(bucket)
@@ -316,11 +321,45 @@ export class ConsoleCollector {
       this.notices.add(key)
       this.replayTruncated = true
     }
-    this.entries.push({ ...entry, document: this.document })
+    this.entries.push({ ...entry, document: this.document, seq: ++this.nextSeq })
     // 环形裁剪：超出容量丢掉最旧的。
     if (this.entries.length > CONSOLE_RING_CAPACITY) {
       this.entries.splice(0, this.entries.length - CONSOLE_RING_CAPACITY)
     }
+  }
+
+  /** `Runtime.exceptionThrown` → 桶 `('rt', executionContextId, 'exception')`（未捕获异常与未处理 Promise 拒绝）。 */
+  private onExceptionThrown(params: unknown): void {
+    if (typeof params !== 'object' || params === null) return
+    const record = params as Record<string, unknown>
+    const detailsRaw = record['exceptionDetails']
+    if (typeof detailsRaw !== 'object' || detailsRaw === null) return
+    const details = detailsRaw as Record<string, unknown>
+    const contextId = typeof details['executionContextId'] === 'number' ? details['executionContextId'] : -1
+    const timestamp = typeof record['timestamp'] === 'number' ? normalizeTimestamp(record['timestamp']) : Date.now()
+    const exception = details['exception']
+    const detailText = typeof details['text'] === 'string' && details['text'].length > 0 ? details['text'] : undefined
+    let exceptionText: string | undefined
+    if (typeof exception === 'object' && exception !== null) {
+      const excRecord = exception as Record<string, unknown>
+      if (typeof excRecord['description'] === 'string' && excRecord['description'].length > 0) {
+        exceptionText = excRecord['description']
+      } else if (excRecord['value'] !== undefined) {
+        const formatted = formatRemoteObject(exception)
+        exceptionText = detailText !== undefined && !formatted.includes(detailText)
+          ? `${detailText}: ${formatted}`
+          : formatted
+      }
+    }
+    const baseText = exceptionText ?? detailText ?? 'Uncaught exception'
+    const url = typeof details['url'] === 'string' && details['url'].length > 0 ? details['url'] : undefined
+    const lineNumber = typeof details['lineNumber'] === 'number' && Number.isFinite(details['lineNumber'])
+      ? details['lineNumber'] + 1
+      : undefined
+    const location = url !== undefined && !baseText.includes(url)
+      ? ` (${url}${lineNumber !== undefined ? `:${String(lineNumber)}` : ''})`
+      : ''
+    this.accept({ level: 'error', text: clip(`${baseText}${location}`), timestamp, source: 'runtime' }, `rt:${contextId}:exception`)
   }
 
   /** `Runtime.consoleAPICalled` → 桶 `('rt', executionContextId, type)`（`[V17]`）。 */

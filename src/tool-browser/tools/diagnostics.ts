@@ -80,6 +80,7 @@ interface NetworkOutput {
     partial?: boolean
     reason?: string
     error_text?: string
+    has_post_data?: boolean
   }[]
   request_id?: string
   body?: string
@@ -95,6 +96,12 @@ interface NetworkOutput {
   action_ref?: string
   evidence_status?: string
   http_status?: number
+  request_method?: string
+  request_url?: string
+  request_headers?: Record<string, string>
+  response_headers?: Record<string, string>
+  request_post_data?: string
+  request_post_data_truncated?: boolean
   note?: string
   /** 完整非二进制未截断 JSON 响应正文关联的 execute 缓存 ID。 */
   result_id?: string
@@ -205,6 +212,7 @@ function formatNetworkList(value: NetworkOutput): string {
           request.from_disk_cache === true ? 'from-disk-cache' : undefined,
           request.partial === true ? `partial:${request.reason ?? 'unknown'}` : undefined,
           request.error_text !== undefined ? `failed:${request.error_text}` : undefined,
+          request.has_post_data === true ? 'has-post-data' : undefined,
         ].filter(bit => bit !== undefined)
         return `${request.request_id} ${method} ${status} ${type} ${request.url}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`
       }),
@@ -277,11 +285,38 @@ function formatNetworkBody(value: NetworkOutput): string {
       + 'tool.',
     )
   }
+  const detailLines: string[] = []
+  if (value.request_method !== undefined || value.request_url !== undefined || value.http_status !== undefined) {
+    const parts = [
+      value.request_method,
+      value.request_url,
+      value.http_status !== undefined ? `(status ${String(value.http_status)})` : undefined,
+    ].filter((part): part is string => part !== undefined && part.length > 0)
+    if (parts.length > 0) detailLines.push(`Request: ${parts.join(' ')}`)
+  }
+  if (value.request_headers !== undefined) {
+    const entries = Object.entries(value.request_headers)
+    if (entries.length > 0) {
+      detailLines.push('Request headers:')
+      for (const [k, v] of entries) detailLines.push(`  ${k}: ${v}`)
+    }
+  }
+  if (value.response_headers !== undefined) {
+    const entries = Object.entries(value.response_headers)
+    if (entries.length > 0) {
+      detailLines.push('Response headers:')
+      for (const [k, v] of entries) detailLines.push(`  ${k}: ${v}`)
+    }
+  }
+  if (value.request_post_data !== undefined) {
+    detailLines.push(`Request post_data${value.request_post_data_truncated === true ? ' (truncated)' : ''}:\n${value.request_post_data}`)
+  }
   return [
     `session_id=${value.session_id} — response body for request_id=${value.request_id ?? ''}`
     + `${value.cached === true ? ' (cached)' : ''}`
     + `${value.result_id !== undefined ? `, result_id=${value.result_id}` : ''}`
     + `${value.base64_encoded === true ? ' (base64 encoded)' : ''}${value.truncated === true ? ', truncated' : ''}:`,
+    ...detailLines.length > 0 ? ['', ...detailLines] : [],
     '',
     value.body ?? '',
     '',
@@ -390,6 +425,7 @@ const NETWORK_REQUEST_SCHEMA = {
     partial: { type: 'boolean' },
     reason: { type: 'string' },
     error_text: { type: 'string' },
+    has_post_data: { type: 'boolean' },
   },
 } as const
 
@@ -411,6 +447,12 @@ interface DebugOutput {
   action_ref?: string
   evidence_status?: string
   http_status?: number
+  request_method?: string
+  request_url?: string
+  request_headers?: Record<string, string>
+  response_headers?: Record<string, string>
+  request_post_data?: string
+  request_post_data_truncated?: boolean
   note?: string
   result_id?: string
   cached?: boolean
@@ -437,6 +479,12 @@ const DEBUG_OUTPUT_SCHEMA = {
     action_ref: { type: 'string' },
     evidence_status: { type: 'string' },
     http_status: { type: 'integer' },
+    request_method: { type: 'string' },
+    request_url: { type: 'string' },
+    request_headers: { type: 'json' },
+    response_headers: { type: 'json' },
+    request_post_data: { type: 'string' },
+    request_post_data_truncated: { type: 'boolean' },
     note: { type: 'string' },
     result_id: { type: 'string' },
     cached: { type: 'boolean' },
@@ -508,7 +556,18 @@ function toNetworkRequestOutput(entry: BrowserNetworkEntry): NetworkOutput['requ
     ...entry.partial !== undefined ? { partial: entry.partial } : {},
     ...entry.reason !== undefined ? { reason: entry.reason } : {},
     ...entry.errorText !== undefined ? { error_text: entry.errorText } : {},
+    ...entry.hasPostData === true ? { has_post_data: true } : {},
   }
+}
+
+interface NetworkBodyMeta {
+  http_status?: number
+  request_method?: string
+  request_url?: string
+  request_headers?: Record<string, string>
+  response_headers?: Record<string, string>
+  request_post_data?: string
+  request_post_data_truncated?: boolean
 }
 
 /**
@@ -521,6 +580,7 @@ export function registerDebug(
   enabled: { console: boolean; network: boolean } = { console: true, network: true },
   results?: ExecuteResultStore<ExecuteOutput>,
 ): void {
+  const bodyMeta = new Map<string, NetworkBodyMeta>()
   ctx.tools.register(defineTool({
     name: 'webpage_debug',
     description:
@@ -579,6 +639,12 @@ export function registerDebug(
           ...debug.action_ref !== undefined ? { action_ref: debug.action_ref } : {},
           ...debug.evidence_status !== undefined ? { evidence_status: debug.evidence_status } : {},
           ...debug.http_status !== undefined ? { http_status: debug.http_status } : {},
+          ...debug.request_method !== undefined ? { request_method: debug.request_method } : {},
+          ...debug.request_url !== undefined ? { request_url: debug.request_url } : {},
+          ...debug.request_headers !== undefined ? { request_headers: debug.request_headers } : {},
+          ...debug.response_headers !== undefined ? { response_headers: debug.response_headers } : {},
+          ...debug.request_post_data !== undefined ? { request_post_data: debug.request_post_data } : {},
+          ...debug.request_post_data_truncated !== undefined ? { request_post_data_truncated: debug.request_post_data_truncated } : {},
           ...debug.note !== undefined ? { note: debug.note } : {},
           ...debug.result_id !== undefined ? { result_id: debug.result_id } : {},
           ...debug.cached !== undefined ? { cached: debug.cached } : {},
@@ -664,6 +730,7 @@ export function registerDebug(
             cacheKey,
           )
           if (cached !== undefined) {
+            const meta = bodyMeta.get(cached.result_id)
             return {
               session_id: cached.metadata.session_id,
               action: 'network_body',
@@ -672,6 +739,7 @@ export function registerDebug(
               body: cached.text,
               base64_encoded: false,
               truncated: false,
+              ...meta,
               result_id: cached.result_id,
               cached: true,
             }
@@ -682,6 +750,15 @@ export function registerDebug(
           caller,
           exec.signal,
         )
+        const meta: NetworkBodyMeta = {
+          ...result.httpStatus !== undefined ? { http_status: result.httpStatus } : {},
+          ...result.requestMethod !== undefined ? { request_method: result.requestMethod } : {},
+          ...result.requestUrl !== undefined ? { request_url: result.requestUrl } : {},
+          ...result.requestHeaders !== undefined ? { request_headers: { ...result.requestHeaders } } : {},
+          ...result.responseHeaders !== undefined ? { response_headers: { ...result.responseHeaders } } : {},
+          ...result.requestPostData !== undefined ? { request_post_data: result.requestPostData } : {},
+          ...result.requestPostDataTruncated !== undefined ? { request_post_data_truncated: result.requestPostDataTruncated } : {},
+        }
         const output: DebugOutput = {
           session_id: result.sessionId,
           action: 'network_body',
@@ -690,6 +767,7 @@ export function registerDebug(
           ...result.body !== undefined ? { body: result.body } : {},
           ...result.base64Encoded !== undefined ? { base64_encoded: result.base64Encoded } : {},
           ...result.truncated !== undefined ? { truncated: result.truncated } : {},
+          ...meta,
         }
         if (results !== undefined && caller !== undefined && !exec.signal?.aborted
           && result.sessionId === args.session_id && result.requestId === requestId
@@ -715,6 +793,13 @@ export function registerDebug(
                   metadata,
                   cacheKey,
                 )
+                if (Object.keys(meta).length > 0) {
+                  bodyMeta.set(stored.result_id, meta)
+                  if (bodyMeta.size > 64) {
+                    const oldest = bodyMeta.keys().next().value
+                    if (oldest !== undefined) bodyMeta.delete(oldest)
+                  }
+                }
                 output.result_id = stored.result_id
                 output.cached = false
               }

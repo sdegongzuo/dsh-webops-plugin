@@ -13,7 +13,7 @@ import {
   BROWSER_OBSERVE_TIMEOUT_MS,
 } from '../config.ts'
 import { BrowserError } from '../../browser/index.ts'
-import type { BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
+import type { BrowserConsoleEntry, BrowserConsoleResult, BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
@@ -26,6 +26,9 @@ const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
 const NAVIGATION_NETWORK_LIMIT = 20
 const ACTION_NETWORK_LIMIT = 50
 const MAX_NETWORK_SUMMARY_ITEMS = 5
+const ERROR_CONSOLE_LIMIT = 20
+const MAX_ERROR_SUMMARY_ITEMS = 5
+const MAX_PAGE_ERROR_CHARS = 300
 
 /** 导航与点击/按键 observe 回执共用的近期 API 请求摘要结构。 */
 export interface NetworkRequestSummary {
@@ -34,6 +37,21 @@ export interface NetworkRequestSummary {
   url: string
   status?: number
   mime_type?: string
+}
+
+/** 导航与点击/按键 observe 回执共用的运行期页面错误摘要。 */
+export interface PageErrorSummary {
+  source: string
+  text: string
+}
+
+/** 导航与点击/按键 observe 回执共用的失败请求摘要（status >= 400 或加载失败）。 */
+export interface FailedRequestSummary {
+  request_id: string
+  method?: string
+  status?: number
+  error_text?: string
+  url: string
 }
 
 /** 导航与点击/按键 observe 回执共用的 `network_requests` 输出 schema。 */
@@ -52,6 +70,35 @@ export const NETWORK_REQUESTS_SCHEMA = {
   },
 } as const
 
+/** 导航与点击/按键 observe 回执共用的 `page_errors` 输出 schema。 */
+export const PAGE_ERRORS_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      source: { type: 'string', required: true },
+      text: { type: 'string', required: true },
+    },
+  },
+} as const
+
+/** 导航与点击/按键 observe 回执共用的 `failed_requests` 输出 schema。 */
+export const FAILED_REQUESTS_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      request_id: { type: 'string', required: true },
+      method: { type: 'string' },
+      status: { type: 'integer' },
+      error_text: { type: 'string' },
+      url: { type: 'string', required: true },
+    },
+  },
+} as const
+
 /** 动作派发前采样的网络请求基线；仅在同一会话、可证明新旧边界时产出差集。 */
 export interface NetworkBaseline {
   readonly sessionId: string
@@ -61,10 +108,22 @@ export interface NetworkBaseline {
   readonly truncatedByBudget?: boolean
 }
 
+/** 动作派发前采样的 console 错误基线。 */
+export interface ConsoleBaseline {
+  readonly sessionId: string
+  readonly document?: number
+  readonly maxSeq?: number
+  readonly seenAnchors: ReadonlySet<string>
+}
+
 interface NavigateObservation {
   snapshot?: import('../snapshot-output.ts').SnapshotOutput
   /** 同一次 observe 附带的当前文档近期 API 请求摘要（最新在前，最多 5 条）。 */
   network_requests?: NetworkRequestSummary[]
+  /** 同一次 observe 附带的运行期页面错误（最新在前，最多 5 条；无错误时省略）。 */
+  page_errors?: PageErrorSummary[]
+  /** 同一次 observe 附带的失败请求（status >= 400 或加载失败，最新在前，最多 5 条；无失败时省略）。 */
+  failed_requests?: FailedRequestSummary[]
   observation_error?: { code: string; message: string }
 }
 
@@ -82,6 +141,8 @@ const NAVIGATE_OUTPUT_SCHEMA = {
     ...SESSION_OUTPUT_SCHEMA.properties,
     snapshot: SNAPSHOT_OUTPUT_SCHEMA,
     network_requests: NETWORK_REQUESTS_SCHEMA,
+    page_errors: PAGE_ERRORS_SCHEMA,
+    failed_requests: FAILED_REQUESTS_SCHEMA,
     observation_error: {
       type: 'object',
       additionalProperties: false,
@@ -98,6 +159,14 @@ function isApiNetworkEntry(entry: BrowserNetworkEntry): boolean {
     || (entry.mimeType ?? '').toLowerCase().includes('json')
 }
 
+function isFailedNetworkEntry(entry: BrowserNetworkEntry): boolean {
+  return (entry.status !== undefined && entry.status >= 400) || entry.errorText !== undefined
+}
+
+function clipPageErrorText(text: string): string {
+  return text.length <= MAX_PAGE_ERROR_CHARS ? text : `${text.slice(0, MAX_PAGE_ERROR_CHARS - 1)}…`
+}
+
 /** 将网络列表筛选并映射为最多 5 条的 API 请求摘要（保持原有最新在前顺序）。 */
 function toNetworkRequestSummaries(entries: readonly BrowserNetworkEntry[]): NetworkRequestSummary[] | undefined {
   const api = entries.filter(isApiNetworkEntry)
@@ -111,6 +180,31 @@ function toNetworkRequestSummaries(entries: readonly BrowserNetworkEntry[]): Net
   }))
 }
 
+/** 将网络列表筛选并映射为最多 5 条的失败请求摘要（保持最新在前顺序）。 */
+function toFailedRequestSummaries(entries: readonly BrowserNetworkEntry[]): FailedRequestSummary[] | undefined {
+  const failed = entries.filter(isFailedNetworkEntry)
+  if (failed.length === 0) return undefined
+  return failed.slice(0, MAX_ERROR_SUMMARY_ITEMS).map(entry => ({
+    request_id: entry.requestId,
+    ...entry.method !== undefined ? { method: entry.method } : {},
+    ...entry.status !== undefined ? { status: entry.status } : {},
+    ...entry.errorText !== undefined ? { error_text: entry.errorText } : {},
+    url: entry.url,
+  }))
+}
+
+function toPageErrorSummaries(entries: readonly BrowserConsoleEntry[]): PageErrorSummary[] | undefined {
+  if (entries.length === 0) return undefined
+  return entries.slice(0, MAX_ERROR_SUMMARY_ITEMS).map(entry => ({
+    source: entry.source,
+    text: clipPageErrorText(entry.text),
+  }))
+}
+
+function anchorOfConsoleEntry(entry: BrowserConsoleEntry): string {
+  return `${entry.source}\u0000${entry.level}\u0000${String(entry.timestamp)}\u0000${entry.text}`
+}
+
 /** 格式化近期 API 请求摘要；动作回执显式标注仅为时间相关，不冒充因果。 */
 export function formatNetworkRequests(
   requests: readonly NetworkRequestSummary[] | undefined,
@@ -122,6 +216,31 @@ export function formatNetworkRequests(
     : 'Recent API requests observed after action (newest first; timing correlation only, not proof of causation; request_id works with webpage_debug action="network_body" for JSON/body):'
   return `\n\n${heading}\n`
     + requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${r.url}`).join('\n')
+}
+
+/** 格式化自动冒泡的运行期错误与失败请求；均为空时返回空串（0 额外字符）。 */
+export function formatRuntimeErrors(
+  pageErrors: readonly PageErrorSummary[] | undefined,
+  failedRequests: readonly FailedRequestSummary[] | undefined,
+): string {
+  const hasErrors = pageErrors !== undefined && pageErrors.length > 0
+  const hasFailed = failedRequests !== undefined && failedRequests.length > 0
+  if (!hasErrors && !hasFailed) return ''
+  const lines: string[] = ['\n\nRuntime errors detected:']
+  if (hasErrors) {
+    lines.push('page_errors:')
+    for (const err of pageErrors) {
+      lines.push(`- [${err.source}/error] ${err.text}`)
+    }
+  }
+  if (hasFailed) {
+    lines.push('failed_requests:')
+    for (const req of failedRequests) {
+      lines.push(`- request_id=${req.request_id}${req.method ? ' ' + req.method : ''}${req.status !== undefined ? ' ' + String(req.status) : ''}${req.error_text ? ' failed:' + req.error_text : ''} ${req.url}`)
+    }
+    lines.push('(use webpage_debug(action="network_body", request_id=...) for redacted request/response details)')
+  }
+  return lines.join('\n')
 }
 
 /**
@@ -153,14 +272,11 @@ export async function captureNetworkBaseline(
   }
 }
 
-/**
- * 基于可靠基线计算动作后新出现的近期 API 请求摘要（纯函数）。
- * 无法证明新旧边界可靠时返回 undefined，避免把旧请求误报为新请求。
- */
-export function diffNetworkRequests(
+/** 基于可靠基线提取动作后新出现的非降级网络条目。 */
+function extractFreshNetworkEntries(
   baseline: NetworkBaseline,
   after: BrowserNetworkResult,
-): NetworkRequestSummary[] | undefined {
+): readonly BrowserNetworkEntry[] | undefined {
   if (after.action !== 'list' || after.sessionId !== baseline.sessionId) return undefined
   const bDoc = baseline.document
   const aDoc = after.document
@@ -169,49 +285,160 @@ export function diffNetworkRequests(
   if (bDoc !== undefined && aDoc !== undefined && aDoc < bDoc) return undefined
 
   const docAdvanced = bDoc !== undefined && aDoc !== undefined && aDoc > bDoc
-  let fresh: BrowserNetworkEntry[]
   if (docAdvanced) {
     // 新文档请求（allDocuments=false）晚于基线文档，仍防御性排除基线 ID 与缺请求头的降级记录。
-    fresh = after.requests.filter(entry => !baseline.requestIds.has(entry.requestId) && entry.partial !== true)
-  } else {
-    const baselineComplete = baseline.truncated === false && baseline.truncatedByBudget !== true
-    fresh = []
-    let foundAnchor = false
-    for (const entry of after.requests) {
-      if (baseline.requestIds.has(entry.requestId)) {
-        foundAnchor = true
-        break
-      }
-      fresh.push(entry)
-    }
-    // 同文档下若基线不完整且未命中任何基线锚点，无法排除旧请求混入，放弃上报。
-    if (!foundAnchor && !baselineComplete) return undefined
-    // 缺 requestWillBeSent 的孤儿记录无法证明发起于动作之后，宁可不报也不误报。
-    fresh = fresh.filter(entry => entry.partial !== true)
+    return after.requests.filter(entry => !baseline.requestIds.has(entry.requestId) && entry.partial !== true)
   }
+  const baselineComplete = baseline.truncated === false && baseline.truncatedByBudget !== true
+  const fresh: BrowserNetworkEntry[] = []
+  let foundAnchor = false
+  for (const entry of after.requests) {
+    if (baseline.requestIds.has(entry.requestId)) {
+      foundAnchor = true
+      break
+    }
+    fresh.push(entry)
+  }
+  // 同文档下若基线不完整且未命中任何基线锚点，无法排除旧请求混入，放弃上报。
+  if (!foundAnchor && !baselineComplete) return undefined
+  // 缺 requestWillBeSent 的孤儿记录无法证明发起于动作之后，宁可不报也不误报。
+  return fresh.filter(entry => entry.partial !== true)
+}
+
+/**
+ * 基于可靠基线同时计算动作后新出现的近期 API 请求与失败请求摘要（复用同一趟 list）。
+ */
+export function diffActionNetwork(
+  baseline: NetworkBaseline,
+  after: BrowserNetworkResult,
+): { network_requests?: NetworkRequestSummary[]; failed_requests?: FailedRequestSummary[] } {
+  const fresh = extractFreshNetworkEntries(baseline, after)
+  if (fresh === undefined) return {}
+  const networkRequests = toNetworkRequestSummaries(fresh)
+  const failedRequests = toFailedRequestSummaries(fresh)
+  return {
+    ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
+    ...failedRequests !== undefined ? { failed_requests: failedRequests } : {},
+  }
+}
+
+/**
+ * 基于可靠基线计算动作后新出现的近期 API 请求摘要（纯函数）。
+ * 无法证明新旧边界可靠时返回 undefined，避免把旧请求误报为新请求。
+ */
+export function diffNetworkRequests(
+  baseline: NetworkBaseline,
+  after: BrowserNetworkResult,
+): NetworkRequestSummary[] | undefined {
+  const fresh = extractFreshNetworkEntries(baseline, after)
+  if (fresh === undefined) return undefined
   return toNetworkRequestSummaries(fresh)
 }
 
 /**
- * 动作并观察成功后读取一次网络列表并与基线取差集。
+ * 动作并观察成功后读取一次网络列表并与基线取差集（同时提取 API 摘要与失败请求）。
  * 吞掉所有异常（含读取期间取消），确保绝不丢失已派发动作回执。
  */
-export async function observeActionNetworkRequests(
+export async function observeActionNetwork(
   ctx: Context,
   sessionId: string,
   exec: NavigateExecContext,
   baseline: NetworkBaseline,
-): Promise<NetworkRequestSummary[] | undefined> {
-  if (baseline.sessionId !== sessionId) return undefined
+): Promise<{ network_requests?: NetworkRequestSummary[]; failed_requests?: FailedRequestSummary[] }> {
+  if (baseline.sessionId !== sessionId) return {}
   try {
     const listed = await ctx.browser.network(
       { kind: 'list', sessionId, limit: ACTION_NETWORK_LIMIT },
       callerOf(exec),
       exec.signal,
     )
-    return diffNetworkRequests(baseline, listed)
+    return diffActionNetwork(baseline, listed)
   } catch {
     // 网络摘要只是加速信息，此时动作已派发，失败绝不丢回执。
+    return {}
+  }
+}
+
+/**
+ * 动作派发前采样当前文档 console 错误基线。
+ * 取消信号已触发时向上抛以阻止派发；其他错误返回 undefined，不阻塞原动作。
+ */
+export async function captureConsoleBaseline(
+  ctx: Context,
+  sessionId: string,
+  exec: NavigateExecContext,
+): Promise<ConsoleBaseline | undefined> {
+  if (typeof ctx.browser.console !== 'function') return undefined
+  try {
+    const res = await ctx.browser.console(
+      { sessionId, limit: ERROR_CONSOLE_LIMIT, level: 'error' },
+      callerOf(exec),
+      exec.signal,
+    )
+    if (res.sessionId !== sessionId) return undefined
+    let maxSeq: number | undefined
+    if (res.entries.length > 0 && res.entries.every(e => typeof e.seq === 'number')) {
+      maxSeq = Math.max(...res.entries.map(e => e.seq!))
+    }
+    return {
+      sessionId: res.sessionId,
+      ...res.document !== undefined ? { document: res.document } : {},
+      ...maxSeq !== undefined ? { maxSeq } : {},
+      seenAnchors: new Set(res.entries.map(anchorOfConsoleEntry)),
+    }
+  } catch (error: unknown) {
+    if (exec.signal?.aborted === true) throw error
+    return undefined
+  }
+}
+
+/** 基于 console 基线计算动作后新出现的页面错误摘要（最多 5 条）。 */
+export function diffPageErrors(
+  baseline: ConsoleBaseline,
+  after: BrowserConsoleResult,
+): PageErrorSummary[] | undefined {
+  if (after.sessionId !== baseline.sessionId) return undefined
+  const bDoc = baseline.document
+  const aDoc = after.document
+  if ((bDoc === undefined) !== (aDoc === undefined)) return undefined
+  if (bDoc !== undefined && aDoc !== undefined && aDoc < bDoc) return undefined
+  const docAdvanced = bDoc !== undefined && aDoc !== undefined && aDoc > bDoc
+
+  let fresh: readonly BrowserConsoleEntry[]
+  if (baseline.maxSeq !== undefined && after.entries.every(e => typeof e.seq === 'number')) {
+    fresh = after.entries.filter(e => e.seq! > baseline.maxSeq!)
+  } else if (docAdvanced) {
+    fresh = after.entries
+  } else {
+    const collected: BrowserConsoleEntry[] = []
+    for (const entry of after.entries) {
+      if (baseline.seenAnchors.has(anchorOfConsoleEntry(entry))) break
+      collected.push(entry)
+    }
+    fresh = collected
+  }
+  return toPageErrorSummaries(fresh)
+}
+
+/**
+ * 动作并观察成功后读取一次 console 错误并与基线取差集。
+ * 吞掉所有异常，绝不丢失已派发动作回执。
+ */
+export async function observeActionPageErrors(
+  ctx: Context,
+  sessionId: string,
+  exec: NavigateExecContext,
+  baseline: ConsoleBaseline,
+): Promise<PageErrorSummary[] | undefined> {
+  if (baseline.sessionId !== sessionId || typeof ctx.browser.console !== 'function') return undefined
+  try {
+    const res = await ctx.browser.console(
+      { sessionId, limit: ERROR_CONSOLE_LIMIT, level: 'error' },
+      callerOf(exec),
+      exec.signal,
+    )
+    return diffPageErrors(baseline, res)
+  } catch {
     return undefined
   }
 }
@@ -220,7 +447,8 @@ function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] &
   const base = formatSessionOutput(value)
   if (value.snapshot !== undefined) {
     const network = formatNetworkRequests(value.network_requests, 'navigation')
-    return `${base}\n\nFirst-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}`
+    const errors = formatRuntimeErrors(value.page_errors, value.failed_requests)
+    return `${base}\n\nFirst-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`
   }
   if (value.observation_error !== undefined) {
     return `${base}\n\nFirst-screen observation failed (${value.observation_error.code}): ${value.observation_error.message}`
@@ -252,6 +480,7 @@ async function observeFirstScreen(
   sessionId: string,
   exec: NavigateExecContext,
   networkSummary: boolean,
+  consoleSummary: boolean,
   observeView?: 'outline' | 'content',
   observeSection?: string,
 ): Promise<NavigateObservation> {
@@ -271,16 +500,34 @@ async function observeFirstScreen(
     const snapshot = observeView === 'content'
       ? toSnapshotOutput(waited.snapshot)
       : rememberBrowserSnapshot(cache, waited.snapshot)
-    if (!networkSummary) return { snapshot }
     let networkRequests: NavigateObservation['network_requests']
-    try {
-      const listed = await ctx.browser.network({ kind: 'list', sessionId, limit: NAVIGATION_NETWORK_LIMIT }, callerOf(exec), exec.signal)
-      networkRequests = toNetworkRequestSummaries(listed.requests)
-    } catch (error: unknown) {
-      if (exec.signal?.aborted === true) throw error
-      // 网络摘要只是加速信息，失败不拖垮观察回执。
+    let failedRequests: NavigateObservation['failed_requests']
+    if (networkSummary) {
+      try {
+        const listed = await ctx.browser.network({ kind: 'list', sessionId, limit: NAVIGATION_NETWORK_LIMIT }, callerOf(exec), exec.signal)
+        networkRequests = toNetworkRequestSummaries(listed.requests)
+        failedRequests = toFailedRequestSummaries(listed.requests)
+      } catch (error: unknown) {
+        if (exec.signal?.aborted === true) throw error
+        // 网络摘要只是加速信息，失败不拖垮观察回执。
+      }
     }
-    return { snapshot, ...networkRequests !== undefined ? { network_requests: networkRequests } : {} }
+    let pageErrors: NavigateObservation['page_errors']
+    if (consoleSummary && typeof ctx.browser.console === 'function') {
+      try {
+        const logged = await ctx.browser.console({ sessionId, limit: ERROR_CONSOLE_LIMIT, level: 'error' }, callerOf(exec), exec.signal)
+        pageErrors = toPageErrorSummaries(logged.entries)
+      } catch (error: unknown) {
+        if (exec.signal?.aborted === true) throw error
+        // 错误摘要失败不拖垮观察回执。
+      }
+    }
+    return {
+      snapshot,
+      ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
+      ...pageErrors !== undefined ? { page_errors: pageErrors } : {},
+      ...failedRequests !== undefined ? { failed_requests: failedRequests } : {},
+    }
   } catch (error: unknown) {
     if (exec.signal?.aborted === true) throw error
     return {
@@ -400,7 +647,7 @@ export function registerNavigate(
   ctx: Context,
   cache: SnapshotCache,
   disclosure?: ToolDisclosure,
-  enabled: { open: boolean; navigate: boolean; networkSummary?: boolean } = { open: true, navigate: true },
+  enabled: { open: boolean; navigate: boolean; networkSummary?: boolean; consoleSummary?: boolean } = { open: true, navigate: true },
   teach?: (owner?: string) => string | undefined,
 ): void {
   ctx.tools.register(defineTool({
@@ -474,7 +721,7 @@ export function registerNavigate(
         const card = teach?.(callerOf(exec)?.ownerId)
         const base = { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
         if (!observe) return base
-        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, effectiveView, section))
+        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section))
       }
       if (!enabled.navigate) {
         throw new BrowserError(
@@ -492,7 +739,7 @@ export function registerNavigate(
       cache.delete(session.id)
       const base = toSessionOutput(session, unlocked)
       if (!observe) return base
-      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, effectiveView, section)
+      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)
       return withObservedSession(base, observed)
     },
     presentCall: args => {

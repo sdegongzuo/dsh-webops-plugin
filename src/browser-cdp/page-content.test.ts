@@ -22,7 +22,10 @@ interface FakeNode {
   readOnly?: boolean
   value?: string
   open?: boolean
-  shadowRoot?: { textContent: string }
+  shadowRoot?: { textContent: string; nodeType?: number; host?: FakeNode; childNodes?: FakeNode[]; children?: FakeNode[] }
+  assignedNodes?: (options?: { flatten?: boolean }) => FakeNode[]
+  contentDocument?: { body?: FakeNode; documentElement?: FakeNode; title?: string; location?: { href: string } } | null
+  contentWindow?: { location?: { href: string } }
   textContent: string
   getAttribute?: (name: string) => string | null
   hasAttribute?: (name: string) => boolean
@@ -44,7 +47,7 @@ function el(
   tag: string,
   attrs: Record<string, string> = {},
   kids: (FakeNode | string)[] = [],
-  extra: Partial<Pick<FakeNode, 'style' | 'readOnly' | 'value' | 'open' | 'shadowRoot'>> = {},
+  extra: Partial<Pick<FakeNode, 'style' | 'readOnly' | 'value' | 'open' | 'shadowRoot' | 'assignedNodes' | 'contentDocument' | 'contentWindow'>> = {},
 ): FakeNode {
   const childNodes = kids.map(k => (typeof k === 'string' ? txt(k) : k))
   const children = childNodes.filter(c => c.nodeType === 1)
@@ -342,5 +345,145 @@ describe('page-content 通用只读正文提取', () => {
     expect(sec.sectionMatched).toBe(true)
     expect(sec.text).toContain('npx demo-cli web')
     expect(sec.text).not.toContain('无关段落')
+  })
+
+  it('穿透开放 Shadow DOM（含嵌套与 <slot> 投影/默认内容），不重复遍历 light DOM 且尊重宿主隐藏（AC-32）', () => {
+    const slotted = el('span', {}, ['投影文字'])
+    const lightExtra = el('span', {}, ['未投影 light DOM'])
+    const innerHost = el('inner-card', {}, [])
+    const innerShadow = {
+      nodeType: 11,
+      host: innerHost,
+      textContent: '嵌套阴影内容',
+      childNodes: [el('p', {}, ['嵌套阴影内容'])],
+      children: [] as FakeNode[],
+    }
+    innerShadow.children = innerShadow.childNodes
+    for (const c of innerShadow.childNodes) c.parentNode = innerShadow as unknown as FakeNode
+    innerHost.shadowRoot = innerShadow
+
+    const usedSlot = el('slot', { name: 'body' }, [txt('默认被覆盖')], {
+      assignedNodes: () => [slotted],
+    })
+    const fallbackSlot = el('slot', { name: 'empty' }, [el('p', {}, ['插槽默认内容'])], {
+      assignedNodes: () => [],
+    })
+    const host = el('my-card', {}, [slotted, lightExtra])
+    const shadow = {
+      nodeType: 11,
+      host,
+      textContent: '',
+      childNodes: [
+        el('h2', {}, ['阴影标题']),
+        usedSlot,
+        fallbackSlot,
+        innerHost,
+      ],
+      children: [] as FakeNode[],
+    }
+    shadow.children = shadow.childNodes
+    for (const c of shadow.childNodes) c.parentNode = shadow as unknown as FakeNode
+    host.shadowRoot = shadow
+
+    const hiddenHost = el('hidden-card', {}, [], { style: { display: 'none' } })
+    const hiddenShadow = {
+      nodeType: 11,
+      host: hiddenHost,
+      textContent: '不应出现的隐藏阴影',
+      childNodes: [el('textarea', { readonly: '' }, [], { readOnly: true, value: 'hidden shadow code longer than twenty characters' })],
+      children: [] as FakeNode[],
+    }
+    hiddenShadow.children = hiddenShadow.childNodes
+    for (const c of hiddenShadow.childNodes) c.parentNode = hiddenShadow as unknown as FakeNode
+    hiddenHost.shadowRoot = hiddenShadow
+
+    const body = el('body', {}, [el('main', {}, [host, hiddenHost])])
+    const result = runDistill(body)
+    expect(result.headings).toEqual(['## 阴影标题'])
+    expect(result.text).toContain('投影文字')
+    expect(result.text).toContain('插槽默认内容')
+    expect(result.text).toContain('嵌套阴影内容')
+    expect(result.text).not.toContain('默认被覆盖')
+    expect(result.text).not.toContain('未投影 light DOM')
+    expect(result.text).not.toContain('hidden shadow code')
+    expect(result.text.split('投影文字').length - 1).toBe(1)
+  })
+
+  it('提取同源 iframe 正文（按 iframe origin 解析链接、跳过空 iframe、标记跨源 iframe、限制深度 3）（AC-32）', () => {
+    const sameOriginDoc = {
+      title: '内嵌文档',
+      location: { href: 'https://example.org/sub/page.html' },
+      body: el('body', {}, [
+        el('h2', {}, ['框架标题']),
+        el('p', {}, [el('a', { href: 'detail.html' }, ['相对链接'])]),
+      ]),
+    }
+    const emptyDoc = {
+      title: '空框架',
+      location: { href: 'https://example.org/empty.html' },
+      body: el('body', {}, [el('div', {}, ['   '])]),
+    }
+    const crossOriginFrame = el('iframe', { src: 'https://other.example/widget' })
+    Object.defineProperty(crossOriginFrame, 'contentDocument', {
+      get(): never { throw new Error('SecurityError') },
+    })
+    const blankFrame = el('iframe', { src: 'about:blank' }, [], { contentDocument: null })
+    const jsFrame = el('iframe', { src: 'javascript:void(0)' }, [], { contentDocument: null })
+
+    // 4 层嵌套验证深度上限（depth < 3 允许 0→1→2→3，拒绝第 4 层）
+    const deep4Doc = { body: el('body', {}, [el('p', {}, ['太深的内容'])]) }
+    const deep3Doc = { body: el('body', {}, [el('p', {}, ['第三层内容']), el('iframe', { src: '/d4' }, [], { contentDocument: deep4Doc })]) }
+    const deep2Doc = { body: el('body', {}, [el('p', {}, ['第二层内容']), el('iframe', { src: '/d3' }, [], { contentDocument: deep3Doc })]) }
+    const deep1Doc = { body: el('body', {}, [el('p', {}, ['第一层内容']), el('iframe', { src: '/d2' }, [], { contentDocument: deep2Doc })]) }
+
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('iframe', { src: '/sub/page.html', title: '子面板' }, [], { contentDocument: sameOriginDoc }),
+        el('iframe', { src: '/empty.html', title: '应静默' }, [], { contentDocument: emptyDoc }),
+        crossOriginFrame,
+        blankFrame,
+        jsFrame,
+        el('iframe', { src: '/d1', title: '嵌套测试' }, [], { contentDocument: deep1Doc }),
+      ]),
+    ])
+    const result = runDistill(body)
+    expect(result.text).toContain('[iframe: 子面板]')
+    expect(result.text).toContain('## 框架标题')
+    expect(result.text).toContain('[相对链接](/sub/detail.html)')
+    expect(result.text).not.toContain('应静默')
+    expect(result.text).toContain('[cross-origin iframe: https://other.example/widget]')
+    expect(result.text).not.toContain('about:blank')
+    expect(result.text).not.toContain('javascript:')
+    expect(result.text).toContain('第一层内容')
+    expect(result.text).toContain('第二层内容')
+    expect(result.text).toContain('第三层内容')
+    expect(result.text).not.toContain('太深的内容')
+  })
+
+  it('about:srcdoc iframe 继承父页 origin 解析相对链接，且 iframe 内标题不劫持后续父文档章节（AC-32）', () => {
+    const srcdoc = {
+      title: '内联预览',
+      location: { href: 'about:srcdoc' },
+      body: el('body', {}, [
+        el('h2', {}, ['子框标题']),
+        el('p', {}, [el('a', { href: '/docs/guide' }, ['指南链接'])]),
+      ]),
+    }
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('h1', {}, ['主章节']),
+        el('iframe', { title: '内联预览' }, [], { contentDocument: srcdoc }),
+        el('p', {}, ['父文档后续正文']),
+        el('h1', {}, ['第二章节']),
+        el('p', {}, ['第二章正文']),
+      ]),
+    ])
+    const full = runDistill(body)
+    expect(full.text).toContain('[指南链接](/docs/guide)')
+    expect(full.text).not.toContain('null/docs/guide')
+    const sec = runDistill(body, { section: '主章节' })
+    expect(sec.sectionMatched).toBe(true)
+    expect(sec.text).toContain('父文档后续正文')
+    expect(sec.text).not.toContain('第二章正文')
   })
 })

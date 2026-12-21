@@ -793,6 +793,9 @@ export interface BrowserTextBaseline {
   readonly textPresent: boolean
 }
 
+/** `webpage_input(action="press")` 支持的组合键修饰符。 */
+export type BrowserKeyModifier = 'Alt' | 'Control' | 'Meta' | 'Shift'
+
 /**
  * P1 的页面操作请求。**全部按 ref 定位**（wait 的 hidden 语义也吃 ref）：
  * provider 必须在发出**任何**页面命令之前先过 ref 纪元 —— 旧 ref 直接
@@ -864,6 +867,8 @@ export type BrowserMutationRequest =
     readonly sessionId: string
     readonly ref: string
     readonly key: string
+    /** 可选组合键修饰符（与 `key` 同时按下）。 */
+    readonly modifiers?: readonly BrowserKeyModifier[]
     /** 动作完成后附带一份快照；已知结果区时用 observeRef 只读该区域，否则为全页。wait_text 存在时观察总会附加。 */
     readonly observe?: boolean
     readonly observeRef?: string
@@ -1187,8 +1192,10 @@ export interface BrowserConsoleEntry {
    * `browser-cdp/console.ts` 的 `normalizeTimestamp`），所以两域可比。
    */
   readonly timestamp: number
-  /** 来源域：`runtime` = `Runtime.consoleAPICalled`，`log` = `Log.entryAdded`。 */
+  /** 来源域：`runtime` = `Runtime.consoleAPICalled` / `Runtime.exceptionThrown`，`log` = `Log.entryAdded`。 */
   readonly source: 'runtime' | 'log'
+  /** 单调自增序号（1 起，供错误差集精确定位；不改变 `webpage_debug(action="console")` 对外 schema）。 */
+  readonly seq?: number
 }
 
 /** `webpage_console` 的结果。 */
@@ -1259,6 +1266,8 @@ export interface BrowserNetworkEntry {
   readonly reason?: string
   /** `loadingFailed` 的错误文本。 */
   readonly errorText?: string
+  /** 请求是否带有 postData（`network_list` 仅在为 true 时透出）。 */
+  readonly hasPostData?: boolean
 }
 
 /** `webpage_network` 的结果。 */
@@ -1274,6 +1283,18 @@ export interface BrowserNetworkResult {
   readonly base64Encoded?: boolean
   /** body 动作：正文超长被裁剪。list 动作：还有更多请求没返回（`limit` 或总量预算截断）。 */
   readonly truncated?: boolean
+  /** body 动作：请求方法。 */
+  readonly requestMethod?: string
+  /** body 动作：请求 URL。 */
+  readonly requestUrl?: string
+  /** body 动作：已脱敏的请求头。 */
+  readonly requestHeaders?: Readonly<Record<string, string>>
+  /** body 动作：已脱敏的响应头。 */
+  readonly responseHeaders?: Readonly<Record<string, string>>
+  /** body 动作：已脱敏且有界裁剪的请求体 postData。 */
+  readonly requestPostData?: string
+  /** body 动作：请求体 postData 是否被裁剪。 */
+  readonly requestPostDataTruncated?: boolean
   /** list 动作才有：当前文档序号（0 起）。 */
   readonly document?: number
   /** list 动作才有：属于更早文档、**没被列出**的请求数（`allDocuments: true` 时恒为 0）。 */

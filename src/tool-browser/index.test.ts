@@ -831,11 +831,17 @@ describe('argument and output contracts', () => {
       { method: 'open', args: { url: 'https://example.com/' } },
       { method: 'mutate', args: { kind: 'wait', sessionId: 's1', until: 'stable', timeoutMs: 5000 } },
       { method: 'network', args: { kind: 'list', sessionId: 's1', limit: 20 } },
+      { method: 'console', args: { sessionId: 's1', limit: 20, level: 'error' } },
     ])
     expect(value.snapshot).toMatchObject({ outline: SNAPSHOT.outline, epoch: 4, refs: SNAPSHOT.refs })
     expect(value.network_requests).toEqual([{
       request_id: 'req-1', method: 'GET', url: 'https://api.example.com/x', status: 200, mime_type: 'application/json',
     }])
+    expect((value as { page_errors?: { source: string; text: string }[] }).page_errors).toEqual([
+      { source: 'runtime', text: 'boom' },
+      { source: 'log', text: 'boom again' },
+    ])
+    expect(value).not.toHaveProperty('failed_requests')
     expect(value.observation_error).toBeUndefined()
     expect(validateJsonSchemaValue(nav.output.schema, value)).toEqual([])
     const text = (nav.output.render({ url: 'https://example.com/', observe: true }, value as never) as { text: string }[])[0]!.text
@@ -843,6 +849,9 @@ describe('argument and output contracts', () => {
     expect(text).toContain('Submit')
     expect(text).toContain('Recent API requests after navigation')
     expect(text).toContain('request_id=req-1 GET 200 application/json https://api.example.com/x')
+    expect(text).toContain('Runtime errors detected:')
+    expect(text).toContain('[runtime/error] boom')
+    expect(text).not.toContain('failed_requests:')
     const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()) as { matches: unknown[] }
     expect(found.matches).toHaveLength(1)
     expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(0)
@@ -1028,7 +1037,8 @@ describe('webpage_tabs and the P1 mutation tools', () => {
     expect(rendered).not.toContain('The next call is webpage_snapshot')
     expect(rendered).not.toContain('run webpage_snapshot again')
     expect(harness.browserCalls[0]).toMatchObject({ method: 'network', args: { kind: 'list', sessionId: 's1' } })
-    expect(harness.browserCalls[1]).toMatchObject({ method: 'mutate', args: { kind: 'press', waitText: 'Missing', timeoutMs: 200 } })
+    expect(harness.browserCalls[1]).toMatchObject({ method: 'console', args: { sessionId: 's1', limit: 20, level: 'error' } })
+    expect(harness.browserCalls[2]).toMatchObject({ method: 'mutate', args: { kind: 'press', waitText: 'Missing', timeoutMs: 200 } })
     const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'Continue' }, exec())
     expect(found).toMatchObject({ matches: [{ ref: 'e8' }] })
   })

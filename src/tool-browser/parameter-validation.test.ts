@@ -124,7 +124,7 @@ describe('网页工具统一参数边界', () => {
     const tracksNetwork = (name === 'webpage_mouse' || name === 'webpage_input')
       && (('observe' in args && String(args.observe).trim().toLowerCase() === 'true') || 'wait_text' in args)
     if (tracksNetwork) {
-      expect(h.dispatched).toEqual(['network', 'mutate'])
+      expect(h.dispatched).toEqual(['network', 'console', 'mutate'])
     } else expect(h.dispatched).toHaveLength(1)
   })
 
@@ -134,7 +134,7 @@ describe('网页工具统一参数边界', () => {
     const h = mount()
     const frozen = Object.freeze({ session_id: 's1', ref: 'e1', observe: 'true', region_ref: 'e2', timeout_ms: 200 })
     await expect(h.execute('webpage_mouse', { ...frozen, action: 'click' })).rejects.toBe(h.sentinel)
-    expect(h.dispatched).toEqual(['network', 'mutate'])
+    expect(h.dispatched).toEqual(['network', 'console', 'mutate'])
     expect(frozen.observe).toBe('true')
   })
 })
@@ -239,5 +239,27 @@ describe('AC-28 view/section 参数契约', () => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
     expect(h.dispatched).toHaveLength(1)
+  })
+})
+
+describe('AC-32 modifiers 参数契约', () => {
+  it.each([
+    ['webpage_input', { session_id: 's1', action: 'fill', ref: 'e1', value: 'x', modifiers: ['Shift'] }, 'action=press'],
+    ['webpage_input', { session_id: 's1', action: 'select', ref: 'e1', value: 'x', modifiers: ['Control'] }, 'action=press'],
+    ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: 'Enter', modifiers: ['Shift', 'Shift'] }, '重复'],
+    ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: 'Enter', modifiers: ['Super'] }, 'modifiers'],
+  ] as const)('%s 拒绝非法 modifiers 组合 %s', async (name, args, hint) => {
+    const h = mount()
+    await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
+    await expect(h.execute(name, args)).rejects.toThrow(hint)
+    expect(h.dispatched).toEqual([])
+  })
+
+  it('action=press 允许合法 modifiers 组合并派发', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_input', {
+      session_id: 's1', action: 'press', ref: 'e1', key: 'Enter', modifiers: ['Control', 'Shift'],
+    })).rejects.toBe(h.sentinel)
+    expect(h.dispatched).toEqual(['mutate'])
   })
 })

@@ -119,7 +119,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // navigate 也要拿到同一份缓存与披露控制器：省略 session_id 打开/复用标签或带 session_id 导航都会作废旧 ref 纪元并展开基础组。
   if (enabled.open || enabled.navigate) {
-    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network }, teach)
+    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach)
   }
   if (enabled.snapshot) registerSnapshot(ctx, snapshotCache)
   if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)
@@ -129,6 +129,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       click: enabled.click, hover: enabled.hover, drag: enabled.drag,
       fill: enabled.fill, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
       networkSummary: enabled.network,
+      consoleSummary: enabled.console,
     })
   }
   // 仅在 network 与 execute 同时启用时共享缓存，避免暴露指向已禁用工具的 result_id。

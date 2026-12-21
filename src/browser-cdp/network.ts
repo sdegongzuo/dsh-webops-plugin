@@ -81,6 +81,119 @@ export const NETWORK_LIST_MAX_CHARS = 40_000
  */
 export const NETWORK_TABLE_MAX_URL_CHARS = 2_000_000
 
+/** `postData` 脱敏后的存储与返回上限（字符）。 */
+export const NETWORK_MAX_POST_DATA_CHARS = 8_000
+
+/** 单条请求/响应最多保留的脱敏头数量。 */
+export const NETWORK_MAX_HEADERS = 40
+
+/** 单个头值的裁剪上限（字符）。 */
+export const NETWORK_MAX_HEADER_VALUE_CHARS = 500
+
+const SENSITIVE_HEADER_RE = /(?:^|[-_])(auth|authorization|cookie|token|secret|api[-_]?key|session[-_]?id|credential|passwd|password)(?:$|[-_])/i
+const SENSITIVE_FIELD_RE = /(?:^|[-_])(password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|authorization|cookie|credential|client[-_]?secret|private[-_]?key)(?:$|[-_])/i
+
+function normalizeKeyForRedaction(key: string): string {
+  return key
+    .replace(/[.\[\]]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+}
+
+function isSensitiveFieldKey(key: string): boolean {
+  return SENSITIVE_FIELD_RE.test(normalizeKeyForRedaction(key))
+}
+
+/** 畸形或预截断 JSON 无法 parse 时按敏感键名就地脱敏，避免回落为明文泄露。 */
+function redactMalformedJsonText(raw: string): string {
+  return raw.replace(
+    /"([^"\\]{1,128})"\s*:\s*("(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/g,
+    (match, key: string) => (isSensitiveFieldKey(key) ? `"${key}":"[REDACTED]"` : match),
+  )
+}
+
+function readContentType(headers: unknown): string | undefined {
+  if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) return undefined
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() === 'content-type' && typeof value === 'string') return value
+  }
+  return undefined
+}
+
+function redactJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > 16 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(item => redactJsonValue(item, depth + 1))
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = isSensitiveFieldKey(key) ? '[REDACTED]' : redactJsonValue(item, depth + 1)
+  }
+  return out
+}
+
+/** 脱敏并有界裁剪 HTTP 头映射；非对象或空映射返回 undefined。 */
+export function redactHeaders(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key) continue
+    if (count >= NETWORK_MAX_HEADERS) break
+    if (SENSITIVE_HEADER_RE.test(normalizeKeyForRedaction(key))) {
+      out[key] = '[REDACTED]'
+    } else {
+      const text = Array.isArray(value) ? value.map(String).join(', ') : String(value ?? '')
+      out[key] = text.length <= NETWORK_MAX_HEADER_VALUE_CHARS
+        ? text
+        : `${text.slice(0, NETWORK_MAX_HEADER_VALUE_CHARS)}…`
+    }
+    count += 1
+  }
+  return count > 0 ? out : undefined
+}
+
+/** 脱敏并有界裁剪请求体 postData（支持 JSON 递归脱敏与 x-www-form-urlencoded 键脱敏）。 */
+export function redactPostData(raw: string, contentType?: string): { text: string; truncated: boolean } {
+  let redacted = raw
+  const trimmed = raw.trim()
+  const ct = (contentType ?? '').toLowerCase()
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      redacted = JSON.stringify(redactJsonValue(parsed))
+    } catch {
+      // 畸形或预截断 JSON 仍按敏感键名脱敏，绝不回落为明文。
+      redacted = redactMalformedJsonText(raw)
+    }
+  } else if (
+    ct.includes('application/x-www-form-urlencoded')
+    || (ct.length === 0 && /^[^=\s&]+=[^&]*(?:&[^=\s&]+=[^&]*)*$/.test(trimmed))
+  ) {
+    try {
+      const params = new URLSearchParams(raw)
+      const parts: string[] = []
+      let changed = false
+      for (const [key, value] of params.entries()) {
+        if (isSensitiveFieldKey(key)) {
+          changed = true
+          parts.push(`${encodeURIComponent(key)}=[REDACTED]`)
+        } else {
+          parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+        }
+      }
+      if (changed) redacted = parts.join('&')
+    } catch {
+      // 解析失败原样保留。
+    }
+  }
+  if (redacted.length <= NETWORK_MAX_POST_DATA_CHARS) {
+    return { text: redacted, truncated: false }
+  }
+  return {
+    text: `${redacted.slice(0, NETWORK_MAX_POST_DATA_CHARS)}\n…[truncated ${redacted.length - NETWORK_MAX_POST_DATA_CHARS} chars]`,
+    truncated: true,
+  }
+}
+
 /** 一条网络请求（可能是降级的半截记录）。 */
 export interface NetworkEntry {
   readonly ts?: number
@@ -104,6 +217,16 @@ export interface NetworkEntry {
   readonly seq: number
   /** 这条请求目前观察到的阶段。 */
   readonly phase: 'started' | 'headers' | 'finished' | 'failed'
+  /** 请求是否带有 postData。 */
+  readonly hasPostData?: boolean
+  /** 脱敏后的请求头。 */
+  readonly requestHeaders?: Readonly<Record<string, string>>
+  /** 脱敏后的响应头。 */
+  readonly responseHeaders?: Readonly<Record<string, string>>
+  /** 脱敏且有界裁剪后的请求体。 */
+  readonly postData?: string
+  /** 请求体是否被裁剪。 */
+  readonly postDataTruncated?: boolean
 }
 
 /** 读取响应体的结果。 */
@@ -112,6 +235,13 @@ export interface NetworkBodyResult {
   readonly base64Encoded: boolean
   /** body 因超长被裁剪。 */
   readonly truncated: boolean
+  readonly method?: string
+  readonly url?: string
+  readonly status?: number
+  readonly requestHeaders?: Readonly<Record<string, string>>
+  readonly responseHeaders?: Readonly<Record<string, string>>
+  readonly postData?: string
+  readonly postDataTruncated?: boolean
 }
 
 /** 从 `Network.loadingFailed` 里读出的字段。 */
@@ -136,6 +266,11 @@ interface MutableEntry {
   document?: number
   seq?: number
   phase?: NetworkEntry['phase']
+  hasPostData?: boolean
+  requestHeaders?: Readonly<Record<string, string>>
+  responseHeaders?: Readonly<Record<string, string>>
+  postData?: string
+  postDataTruncated?: boolean
 }
 
 /** {@link NetworkCollector.list} 的结果。 */
@@ -305,11 +440,37 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     const body = typeof response.body === 'string' ? response.body : ''
     const base64Encoded = response.base64Encoded === true
     const cap = scriptBody ? 14_000_000 : base64Encoded ? NETWORK_MAX_BASE64_CHARS : NETWORK_MAX_BODY_CHARS
-    if (body.length <= cap) return { body, base64Encoded, truncated: false }
+    const truncated = body.length > cap
+    const outBody = truncated ? `${body.slice(0, cap)}\n…[truncated ${body.length - cap} chars]` : body
+    const entry = this.requests.get(requestId)
+    let postData = entry?.postData
+    let postDataTruncated = entry?.postDataTruncated
+    if (entry?.hasPostData === true && postData === undefined) {
+      try {
+        const fetched = await this.connection.send<{ postData?: unknown }>(
+          'Network.getRequestPostData',
+          { requestId },
+          options,
+        )
+        if (typeof fetched.postData === 'string') {
+          const redacted = redactPostData(fetched.postData, readContentType(entry.requestHeaders))
+          postData = redacted.text
+          postDataTruncated = redacted.truncated
+        }
+      } catch {
+        // 请求体读取失败不影响响应体返回。
+      }
+    }
     return {
-      body: `${body.slice(0, cap)}\n…[truncated ${body.length - cap} chars]`,
+      body: outBody,
       base64Encoded,
-      truncated: true,
+      truncated,
+      ...entry?.method !== undefined ? { method: entry.method } : {},
+      ...entry !== undefined && entry.url.length > 0 ? { url: entry.url } : {},
+      ...entry?.status !== undefined ? { status: entry.status } : {},
+      ...entry?.requestHeaders !== undefined ? { requestHeaders: entry.requestHeaders } : {},
+      ...entry?.responseHeaders !== undefined ? { responseHeaders: entry.responseHeaders } : {},
+      ...postData !== undefined ? { postData, postDataTruncated: postDataTruncated === true } : {},
     }
   }
 
@@ -367,6 +528,13 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     if (requestId === undefined || typeof request !== 'object' || request === null) return
     const requestRecord = request as Record<string, unknown>
     const method = readString(requestRecord, 'method')
+    const rawHeaders = requestRecord['headers']
+    const requestHeaders = redactHeaders(rawHeaders)
+    const rawPostData = requestRecord['postData']
+    const redactedPostData = typeof rawPostData === 'string'
+      ? redactPostData(rawPostData, readContentType(rawHeaders))
+      : undefined
+    const hasPostData = redactedPostData !== undefined || requestRecord['hasPostData'] === true
     this.put({
       requestId,
       url: readString(requestRecord, 'url') ?? '',
@@ -374,6 +542,9 @@ function readString(source: Record<string, unknown>, key: string): string | unde
       ...(typeof record['type'] === 'string' ? { resourceType: record['type'] } : {}),
       ...(typeof record['wallTime'] === 'number' ? { ts: Math.round(record['wallTime'] * 1000) } : {}),
       ...method !== undefined ? { method } : {},
+      ...requestHeaders !== undefined ? { requestHeaders } : {},
+      ...hasPostData ? { hasPostData: true } : {},
+      ...redactedPostData !== undefined ? { postData: redactedPostData.text, postDataTruncated: redactedPostData.truncated } : {},
     })
     this.inflightIds.add(requestId)
   }
@@ -400,6 +571,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
     const status = typeof responseRecord['status'] === 'number' ? responseRecord['status'] : undefined
     const mimeType = readString(responseRecord, 'mimeType')
     const fromDiskCache = responseRecord['fromDiskCache'] === true
+    const responseHeaders = redactHeaders(responseRecord['headers'])
     const existing = this.requests.get(requestId)
     if (existing === undefined) {
       // 无头孤儿：`requestWillBeSent` 在 detach 窗口里没补发。绝不静默丢弃 —— 建降级记录。
@@ -410,6 +582,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
         ...status !== undefined ? { status } : {},
         ...mimeType !== undefined ? { mimeType } : {},
         ...fromDiskCache ? { fromDiskCache } : {},
+        ...responseHeaders !== undefined ? { responseHeaders } : {},
         partial: true,
         reason: 'request-headers-missing',
       })
@@ -423,6 +596,7 @@ function readString(source: Record<string, unknown>, key: string): string | unde
       ...status !== undefined ? { status } : {},
       ...mimeType !== undefined ? { mimeType } : {},
       ...fromDiskCache ? { fromDiskCache } : {},
+      ...responseHeaders !== undefined ? { responseHeaders } : {},
     })
   }
 

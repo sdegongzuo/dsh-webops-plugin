@@ -81,6 +81,15 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     const r = attrOf(el, 'role');
     return r ? String(r).trim().toLowerCase() : '';
   };
+  const parentElementOf = (el) => {
+    if (!el) return null;
+    if (el.parentElement) return el.parentElement;
+    const pn = el.parentNode;
+    if (!pn) return null;
+    if (pn.nodeType === 1) return pn;
+    if (pn.nodeType === 11 && pn.host) return pn.host;
+    return null;
+  };
   const childNodesOf = (el) => {
     if (!el) return [];
     if (el.childNodes && el.childNodes.length !== undefined) return Array.from(el.childNodes);
@@ -91,6 +100,28 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     if (!el) return [];
     if (el.children && el.children.length !== undefined) return Array.from(el.children);
     return childNodesOf(el).filter((n) => n && n.nodeType === 1);
+  };
+  const hasTraversableShadow = (el) => Boolean(el && el.shadowRoot && (el.shadowRoot.childNodes || el.shadowRoot.children));
+  const effectiveChildNodes = (el) => {
+    if (!el) return [];
+    if (tagOf(el) === 'SLOT' && typeof el.assignedNodes === 'function') {
+      try {
+        const assigned = el.assignedNodes({ flatten: true });
+        if (assigned && assigned.length > 0) return Array.from(assigned);
+      } catch {}
+      return childNodesOf(el);
+    }
+    if (hasTraversableShadow(el)) {
+      return childNodesOf(el.shadowRoot);
+    }
+    return childNodesOf(el);
+  };
+  const effectiveChildren = (el) => {
+    if (!el) return [];
+    if (tagOf(el) === 'SLOT' || hasTraversableShadow(el)) {
+      return effectiveChildNodes(el).filter((n) => n && n.nodeType === 1);
+    }
+    return childrenOf(el);
   };
   const normWs = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
 
@@ -123,7 +154,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     let guard = 0;
     while (cur && cur.nodeType === 1 && guard < 128) {
       if (isHiddenElement(cur, ignoreAriaHidden)) return true;
-      cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null);
+      cur = parentElementOf(cur);
       guard += 1;
     }
     return false;
@@ -148,13 +179,18 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return false;
   };
 
-  const resolveHref = (rawHref) => {
+  const resolveHref = (rawHref, ctxHref, ctxOrigin) => {
     if (!rawHref) return null;
     const trimmed = String(rawHref).trim();
     if (!trimmed || trimmed.startsWith('#') || /^javascript:/i.test(trimmed)) return null;
-    if (trimmed.startsWith('/')) return trimmed;
+    if (trimmed.startsWith('/')) {
+      const origin = ctxOrigin !== undefined ? ctxOrigin : baseOrigin;
+      if (origin && baseOrigin && origin !== baseOrigin) return origin + trimmed;
+      return trimmed;
+    }
     try {
-      const parsed = baseHref ? new URL(trimmed, baseHref) : new URL(trimmed);
+      const refHref = ctxHref !== undefined ? ctxHref : baseHref;
+      const parsed = refHref ? new URL(trimmed, refHref) : new URL(trimmed);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
       if (baseOrigin && parsed.origin === baseOrigin) {
         return parsed.pathname + parsed.search + parsed.hash;
@@ -217,7 +253,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
       const t = tagOf(node);
       if (SKIP_TAGS[t]) return '';
       if (t === 'BR') return '\\n';
-      const inner = childNodesOf(node).map(walkPre).join('');
+      const inner = effectiveChildNodes(node).map(walkPre).join('');
       if (t === 'DIV' || t === 'P' || t === 'LI' || t === 'TR') {
         return inner.endsWith('\\n') ? inner : inner + '\\n';
       }
@@ -226,20 +262,23 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return walkPre(el);
   };
 
-  const findAll = (root, pred, out, stopAt) => {
+  const findAll = (root, pred, out, stopAt, seen) => {
     if (!root || root.nodeType !== 1) return out;
+    const visited = seen || new WeakSet();
+    if (visited.has(root)) return out;
+    visited.add(root);
     if (stopAt && stopAt(root)) return out;
     if (pred(root)) out.push(root);
-    for (const child of childrenOf(root)) {
-      findAll(child, pred, out, stopAt);
+    for (const child of effectiveChildren(root)) {
+      findAll(child, pred, out, stopAt, visited);
     }
     return out;
   };
 
-  const pickRoot = () => {
-    const body = doc.body || doc.documentElement;
+  const pickRootIn = (targetDoc) => {
+    const body = targetDoc.body || targetDoc.documentElement;
     if (!body) return null;
-    const isVisibleRoot = (el) => !isHiddenElement(el, false) && normWs(el.textContent || '').length > 0;
+    const isVisibleRoot = (el) => !isHiddenElement(el, false) && (normWs(el.textContent || '').length > 0 || hasTraversableShadow(el) || findAll(el, (n) => tagOf(n) === 'IFRAME' || hasTraversableShadow(n), []).length > 0);
     const mains = findAll(body, (el) => tagOf(el) === 'MAIN' || roleOf(el) === 'main', []);
     for (const m of mains) {
       if (isVisibleRoot(m)) return m;
@@ -247,10 +286,10 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     const articles = findAll(body, (el) => tagOf(el) === 'ARTICLE', []);
     const topArticles = articles.filter((a) => {
       if (!isVisibleRoot(a)) return false;
-      let p = a.parentElement || (a.parentNode && a.parentNode.nodeType === 1 ? a.parentNode : null);
+      let p = parentElementOf(a);
       while (p) {
         if (tagOf(p) === 'ARTICLE') return false;
-        p = p.parentElement || (p.parentNode && p.parentNode.nodeType === 1 ? p.parentNode : null);
+        p = parentElementOf(p);
       }
       return true;
     });
@@ -258,57 +297,93 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return body;
   };
 
-  const root = pickRoot();
+  const root = pickRootIn(doc);
   if (!root) {
     return { text: '', headings: [], totalChars: 0, truncated: false, sectionMatched: opts.section ? false : undefined };
   }
 
-  // 预扫描主区内的只读代码/文件编辑器（textarea[readonly] / [aria-readonly="true"]），
-  // 用于后续对同内容虚拟化/语法高亮行容器做通用去重。
-  const readonlyTextareas = [];
-  const textareaAncestors = new Set();
-  const textareaFingerprints = [];
-  const collectTextareas = (el) => {
-    if (!el || el.nodeType !== 1) return;
-    if (styleHidden(el)) return;
-    const t = tagOf(el);
-    if (SKIP_TAGS[t] || NOISE_TAGS[t]) return;
-    if (isReadonlyTextarea(el)) {
-      const val = String(el.value || '').replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n');
-      const nonWs = val.replace(/\\s+/g, '');
-      const first40 = nonWs.slice(0, 40);
-      const lineSet = new Set();
-      const lines = val.split('\\n');
-      for (const ln of lines) {
-        const key = ln.replace(/\\s+/g, '');
-        if (key.length >= 10) lineSet.add(key);
-      }
-      readonlyTextareas.push(el);
-      textareaFingerprints.push({ el, first40, lineSet, nonWsLen: nonWs.length });
-      let cur = el.parentElement || (el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null);
-      let g = 0;
-      while (cur && g < 128) {
-        textareaAncestors.add(cur);
-        cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null);
-        g += 1;
-      }
-      return;
-    }
-    for (const c of childrenOf(el)) collectTextareas(c);
+  // 分段收集，保留标题层级供 section 筛选。
+  const rootSegments = [{ level: 0, headingLine: null, headingText: null, lines: [] }];
+  let activeSegments = rootSegments;
+  const headings = [];
+  const seenHeadings = new Set();
+  const visitedDocs = new WeakSet();
+  visitedDocs.add(doc);
+  const currentSeg = () => activeSegments[activeSegments.length - 1];
+  const pushLine = (line) => {
+    const s = String(line || '');
+    if (s.trim().length === 0) return;
+    currentSeg().lines.push(s);
   };
-  collectTextareas(root);
+  const pushHeading = (level, text) => {
+    const clean = normWs(text);
+    if (!clean) return;
+    const line = '#'.repeat(level) + ' ' + clean;
+    if (!seenHeadings.has(line) && headings.length < opts.maxHeadings) {
+      seenHeadings.add(line);
+      headings.push(line);
+    }
+    activeSegments.push({ level, headingLine: line, headingText: clean, lines: [line] });
+  };
 
-  const isDuplicateCodeContainer = (el) => {
-    if (textareaFingerprints.length === 0) return false;
+  const createFrameCtx = (docRoot, frameDepth, ctxHref, ctxOrigin) => {
+    const readonlyTextareas = [];
+    const textareaAncestors = new Set();
+    const textareaFingerprints = [];
+    const seenCollect = new WeakSet();
+    const collectTextareas = (el) => {
+      if (!el || el.nodeType !== 1) return;
+      if (seenCollect.has(el)) return;
+      seenCollect.add(el);
+      if (styleHidden(el)) return;
+      const t = tagOf(el);
+      if (SKIP_TAGS[t] || NOISE_TAGS[t]) return;
+      if (isReadonlyTextarea(el)) {
+        const val = String(el.value || '').replace(/\\r\\n/g, '\\n').replace(/\\r/g, '\\n');
+        const nonWs = val.replace(/\\s+/g, '');
+        const first40 = nonWs.slice(0, 40);
+        const lineSet = new Set();
+        const lines = val.split('\\n');
+        for (const ln of lines) {
+          const key = ln.replace(/\\s+/g, '');
+          if (key.length >= 10) lineSet.add(key);
+        }
+        readonlyTextareas.push(el);
+        textareaFingerprints.push({ el, first40, lineSet, nonWsLen: nonWs.length });
+        let cur = parentElementOf(el);
+        let g = 0;
+        while (cur && g < 128) {
+          textareaAncestors.add(cur);
+          cur = parentElementOf(cur);
+          g += 1;
+        }
+        return;
+      }
+      for (const c of effectiveChildren(el)) collectTextareas(c);
+    };
+    collectTextareas(docRoot);
+    return {
+      depth: frameDepth,
+      href: ctxHref,
+      origin: ctxOrigin,
+      readonlyTextareas,
+      textareaAncestors,
+      textareaFingerprints,
+      visited: new WeakSet(),
+    };
+  };
+
+  const isDuplicateCodeContainer = (el, fctx) => {
+    if (fctx.textareaFingerprints.length === 0) return false;
     if (!el || el.nodeType !== 1) return false;
-    if (textareaAncestors.has(el) || readonlyTextareas.includes(el)) return false;
+    if (fctx.textareaAncestors.has(el) || fctx.readonlyTextareas.includes(el)) return false;
     const t = tagOf(el);
     if (t === 'H1' || t === 'H2' || t === 'H3' || t === 'H4' || t === 'H5' || t === 'H6') return false;
     const raw = String(el.textContent || '');
     if (raw.trim().length < 20) return false;
     const nonWs = raw.replace(/\\s+/g, '');
     if (nonWs.length < 20) return false;
-    for (const fp of textareaFingerprints) {
+    for (const fp of fctx.textareaFingerprints) {
       if (fp.first40.length >= 20 && nonWs.startsWith(fp.first40)) {
         return true;
       }
@@ -338,31 +413,13 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return false;
   };
 
-  // 分段收集，保留标题层级供 section 筛选。
-  const segments = [{ level: 0, headingLine: null, headingText: null, lines: [] }];
-  const headings = [];
-  const seenHeadings = new Set();
-  const currentSeg = () => segments[segments.length - 1];
-  const pushLine = (line) => {
-    const s = String(line || '');
-    if (s.trim().length === 0) return;
-    currentSeg().lines.push(s);
-  };
-  const pushHeading = (level, text) => {
-    const clean = normWs(text);
-    if (!clean) return;
-    const line = '#'.repeat(level) + ' ' + clean;
-    if (!seenHeadings.has(line) && headings.length < opts.maxHeadings) {
-      seenHeadings.add(line);
-      headings.push(line);
-    }
-    segments.push({ level, headingLine: line, headingText: clean, lines: [line] });
-  };
-
-  const renderInline = (node, inHeading, inLink) => {
+  const renderInline = (node, inHeading, inLink, fctx, inlineSeen) => {
     if (!node) return '';
     if (node.nodeType === 3) return String(node.nodeValue || '');
     if (node.nodeType !== 1) return '';
+    const seen = inlineSeen || new WeakSet();
+    if (seen.has(node)) return '';
+    seen.add(node);
     const t = tagOf(node);
     if (SKIP_TAGS[t] || NOISE_TAGS[t]) return '';
     if (isHiddenElement(node, false)) return '';
@@ -382,19 +439,19 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     }
     if (t === 'A') {
       if (inHeading && isEmptyOrIconAnchor(node)) return '';
-      const text = normWs(childNodesOf(node).map((c) => renderInline(c, inHeading, true)).join(''));
+      const text = normWs(effectiveChildNodes(node).map((c) => renderInline(c, inHeading, true, fctx, seen)).join(''));
       if (!text) {
         const altLabel = normWs(attrOf(node, 'aria-label') || '');
         if (inHeading || !altLabel || /permalink|anchor/i.test(altLabel)) return '';
-        const h = resolveHref(attrOf(node, 'href'));
+        const h = resolveHref(attrOf(node, 'href'), fctx.href, fctx.origin);
         return h ? '[' + altLabel + '](' + h + ')' : '';
       }
       if (inHeading) return text;
       if (inLink) return text;
-      const href = resolveHref(attrOf(node, 'href'));
+      const href = resolveHref(attrOf(node, 'href'), fctx.href, fctx.origin);
       return href ? '[' + text + '](' + href + ')' : text;
     }
-    const inner = childNodesOf(node).map((c) => renderInline(c, inHeading, inLink)).join('');
+    const inner = effectiveChildNodes(node).map((c) => renderInline(c, inHeading, inLink, fctx, seen)).join('');
     if (BLOCK_TAGS[t] || t === 'BUTTON') {
       return inner ? ' ' + inner + ' ' : '';
     }
@@ -402,23 +459,25 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
   };
 
   const isDirectChildOfTable = (el, tableEl) => {
-    let p = el.parentElement || (el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null);
+    let p = parentElementOf(el);
     let g = 0;
     while (p && p !== tableEl && g < 32) {
       const pt = tagOf(p);
       const pr = roleOf(p);
       if (pt === 'TABLE' || TABLE_ROLES[pr]) return false;
-      p = p.parentElement || (p.parentNode && p.parentNode.nodeType === 1 ? p.parentNode : null);
+      p = parentElementOf(p);
       g += 1;
     }
     return p === tableEl;
   };
 
-  const renderTable = (tableEl) => {
+  const renderTable = (tableEl, fctx) => {
     const rows = [];
+    const seenRows = new WeakSet();
     const collectRows = (el) => {
-      for (const c of childrenOf(el)) {
-        if (c.nodeType !== 1) continue;
+      for (const c of effectiveChildren(el)) {
+        if (c.nodeType !== 1 || seenRows.has(c)) continue;
+        seenRows.add(c);
         const ct = tagOf(c);
         const cr = roleOf(c);
         if (SKIP_TAGS[ct] || NOISE_TAGS[ct] || isHiddenElement(c, false)) continue;
@@ -433,14 +492,16 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     collectRows(tableEl);
     for (const row of rows) {
       const cells = [];
+      const seenCells = new WeakSet();
       const collectCells = (el) => {
-        for (const c of childrenOf(el)) {
-          if (c.nodeType !== 1) continue;
+        for (const c of effectiveChildren(el)) {
+          if (c.nodeType !== 1 || seenCells.has(c)) continue;
+          seenCells.add(c);
           const ct = tagOf(c);
           const cr = roleOf(c);
           if (SKIP_TAGS[ct] || NOISE_TAGS[ct] || isHiddenElement(c, false)) continue;
           if (CELL_TAGS[ct] || CELL_ROLES[cr]) {
-            const text = normWs(renderInline(c, false, false)).replace(/\\|/g, '\\\\|');
+            const text = normWs(renderInline(c, false, false, fctx)).replace(/\\|/g, '\\\\|');
             if (text.length > 0 && cells[cells.length - 1] !== text) {
               cells.push(text);
             }
@@ -464,11 +525,12 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     A: 1, SPAN: 1, STRONG: 1, EM: 1, B: 1, I: 1, U: 1, S: 1, SMALL: 1, SUB: 1, SUP: 1,
     CODE: 1, KBD: 1, SAMP: 1, MARK: 1, ABBR: 1, CITE: 1, Q: 1, TIME: 1, IMG: 1, BR: 1,
   };
-  const isBlockNode = (node) => {
+  const isBlockNode = (node, fctx) => {
     if (!node || node.nodeType !== 1) return false;
-    if (textareaAncestors.has(node)) return true;
+    if (fctx.textareaAncestors.has(node)) return true;
     const t = tagOf(node);
-    if (BLOCK_TAGS[t] || t === 'TEXTAREA') return true;
+    if (BLOCK_TAGS[t] || t === 'TEXTAREA' || t === 'IFRAME' || t === 'SLOT') return true;
+    if (hasTraversableShadow(node) && !isTimeElement(node)) return true;
     const r = roleOf(node);
     if (TABLE_ROLES[r] || r === 'heading') return true;
     // 自定义元素容器（如 <react-app>、<turbo-frame>、<include-fragment>、<ytd-app> 等）
@@ -485,13 +547,72 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return false;
   };
 
-  const walkBlock = (el) => {
+  const walkBlock = (el, fctx) => {
     if (!el || el.nodeType !== 1) return;
+    if (fctx.visited.has(el)) return;
+    fctx.visited.add(el);
     const t = tagOf(el);
     if (SKIP_TAGS[t] || NOISE_TAGS[t]) return;
-    const holdsTextarea = textareaAncestors.has(el);
+    const holdsTextarea = fctx.textareaAncestors.has(el);
     if (isHiddenElement(el, holdsTextarea || isReadonlyTextarea(el))) return;
-    if (isDuplicateCodeContainer(el)) return;
+    if (isDuplicateCodeContainer(el, fctx)) return;
+
+    if (t === 'IFRAME') {
+      const rawSrc = String(attrOf(el, 'src') || '').trim();
+      const nonBlankSrc = rawSrc.length > 0 && !/^(?:about:blank|javascript:|data:)/i.test(rawSrc) ? rawSrc : '';
+      let childDoc = null;
+      let accessDenied = false;
+      try {
+        childDoc = el.contentDocument || null;
+      } catch {
+        accessDenied = true;
+      }
+      if (!accessDenied && childDoc && (childDoc.body || childDoc.documentElement)) {
+        if (fctx.depth >= 3 || visitedDocs.has(childDoc)) return;
+        visitedDocs.add(childDoc);
+        let childHref = fctx.href;
+        const isUsableFrameHref = (href) => typeof href === 'string' && href.length > 0 && !/^about:(?:blank|srcdoc)$/i.test(href);
+        try {
+          if (childDoc.location && isUsableFrameHref(childDoc.location.href)) {
+            childHref = childDoc.location.href;
+          } else if (el.contentWindow && el.contentWindow.location && isUsableFrameHref(el.contentWindow.location.href)) {
+            childHref = el.contentWindow.location.href;
+          } else if (nonBlankSrc) {
+            childHref = fctx.href ? new URL(nonBlankSrc, fctx.href).href : nonBlankSrc;
+          }
+        } catch {}
+        let childOrigin = fctx.origin;
+        try {
+          if (childHref) {
+            const parsedOrigin = new URL(childHref).origin;
+            if (parsedOrigin && parsedOrigin !== 'null') childOrigin = parsedOrigin;
+          }
+        } catch {}
+        const childRoot = pickRootIn(childDoc);
+        if (!childRoot) return;
+        const prevSegments = activeSegments;
+        const childSegments = [{ level: 0, headingLine: null, headingText: null, lines: [] }];
+        activeSegments = childSegments;
+        const childCtx = createFrameCtx(childRoot, fctx.depth + 1, childHref, childOrigin);
+        walkBlock(childRoot, childCtx);
+        activeSegments = prevSegments;
+        const hasContent = childSegments.some((seg) => seg.lines.length > 0);
+        if (hasContent) {
+          const resolvedSrc = nonBlankSrc ? resolveHref(nonBlankSrc, fctx.href, fctx.origin) || nonBlankSrc : '';
+          const label = normWs(attrOf(el, 'title') || childDoc.title || '') || resolvedSrc || 'embedded';
+          pushLine('[iframe: ' + label + ']');
+          // 扁平并入当前父段落，避免子框架标题劫持 iframe 之后的父文档内容或干扰 section 筛选。
+          for (const seg of childSegments) {
+            for (const ln of seg.lines) currentSeg().lines.push(ln);
+          }
+        }
+        return;
+      }
+      if (nonBlankSrc && (/^https?:/i.test(nonBlankSrc) || nonBlankSrc.startsWith('/'))) {
+        pushLine('[cross-origin iframe: ' + nonBlankSrc + ']');
+      }
+      return;
+    }
 
     if (isReadonlyTextarea(el)) {
       pushLine(formatFencedCode(el.value));
@@ -500,7 +621,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
 
     const hLevel = headingLevelOf(el);
     if (hLevel > 0) {
-      const hText = renderInline(el, true, false);
+      const hText = renderInline(el, true, false, fctx);
       pushHeading(hLevel, hText);
       return;
     }
@@ -512,20 +633,20 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     }
 
     if (t === 'TABLE' || TABLE_ROLES[roleOf(el)]) {
-      renderTable(el);
+      renderTable(el, fctx);
       return;
     }
 
     if (t === 'DETAILS') {
-      const kids = childrenOf(el);
+      const kids = effectiveChildren(el);
       const summary = kids.find((k) => tagOf(k) === 'SUMMARY');
-      const summaryText = summary ? normWs(renderInline(summary, false, false)) : '';
+      const summaryText = summary ? normWs(renderInline(summary, false, false, fctx)) : '';
       const isOpen = Boolean(el.open) || hasAttrOf(el, 'open');
       pushLine((isOpen ? '▾ [open] ' : '▸ [closed] ') + summaryText);
       if (isOpen) {
         for (const k of kids) {
           if (k === summary) continue;
-          walkBlock(k);
+          walkBlock(k, fctx);
         }
       }
       return;
@@ -542,12 +663,12 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
         inlineBuf.length = 0;
         if (txt) pushLine('- ' + txt);
       };
-      for (const child of childNodesOf(el)) {
-        if (isBlockNode(child)) {
+      for (const child of effectiveChildNodes(el)) {
+        if (isBlockNode(child, fctx)) {
           flushInline();
-          walkBlock(child);
+          walkBlock(child, fctx);
         } else {
-          inlineBuf.push(renderInline(child, false, false));
+          inlineBuf.push(renderInline(child, false, false, fctx));
         }
       }
       flushInline();
@@ -555,7 +676,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     }
 
     if (t === 'P' || t === 'BLOCKQUOTE' || t === 'FIGCAPTION' || t === 'DT' || t === 'DD' || t === 'SUMMARY') {
-      const raw = renderInline(el, false, false);
+      const raw = renderInline(el, false, false, fctx);
       const lines = raw.split('\\n').map(normWs).filter(Boolean);
       for (const ln of lines) {
         pushLine(t === 'BLOCKQUOTE' ? '> ' + ln : ln);
@@ -569,7 +690,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
       return;
     }
 
-    // 通用容器（div / section / article / main / ul / ol 等）：合并连续内联片段，遇块级元素递归。
+    // 通用容器（div / section / article / main / ul / ol / shadow host / slot 等）：合并连续内联片段，遇块级元素递归。
     const inlineBuf = [];
     const flushInline = () => {
       const joined = inlineBuf.join('');
@@ -577,18 +698,19 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
       const lines = joined.split('\\n').map(normWs).filter(Boolean);
       for (const ln of lines) pushLine(ln);
     };
-    for (const child of childNodesOf(el)) {
-      if (isBlockNode(child)) {
+    for (const child of effectiveChildNodes(el)) {
+      if (isBlockNode(child, fctx)) {
         flushInline();
-        walkBlock(child);
+        walkBlock(child, fctx);
       } else {
-        inlineBuf.push(renderInline(child, false, false));
+        inlineBuf.push(renderInline(child, false, false, fctx));
       }
     }
     flushInline();
   };
 
-  walkBlock(root);
+  walkBlock(root, createFrameCtx(root, 0, baseHref, baseOrigin));
+  const segments = rootSegments;
 
   let outputText = '';
   let sectionMatched = undefined;

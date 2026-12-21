@@ -2,10 +2,10 @@
 # Sharp-Wish Spec: 网页工具大步化与低摩擦收敛（P3.2）
 
 - **目标路径**：`.sharp-wish/webpage-execute-p32-big-step-unification.md`
-- **基线**：`5317d79`（第 6-7 轮本地已提交，未推送；含 AC-20/21/23/24/25；SDK 保持 `v2.2`）
-- **最终目标**：**让模型以尽可能少的决策、尽可能少的上下文、尽可能低的错误概率，完成真实网页任务。**
+- **基线**：`83204f0`（第 8 轮已本地提交，未推送；含 AC-27 ~ AC-30 与 `AGENTS.md` 最终目标定位更新；SDK 保持 `v2.2`）
+- **最终目标**：**让模型以尽可能少的决策、尽可能少的上下文、尽可能低的错误概率，完成真实网页任务（含日常网页浏览与信息核查采集，以及 AI 辅助开发期的端到端功能验收与探索性 QA；定位上与 CI 确定性回归测试互补，不替代后者）。**
 - **架构原则**：普通调用与 PTC（宿主脚本编排）共用同一套网页工具契约与执行实现；宿主负责通用编程与文件交付，插件专注降低网页**探测、组合、消歧与恢复**成本。
-- **当前状态**：`working`（`5317d79` 已本地提交，未推送；第 8 轮 **AC-27 ~ AC-30 全部通过**，工作区改动待用户检查与提交授权）。截至 2026-12-21 14:17（第 8 轮最终串行复测完结）：确定性回归全绿（`typecheck`、`check:tab-lease` 0 faults & 8/8 mutations、`execute-eval.test.mjs` 12/12、`vitest` **1756/1756**、静态预算全部低于原上限）；同模型（`google / gemini-4-helium High`）真实公网 GitHub G1 × 2 实测实现**结构性跃升**——总轮次 **13.5 → 10.5 → 4.5（较 R7 −57.1%、较 R6 −66.7%，`g1-2` 仅 4 轮）**、总上下文 **433.0K → 351.7K → 190.2K（较 R7 −45.9%、较 R6 −56.1%，`g1-2` 164.2K）**、端到端耗时 **141.8s → 99.2s → 61.9s（较 R7 −37.6%、较 R6 −56.3%）**、`webpage_execute` 盲探 **11.0 → 6.0 → 2.0（较 R6 −81.8%）**，事实准确率保持 **2/2（100%）** 零错误零绕过；测试实例 `portable-test` 保持运行供检查。
+- **当前状态**：`working`（`83204f0` 已推送至 `origin/main`；第 9 轮第一梯队 **AC-31 ~ AC-33 与 AC-34 核心验证已完成**——确定性回归全绿，真机 Dev-QA 覆盖自动报错冒泡、`Shift+Enter` 组合键与脱敏 `network_body` 零泄露，`view="content"` 的 Shadow DOM/iframe 由确定性单测覆盖）。截至 2026-12-21 14:47（第 9 轮完结）：确定性回归全绿（`typecheck`、`check:tab-lease` 0 faults & 8/8 mutations、`execute-eval.test.mjs` 12/12、`vitest` **1770/1770**、静态预算全部低于原上限）；`google / gemini-4-helium High` 单轮 Dev-QA 真实桌面实测（`session-815bee97-57b2-4e83-b62c-ca91a646a650`，46s / 6 步 / 181.1K / 0 错误 / 5 项金丝雀凭据 **0 泄露**）端到端验证通过；测试实例 `portable-test` 保持运行供检查。
 
 ---
 
@@ -139,6 +139,29 @@
   - `pnpm typecheck`、`pnpm check:tab-lease`（因触及 `src/browser/`）、`node --test scripts/execute-eval.test.mjs`、全量 `vitest`（含新增内容提取/契约/互斥/安全单测）、`pnpm build` 全绿；
   - 全量同步 `lib\*` 至 `D:\dsh-build\portable-test`（相对导入缺失 0，SHA256 核对一致），重启测试实例并执行 **GitHub G1 × 2**（同模型 `google / gemini-4-helium High`、同单行 prompt，证据落盘 `.probes/eval-results-p32-helium-h-github/`）；
   - **显著跃升目标**：对比第 7 轮（均 10.5 轮 / 351.7K / 99.2s / 6.0 execute），均轮次降至 **≤ 6.0 轮（理想 4–5 轮）**、总上下文降至 **≤ 220K**、均耗时降至 **≤ 55s**、`webpage_execute` 盲探大幅下降、事实准确率保持 **2/2（100%）** 零绕过、标签全清，归档至复测记录第 13 节。
+
+### 第 9 轮第一梯队验收项（AC-31 ~ AC-34，开发验收与日常浏览双受益）
+
+聚焦「零额外噪声、直接击中开发期 E2E QA 与现代 Web 应用交互硬伤」的三项高杠杆能力，不新增工具（维持 `WEB_TOOL_COUNT=15`）、不放宽任何静态预算上限：
+
+- **AC-31（零噪声运行期错误自动冒泡——`page_errors` + `failed_requests`）**：
+  - `src/browser-cdp/console.ts`：新增订阅 `Runtime.exceptionThrown`（`level: 'error'`、`source: 'runtime'`，含异常描述与可选位置）以捕获未捕获 JS 异常与未处理 Promise 拒绝；为每条缓冲条目赋予单调序号 `seq`（通过 `BrowserConsoleEntry.seq?` 透出，不改 `CONSOLE_ENTRY_SCHEMA`）。
+  - `src/tool-browser/tools/observation.ts`、`mutations.ts`、`index.ts`：
+    - 在 `webpage_navigate(observe:true)` 及 `click`/`press`（`observe:true` 或 `wait_text`）观察成功时，复用同一趟 `network(list)` 提取 `failed_requests`（新出现或当前文档的 `status >= 400` 或 `errorText !== undefined`，最新在前最多 5 条，含 `request_id`/`method`/`status`/`error_text`/`url`），并按 `consoleSummary: enabled.console` 做 `console(level:'error')` 基线差集提取 `page_errors`（最多 5 条，每条简短裁剪 ≤ 300 字符）；
+    - **0 字符无噪声**：页面健康（无新错）时字段完全省略、文本渲染增加 **0 字符**；
+    - **失败不丢回执**：动作派发后任何错误采样异常一律吞掉，绝不掩盖已派发回执或重复派发；取消信号保持原语义。
+- **AC-32（`webpage_input(action="press")` 组合键 `modifiers` + `page-content.ts` 开放 Shadow DOM 与同源 `iframe`）**：
+  - `modifiers`：`BrowserMutationRequest`（`press`）、`webpage_input` schema 与参数校验新增可选 `modifiers?: ('Alt' | 'Control' | 'Meta' | 'Shift')[]`（仅 `action="press"` 允许，禁止重复与未知键）；`provider.ts` 派发真实 CDP 修饰键 `rawKeyDown` → 主键 `keyDown`（带位掩码 `Alt=1, Control=2, Meta=4, Shift=8`；含 `Control`/`Meta`/`Alt` 时省略 `text` 并在标准编辑组合键时附带 `commands`，`Shift+Enter` 保留 `text: '\r'` 以支持换行）→ 主键 `keyUp` → 逆序修饰键 `keyUp`（尊重 `assertInputNotRevoked` 且保证抬起）；`ops.press` 同步支持可选 `modifiers`（保持 C-1 契约统一）。
+  - `page-content.ts`：通用遍历开放 `el.shadowRoot`（`<slot>` 优先展开 `assignedNodes({ flatten: true })`，空则回退 slot 默认内容，不重复遍历 light DOM，配合 `WeakSet` 防循环，祖先链穿过 `ShadowRoot.host`）；通用遍历可见同源 `iframe.contentDocument`（递归深度上限 3，用 iframe 自身 `origin/href` 解析相对链接，非空时附 `[iframe: <title或src>]`，空框架 0 噪声；有效 URL 的跨源 iframe 标单行 `[cross-origin iframe: <src>]`）。
+- **AC-33（`webpage_debug(action="network_body")` 脱敏请求体 `postData` 与关键请求/响应头）**：
+  - `src/browser-cdp/network.ts`：在 `onRequest`/`onResponse` 入库前即按严格规则脱敏并有界存储 `requestHeaders`、`responseHeaders`（最多 40 项、单值 ≤ 500 字符）与 `postData`（上限 8_000 字符，记录 `hasPostData` 与 `postDataTruncated`）；`body(requestId)` 在 `hasPostData && !postData` 时 best-effort 调 `Network.getRequestPostData`（失败不影响响应体读取）；
+  - **严格脱敏**：敏感头（`authorization`/`proxy-authorization`/`cookie`/`set-cookie`/`x-api-key`/`x-auth-token`/`x-csrf-token` 等正则匹配）及 JSON/urlencoded `postData` 中的凭据字段（`password`/`secret`/`token`/`api_key`/`authorization`/`cookie` 等）一律替换为 `"[REDACTED]"`；
+  - `src/browser/types.ts`、`provider.ts`、`diagnostics.ts`：`network_body` 输出与文本渲染附带 `request_method`、`request_url`、`http_status`、`request_headers`、`response_headers`、`request_post_data`、`request_post_data_truncated`（缓存命中同样保留完整元数据）；`network_list` 条目按需附 `has_post_data: true`。
+- **AC-34（静态预算守线 + 全量确定性回归 + 单次低成本 Dev-QA 真实桌面验收）**：
+  - 维持 `WEB_TOOL_COUNT=15` 及 `index.test.ts` 全部原静态预算上限不变（`prompt ≤ 6_500`、`initial ≤ 2_500`、`base ≤ 7_500`、`totalSchema ≤ 12_000`、`grandTotal ≤ 21_000`）；
+  - `pnpm typecheck`、`pnpm check:tab-lease`、`node --test scripts/execute-eval.test.mjs`、全量 `vitest`、`pnpm build` 全部通过；
+  - 全量同步 `lib\*` 至 `D:\dsh-build\portable-test`（相对导入缺失 0，SHA256 一致），经 CDP 9333 优雅重启测试实例（不动 `D:\app\dsh`）；
+  - 用 `127.0.0.1` 临时本地 Dev-QA 靶场以同模型 `google / gemini-4-helium High` 仅执行 **1 轮短会话** 端到端实测全部第一梯队能力（Shadow DOM + 同源 `iframe` 正文、Shift+Enter 换行 vs Enter 提交、点击静默 `console.error` + `500` 自动冒泡、`422` `POST` 错参通过脱敏 `postData` 精准定位且 `Authorization` 凭据零泄露），验收后停靶场删临时脚本，归档至复测记录第 14 节并保持测试实例运行供检查。
 
 ---
 

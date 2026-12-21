@@ -306,6 +306,63 @@ describe('ConsoleCollector', () => {
     expect(collector.read({ limit: 50 }).entries).toHaveLength(1)
     expect(collector.read({ limit: 50, allDocuments: true }).entries).toHaveLength(2)
   })
+
+  it('captures Runtime.exceptionThrown with description/location and assigns monotonic seq (AC-31)', () => {
+    const socket = new EventSocket()
+    const collector = new ConsoleCollector(new CdpConnection(socket))
+
+    socket.emit('Runtime.consoleAPICalled', rtParams(1000, 'first log', 'log', 1))
+    socket.emit('Runtime.exceptionThrown', {
+      timestamp: 2000,
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught',
+        url: 'https://app.example/main.js',
+        lineNumber: 41,
+        exception: { description: 'TypeError: cannot read x' },
+      },
+    })
+    socket.emit('Runtime.exceptionThrown', {
+      timestamp: 3000,
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught Promise rejection',
+        url: 'https://app.example/chunk.js',
+        lineNumber: 9,
+      },
+    })
+    socket.emit('Runtime.exceptionThrown', {
+      timestamp: 4000,
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught',
+        url: 'https://app.example/stack.js',
+        lineNumber: 1,
+        exception: { description: 'Error: boom\n  at foo (https://app.example/stack.js:2:5)' },
+      },
+    })
+    socket.emit('Runtime.exceptionThrown', {
+      timestamp: 4500,
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught (in promise)',
+        exception: { type: 'string', value: 'bad token format' },
+      },
+    })
+    socket.emit('Log.entryAdded', logParams(5000, 'log error', 'javascript', 'error'))
+
+    const all = collector.read({ limit: 10 }).entries
+    expect(all.map(e => e.seq)).toEqual([6, 5, 4, 3, 2, 1])
+
+    const errors = collector.read({ limit: 10, level: 'error' }).entries
+    expect(errors).toHaveLength(5)
+    expect(errors[0]).toMatchObject({ source: 'log', level: 'error', text: 'log error', seq: 6 })
+    expect(errors[1]).toMatchObject({ source: 'runtime', level: 'error', text: 'Uncaught (in promise): bad token format', seq: 5 })
+    expect(errors[2]).toMatchObject({ source: 'runtime', level: 'error', seq: 4 })
+    expect(errors[2]?.text).toBe('Error: boom\n  at foo (https://app.example/stack.js:2:5)')
+    expect(errors[3]).toMatchObject({ source: 'runtime', level: 'error', text: 'Uncaught Promise rejection (https://app.example/chunk.js:10)', seq: 3 })
+    expect(errors[4]).toMatchObject({ source: 'runtime', level: 'error', text: 'TypeError: cannot read x (https://app.example/main.js:42)', seq: 2 })
+  })
 })
 
 describe('normalizeTimestamp', () => {

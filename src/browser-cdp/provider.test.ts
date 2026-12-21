@@ -5255,4 +5255,99 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
     expect(secondContent.epoch).toBe(initialEpoch)
     expect(provider.lookupBackend('tab-1', 102)?.ref).toBe(firstRef)
   })
+
+  it('press 支持组合键 modifiers，无 modifiers 保持旧两次派发不变，异常时仍在 finally 逆序抬起（AC-32）', async () => {
+    const chrome = new FakeChrome()
+    chrome.axeNodes = [
+      {
+        nodeId: '1',
+        backendDOMNodeId: 101,
+        role: { value: 'RootWebArea' },
+        name: { value: 'Example' },
+        childIds: ['2'],
+      },
+      {
+        nodeId: '2',
+        backendDOMNodeId: 102,
+        role: { value: 'button' },
+        name: { value: '打开' },
+        parentId: '1',
+      },
+    ]
+    const provider = new CdpBrowserProvider({}, chrome.transport())
+    await provider.open({ url: 'https://example.com/' })
+    const initial = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+    if (initial.kind !== 'snapshot') throw new Error('expected snapshot')
+    const ref = initial.refs.find(r => r.role === 'button')!.ref
+
+    const keyEvents = (start: number) => chrome.calls
+      .slice(start)
+      .filter(call => call.method === 'Input.dispatchKeyEvent')
+      .map(call => call.params)
+
+    // 1. 无 modifiers：精确保持旧的两次派发且无多余字段。
+    let mark = chrome.calls.length
+    await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'Enter' })
+    const plain = keyEvents(mark)
+    expect(plain).toHaveLength(2)
+    expect(plain[0]).toMatchObject({ type: 'keyDown', key: 'Enter', text: '\r' })
+    expect(plain[0]).not.toHaveProperty('modifiers')
+    expect(plain[1]).toMatchObject({ type: 'keyUp', key: 'Enter' })
+
+    // 2. Shift+Enter：保留 text: '\r' 以换行，bit=8。
+    mark = chrome.calls.length
+    await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'Enter', modifiers: ['Shift'] })
+    expect(keyEvents(mark)).toEqual([
+      { type: 'rawKeyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16, modifiers: 8 },
+      { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 8, text: '\r' },
+      { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 8 },
+      { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, nativeVirtualKeyCode: 16, modifiers: 0 },
+    ])
+
+    // 3. Control+a：省略 text，附带 commands: ['selectAll']。
+    mark = chrome.calls.length
+    await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'a', modifiers: ['Control'] })
+    const ctrlA = keyEvents(mark)
+    expect(ctrlA[1]).toMatchObject({ type: 'keyDown', key: 'a', modifiers: 2, commands: ['selectAll'] })
+    expect(ctrlA[1]).not.toHaveProperty('text')
+    expect(ctrlA[3]).toMatchObject({ type: 'keyUp', key: 'Control', modifiers: 0 })
+
+    // 4. Control+k：省略 text，无 commands。
+    mark = chrome.calls.length
+    await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'k', modifiers: ['Control'] })
+    const ctrlK = keyEvents(mark)
+    expect(ctrlK[1]).toMatchObject({ type: 'keyDown', key: 'k', modifiers: 2 })
+    expect(ctrlK[1]).not.toHaveProperty('text')
+    expect(ctrlK[1]).not.toHaveProperty('commands')
+
+    // 4b. Control+Shift+z -> redo；Control+Shift+a 不误附带 selectAll。
+    mark = chrome.calls.length
+    await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'z', modifiers: ['Control', 'Shift'] })
+    const ctrlShiftZ = keyEvents(mark)
+    expect(ctrlShiftZ[2]).toMatchObject({ type: 'keyDown', key: 'z', modifiers: 10, commands: ['redo'] })
+    mark = chrome.calls.length
+    await provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'a', modifiers: ['Control', 'Shift'] })
+    const ctrlShiftA = keyEvents(mark)
+    expect(ctrlShiftA[2]).toMatchObject({ type: 'keyDown', key: 'a', modifiers: 10 })
+    expect(ctrlShiftA[2]).not.toHaveProperty('commands')
+
+    // 5. 多修饰键 Control+Shift 逆序抬起，且主键 keyDown 抛错时仍释放修饰键。
+    let injected = false
+    chrome.onCall = (method, params) => {
+      if (!injected && method === 'Input.dispatchKeyEvent' && params['type'] === 'keyDown' && params['key'] === 'z') {
+        injected = true
+        throw new Error('simulated keyDown failure')
+      }
+    }
+    mark = chrome.calls.length
+    await expect(provider.mutate({ kind: 'press', sessionId: 'tab-1', ref, key: 'z', modifiers: ['Control', 'Shift'] }))
+      .rejects.toThrow(/simulated keyDown failure/)
+    const aborted = keyEvents(mark)
+    expect(aborted.map(e => `${String(e['type'])}:${String(e['key'])}:${String(e['modifiers'])}`)).toEqual([
+      'rawKeyDown:Control:2',
+      'rawKeyDown:Shift:10',
+      'keyUp:Shift:2',
+      'keyUp:Control:0',
+    ])
+  })
 })
