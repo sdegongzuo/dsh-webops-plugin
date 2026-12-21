@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FILL_FUNCTION } from './page-scripts.ts'
+import { COMPOSE_PREP_FUNCTION, FILL_FUNCTION, TRANSIENT_OVERLAY_PROBE_EXPRESSION } from './page-scripts.ts'
 
 function fill(element: object, value: string): string {
   const script = new Function(`return ${FILL_FUNCTION}`) as () => (this: object, value: string) => string
@@ -133,3 +133,95 @@ describe('FILL_FUNCTION 可疑目标诊断（inspect=true）', () => {
     }
   })
 })
+
+describe('COMPOSE_PREP_FUNCTION', () => {
+  function prep(element: object, value: string, windowObj: unknown = {}, documentObj: unknown = {}) {
+    const script = new Function('window', 'document', `return ${COMPOSE_PREP_FUNCTION}`) as (w: unknown, d: unknown) => (this: object, value: string) => string
+    return script(windowObj, documentObj).call(element, value)
+  }
+
+  it('普通输入框聚焦、全选并返回 value', () => {
+    let focused = 0, selected = 0
+    const input = {
+      tagName: 'INPUT', type: 'text', maxLength: -1, value: '旧',
+      focus: () => { focused += 1 }, select: () => { selected += 1 },
+    }
+    expect(prep(input, '新值')).toBe('value')
+    expect(focused).toBe(1)
+    expect(selected).toBe(1)
+  })
+
+  it('拒绝禁用、只读、超长和非文本类型且不聚焦', () => {
+    let focused = 0
+    const base = { tagName: 'INPUT', type: 'text', maxLength: -1, value: '', focus: () => { focused += 1 }, select: () => undefined }
+    expect(prep({ ...base, disabled: true }, 'x')).toBe('disabled')
+    expect(prep({ ...base, readOnly: true }, 'x')).toBe('readonly')
+    expect(prep({ ...base, maxLength: 2 }, 'abc')).toBe('maxlength')
+    expect(prep({ ...base, type: 'checkbox' }, 'x')).toBe('noneditable')
+    expect(prep({ tagName: 'DIV', isContentEditable: false }, 'x')).toBe('noneditable')
+    expect(focused).toBe(0)
+  })
+
+  it('contenteditable 聚焦并全选内容返回 editable', () => {
+    const calls: string[] = []
+    const range = { selectNodeContents: (node: unknown) => { calls.push('selectNode:' + String(node === editable)) } }
+    const selection = {
+      removeAllRanges: () => { calls.push('remove') },
+      addRange: (value: unknown) => { calls.push('add:' + String(value === range)) },
+    }
+    const editable = {
+      tagName: 'DIV', isContentEditable: true,
+      focus: () => { calls.push('focus') },
+      getAttribute: () => null,
+    }
+    const windowObj = { getSelection: () => selection }
+    const documentObj = { createRange: () => range }
+    expect(prep(editable, '你好', windowObj, documentObj)).toBe('editable')
+    expect(calls).toEqual(['focus', 'selectNode:true', 'remove', 'add:true'])
+  })
+})
+
+describe('TRANSIENT_OVERLAY_PROBE_EXPRESSION', () => {
+  function probe(elements: Record<string, unknown>[], popovers: Record<string, unknown>[] = [], layered: Record<string, unknown>[] = []) {
+    const documentObj = {
+      querySelectorAll: (selector: string) => selector.includes('popover') ? popovers : selector.includes('body >') ? layered : elements,
+    }
+    const windowObj = { innerWidth: 1000, innerHeight: 800 }
+    const style = (el: Record<string, unknown>) => el['style'] ?? { display: 'block', visibility: 'visible', opacity: '1' }
+    const script = new Function('window', 'document', 'getComputedStyle', `return ${TRANSIENT_OVERLAY_PROBE_EXPRESSION}`) as (
+      w: unknown, d: unknown, g: (el: Record<string, unknown>) => unknown,
+    ) => boolean
+    return script(windowObj, documentObj, style)
+  }
+  const visible = (role: string, extra: Record<string, unknown> = {}) => ({
+    tagName: 'DIV', getAttribute: (name: string) => name === 'role' ? role : null,
+    getBoundingClientRect: () => ({ left: 100, top: 100, right: 300, bottom: 260, width: 200, height: 160 }),
+    ...extra,
+  })
+
+  it('可见 menu/dialog 触发回退全页，隐藏或移出视口不触发', () => {
+    expect(probe([visible('menu')])).toBe(true)
+    expect(probe([visible('dialog')])).toBe(true)
+    expect(probe([])).toBe(false)
+    expect(probe([visible('menu', { style: { display: 'none', visibility: 'visible', opacity: '1' } })])).toBe(false)
+    expect(probe([visible('menu', { style: { display: 'block', visibility: 'visible', opacity: '0' } })])).toBe(false)
+    expect(probe([visible('menu', { getBoundingClientRect: () => ({ left: -300, top: 0, right: -100, bottom: 100, width: 200, height: 100 }) })])).toBe(false)
+  })
+
+  it('popover 打开时也视为瞬态浮层', () => {
+    expect(probe([], [visible('', {})])).toBe(true)
+    expect(probe([], [{ ...visible(''), getComputedStyle: undefined }])).toBe(true)
+  })
+
+  it('body 末尾高 z-index fixed/absolute 且含交互控件的 portal 也触发', () => {
+    const portal = (zIndex: string, withButton = true) => ({
+      ...visible('', { style: { display: 'block', visibility: 'visible', opacity: '1', position: 'fixed', zIndex } }),
+      querySelector: (selector: string) => withButton && selector.includes('button') ? {} : null,
+    })
+    expect(probe([], [], [portal('2147483647')])).toBe(true)
+    expect(probe([], [], [portal('999999')])).toBe(false)
+    expect(probe([], [], [portal('2147483647', false)])).toBe(false)
+    expect(probe([], [], [{ ...portal('2147483647'), style: { display: 'block', visibility: 'visible', opacity: '1', position: 'relative', zIndex: '2147483647' } }])).toBe(false)
+  })
+})
+

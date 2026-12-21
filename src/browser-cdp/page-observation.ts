@@ -46,7 +46,7 @@ import {
   classifyHiddenEditableNodes,
   findEditableCandidateIds,
 } from './editable-visibility.ts'
-import { OVERLAY_PROBE_EXPRESSION, OVERLAY_CONTAINER_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
+import { OVERLAY_PROBE_EXPRESSION, TRANSIENT_OVERLAY_PROBE_EXPRESSION, OVERLAY_CONTAINER_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
 import { classifyChallenge, failedChallenge, parseChallengeFacts, type ChallengeMemory, type ChallengeReport } from './challenge-probe.ts'
 import { pngDimensions, viewportBoxFromMetrics } from './provider-helpers.ts'
 import {
@@ -59,13 +59,13 @@ import {
   type MarkCandidate,
   type ViewStamp,
 } from './screenshot-marks.ts'
-import type { ResolvedConfig } from './provider-config.ts'
+import { SCREENSHOT_TIMEOUT_MS, type ResolvedConfig } from './provider-config.ts'
 import { embedChildFrames } from './frame-snapshot.ts'
 import { buildContentDistillExpression, parseContentDistillResult } from './page-content.ts'
 
 export class PageObservation {
   constructor(
-    private readonly config: Pick<ResolvedConfig, 'commandTimeoutMs' | 'snapshotLimits'>,
+    private readonly config: Pick<ResolvedConfig, 'commandTimeoutMs' | 'snapshotLimits' | 'screenshotTimeoutMs'>,
     private readonly nodes: PageNodes,
     private readonly navigation: PageNavigation,
     private readonly takeoverEntry = false,
@@ -79,6 +79,7 @@ export class PageObservation {
     guardGlobal = false,
     incremental = false,
     forceFull = false,
+    geometry = false,
   ): Promise<BrowserSnapshot> {
     const options = { signal, timeoutMs: this.config.commandTimeoutMs }
     let scopeReason: BrowserSnapshot['scopeReason']
@@ -324,7 +325,10 @@ export class PageObservation {
       outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
     }
     const guardedOverlay = regional && guardGlobal ? await this.detectOverlay(session, signal) : undefined
-    if (regional && guardGlobal && (guardedOverlay !== undefined || globalNodes?.some(node => ['dialog', 'alertdialog', 'alert'].includes(String(node.role?.value).toLowerCase())))) {
+    const transientOverlay = regional && guardGlobal && guardedOverlay === undefined
+      ? await this.detectTransientOverlay(session, signal)
+      : false
+    if (regional && guardGlobal && (guardedOverlay !== undefined || transientOverlay || globalNodes?.some(node => ['dialog', 'alertdialog', 'alert', 'menu', 'listbox', 'tooltip'].includes(String(node.role?.value).toLowerCase())))) {
       nodes = globalNodes ?? nodes
       regional = false
       outsideRegion = undefined
@@ -459,6 +463,24 @@ export class PageObservation {
       refs: liveRefs,
     })
     session.incrementalBaseline = projected.baseline
+    let geometryEntries: BrowserSnapshot['geometry']
+    if (geometry) {
+      const entries: { ref: string; x: number; y: number; width: number; height: number }[] = []
+      for (const item of projected.refs) {
+        if (entries.length >= 32) break
+        if (item.anchor === true) continue
+        try {
+          const located = await this.nodes.locateInMainViewport(session, { sessionId: session.targetId, ref: item.ref }, signal)
+          if ([located.x, located.y, located.width, located.height].every(value => Number.isFinite(value))) {
+            entries.push({ ref: item.ref, x: located.x, y: located.y, width: located.width, height: located.height })
+          }
+        } catch (error) {
+          if (signal?.aborted === true) throw error
+          if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+        }
+      }
+      geometryEntries = entries
+    }
     return {
       kind: 'snapshot',
       scope,
@@ -508,6 +530,7 @@ export class PageObservation {
       },
       ...changed !== undefined ? { pageChanged: changed } : {},
       ...publication.rebound.length > 0 ? { reboundRefs: publication.rebound } : {},
+      ...geometryEntries !== undefined ? { geometry: geometryEntries } : {},
     }
   }
 
@@ -618,6 +641,19 @@ export class PageObservation {
     }
   }
 
+  private async detectTransientOverlay(session: SessionState, signal?: AbortSignal): Promise<boolean> {
+    try {
+      const evaluated = await session.connection.send<EvaluateResult>(
+        'Runtime.evaluate',
+        { expression: TRANSIENT_OVERLAY_PROBE_EXPRESSION, returnByValue: true },
+        { signal, timeoutMs: this.config.commandTimeoutMs },
+      )
+      return evaluated.result?.value === true
+    } catch {
+      return false
+    }
+  }
+
   private async overlaySubtreeRoot(session: SessionState, signal?: AbortSignal): Promise<number | undefined> {
     try {
       const evaluated = await session.connection.send<CallFunctionResult>(
@@ -713,6 +749,43 @@ export class PageObservation {
   }
 
   async screenshot(
+    session: SessionState,
+    ref: string | undefined,
+    fullPage: boolean,
+    signal?: AbortSignal,
+    marks = false,
+  ): Promise<BrowserScreenshot> {
+    const timeoutMs = this.config.screenshotTimeoutMs ?? SCREENSHOT_TIMEOUT_MS
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+    const onAbort = (): void => controller.abort()
+    if (signal?.aborted === true) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await Promise.race([
+        this.captureScreenshot(session, ref, fullPage, controller.signal, marks),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => {
+            if (timedOut) {
+              reject(new BrowserError(
+                `Screenshot timed out after ${String(timeoutMs)} ms. Use webpage_snapshot for the current page structure, or retry webpage_screenshot later.`,
+                'BROWSER_CDP_COMMAND_TIMEOUT',
+              ))
+            }
+          }, { once: true })
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  private async captureScreenshot(
     session: SessionState,
     ref: string | undefined,
     fullPage: boolean,

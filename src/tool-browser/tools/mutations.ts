@@ -109,7 +109,7 @@ function registerMutationTool(
   cache: SnapshotCache,
   spec: {
     name: string
-    action: 'click' | 'hover' | 'drag' | 'fill' | 'press' | 'scroll' | 'wait'
+    action: 'click' | 'hover' | 'drag' | 'hold' | 'touch' | 'fill' | 'compose' | 'press' | 'scroll' | 'wait'
     description: string
     parameters: ParameterSchemaSpec
     timeoutMs: number
@@ -161,7 +161,8 @@ function registerMutationTool(
       const args = rawArgs as Record<string, unknown>
       const sessionId = args['session_id'] as string
       const request = spec.build(args, sessionId)
-      const shouldTrack = (request.kind === 'click' || request.kind === 'press')
+      const shouldTrack = (request.kind === 'click' || request.kind === 'hover' || request.kind === 'drag'
+        || request.kind === 'hold' || request.kind === 'touch' || request.kind === 'compose' || request.kind === 'press')
         && (request.observe === true || request.waitText !== undefined)
       const trackNetwork = spec.networkSummary === true && shouldTrack
       const trackConsole = spec.consoleSummary === true && shouldTrack
@@ -261,6 +262,9 @@ function registerMutationTool(
             ...result.pointer.stopped !== undefined ? { stopped: result.pointer.stopped } : {},
             ...result.pointer.steps !== undefined ? { steps: result.pointer.steps } : {},
             ...result.pointer.buttonState !== undefined ? { button_state: result.pointer.buttonState } : {},
+            ...result.pointer.pointerType !== undefined ? { pointer_type: result.pointer.pointerType } : {},
+            ...result.pointer.durationMs !== undefined ? { duration_ms: result.pointer.durationMs } : {},
+            ...result.pointer.touchState !== undefined ? { touch_state: result.pointer.touchState } : {},
           },
         } : {},
         ...result.scrollTop !== undefined ? { scroll_top: Math.round(result.scrollTop) } : {},
@@ -341,25 +345,26 @@ function stallHintFor(owner: string, ref: string, result: BrowserMutationResult)
 export function registerMutations(
   ctx: Context,
   cache: SnapshotCache,
-  enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean; consoleSummary?: boolean },
+  enabled: { click: boolean; hover: boolean; drag: boolean; hold?: boolean; touch?: boolean; fill: boolean; compose?: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean; consoleSummary?: boolean },
   noticeTracker?: NoticeTracker,
 ): void {
   const STALE_NOTICE = 'BROWSER_STALE_REF: attached fresh snapshot first, else full.'
 
-  if (enabled.click || enabled.hover || enabled.drag || enabled.scroll) registerMutationTool(ctx, cache, {
+  if (enabled.click || enabled.hover || enabled.drag || enabled.hold === true || enabled.scroll) registerMutationTool(ctx, cache, {
     name: 'webpage_mouse',
     action: 'click',
     networkSummary: enabled.networkSummary === true,
     consoleSummary: enabled.consoleSummary === true,
     description:
-      'click/hover/drag/scroll (action required; no observe on scroll). opened_tabs lists new tabs. '
+      'click/hover/drag/hold/scroll (action required; no observe on scroll). hold presses primary button for duration_ms (default 500); always released on failure. opened_tabs lists new tabs. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      action: { type: 'string', required: true, enum: ['click', 'hover', 'drag', 'scroll'] },
+      action: { type: 'string', required: true, enum: ['click', 'hover', 'drag', 'hold', 'scroll'] },
       ref: { type: 'string', description: '滚动可省略。' },
       button: { type: 'string', enum: ['left', 'right'], description: '点击默认左键。' },
       click_count: { type: 'integer', enum: [1, 2], description: '点击默认1次。' },
+      duration_ms: { type: 'integer', description: 'hold 毫秒（默认500）。' },
       to_ref: { type: 'string', description: '拖放目标。' },
       delta_x: { type: 'number', description: 'drag/scroll px.' },
       delta_y: { type: 'number', description: 'drag/scroll px.' },
@@ -375,6 +380,7 @@ export function registerMutations(
       if (action === 'click' && !enabled.click) refuseDisabled('webpage_mouse', 'click')
       if (action === 'hover' && !enabled.hover) refuseDisabled('webpage_mouse', 'hover')
       if (action === 'drag' && !enabled.drag) refuseDisabled('webpage_mouse', 'drag')
+      if (action === 'hold' && !enabled.hold) refuseDisabled('webpage_mouse', 'hold')
       if (action === 'scroll' && !enabled.scroll) refuseDisabled('webpage_mouse', 'scroll')
       if (action === 'scroll') {
         return {
@@ -386,6 +392,15 @@ export function registerMutations(
         }
       }
       if (action === 'hover') return { kind: 'hover', sessionId, ref: args['ref'] as string, ...postActionOptions(args) }
+      if (action === 'hold') {
+        return {
+          kind: 'hold',
+          sessionId,
+          ref: args['ref'] as string,
+          ...typeof args['duration_ms'] === 'number' ? { durationMs: args['duration_ms'] } : {},
+          ...postActionOptions(args),
+        }
+      }
       if (action === 'drag') {
         return {
           kind: 'drag',
@@ -412,6 +427,7 @@ export function registerMutations(
     },
     presentTitle: args => {
       if (args['action'] === 'hover') return `Hover ${String(args['ref'])}`
+      if (args['action'] === 'hold') return `Hold ${String(args['ref'])} for ${String(args['duration_ms'] ?? 500)} ms`
       if (args['action'] === 'scroll') return args['ref'] === undefined ? 'Scroll at the viewport centre' : `Scroll at ${String(args['ref'])}`
       if (args['action'] === 'drag') {
         return args['to_ref'] !== undefined
@@ -423,19 +439,78 @@ export function registerMutations(
     },
   }, noticeTracker)
 
-  if (enabled.fill || enabled.press) registerMutationTool(ctx, cache, {
+  if (enabled.touch === true) registerMutationTool(ctx, cache, {
+    name: 'webpage_touch',
+    action: 'touch',
+    networkSummary: enabled.networkSummary === true,
+    consoleSummary: enabled.consoleSummary === true,
+    description:
+      'Trusted touch via CDP Input.dispatchTouchEvent (isTrusted=true, pointerType=touch): tap, long_press (default 650ms), swipe (to_ref or delta_x/y; default 200ms). Synthetic events are not trusted. opened_tabs lists new tabs. '
+      + STALE_NOTICE,
+    parameters: {
+      session_id: SESSION_ID_PARAMETER,
+      action: { type: 'string', required: true, enum: ['tap', 'long_press', 'swipe'] },
+      ref: { type: 'string', required: true, description: 'Touch target ref.' },
+      duration_ms: { type: 'integer', description: 'long_press 默认650；swipe 默认200。' },
+      to_ref: { type: 'string', description: 'swipe 目标。' },
+      delta_x: { type: 'number', description: 'swipe px。' },
+      delta_y: { type: 'number', description: 'swipe px。' },
+      from_x: { type: 'number', description: 'swipe 起点比例。' },
+      from_y: { type: 'number', description: 'swipe 起点比例。' },
+      to_x: { type: 'number', description: 'swipe 终点比例。' },
+      to_y: { type: 'number', description: 'swipe 终点比例。' },
+      ...POST_ACTION_PARAMETERS,
+    },
+    timeoutMs: BROWSER_WAIT_TIMEOUT_MS,
+    build: (args, sessionId) => {
+      const action = args['action']
+      if (action !== 'tap' && action !== 'long_press' && action !== 'swipe') {
+        throw new BrowserError(
+          'webpage_touch action must be tap, long_press or swipe; no touch event was dispatched.',
+          'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+        )
+      }
+      return {
+        kind: 'touch',
+        sessionId,
+        action,
+        ref: args['ref'] as string,
+        ...typeof args['to_ref'] === 'string' ? { toRef: args['to_ref'] } : {},
+        ...typeof args['delta_x'] === 'number' ? { deltaX: args['delta_x'] } : {},
+        ...typeof args['delta_y'] === 'number' ? { deltaY: args['delta_y'] } : {},
+        ...typeof args['from_x'] === 'number' ? { fromX: args['from_x'] } : {},
+        ...typeof args['from_y'] === 'number' ? { fromY: args['from_y'] } : {},
+        ...typeof args['to_x'] === 'number' ? { toX: args['to_x'] } : {},
+        ...typeof args['to_y'] === 'number' ? { toY: args['to_y'] } : {},
+        ...typeof args['duration_ms'] === 'number' ? { durationMs: args['duration_ms'] } : {},
+        ...postActionOptions(args),
+      }
+    },
+    presentTitle: args => {
+      if (args['action'] === 'long_press') return `Long-press (touch) ${String(args['ref'])} for ${String(args['duration_ms'] ?? 650)} ms`
+      if (args['action'] === 'swipe') {
+        return args['to_ref'] !== undefined
+          ? `Swipe (touch) ${String(args['ref'])} to ${String(args['to_ref'])}`
+          : `Swipe (touch) ${String(args['ref'])} by ${String(args['delta_x'] ?? 0)},${String(args['delta_y'] ?? 0)}`
+      }
+      return `Tap (touch) ${String(args['ref'])}`
+    },
+  }, noticeTracker)
+
+  if (enabled.fill || enabled.compose === true || enabled.press) registerMutationTool(ctx, cache, {
     name: 'webpage_input',
     action: 'fill',
     networkSummary: enabled.networkSummary === true,
     consoleSummary: enabled.consoleSummary === true,
     description:
-      'fill/select/press (action required). fill replaces ("" clears, contenteditable); press: named key/ASCII (observe/wait press only). '
+      'fill/select/compose/press (action required). fill replaces ("" clears, contenteditable); compose types non-empty via trusted IME (compositionend is isTrusted=false); press named key/ASCII. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
-      action: { type: 'string', required: true, enum: ['fill', 'press', 'select'] },
+      action: { type: 'string', required: true, enum: ['fill', 'compose', 'press', 'select'] },
       ref: { type: 'string', required: true, description: 'Target ref.' },
-      value: { type: 'string', description: 'fill/select text ("" clears).' },
+      value: { type: 'string', description: 'fill/select/compose text (compose non-empty).' },
       key: { type: 'string', description: 'press key or 1 ASCII char.' },
       modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] }, description: 'press modifiers.' },
       ...POST_ACTION_PARAMETERS,
@@ -444,7 +519,18 @@ export function registerMutations(
     build: (args, sessionId) => {
       const action = args['action']
       if ((action === 'fill' || action === 'select') && !enabled.fill) refuseDisabled('webpage_input', String(action))
+      if (action === 'compose' && !enabled.compose) refuseDisabled('webpage_input', 'compose')
       if (action === 'press' && !enabled.press) refuseDisabled('webpage_input', 'press')
+      if (action === 'compose') {
+        if (typeof args['value'] !== 'string') {
+          throw new BrowserError(
+            'webpage_input action=compose requires a string value; nothing was focused or typed.',
+            'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
+        return { kind: 'compose', sessionId, ref: args['ref'] as string, value: args['value'], ...postActionOptions(args) }
+      }
       if (action === 'press') {
         const modifiers = Array.isArray(args['modifiers']) && args['modifiers'].length > 0
           ? args['modifiers'] as BrowserKeyModifier[]
@@ -473,6 +559,7 @@ export function registerMutations(
         return `Press ${combo} on ${String(args['ref'])}`
       }
       if (action === 'select') return `Select ${String(args['ref'])}`
+      if (action === 'compose') return `Compose (IME) ${String(args['ref'])}`
       return `Fill ${String(args['ref'])}`
     },
   }, noticeTracker)

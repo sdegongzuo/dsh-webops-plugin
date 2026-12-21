@@ -145,7 +145,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (typeof op !== 'string' || !Array.isArray(args)) throw budget('Invalid RPC')
       if (op === 'tab.enter' && depth >= 2) throw budget('withTab depth exceeded')
       const started = Date.now()
-      const input = ['click','fill','press'].includes(op)
+      const input = ['click','fill','compose','press','hover','drag','hold','tap','longPress','swipe'].includes(op)
       if (input && started - lastWrite < 80) await delay(100, undefined, { signal: controller.signal })
       if (failed || controller.signal.aborted) return
       options.assertHeld()
@@ -157,8 +157,12 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
       const rawTimeout = Number(opts?.timeoutMs ?? (op === 'download.await' ? 15000 : opts?.ms ? Number(opts.ms) + 1000 : 10000))
+      const holdBudget = ['hold','longPress','swipe','tap'].includes(op)
+        ? Math.max(0, Number(opts?.durationMs ?? 650)) + 5000
+        : 0
       const timeout = polling || op === 'wait' || op === 'query'
-        ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000)) : input ? inputTimeout : 10000
+        ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000))
+        : input ? Math.max(inputTimeout, holdBudget) : 10000
       const timer = setTimeout(() => fail(budget('Step timeout: ' + op)), timeout)
       let value: unknown
       try {

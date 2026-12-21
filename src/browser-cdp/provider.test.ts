@@ -73,6 +73,8 @@ class FakeChrome {
   elementDisabled = false
   fillSelectMiss = false
   fillOutcome: string | undefined = undefined
+  composeOutcome: string | undefined = undefined
+  hangScreenshot = false
   wheelAcks = true
   hangEvaluate = false
   delayEvaluateMs = 0
@@ -291,6 +293,9 @@ class FakeChrome {
         if (fn.includes('isConnected')) {
           return { result: { value: this.elementConnected } }
         }
+        if (fn.includes('readOnly') && fn.includes('maxLength') && fn.includes('HTMLInputElement')) {
+          return { result: { value: this.composeOutcome ?? 'value' } }
+        }
         if (fn.includes('aria-disabled')) {
           return { result: { value: this.elementDisabled ? 'disabled' : 'ok' } }
         }
@@ -454,6 +459,10 @@ class FakeChrome {
         return {}
       case 'Input.insertText':
         return {}
+      case 'Input.imeSetComposition':
+        return {}
+      case 'Input.dispatchTouchEvent':
+        return {}
       default:
         throw new Error(`unscripted method ${method}`)
     }
@@ -581,6 +590,10 @@ class FakeSocket implements CdpSocket {
     const params = request.params ?? {}
     if (request.method === 'Input.dispatchMouseEvent' && params['type'] === 'mouseWheel'
       && !this.chrome.wheelAcks) {
+      this.chrome.handle(this, request.method, params)
+      return
+    }
+    if (request.method === 'Page.captureScreenshot' && this.chrome.hangScreenshot) {
       this.chrome.handle(this, request.method, params)
       return
     }
@@ -2238,6 +2251,147 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
     await provider.open({})
     await expect(provider.mutate({ kind: 'wait', sessionId: 'tab-1', until: 'stable', timeMs: 10 }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }))
+  })
+})
+
+describe('CdpBrowserProvider 新增按住、触摸、IME、几何与截图超时', () => {
+  let chrome: FakeChrome
+  let provider: AdoptableProvider
+
+  beforeEach(() => {
+    chrome = new FakeChrome()
+    chrome.axeNodes = PAGE_TREE
+    provider = new AdoptableProvider({ navigationTimeoutMs: 200, commandTimeoutMs: 1000 }, chrome.transport())
+  })
+
+  async function firstRef(): Promise<string> {
+    const session = await provider.open({})
+    const snapshot = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
+    const first = snapshot.refs.find(item => item.anchor !== true)
+    if (first === undefined) throw new Error('no actionable ref')
+    return first.ref
+  }
+
+  const methods = (): string[] => chrome.calls.map(call => call.method)
+
+  it('hold 按住指定毫秒并释放，回执带 pointerType 与 duration', async () => {
+    const ref = await firstRef()
+    const result = await provider.mutate({ kind: 'hold', sessionId: 'tab-1', ref, durationMs: 12 })
+    expect(result).toMatchObject({
+      action: 'hold',
+      pointer: { gesture: 'hold', dispatched: true, pointerType: 'mouse', buttonState: 'up', durationMs: 12 },
+    })
+    const mouse = chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')
+    expect(mouse.map(call => call.params['type'])).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
+    expect(mouse[1]?.params).toMatchObject({ button: 'left', buttons: 1 })
+    expect(mouse[2]?.params).toMatchObject({ button: 'left', buttons: 0 })
+  })
+
+  it('touch tap 与 long_press 派发可信触摸事件且不发鼠标事件', async () => {
+    const ref = await firstRef()
+    const tap = await provider.mutate({ kind: 'touch', sessionId: 'tab-1', action: 'tap', ref })
+    expect(tap).toMatchObject({
+      action: 'touch',
+      pointer: { gesture: 'tap', dispatched: true, pointerType: 'touch', durationMs: 40, touchState: 'up' },
+    })
+    let events = chrome.calls.filter(call => call.method === 'Input.dispatchTouchEvent')
+    expect(events.map(call => call.params['type'])).toEqual(['touchStart', 'touchEnd'])
+    expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
+
+    chrome.calls.length = 0
+    const press = await provider.mutate({ kind: 'touch', sessionId: 'tab-1', action: 'long_press', ref, durationMs: 15 })
+    expect(press).toMatchObject({
+      action: 'touch',
+      pointer: { gesture: 'long-press', pointerType: 'touch', durationMs: 15, touchState: 'up' },
+    })
+    events = chrome.calls.filter(call => call.method === 'Input.dispatchTouchEvent')
+    expect(events.map(call => call.params['type'])).toEqual(['touchStart', 'touchEnd'])
+  })
+
+  it('touch swipe 沿偏移分步移动，缺少目标与偏移时在派发前拒绝', async () => {
+    const ref = await firstRef()
+    const swipe = await provider.mutate({ kind: 'touch', sessionId: 'tab-1', action: 'swipe', ref, deltaX: 40, durationMs: 8 })
+    expect(swipe.action).toBe('touch')
+    expect(swipe.pointer).toMatchObject({ gesture: 'swipe', pointerType: 'touch', touchState: 'up' })
+    expect(swipe.pointer?.steps).toBeGreaterThan(1)
+    const events = chrome.calls.filter(call => call.method === 'Input.dispatchTouchEvent')
+    expect(events[0]?.params['type']).toBe('touchStart')
+    expect(events[events.length - 1]?.params['type']).toBe('touchEnd')
+    expect(events.filter(call => call.params['type'] === 'touchMove')).toHaveLength(swipe.pointer?.steps ?? 0)
+
+    chrome.calls.length = 0
+    await expect(provider.mutate({ kind: 'touch', sessionId: 'tab-1', action: 'swipe', ref }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }))
+    expect(chrome.calls.filter(call => call.method === 'Input.dispatchTouchEvent')).toHaveLength(0)
+  })
+
+  it('disabled 控件在触摸或按住派发前被拒绝', async () => {
+    const ref = await firstRef()
+    chrome.elementDisabled = true
+    await expect(provider.mutate({ kind: 'touch', sessionId: 'tab-1', action: 'tap', ref }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TARGET_DISABLED' }))
+    await expect(provider.mutate({ kind: 'hold', sessionId: 'tab-1', ref }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TARGET_DISABLED' }))
+    expect(methods()).not.toContain('Input.dispatchTouchEvent')
+    expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(0)
+  })
+
+  it('compose 先 imeSetComposition 再 insertText，空值与拒绝原因不派发', async () => {
+    const ref = await firstRef()
+    await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '' }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_PROTOCOL_ERROR' }))
+    chrome.composeOutcome = 'readonly'
+    await expect(provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好' }))
+      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_FILL_REJECTED' }))
+    expect(methods()).not.toContain('Input.imeSetComposition')
+    expect(methods()).not.toContain('Input.insertText')
+
+    chrome.calls.length = 0
+    chrome.composeOutcome = 'value'
+    const result = await provider.mutate({ kind: 'compose', sessionId: 'tab-1', ref, value: '你好' })
+    expect(result).toMatchObject({ action: 'compose', inputKind: 'compose' })
+    const imeIndex = chrome.calls.findIndex(call => call.method === 'Input.imeSetComposition')
+    const insertIndex = chrome.calls.findIndex(call => call.method === 'Input.insertText')
+    expect(imeIndex).toBeGreaterThanOrEqual(0)
+    expect(insertIndex).toBeGreaterThan(imeIndex)
+    expect(chrome.calls[imeIndex]?.params).toMatchObject({ text: '你好', selectionStart: 2, selectionEnd: 2 })
+    expect(chrome.calls[insertIndex]?.params).toMatchObject({ text: '你好' })
+  })
+
+  it('geometry=true 返回视口坐标框；未开启时不附加 geometry', async () => {
+    const session = await provider.open({})
+    const plain = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (plain.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(plain.geometry).toBeUndefined()
+
+    const measured = await provider.observe({ kind: 'snapshot', sessionId: session.id, geometry: true })
+    if (measured.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(measured.geometry?.length).toBeGreaterThan(0)
+    for (const entry of measured.geometry ?? []) {
+      expect(entry).toEqual({
+        ref: expect.any(String),
+        x: expect.any(Number),
+        y: expect.any(Number),
+        width: expect.any(Number),
+        height: expect.any(Number),
+      })
+    }
+  })
+
+  it('screenshot 超时给出可读降级提示，正常路径不回归', async () => {
+    const fast = new AdoptableProvider({ navigationTimeoutMs: 200, commandTimeoutMs: 1000, screenshotTimeoutMs: 25 }, chrome.transport())
+    const session = await fast.open({})
+    const ok = await fast.observe({ kind: 'screenshot', sessionId: session.id })
+    expect(ok.kind).toBe('screenshot')
+    chrome.hangScreenshot = true
+    await expect(fast.observe({ kind: 'screenshot', sessionId: session.id }))
+      .rejects.toThrow(expect.objectContaining({
+        code: 'BROWSER_CDP_COMMAND_TIMEOUT',
+        message: expect.stringContaining('webpage_snapshot'),
+      }))
+    await expect(fast.observe({ kind: 'screenshot', sessionId: session.id }))
+      .rejects.toThrow(/timed out after 25 ms/)
   })
 })
 

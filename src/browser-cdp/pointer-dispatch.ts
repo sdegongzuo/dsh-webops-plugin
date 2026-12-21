@@ -20,6 +20,19 @@ export interface PointerTrace {
   readonly steps: number
 }
 
+export interface TouchTrace {
+  readonly started: boolean
+  readonly ended: boolean
+  readonly touchState: 'up' | 'unknown'
+  readonly steps: number
+  readonly durationMs: number
+}
+
+export type TouchDispatchSpec =
+  | { readonly action: 'tap'; readonly durationMs?: number }
+  | { readonly action: 'long_press'; readonly durationMs: number }
+  | { readonly action: 'swipe'; readonly durationMs: number }
+
 const DRAG_STEP_PAUSE_MS = 12
 
 export function pointerPath(from: PointerPoint, to: PointerPoint): PointerPoint[] {
@@ -164,6 +177,132 @@ export async function dispatchDrag(
     if (!lifted) {
       const message = error instanceof Error ? error.message : String(error)
       throw new Error(`pointer drag failed and the mouse button may still be down: ${message}`)
+    }
+    throw error
+  }
+}
+
+export async function dispatchHold(
+  sender: PointerSender,
+  point: PointerPoint,
+  durationMs: number,
+  options: PointerSendOptions,
+): Promise<PointerTrace> {
+  let down = false
+  let released = false
+  const lift = async (): Promise<boolean> => {
+    if (!down || released) return true
+    try {
+      await sender.send('Input.dispatchMouseEvent', mouseEvent('mouseReleased', point, 'left', 0, 1), {
+        timeoutMs: Math.min(options.timeoutMs, 2000),
+        cleanup: true,
+      })
+      released = true
+      down = false
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    options.signal?.throwIfAborted()
+    await sender.send('Input.dispatchMouseEvent', mouseEvent('mouseMoved', point, 'none', 0, 0), options)
+    options.signal?.throwIfAborted()
+    await sender.send('Input.dispatchMouseEvent', mouseEvent('mousePressed', point, 'left', 1, 1), options)
+    down = true
+    await pause(durationMs, options.signal)
+    const lifted = await lift()
+    if (!lifted) return { pressed: true, released: false, buttonState: 'unknown', steps: 1 }
+    return { pressed: true, released: true, buttonState: 'up', steps: 1 }
+  } catch (error) {
+    const lifted = await lift()
+    if (!lifted) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`pointer hold failed and the mouse button may still be down: ${message}`)
+    }
+    throw error
+  }
+}
+
+function touchPoint(point: PointerPoint): Record<string, unknown> {
+  return { x: point.x, y: point.y, id: 1, radiusX: 1, radiusY: 1, force: 1 }
+}
+
+async function sendTouch(
+  sender: PointerSender,
+  type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel',
+  points: readonly PointerPoint[],
+  options: PointerSendOptions,
+): Promise<void> {
+  await sender.send('Input.dispatchTouchEvent', {
+    type,
+    touchPoints: points.map(touchPoint),
+    modifiers: 0,
+  }, options)
+}
+
+export async function dispatchTouch(
+  sender: PointerSender,
+  spec: TouchDispatchSpec & { readonly from: PointerPoint; readonly to?: PointerPoint },
+  options: PointerSendOptions,
+): Promise<TouchTrace> {
+  const durationMs = spec.action === 'tap'
+    ? (spec.durationMs ?? 40)
+    : spec.durationMs
+  let started = false
+  let ended = false
+  let last = spec.from
+  const cleanup = async (): Promise<boolean> => {
+    if (!started || ended) return true
+    try {
+      await sendTouch(sender, 'touchCancel', [], {
+        timeoutMs: Math.min(options.timeoutMs, 2000),
+        cleanup: true,
+      })
+      ended = true
+      return true
+    } catch {
+      return false
+    }
+  }
+  try {
+    options.signal?.throwIfAborted()
+    await sendTouch(sender, 'touchStart', [spec.from], options)
+    started = true
+    if (spec.action === 'swipe') {
+      const target = spec.to ?? spec.from
+      const path = pointerPath(spec.from, target)
+      const stepPause = path.length > 0 ? durationMs / path.length : 0
+      for (let index = 0; index < path.length; index += 1) {
+        options.signal?.throwIfAborted()
+        const point = path[index]
+        if (point === undefined) continue
+        last = point
+        await sendTouch(sender, 'touchMove', [point], options)
+        if (index + 1 < path.length && stepPause > 0) await pause(stepPause, options.signal)
+      }
+    } else {
+      await pause(durationMs, options.signal)
+    }
+    options.signal?.throwIfAborted()
+    await sendTouch(sender, 'touchEnd', [], {
+      ...options,
+      timeoutMs: Math.min(options.timeoutMs, 2000),
+      cleanup: true,
+    })
+    ended = true
+    return {
+      started: true,
+      ended: true,
+      touchState: 'up',
+      steps: spec.action === 'swipe' ? pointerPath(spec.from, spec.to ?? spec.from).length : 1,
+      durationMs,
+    }
+  } catch (error) {
+    const cleaned = await cleanup()
+    if (!cleaned) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new Error(`touch gesture failed and the touch point may still be down at ${last.x},${last.y}: ${message}`)
     }
     throw error
   }

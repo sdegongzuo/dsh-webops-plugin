@@ -18,6 +18,7 @@ export const BROWSER_TOOLS = [
   'webpage_screenshot',
   'webpage_tabs',
   'webpage_mouse',
+  'webpage_touch',
   'webpage_input',
   'webpage_wait',
   'webpage_debug',

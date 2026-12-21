@@ -94,6 +94,26 @@ export class PageNodes {
     }
   }
 
+  async locateInMainViewport(session: SessionState, request: BrowserLocateRequest, signal?: AbortSignal): Promise<BrowserLocateResult> {
+    const located = await this.locate(session, request, signal)
+    const target = session.refs.resolve(request.ref)
+    if (target.frameId === undefined || target.rootOwnerBackendNodeId === undefined) return located
+    const ownerObject = await this.resolveNodeObjectId(session, target.rootOwnerBackendNodeId, signal)
+    if (ownerObject === undefined) {
+      throw new BrowserError(
+        'the iframe element is gone, so the inner ref position cannot be measured. Run webpage_snapshot again.',
+        'BROWSER_STALE_REF',
+        { reason: 'node_gone', dispatchState: 'not_dispatched' },
+      )
+    }
+    try {
+      const origin = await this.quadBox(session, ownerObject, signal, undefined, 'content')
+      return { ...located, x: located.x + origin.x, y: located.y + origin.y }
+    } finally {
+      this.releaseObject(session, ownerObject, signal)
+    }
+  }
+
   async locate(session: SessionState, request: BrowserLocateRequest, signal?: AbortSignal): Promise<BrowserLocateResult> {
     this.metrics.noteRefCall(session.targetId)
     const target = session.refs.resolve(request.ref)

@@ -7,6 +7,8 @@ import {
   dispatchClick,
   dispatchDrag,
   dispatchHover,
+  dispatchHold,
+  dispatchTouch,
   type PointerPoint,
   type PointerSender,
 } from './pointer-dispatch.ts'
@@ -118,6 +120,151 @@ export async function performClick(
     }
     return fact
   })
+}
+
+const HOLD_DEFAULT_MS = 500
+const LONG_PRESS_DEFAULT_MS = 650
+const SWIPE_DEFAULT_MS = 200
+const HOLD_MAX_MS = 30_000
+
+export async function performHold(
+  env: PointerEnv,
+  session: SessionState,
+  ref: string,
+  request: { readonly durationMs?: number },
+  signal?: AbortSignal,
+): Promise<BrowserMutationResult> {
+  const durationMs = request.durationMs ?? HOLD_DEFAULT_MS
+  if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > HOLD_MAX_MS) {
+    throw new BrowserError(
+      `webpage_mouse action=hold duration_ms must be between 0 and ${HOLD_MAX_MS}; nothing was pressed.`,
+      'BROWSER_PROTOCOL_ERROR',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+    )
+  }
+  return performAimed(env, session, ref, 'webpage_mouse action=hold', 'hold', true, signal, async (aimed, sender, options) => {
+    const trace = await dispatchHold(sender, aimed.point, durationMs, options)
+    return {
+      gesture: 'hold',
+      dispatched: true,
+      durationMs,
+      pointerType: 'mouse',
+      buttonState: trace.buttonState,
+      ...trace.buttonState === 'unknown'
+        ? { stopped: 'the hold was interrupted and the mouse button state could not be confirmed' }
+        : {},
+    } satisfies BrowserPointerFact
+  })
+}
+
+export async function performTouch(
+  env: PointerEnv,
+  session: SessionState,
+  request: {
+    readonly action: 'tap' | 'long_press' | 'swipe'
+    readonly ref: string
+    readonly toRef?: string
+    readonly deltaX?: number
+    readonly deltaY?: number
+    readonly fromX?: number
+    readonly fromY?: number
+    readonly toX?: number
+    readonly toY?: number
+    readonly durationMs?: number
+  },
+  signal?: AbortSignal,
+): Promise<BrowserMutationResult> {
+  const actionName = `webpage_touch action=${request.action}`
+  const durationMs = request.action === 'tap'
+    ? (request.durationMs ?? 40)
+    : request.action === 'long_press' ? (request.durationMs ?? LONG_PRESS_DEFAULT_MS) : (request.durationMs ?? SWIPE_DEFAULT_MS)
+  if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > HOLD_MAX_MS) {
+    throw new BrowserError(
+      `${actionName} duration_ms must be between 0 and ${HOLD_MAX_MS}; no touch event was dispatched.`,
+      'BROWSER_PROTOCOL_ERROR',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+    )
+  }
+  const startTarget = session.refs.resolve(request.ref)
+  env.assertInteractive(startTarget, actionName)
+  if (request.action !== 'swipe') {
+    return performAimed(env, session, request.ref, actionName, 'touch', true, signal, async (aimed, sender, options) => {
+      const trace = await dispatchTouch(sender, {
+        action: request.action === 'tap' ? 'tap' : 'long_press',
+        from: aimed.point,
+        ...request.action === 'long_press' ? { durationMs } : { durationMs },
+      }, options)
+      return touchFact(trace, request.action === 'tap' ? 'tap' : 'long-press')
+    })
+  }
+  if (request.toRef !== undefined) {
+    const endTarget = session.refs.resolve(request.toRef)
+    env.assertInteractive(endTarget, actionName)
+    if (!sameFrame(startTarget, endTarget)) {
+      throw new BrowserError(
+        'touch swipe across frames was rejected before any touch event was dispatched. '
+        + 'Swipe between elements in the same frame, or swipe by a pixel offset inside one frame.',
+        'BROWSER_NOT_IMPLEMENTED',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+      )
+    }
+  }
+  const dx = request.deltaX ?? 0
+  const dy = request.deltaY ?? 0
+  if (request.toRef === undefined && dx === 0 && dy === 0) {
+    throw new BrowserError(
+      'webpage_touch action=swipe needs to_ref or a non-zero delta_x / delta_y. No touch event was dispatched.',
+      'BROWSER_PROTOCOL_ERROR',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+    )
+  }
+  const fromX = request.fromX ?? 0.5
+  const fromY = request.fromY ?? 0.5
+  return withLease(env, session, signal, async (lease, sender, options) => {
+    const start = await aim(env, session, request.ref, actionName, fromX, fromY, true, lease, signal)
+    const held: string[] = [start.objectId]
+    try {
+      if (request.toRef !== undefined) {
+        const toX = request.toX ?? 0.5
+        const toY = request.toY ?? 0.5
+        const dropped = await aim(env, session, request.toRef, actionName, toX, toY, true, lease, signal)
+        held.push(dropped.objectId)
+        const again = await aim(env, session, request.ref, actionName, fromX, fromY, false, lease, signal)
+        held.push(again.objectId)
+        const droppedAgain = await aim(env, session, request.toRef, actionName, toX, toY, false, lease, signal)
+        held.push(droppedAgain.objectId)
+        const trace = await dispatchTouch(sender, {
+          action: 'swipe',
+          from: again.point,
+          to: droppedAgain.point,
+          durationMs,
+        }, options)
+        return { pointer: touchFact(trace, 'swipe'), target: again.target, hit: again.hit }
+      }
+      const end = { x: start.point.x + dx, y: start.point.y + dy }
+      const trace = await dispatchTouch(sender, { action: 'swipe', from: start.point, to: end, durationMs }, options)
+      return { pointer: touchFact(trace, 'swipe'), target: start.target, hit: start.hit }
+    } finally {
+      for (const objectId of held) env.nodes.releaseObject(session, objectId, signal, start.target.cdpSessionId)
+    }
+  }, 'touch', true)
+}
+
+function touchFact(
+  trace: { readonly touchState: 'up' | 'unknown'; readonly steps: number; readonly durationMs: number },
+  gesture: 'tap' | 'long-press' | 'swipe',
+): BrowserPointerFact {
+  return {
+    gesture,
+    dispatched: true,
+    pointerType: 'touch',
+    durationMs: trace.durationMs,
+    steps: trace.steps,
+    touchState: trace.touchState,
+    ...trace.touchState === 'unknown'
+      ? { stopped: 'the touch gesture was interrupted and the touch point state could not be confirmed' }
+      : {},
+  }
 }
 
 export async function performDrag(

@@ -294,6 +294,15 @@ export interface BrowserSnapshot {
   readonly droppedLines?: number
   readonly droppedRefs?: readonly string[]
   readonly searchRefs?: readonly BrowserRef[]
+  readonly geometry?: readonly BrowserGeometryEntry[]
+}
+
+export interface BrowserGeometryEntry {
+  readonly ref: string
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
 }
 
 export interface ScriptDownload {
@@ -326,6 +335,7 @@ export type BrowserObserveRequest =
     readonly maxLines?: number
     readonly incremental?: boolean
     readonly full?: boolean
+    readonly geometry?: boolean
     readonly region?: {
       readonly ref?: string
       readonly enclosing?: string
@@ -426,6 +436,47 @@ export type BrowserMutationRequest =
     readonly timeoutMs?: number
   }
   | {
+    readonly kind: 'compose'
+    readonly sessionId: string
+    readonly ref: string
+    readonly value: string
+    readonly observe?: boolean
+    readonly observeRef?: string
+    readonly observeRegion?: BrowserObserveRegion
+    readonly waitText?: string
+    readonly timeoutMs?: number
+  }
+  | {
+    readonly kind: 'hold'
+    readonly sessionId: string
+    readonly ref: string
+    readonly durationMs?: number
+    readonly observe?: boolean
+    readonly observeRef?: string
+    readonly observeRegion?: BrowserObserveRegion
+    readonly waitText?: string
+    readonly timeoutMs?: number
+  }
+  | {
+    readonly kind: 'touch'
+    readonly sessionId: string
+    readonly action: 'tap' | 'long_press' | 'swipe'
+    readonly ref: string
+    readonly toRef?: string
+    readonly deltaX?: number
+    readonly deltaY?: number
+    readonly fromX?: number
+    readonly fromY?: number
+    readonly toX?: number
+    readonly toY?: number
+    readonly durationMs?: number
+    readonly observe?: boolean
+    readonly observeRef?: string
+    readonly observeRegion?: BrowserObserveRegion
+    readonly waitText?: string
+    readonly timeoutMs?: number
+  }
+  | {
     readonly kind: 'press'
     readonly sessionId: string
     readonly ref: string
@@ -478,17 +529,20 @@ export interface BrowserOcclusion {
 }
 
 export interface BrowserPointerFact {
-  readonly gesture: 'move' | 'click' | 'double-click' | 'context-menu' | 'drag'
+  readonly gesture: 'move' | 'click' | 'double-click' | 'context-menu' | 'drag' | 'hold' | 'tap' | 'long-press' | 'swipe'
   readonly dispatched: boolean
   readonly stopped?: string
   readonly steps?: number
   readonly buttonState?: 'up' | 'unknown'
+  readonly pointerType?: 'mouse' | 'touch'
+  readonly durationMs?: number
+  readonly touchState?: 'up' | 'unknown'
 }
 
 export interface BrowserMutationResult {
   readonly kind: 'mutation'
   readonly sessionId: string
-  readonly action: 'click' | 'hover' | 'drag' | 'fill' | 'press' | 'scroll' | 'wait'
+  readonly action: 'click' | 'hover' | 'drag' | 'hold' | 'touch' | 'fill' | 'compose' | 'press' | 'scroll' | 'wait'
   readonly epoch: number
   readonly url: string
   readonly title: string
@@ -510,7 +564,7 @@ export interface BrowserMutationResult {
   readonly openedTabs?: readonly BrowserTabInfo[]
   readonly openedTabSnapshot?: BrowserSnapshot
   readonly target?: BrowserMutationTarget
-  readonly inputKind?: 'value' | 'select' | 'contenteditable'
+  readonly inputKind?: 'value' | 'select' | 'contenteditable' | 'compose'
   readonly targetWarning?: string
   readonly pointer?: BrowserPointerFact
   readonly occluded_by?: BrowserOcclusion

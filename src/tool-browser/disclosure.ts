@@ -10,7 +10,7 @@ export const WEBPAGE_LOADER_TOOL = 'webpage_tools'
 
 export const WEBPAGE_INITIAL_KEYS = ['navigate', 'tabs'] as const
 
-export const WEBPAGE_BASE_KEYS = ['snapshot', 'mouse', 'input', 'wait', 'execute'] as const
+export const WEBPAGE_BASE_KEYS = ['snapshot', 'mouse', 'touch', 'input', 'wait', 'execute'] as const
 
 export const WEBPAGE_LOADABLE_KEYS = ['find', 'element', 'screenshot', 'debug', 'dialog', 'upload', 'download'] as const
 

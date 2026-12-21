@@ -38,6 +38,7 @@ export interface SnapshotOutput extends SessionOutput {
   changed_lines?: number
   dropped_lines?: number
   dropped_refs?: string[]
+  geometry?: { ref: string; x: number; y: number; width: number; height: number }[]
 }
 
 export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapshotAttached = false): string {
@@ -144,6 +145,10 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       + 'You can still scroll without a ref, navigate elsewhere, or use webpage_execute.',
     )
   }
+  if (snapshot.geometry !== undefined) {
+    const boxes = snapshot.geometry.map(entry => `${entry.ref}@${String(Math.round(entry.x))},${String(Math.round(entry.y))} ${String(Math.round(entry.width))}x${String(Math.round(entry.height))}`)
+    notes.unshift(`Geometry (viewport CSS px, up to 32 actionable refs): ${boxes.length > 0 ? boxes.join('; ') : '(none located)'}.`)
+  }
   if (snapshot.takeover === true) {
     notes.unshift('NOTE: a human has DevTools open on this page; content may change at any moment.')
   }
@@ -234,6 +239,20 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
     total_chars: { type: 'integer' },
     section: { type: 'string' },
     section_matched: { type: 'boolean' },
+    geometry: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ref: { type: 'string', required: true },
+          x: { type: 'number', required: true },
+          y: { type: 'number', required: true },
+          width: { type: 'number', required: true },
+          height: { type: 'number', required: true },
+        },
+      },
+    },
   },
 } as const
 
@@ -276,6 +295,7 @@ export function toSnapshotOutput(observation: BrowserSnapshot): SnapshotOutput {
       ...observation.droppedLines !== undefined ? { dropped_lines: observation.droppedLines } : {},
       ...observation.droppedRefs !== undefined ? { dropped_refs: [...observation.droppedRefs] } : {},
     } : {},
+    ...observation.geometry !== undefined ? { geometry: observation.geometry.map(entry => ({ ...entry })) } : {},
   }
 }
 

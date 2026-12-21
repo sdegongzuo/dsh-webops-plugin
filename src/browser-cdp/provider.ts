@@ -79,8 +79,8 @@ import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
 import { normalizeLimit, describeKey, rejectFill } from './provider-helpers.ts'
 import { dispatchKeyPress } from './keyboard-actions.ts'
-import { FILL_FUNCTION } from './page-scripts.ts'
-import { performClick, performDrag, performHover, type PointerEnv } from './pointer-actions.ts'
+import { FILL_FUNCTION, COMPOSE_PREP_FUNCTION } from './page-scripts.ts'
+import { performClick, performDrag, performHold, performHover, performTouch, type PointerEnv } from './pointer-actions.ts'
 
 export {
   CDP_PROVIDER_ID,
@@ -150,6 +150,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       stableQuietWindowMs: config.stableQuietWindowMs ?? DEFAULT_CONFIG.stableQuietWindowMs,
       stableNetworkGraceMs: config.stableNetworkGraceMs ?? DEFAULT_CONFIG.stableNetworkGraceMs,
       inputQueueBudgetMs: config.inputQueueBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs,
+      screenshotTimeoutMs: config.screenshotTimeoutMs ?? DEFAULT_CONFIG.screenshotTimeoutMs,
     }
     this.transport = transport ?? new HttpCdpTransport(this.config.endpoint, {
       requestTimeoutMs: this.config.requestTimeoutMs,
@@ -491,7 +492,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       const shouldClearReobserve = session.needsReobserve && session.holder === 'agent'
       const result = await this.observation.snapshot(
         session, signal, request.maxLines, request.region, request.guardGlobal,
-        request.incremental === true, request.full === true,
+        request.incremental === true, request.full === true, request.geometry === true,
       )
       if ((request.region === undefined || result.scope === 'full') && shouldClearReobserve
         && session.holder === 'agent' && session.controlGeneration === controlGeneration) {
@@ -602,11 +603,12 @@ export class CdpBrowserProvider implements BrowserProvider {
     this.metrics.noteRefCall(session.targetId)
     const beforeIds = new Set(this.sessions.keys())
     const watchUntil = Date.now() + TAB_OPEN_WATCH_MS
-    if (request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag') {
+    if (request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag'
+      || request.kind === 'hold' || request.kind === 'touch') {
       session.dirty.expectSelfNavigation()
     }
     const result = await this.dispatchMutation(session, request, signal, executionBatch)
-    if (request.kind === 'fill' || request.kind === 'scroll') return result
+    if (request.kind === 'fill' || request.kind === 'compose' || request.kind === 'scroll') return result
     const openedTabs = await this.collectOpenedTabs(beforeIds, watchUntil, signal)
     return openedTabs.length === 0 ? result : { ...result, openedTabs }
   }
@@ -636,8 +638,27 @@ export class CdpBrowserProvider implements BrowserProvider {
           ...request.toX !== undefined ? { toX: request.toX } : {},
           ...request.toY !== undefined ? { toY: request.toY } : {},
         }, signal)
+      case 'hold':
+        return performHold(this.pointerEnv(executionBatch), session, request.ref, {
+          ...request.durationMs !== undefined ? { durationMs: request.durationMs } : {},
+        }, signal)
+      case 'touch':
+        return performTouch(this.pointerEnv(executionBatch), session, {
+          action: request.action,
+          ref: request.ref,
+          ...request.toRef !== undefined ? { toRef: request.toRef } : {},
+          ...request.deltaX !== undefined ? { deltaX: request.deltaX } : {},
+          ...request.deltaY !== undefined ? { deltaY: request.deltaY } : {},
+          ...request.fromX !== undefined ? { fromX: request.fromX } : {},
+          ...request.fromY !== undefined ? { fromY: request.fromY } : {},
+          ...request.toX !== undefined ? { toX: request.toX } : {},
+          ...request.toY !== undefined ? { toY: request.toY } : {},
+          ...request.durationMs !== undefined ? { durationMs: request.durationMs } : {},
+        }, signal)
       case 'fill':
         return this.fill(session, request.ref, request.value, signal, executionBatch)
+      case 'compose':
+        return this.compose(session, request.ref, request.value, signal, executionBatch)
       case 'press':
         return this.press(session, request.ref, request.key, request.modifiers, signal, executionBatch)
       case 'scroll':
@@ -1222,6 +1243,80 @@ export class CdpBrowserProvider implements BrowserProvider {
       ...inputKind !== undefined ? { inputKind } : {},
       ...targetWarning !== undefined ? { targetWarning } : {},
     }
+  }
+
+  private async compose(
+    session: SessionState,
+    ref: string,
+    value: string,
+    signal?: AbortSignal,
+    executionBatch?: symbol,
+  ): Promise<BrowserMutationResult> {
+    const beforeUrl = session.url
+    this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=compose')
+    if (value.length === 0) {
+      throw new BrowserError(
+        'webpage_input action=compose needs a non-empty value; nothing was focused or typed.',
+        'BROWSER_PROTOCOL_ERROR',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+      )
+    }
+    let objectId: string | undefined
+    try {
+      const lease = await this.acquireWindowInput(session.targetId, signal)
+      try {
+        this.assertWritable(session, false, true, executionBatch)
+        if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
+        await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
+        const frameTarget = session.refs.resolve(ref)
+        objectId = await this.nodes.resolveObjectId(session, ref, signal)
+        const frameOptions = {
+          signal,
+          timeoutMs: this.config.commandTimeoutMs,
+          ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
+        }
+        const preparedOutcome = await session.connection.send<EvaluateResult>(
+          'Runtime.callFunctionOn',
+          { objectId, functionDeclaration: COMPOSE_PREP_FUNCTION, arguments: [{ value }], returnByValue: true },
+          frameOptions,
+        )
+        const prepared = preparedOutcome.result?.value
+        if (prepared !== 'value' && prepared !== 'editable') {
+          const reason = prepared === 'disabled'
+            ? 'the control is disabled'
+            : prepared === 'readonly'
+              ? 'the control is read-only'
+              : prepared === 'maxlength'
+                ? 'the text is longer than the control maxlength (UTF-16 code units)'
+                : 'the target does not accept text'
+          throw new BrowserError(
+            `webpage_input action=compose was not dispatched: ${reason}. The current value was left unchanged, and no composition or input event was sent.`,
+            'BROWSER_FILL_REJECTED',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
+        await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
+        this.assertWritable(session, false, true, executionBatch)
+        this.assertInputNotRevoked(lease)
+        await session.connection.send(
+          'Input.imeSetComposition',
+          { text: value, selectionStart: value.length, selectionEnd: value.length },
+          frameOptions,
+        )
+        this.assertWritable(session, false, true, executionBatch)
+        this.assertInputNotRevoked(lease)
+        await session.connection.send('Input.insertText', { text: value }, frameOptions)
+      } finally {
+        if (lease !== undefined) {
+          session.connection.setWindowTicket(undefined)
+          await lease.release()
+        }
+      }
+    } finally {
+      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
+    }
+    const settled = await this.navigation.settleMutation(session, 'compose', beforeUrl, false, signal)
+    return { ...settled, inputKind: 'compose' }
   }
 
   private async press(

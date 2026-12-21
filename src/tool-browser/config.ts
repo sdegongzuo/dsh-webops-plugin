@@ -23,7 +23,10 @@ export interface Config {
   click?: boolean
   hover?: boolean
   drag?: boolean
+  hold?: boolean
+  touch?: boolean
   fill?: boolean
+  compose?: boolean
   press?: boolean
   scroll?: boolean
   wait?: boolean
@@ -52,7 +55,10 @@ export const Config: z<Config> = z.object({
   click: z.boolean().default(true),
   hover: z.boolean().default(true),
   drag: z.boolean().default(true),
+  hold: z.boolean().default(true),
+  touch: z.boolean().default(true),
   fill: z.boolean().default(true),
+  compose: z.boolean().default(true),
   press: z.boolean().default(true),
   scroll: z.boolean().default(true),
   wait: z.boolean().default(true),
@@ -79,6 +85,7 @@ export const BROWSER_TOOL_CAPABILITIES: Readonly<Record<string, 'read' | 'mutate
   webpage_element: 'read',
   webpage_tabs: 'mutate',
   webpage_mouse: 'mutate',
+  webpage_touch: 'mutate',
   webpage_input: 'mutate',
   webpage_execute: 'mutate',
   webpage_dialog: 'mutate',

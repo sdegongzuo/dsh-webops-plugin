@@ -16,6 +16,7 @@ export interface CdpProviderConfig {
   readonly stableQuietWindowMs?: number
   readonly stableNetworkGraceMs?: number
   readonly inputQueueBudgetMs?: number
+  readonly screenshotTimeoutMs?: number
 }
 
 export interface ResolvedConfig {
@@ -29,7 +30,10 @@ export interface ResolvedConfig {
   readonly stableQuietWindowMs: number
   readonly stableNetworkGraceMs: number
   readonly inputQueueBudgetMs: number
+  readonly screenshotTimeoutMs: number
 }
+
+export const SCREENSHOT_TIMEOUT_MS = 10_000
 
 export const DEFAULT_CONFIG: ResolvedConfig = {
   endpoint: DEFAULT_CDP_ENDPOINT,
@@ -42,6 +46,7 @@ export const DEFAULT_CONFIG: ResolvedConfig = {
   stableQuietWindowMs: 500,
   stableNetworkGraceMs: 3_000,
   inputQueueBudgetMs: 15_000,
+  screenshotTimeoutMs: SCREENSHOT_TIMEOUT_MS,
 }
 
 export const MAX_WAIT_TIME_MS = 30_000
@@ -77,6 +82,7 @@ export function validateProviderConfig(config: CdpProviderConfig = {}): void {
     probeTtlMs: config.probeTtlMs,
     waitTimeoutMs: config.waitTimeoutMs,
     inputQueueBudgetMs: config.inputQueueBudgetMs,
+    screenshotTimeoutMs: config.screenshotTimeoutMs,
   })) {
     if (value === undefined) continue
     if (!Number.isFinite(value) || value <= 0) {

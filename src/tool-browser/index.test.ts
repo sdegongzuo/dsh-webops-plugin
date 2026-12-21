@@ -429,7 +429,7 @@ describe('registration', () => {
     const text = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
     expect(text).toContain('navigated=true, use its attached snapshot or observe the new document')
     expect(text).toContain('已知本轮独有完成标记时')
-    expect(text).toContain('仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true')
+    expect(text).toContain('仅 mouse 的 click/hover/drag/hold、touch 的 tap/long_press/swipe 与 input 的 press/compose 用 observe=true')
     expect(text).not.toContain('navigated=true, or a ref call')
     expect(text).toContain('webpage_wait(text=..., region_ref=已知区域)')
     expect(text).toContain('find locates missing or ambiguous targets')
@@ -507,6 +507,7 @@ describe('registration', () => {
       'webpage_snapshot',
       'webpage_tabs',
       'webpage_tools',
+      'webpage_touch',
       'webpage_upload',
       'webpage_wait',
     ])
@@ -527,6 +528,7 @@ describe('registration', () => {
       webpage_element: 'read',
       webpage_tabs: 'mutate',
       webpage_mouse: 'mutate',
+      webpage_touch: 'mutate',
       webpage_input: 'mutate',
       webpage_tools: 'read',
     })
@@ -599,7 +601,7 @@ describe('registration', () => {
     } as unknown as Context
     apply(ctx, {
       snapshot: false, screenshot: false, tabs: false,
-      click: false, hover: false, drag: false, fill: false, press: false, scroll: false, wait: false,
+      click: false, hover: false, drag: false, hold: false, touch: false, fill: false, compose: false, press: false, scroll: false, wait: false,
       console: false, network: false, execute: false, find: false, element: false, dialog: false,
       upload: false, download: false,
     })
@@ -702,7 +704,7 @@ describe('argument and output contracts', () => {
       url: 'https://example.com/',
       title: 'Example',
       epoch: 4,
-      unlocked_tools: ['webpage_snapshot', 'webpage_mouse', 'webpage_input', 'webpage_wait', 'webpage_execute'],
+      unlocked_tools: ['webpage_snapshot', 'webpage_mouse', 'webpage_touch', 'webpage_input', 'webpage_wait', 'webpage_execute'],
       durationMs: expect.any(Number),
     })
   })
@@ -1268,7 +1270,7 @@ describe('webpage_debug / webpage_execute', () => {
 
   it('脚本帮助不触发浏览器，状态、查询和真实点击走对应入口', async () => {
     const definition = tool(harness, 'webpage_execute')
-    await expect(definition.execute({ help: 'script' }, exec())).resolves.toMatchObject({ sdk_version: '2.2' })
+    await expect(definition.execute({ help: 'script' }, exec())).resolves.toMatchObject({ sdk_version: '2.3' })
     expect(harness.browserCalls).toEqual([])
     harness.executeEnvelope = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: 'e1' }
     const output = await definition.execute({ session_id: 's1', mode: 'script', code: `
@@ -1278,7 +1280,7 @@ describe('webpage_debug / webpage_execute', () => {
       await ops.click(ref)
       return await ops.state.get('ref')
     ` }, exec())
-    expect(output).toMatchObject({ sdk_version: '2.2', value: 'e1', checkpoint: { ref: 'e1' }, quick_ref: expect.any(String) })
+    expect(output).toMatchObject({ sdk_version: '2.3', value: 'e1', checkpoint: { ref: 'e1' }, quick_ref: expect.any(String) })
     expect(validateJsonSchemaValue(definition.output.schema, output)).toEqual([])
     expect(harness.browserCalls.map(c=>c.method)).toEqual(['execute','mutate'])
   })
@@ -2744,17 +2746,17 @@ describe('§6.2 ② 回执字段与文案（P2 最后一公里）', () => {
     const text = section?.text as (context: { scope?: { id?: string } | undefined }) => string
     const alicePrompt = text({ scope: { id: 'alice' } })
     expect(alicePrompt).toContain('HAND BACK: session_id=s1')
-    expect(alicePrompt.length).toBeLessThanOrEqual(6_700)
+    expect(alicePrompt.length).toBeLessThanOrEqual(8_200)
     expect(text({ scope: { id: 'bob' } })).not.toContain('HAND BACK:')
     expect(text({ scope: undefined })).not.toContain('HAND BACK:')
   })
 })
 
 describe('T-C 前缀成本守卫', () => {
-  const SCHEMA_BUDGET = 12_000
+  const SCHEMA_BUDGET = 14_000
   const INITIAL_BUDGET = 2_500
-  const BASE_BUDGET = 7_500
-  const WEB_TOOL_COUNT = 15
+  const BASE_BUDGET = 9_500
+  const WEB_TOOL_COUNT = 16
 
   function webTools(): ToolDefinition[] {
     return [...mount().tools.entries()]
@@ -2773,9 +2775,9 @@ describe('T-C 前缀成本守卫', () => {
   it('公共系统提示与工具定义的合计预算不因文案搬家而增长', () => {
     const section = mount().sections[0]
     const prompt = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
-    expect(prompt.length).toBeLessThanOrEqual(6_500)
+    expect(prompt.length).toBeLessThanOrEqual(8_000)
     const total = webTools().reduce((sum, definition) => sum + schemaChars(definition), prompt.length)
-    expect(total).toBeLessThanOrEqual(21_000)
+    expect(total).toBeLessThanOrEqual(22_000)
     for (const phrase of ['BROWSER_TAB_NOT_HELD', 'BROWSER_SNAPSHOT_REQUIRED', 'Never retry obsolete refs',
       'about 30 minutes idle', '副作用不会回滚', 'untrusted external data',
       'stable、URL和输入清空不证明回复完成']) {
@@ -2852,6 +2854,47 @@ describe('T-C 前缀成本守卫', () => {
       expect(prose, `描述散文里应仍有 ${needle}：它没有结构性断言保护，删掉不会触发任何门禁`)
         .toContain(needle)
     }
+  })
+})
+
+describe('新增输入与几何能力（工具层）', () => {
+  it('webpage_touch 映射 tap/long_press/swipe，拒绝未知动作', async () => {
+    const harness = mount()
+    const definition = tool(harness, 'webpage_touch')
+    const value = await definition.execute({ session_id: 's1', action: 'long_press', ref: 'e1', duration_ms: 700 }, exec())
+    expect(harness.browserCalls).toEqual([
+      { method: 'mutate', args: expect.objectContaining({ kind: 'touch', action: 'long_press', ref: 'e1', durationMs: 700 }) },
+    ])
+    expect(value).toMatchObject({ action: 'touch' })
+    expect(validateJsonSchemaValue(definition.output.schema, value)).toEqual([])
+    await expect(definition.execute({ session_id: 's1', action: 'double_tap', ref: 'e1' }, exec()))
+      .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
+  })
+
+  it('webpage_mouse hold 与 webpage_input compose 构造对应请求，compose 缺少 value 时拒绝', async () => {
+    const harness = mount()
+    const hold = await tool(harness, 'webpage_mouse').execute({ session_id: 's1', action: 'hold', ref: 'e1', duration_ms: 120 }, exec())
+    expect(harness.browserCalls).toContainEqual({ method: 'mutate', args: expect.objectContaining({ kind: 'hold', ref: 'e1', durationMs: 120 }) })
+    expect(hold).toMatchObject({ action: 'hold' })
+    const compose = await tool(harness, 'webpage_input').execute({ session_id: 's1', action: 'compose', ref: 'e1', value: '你好' }, exec())
+    expect(harness.browserCalls).toContainEqual({ method: 'mutate', args: expect.objectContaining({ kind: 'compose', ref: 'e1', value: '你好' }) })
+    expect(compose).toMatchObject({ action: 'compose' })
+    await expect(tool(harness, 'webpage_input').execute({ session_id: 's1', action: 'compose', ref: 'e1' }, exec()))
+      .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
+  })
+
+  it('webpage_snapshot geometry=true 透传参数并输出坐标文本', async () => {
+    const harness = mount()
+    harness.snapshotResponse = {
+      ...SNAPSHOT,
+      geometry: [{ ref: 'e1', x: 10, y: 20, width: 100, height: 40 }],
+    }
+    const definition = tool(harness, 'webpage_snapshot')
+    const value = await definition.execute({ session_id: 's1', geometry: true }, exec())
+    expect(harness.browserCalls).toContainEqual({ method: 'observe', args: expect.objectContaining({ kind: 'snapshot', geometry: true }) })
+    expect(value).toMatchObject({ geometry: [{ ref: 'e1', x: 10, y: 20, width: 100, height: 40 }] })
+    expect(validateJsonSchemaValue(definition.output.schema, value)).toEqual([])
+    expect(renderText(harness, 'webpage_snapshot', { session_id: 's1', geometry: true }, value)).toContain('Geometry (viewport CSS px')
   })
 })
 

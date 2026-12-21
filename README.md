@@ -22,16 +22,15 @@
 
 | 工具 | 用途 |
 |---|---|
-| webpage_open / webpage_navigate | 新开受控标签、导航或历史前进后退 |
-| webpage_snapshot / webpage_find | 读取页面大纲和检索缓存；区域参数为 region_ref、region_viewport、region_box，三者互斥 |
-| webpage_locate | 取得实时坐标 |
-| webpage_click | 点击元素；可选 observe=true 附全页快照，wait_text 等待页面可见正文中的已知结果文本并附快照 |
-| webpage_press | 按键操作；可选 observe=true 附全页快照，wait_text 等待页面可见正文中的已知结果文本并附快照 |
-| webpage_fill / webpage_scroll | 填写或滚动页面，执行前检查 ref 与页面状态 |
+| webpage_navigate / webpage_tabs | 新开/复用受控标签、导航或历史前进后退；查看持有/空闲标签、激活、关闭、领取、释放与移交 |
+| webpage_snapshot / webpage_find / webpage_element | 读取页面大纲和检索缓存、可选 geometry=true 视口坐标框；区域参数 region_ref、region_viewport、region_box 互斥；实时检查单个 ref 坐标/状态 |
+| webpage_mouse | click / hover / drag / hold / scroll；hold 一次完成按下-保持-抬起，可附 observe/wait_text |
+| webpage_touch | tap / long_press / swipe，经真实触摸输入产生 pointerType=touch 可信事件，可附观察 |
+| webpage_input | fill / select / press / compose；compose 使用可信 IME 组合输入并注明 compositionend isTrusted=false 边界 |
 | webpage_wait | 等文本、元素消失、页面稳定或指定时间；生成回复优先等待当前回复的完成标记 |
-| webpage_screenshot / console / network | 截图与调试采集 |
-| webpage_tabs | 查看持有/空闲标签、激活、关闭、领取、释放与移交 |
-| webpage_execute | 用 session_id、code 和可选 timeout_ms 执行一次 async 函数体；用 return 返回普通数据，用 await 等待结果 |
+| webpage_screenshot / webpage_debug | 截图（10 秒独立超时，超时改用 snapshot）与 console/network 调试采集 |
+| webpage_dialog / webpage_upload / webpage_download | 弹框 status→accept(prompt_text)/dismiss、文件上传与下载管理 |
+| webpage_execute | 页面 async 函数体；mode=script 使用 SDK 2.3 原子交互 ops（hover/drag/hold/tap/longPress/swipe/compose）与 snapshot geometry；页面合成事件 isTrusted=false 不能替代真实输入 |
 
 0.2.18 提供 click/press 的操作后观察和内置 Electron 窗口输入队列：同一窗口的前台输入按序执行，页面加载与后台读取可以并行。人工持有前台时，其他标签的自动切换与输入暂缓；外部 Chrome 不提供同等窗口级保护。实际验证范围与附件身份见 [验收记录](docs/验收记录.md)。
 

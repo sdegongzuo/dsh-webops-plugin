@@ -1,4 +1,4 @@
-export const SDK_VERSION = '2.2'
+export const SDK_VERSION = '2.3'
 export const quickRef = `SDK ${SDK_VERSION} · 单页很多行也省略 mode，直接 return DOM 数据，result_id+code 过滤，export_as:"json" 导出。
 纯读无交互页直接 navigate(..., view="content")（section 匹配标题及 <dt>）；需点击/展开/填表首跳 observe:true 勿先 content（outline 已含 [ISO] 与 [ref]，勿再 execute 复核）；network_requests 用 network_body 读取。批量关标签用 webpage_tabs(action="close", session_ids=[...])。
 中断后核对已完成项，不确定是否派发的写操作不可直接重放。断点续跑查 help="script"。`
@@ -6,9 +6,9 @@ export const quickRef = `SDK ${SDK_VERSION} · 单页很多行也省略 mode，�
 export const help = {
   script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. max_ops 60 (max 100). Resume from verified progress only. await ops methods. log(...args), checkpoint(data), signal.
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
-snapshot({regionRef?}?) => {refs,text,epoch}
-click(ref,{waitText?}?), fill(ref,text), press(key,{ref?,waitText?}?)
-scroll({direction?,amount?,ref?}), wait({ms?,text?,goneRef?,stableMs?,timeoutMs?})
+snapshot({regionRef?, geometry?}?) => {refs,text,epoch,geometry?}
+click(ref,{waitText?}?), hover(ref,{observe?,waitText?,timeoutMs?,regionRef?}?), drag(ref,{toRef?,deltaX?,deltaY?,fromX?,fromY?,toX?,toY?,observe?,regionRef?}?), hold(ref,{durationMs?,observe?}?), fill(ref,text), compose(ref,text,{observe?,regionRef?}?), press(key,{ref?,waitText?}?)
+tap(ref,{observe?}?), longPress(ref,{durationMs?,observe?}?), swipe(ref,{toRef?,deltaX?,deltaY?,durationMs?,observe?}?), scroll({direction?,amount?,ref?}), wait({ms?,text?,goneRef?,stableMs?,timeoutMs?})
 state.get(key), state.set(key,value), state.delete(key), saveArtifact(name,data,format?)
 type Filter={urlIncludes?:string,method?:string,status?:number,resourceType?:string,sinceTs?:number}
 network.recent(filter?:Filter,{limit?}?), network.waitForResponse(filter:Filter,{timeoutMs?}?)

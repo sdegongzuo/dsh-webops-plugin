@@ -384,13 +384,72 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
   return findings
 }
 
-function mutation(sessionId: string, op: string, [a,b]: unknown[]): BrowserMutationRequest {
+function scriptPostOptions(raw: unknown): Pick<Extract<BrowserMutationRequest, { kind: 'hover' }>, 'observe' | 'waitText' | 'timeoutMs' | 'observeRef'> {
+  const opts = record(raw)
+  const out: { observe?: boolean; waitText?: string; timeoutMs?: number; observeRef?: string } = {}
+  if (opts['observe'] === true) out.observe = true
+  if (typeof opts['waitText'] === 'string') out.waitText = opts['waitText']
+  if (typeof opts['timeoutMs'] === 'number') out.timeoutMs = opts['timeoutMs']
+  if (typeof opts['regionRef'] === 'string') out.observeRef = opts['regionRef']
+  return out
+}
+
+function scriptDuration(opts: Record<string, unknown>, label: string): number | undefined {
+  if (opts['durationMs'] === undefined) return undefined
+  const value = Number(opts['durationMs'])
+  if (!Number.isFinite(value) || value < 0 || value > 30000) return invalid('Invalid ' + label + ' durationMs')
+  return value
+}
+
+function mutation(sessionId: string, op: string, [a,b,c]: unknown[]): BrowserMutationRequest {
   const opts = record(a)
   const wait = record(b)['waitText']
   const waitText = wait === undefined ? {} : { waitText: string(wait) }
   switch (op) {
     case 'click': return { kind: 'click', sessionId, ref: string(a), ...waitText }
     case 'fill': return { kind: 'fill', sessionId, ref: string(a), value: string(b) }
+    case 'compose': return { kind: 'compose', sessionId, ref: string(a), value: string(b), ...scriptPostOptions(c) }
+    case 'hover': return { kind: 'hover', sessionId, ref: string(a), ...scriptPostOptions(b) }
+    case 'drag': {
+      const o = record(b)
+      const duration = scriptDuration(o, 'drag')
+      if (duration !== undefined) return invalid('drag does not accept durationMs')
+      return {
+        kind: 'drag', sessionId, ref: string(a),
+        ...(typeof o['toRef'] === 'string' ? { toRef: o['toRef'] } : {}),
+        ...(typeof o['deltaX'] === 'number' ? { deltaX: o['deltaX'] } : {}),
+        ...(typeof o['deltaY'] === 'number' ? { deltaY: o['deltaY'] } : {}),
+        ...(typeof o['fromX'] === 'number' ? { fromX: o['fromX'] } : {}),
+        ...(typeof o['fromY'] === 'number' ? { fromY: o['fromY'] } : {}),
+        ...(typeof o['toX'] === 'number' ? { toX: o['toX'] } : {}),
+        ...(typeof o['toY'] === 'number' ? { toY: o['toY'] } : {}),
+        ...scriptPostOptions(o),
+      }
+    }
+    case 'hold': {
+      const o = record(b)
+      const durationMs = scriptDuration(o, 'hold')
+      return { kind: 'hold', sessionId, ref: string(a), ...(durationMs !== undefined ? { durationMs } : {}), ...scriptPostOptions(o) }
+    }
+    case 'tap':
+    case 'longPress':
+    case 'swipe': {
+      const o = record(b)
+      const durationMs = scriptDuration(o, op)
+      return {
+        kind: 'touch', sessionId, ref: string(a),
+        action: op === 'tap' ? 'tap' : op === 'longPress' ? 'long_press' : 'swipe',
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(typeof o['toRef'] === 'string' ? { toRef: o['toRef'] } : {}),
+        ...(typeof o['deltaX'] === 'number' ? { deltaX: o['deltaX'] } : {}),
+        ...(typeof o['deltaY'] === 'number' ? { deltaY: o['deltaY'] } : {}),
+        ...(typeof o['fromX'] === 'number' ? { fromX: o['fromX'] } : {}),
+        ...(typeof o['fromY'] === 'number' ? { fromY: o['fromY'] } : {}),
+        ...(typeof o['toX'] === 'number' ? { toX: o['toX'] } : {}),
+        ...(typeof o['toY'] === 'number' ? { toY: o['toY'] } : {}),
+        ...scriptPostOptions(o),
+      }
+    }
     case 'press': {
       const rawMods = record(b)['modifiers']
       let modifiers: BrowserKeyModifier[] | undefined
@@ -611,8 +670,11 @@ export class ScriptSessions {
           }
           return
         }
-        if (['snapshot','click','fill','press','scroll','wait'].includes(op) && this.config[op as keyof Config] === false)
-          throw new BrowserError(op + ' disabled by configuration', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+        const configKey = op === 'hover' ? 'hover' : op === 'drag' ? 'drag' : op === 'hold' ? 'hold'
+          : op === 'compose' ? 'compose' : ['tap','longPress','swipe'].includes(op) ? 'touch' : op
+        if (['snapshot','click','fill','press','scroll','wait','hover','drag','hold','compose','tap','longPress','swipe'].includes(op)
+          && this.config[configKey as keyof Config] === false)
+          throw new BrowserError(configKey + ' disabled by configuration', 'BROWSER_EXECUTE_POLICY_BLOCKED')
         if (op === 'state.get') return state.get(string(a))
         if (op === 'state.delete') return state.delete(string(a))
         if (op === 'state.set') {
@@ -630,14 +692,16 @@ export class ScriptSessions {
           return file
         }
         if (op === 'snapshot') {
-          const ref = record(a)['regionRef']
+          const opts = record(a)
+          const ref = opts['regionRef']
           const snap = await browser.observe({ kind: 'snapshot', sessionId,
-            ...(ref ? { region: { ref: string(ref) } } : {}) }, caller, stepSignal)
+            ...(ref ? { region: { ref: string(ref) } } : {}),
+            ...(opts['geometry'] === true ? { geometry: true } : {}) }, caller, stepSignal)
           assertHeld()
           if (snap.kind !== 'snapshot') return invalid('Snapshot unavailable')
           update(snap)
           rememberBrowserSnapshot(this.cache, snap)
-          return { epoch: snap.epoch, refs: snap.refs, text: snap.outline }
+          return { epoch: snap.epoch, refs: snap.refs, text: snap.outline, ...(snap.geometry !== undefined ? { geometry: snap.geometry } : {}) }
         }
         if (op === 'query') {
           const fn = string(a)

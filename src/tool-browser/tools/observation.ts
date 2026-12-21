@@ -687,7 +687,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'Full resets refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find; truncated=true raise max_lines. view="content" reads text.',
+      'Full resets refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find; truncated=true raise max_lines. view="content" reads text. geometry=true adds viewport CSS-px boxes for up to 32 actionable refs (read-only).',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {
@@ -719,6 +719,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
       },
       incremental: { type: 'boolean', description: 'Changed lines only.' },
       full: { type: 'boolean', description: 'Full outline.' },
+      geometry: { type: 'boolean', description: 'Viewport CSS-px boxes for up to 32 refs.' },
       view: { type: 'string', enum: ['outline', 'content'], description: 'outline|content.' },
       section: { type: 'string', description: 'Heading filter.' },
     },
@@ -759,6 +760,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
         ...region !== undefined ? { region } : {},
         ...args.incremental === true ? { incremental: true } : {},
         ...args.full === true ? { full: true } : {},
+        ...args.geometry === true ? { geometry: true } : {},
       }, callerOf(exec), exec.signal)
       if (observation.kind !== 'snapshot') {
         throw new Error(`webpage_snapshot received a "${observation.kind}" observation`)
@@ -778,7 +780,7 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_screenshot',
     description:
-      'PNG of the viewport, full_page, one ref, or marks. Stale refs fail BROWSER_STALE_REF.',
+      'PNG of the viewport, full_page, one ref, or marks; times out after 10s (fall back to webpage_snapshot or retry later). Stale refs fail BROWSER_STALE_REF.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: {

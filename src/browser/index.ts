@@ -174,8 +174,9 @@ export const DEFAULT_MAX_IDLE_TABS = 8
 
 function isPointerPost(
   request: BrowserMutationRequest,
-): request is Extract<BrowserMutationRequest, { kind: 'click' | 'press' | 'hover' | 'drag' | 'fill' }> {
-  return request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag' || request.kind === 'fill'
+): request is Extract<BrowserMutationRequest, { kind: 'click' | 'press' | 'hover' | 'drag' | 'hold' | 'touch' | 'fill' | 'compose' }> {
+  return request.kind === 'click' || request.kind === 'press' || request.kind === 'hover' || request.kind === 'drag'
+    || request.kind === 'hold' || request.kind === 'touch' || request.kind === 'fill' || request.kind === 'compose'
 }
 
 export interface PopupTrigger {

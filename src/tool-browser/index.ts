@@ -42,7 +42,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     click: config.click ?? true,
     hover: config.hover ?? true,
     drag: config.drag ?? true,
+    hold: config.hold ?? true,
+    touch: config.touch ?? true,
     fill: config.fill ?? true,
+    compose: config.compose ?? true,
     press: config.press ?? true,
     scroll: config.scroll ?? true,
     wait: config.wait ?? true,
@@ -86,11 +89,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 
   const registeredTools = (Object.keys(enabled) as (keyof typeof enabled)[])
-    .filter(key => enabled[key] && !['open', 'navigate', 'click', 'hover', 'drag', 'scroll', 'fill', 'press', 'console', 'network'].includes(key))
+    .filter(key => enabled[key] && !['open', 'navigate', 'click', 'hover', 'drag', 'hold', 'touch', 'scroll', 'fill', 'compose', 'press', 'console', 'network'].includes(key))
     .map(webpageToolName)
   if (enabled.open || enabled.navigate) registeredTools.push('webpage_navigate')
-  if (enabled.click || enabled.hover || enabled.drag || enabled.scroll) registeredTools.push('webpage_mouse')
-  if (enabled.fill || enabled.press) registeredTools.push('webpage_input')
+  if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.scroll) registeredTools.push('webpage_mouse')
+  if (enabled.touch) registeredTools.push('webpage_touch')
+  if (enabled.fill || enabled.compose || enabled.press) registeredTools.push('webpage_input')
   if (enabled.console || enabled.network) registeredTools.push('webpage_debug')
   const hideHostTools = registeredTools.length > 0 && config.hideHostWebFetch !== false
     ? HOST_WEB_FETCH_TOOLS
@@ -108,10 +112,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (enabled.snapshot) registerSnapshot(ctx, snapshotCache, noticeTracker)
   if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)
   if (enabled.tabs) registerTabs(ctx, snapshotCache, disclosure, noticeTracker)
-  if (enabled.click || enabled.hover || enabled.drag || enabled.fill || enabled.press || enabled.scroll || enabled.wait) {
+  if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.touch || enabled.fill || enabled.compose || enabled.press || enabled.scroll || enabled.wait) {
     registerMutations(ctx, snapshotCache, {
-      click: enabled.click, hover: enabled.hover, drag: enabled.drag,
-      fill: enabled.fill, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
+      click: enabled.click, hover: enabled.hover, drag: enabled.drag, hold: enabled.hold, touch: enabled.touch,
+      fill: enabled.fill, compose: enabled.compose, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
       networkSummary: enabled.network,
       consoleSummary: enabled.console,
     }, noticeTracker)

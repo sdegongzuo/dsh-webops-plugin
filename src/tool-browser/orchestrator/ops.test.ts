@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
-import type { BrowserCaller, BrowserExecuteResult, BrowserMutationResult, BrowserSnapshot } from '../../browser/types.ts'
+import type { BrowserCaller, BrowserExecuteResult, BrowserMutationRequest, BrowserMutationResult, BrowserObserveRequest, BrowserSnapshot } from '../../browser/types.ts'
 import { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
 import { ExecuteAudit } from './audit.ts'
 import { ScriptSessions } from './ops.ts'
@@ -42,9 +42,9 @@ function mutationResult(extra: Partial<BrowserMutationResult> = {}): BrowserMuta
 }
 
 interface FakeReceipts {
-  observe?: () => Promise<BrowserSnapshot>
-  execute?: () => Promise<BrowserExecuteResult>
-  mutate?: () => Promise<BrowserMutationResult>
+  observe?: (request: BrowserObserveRequest) => Promise<BrowserSnapshot>
+  execute?: (request: unknown) => Promise<BrowserExecuteResult>
+  mutate?: (request: BrowserMutationRequest) => Promise<BrowserMutationResult>
 }
 
 function executeScript(code: string, receipts: FakeReceipts = {}) {
@@ -335,3 +335,58 @@ describe('脚本宿主全局守卫：document/window 访问即抛 ops.query 引�
     await expect(executeScript('const a = 1 + 1; return { a }')).resolves.toMatchObject({ text: '{"a":2}' })
   })
 })
+
+describe('脚本原子交互 ops 与快照几何', () => {
+  it('hover/drag/hold/tap/longPress/swipe/compose 映射到对应请求', async () => {
+    const requests: Record<string, unknown>[] = []
+    await executeScript(`
+      await ops.hover('e1', { observe: true })
+      await ops.drag('e1', { toRef: 'e2', deltaX: 10 })
+      await ops.hold('e1', { durationMs: 120 })
+      await ops.tap('e1')
+      await ops.longPress('e1', { durationMs: 700 })
+      await ops.swipe('e1', { deltaX: 50, durationMs: 100, waitText: '完成' })
+      await ops.compose('e1', '你好', { regionRef: 'r1' })
+    `, { mutate: async request => { requests.push(request as unknown as Record<string, unknown>); return mutationResult({ action: request.kind === 'touch' ? 'touch' : request.kind === 'hold' ? 'hold' : request.kind === 'compose' ? 'compose' : request.kind === 'drag' ? 'drag' : 'hover' }) } })
+    expect(requests).toMatchObject([
+      { kind: 'hover', ref: 'e1', observe: true },
+      { kind: 'drag', ref: 'e1', toRef: 'e2', deltaX: 10 },
+      { kind: 'hold', ref: 'e1', durationMs: 120 },
+      { kind: 'touch', action: 'tap', ref: 'e1' },
+      { kind: 'touch', action: 'long_press', ref: 'e1', durationMs: 700 },
+      { kind: 'touch', action: 'swipe', ref: 'e1', deltaX: 50, durationMs: 100, waitText: '完成' },
+      { kind: 'compose', ref: 'e1', value: '你好', observeRef: 'r1' },
+    ])
+  })
+
+  it('非法 durationMs 在调用浏览器前拒绝', async () => {
+    let called = false
+    await expect(executeScript("await ops.longPress('e1', { durationMs: 40000 })", { mutate: async () => { called = true; return mutationResult() } }))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    expect(called).toBe(false)
+  })
+
+  it('snapshot geometry 透传并返回坐标', async () => {
+    let observeRequest: Record<string, unknown> | undefined
+    const snap = { ...fakeSnapshot('普通正文'), geometry: [{ ref: 'e1', x: 10, y: 20, width: 30, height: 40 }] } as BrowserSnapshot
+    await expect(executeScript("const s = await ops.snapshot({ geometry: true }); return s.geometry[0].ref", {
+      observe: async (request: BrowserObserveRequest) => { observeRequest = request as unknown as Record<string, unknown>; return snap },
+    })).resolves.toMatchObject({ text: '"e1"' })
+    expect(observeRequest).toMatchObject({ kind: 'snapshot', geometry: true })
+  })
+
+  it('配置关闭触摸工具时脚本策略拦截', async () => {
+    const browser = {
+      assertHeld: () => 7,
+      observe: async () => fakeSnapshot('普通正文'),
+      execute: async () => executeResult('ok'),
+      mutate: async () => mutationResult(),
+    }
+    const files = new ExecuteArtifacts()
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), files, { touch: false })
+    await expect(sessions.run('s1', CALLER, "await ops.tap('e1')", 5000, 20, new ExecuteAudit()))
+      .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+    files.release('s1')
+  })
+})
+

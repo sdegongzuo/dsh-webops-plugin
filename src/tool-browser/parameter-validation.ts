@@ -117,7 +117,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
       }
       if (args.view === 'content' || args.section !== undefined) {
-        const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full']
+        const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry']
           .filter(field => args[field] !== undefined)
         if (conflicts.length > 0) {
           errors.push(`view="content" / section 不能与 ${conflicts.join(', ')} 同用`)
@@ -150,6 +150,9 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     case 'webpage_mouse':
       errors.push(...mouseParameterErrors(args, nonEmpty, range))
+      break
+    case 'webpage_touch':
+      errors.push(...touchParameterErrors(args, nonEmpty, range))
       break
     case 'webpage_input':
       errors.push(...inputParameterErrors(args, nonEmpty, range))
@@ -312,8 +315,8 @@ function mouseParameterErrors(
   const errors: string[] = []
   nonEmpty('session_id')
   const action = args.action
-  if (action !== 'click' && action !== 'hover' && action !== 'drag' && action !== 'scroll') {
-    errors.push('action 必须是 click、hover、drag 或 scroll')
+  if (action !== 'click' && action !== 'hover' && action !== 'drag' && action !== 'hold' && action !== 'scroll') {
+    errors.push('action 必须是 click、hover、drag、hold 或 scroll')
     return errors
   }
   if (action !== 'scroll') {
@@ -336,6 +339,11 @@ function mouseParameterErrors(
     for (const field of ['button', 'click_count']) {
       if (args[field] !== undefined) errors.push(`${field} 仅在 action=click 时允许`)
     }
+  }
+  if (action === 'hold') {
+    range('duration_ms', 0, 30_000)
+  } else if (args.duration_ms !== undefined) {
+    errors.push('duration_ms 仅在 action=hold 时允许')
   }
   if (action !== 'drag') {
     for (const field of ['to_ref', 'from_x', 'from_y', 'to_x', 'to_y']) {
@@ -382,6 +390,43 @@ function keyErrors(key: unknown): string[] {
   return errors
 }
 
+function touchParameterErrors(
+  args: Record<string, unknown>,
+  nonEmpty: (...fields: string[]) => void,
+  range: (field: string, min: number, max: number) => void,
+): string[] {
+  const errors: string[] = []
+  nonEmpty('session_id', 'ref')
+  const action = args.action
+  if (action !== 'tap' && action !== 'long_press' && action !== 'swipe') {
+    errors.push('action 必须是 tap、long_press 或 swipe')
+    return errors
+  }
+  range('duration_ms', 0, 30_000)
+  errors.push(...observeParameterErrors(args, nonEmpty, range))
+  const motionFields = ['to_ref', 'delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y']
+  if (action !== 'swipe') {
+    for (const field of motionFields) {
+      if (args[field] !== undefined) errors.push(`${field} 仅在 action=swipe 时允许`)
+    }
+    return errors
+  }
+  nonEmpty('to_ref')
+  const hasTo = typeof args['to_ref'] === 'string' && args['to_ref'].trim().length > 0
+  const hasDelta = args['delta_x'] !== undefined || args['delta_y'] !== undefined
+  if (hasTo === hasDelta) errors.push('to_ref 与 delta_x/delta_y 必须二选一（示例：{"action":"swipe","ref":"e1","to_ref":"e2"}）')
+  for (const field of ['delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y']) {
+    const value = args[field]
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) errors.push(`${field} 必须是有限数值`)
+  }
+  for (const field of ['from_x', 'from_y', 'to_x', 'to_y']) {
+    const value = args[field]
+    if (typeof value === 'number' && (value < 0 || value > 1)) errors.push(`${field} 必须在 0 到 1 之间`)
+  }
+  if (!hasTo && (args['delta_x'] ?? 0) === 0 && (args['delta_y'] ?? 0) === 0) errors.push('delta_x 或 delta_y 不能为 0（示例：{"action":"swipe","ref":"e1","delta_x":120}）')
+  return errors
+}
+
 function inputParameterErrors(
   args: Record<string, unknown>,
   nonEmpty: (...fields: string[]) => void,
@@ -390,14 +435,14 @@ function inputParameterErrors(
   const errors: string[] = []
   nonEmpty('session_id', 'ref')
   const action = args.action
-  if (action !== 'fill' && action !== 'press' && action !== 'select') {
-    errors.push('action 必须是 fill、press 或 select')
+  if (action !== 'fill' && action !== 'press' && action !== 'select' && action !== 'compose') {
+    errors.push('action 必须是 fill、compose、press 或 select')
     return errors
   }
   const observeOn = OBSERVE_FIELDS.some(field => args[field] !== undefined)
-  if (action === 'press' || action === 'select') errors.push(...observeParameterErrors(args, nonEmpty, range))
+  if (action === 'press' || action === 'select' || action === 'compose') errors.push(...observeParameterErrors(args, nonEmpty, range))
   else if (observeOn) {
-    errors.push('action=fill 不接受观察或等待参数。请改用 action=press / action=select（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
+    errors.push('action=fill 不接受观察或等待参数。请改用 action=press / action=compose / action=select（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
   }
   if (action === 'press') {
     if (args.value !== undefined) errors.push('press 不能提供 value')
@@ -423,7 +468,11 @@ function inputParameterErrors(
   } else {
     if (args.key !== undefined) errors.push(`${String(action)} 不能提供 key`)
     if (args.modifiers !== undefined) errors.push(`modifiers 仅在 action=press 时允许`)
-    if (typeof args.value !== 'string') errors.push(`${String(action)} 必须提供 value；清空请传 value:""`)
+    if (typeof args.value !== 'string') {
+      errors.push(action === 'compose' ? 'compose 必须提供非空字符串 value' : `${String(action)} 必须提供 value；清空请传 value:""`)
+    } else if (action === 'compose' && args.value.length === 0) {
+      errors.push('compose 必须提供非空字符串 value')
+    }
   }
   return errors
 }

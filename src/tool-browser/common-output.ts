@@ -16,8 +16,9 @@ export interface SessionOutput {
 
 const BASE_TOOL_SIGNATURES: Readonly<Record<string, string>> = Object.freeze({
   webpage_snapshot: 'webpage_snapshot({session_id, region_ref?, region_viewport?, region_tail?, max_lines?}) — accessibility outline & refs',
-  webpage_mouse: 'webpage_mouse({session_id, action:"click"|"hover"|"drag"|"scroll", ref?, button?, click_count?, to_ref?, delta_x?, delta_y?, observe?, wait_text?, timeout_ms?, region_ref?})',
-  webpage_input: 'webpage_input({session_id, action:"fill"|"press"|"select", ref, value?, key?, observe?, wait_text?, timeout_ms?, region_ref?}) — observe/wait_text only for press',
+  webpage_mouse: 'webpage_mouse({session_id, action:"click"|"hover"|"drag"|"hold"|"scroll", ref?, button?, click_count?, to_ref?, delta_x?, delta_y?, duration_ms?, observe?, wait_text?, timeout_ms?, region_ref?})',
+  webpage_touch: 'webpage_touch({session_id, action:"tap"|"long_press"|"swipe", ref, to_ref?, delta_x?, delta_y?, duration_ms?, observe?, wait_text?, timeout_ms?, region_ref?}) — trusted touch (pointerType=touch)',
+  webpage_input: 'webpage_input({session_id, action:"fill"|"compose"|"press"|"select", ref, value?, key?, observe?, wait_text?, timeout_ms?, region_ref?}) — compose uses IME; observe/wait_text for press/compose',
   webpage_wait: 'webpage_wait({session_id, text?|time_ms?|ref?|url?|until:"stable", ref_state?, timeout_ms?(1-30000), region_ref?, region_tail?}) — always returns observation; use text (not wait_text), time_ms (not duration_ms/timeout_ms)',
   webpage_execute: 'webpage_execute({session_id, code, mode?, ref?, frame_id?, timeout_ms?, export_as?})；result_id 配 code 查询 data 或配 offset 续读。help="script" 查看 SDK。',
 })
@@ -214,13 +215,16 @@ function shortLocation(url: string, title: string): string {
 
 export interface MutationOutput {
   session_id: string
-  action: 'click' | 'hover' | 'drag' | 'fill' | 'press' | 'scroll' | 'wait'
+  action: 'click' | 'hover' | 'drag' | 'hold' | 'touch' | 'fill' | 'compose' | 'press' | 'scroll' | 'wait'
   pointer?: {
-    gesture: 'move' | 'click' | 'double-click' | 'context-menu' | 'drag'
+    gesture: 'move' | 'click' | 'double-click' | 'context-menu' | 'drag' | 'hold' | 'tap' | 'long-press' | 'swipe'
     dispatched: boolean
     stopped?: string
     steps?: number
     button_state?: 'up' | 'unknown'
+    pointer_type?: 'mouse' | 'touch'
+    duration_ms?: number
+    touch_state?: 'up' | 'unknown'
   }
   epoch: number
   url: string
@@ -235,7 +239,7 @@ export interface MutationOutput {
   opened_tabs?: TabOutput[]
   opened_tab_snapshot?: SnapshotOutput
   target?: { role: string; name: string; href?: string }
-  input_kind?: 'value' | 'select' | 'contenteditable'
+  input_kind?: 'value' | 'select' | 'contenteditable' | 'compose'
   target_warning?: string
   unconfirmed?: boolean
   scroll_top?: number
@@ -323,12 +327,23 @@ function formatPointerFact(pointer: MutationOutput['pointer']): string {
         ? '\nRight-click was sent. This confirms the page context-menu action, not that a menu item was chosen.'
         : pointer.gesture === 'drag'
           ? `\nDrag path was sent in ${String(pointer.steps ?? 0)} steps. This confirms the pointer travel, not that the business move finished.`
-          : ''
+          : pointer.gesture === 'hold'
+            ? `\nMouse button was held for ${String(pointer.duration_ms ?? 0)} ms and released. This confirms the input gesture, not that the page accepted it.`
+            : pointer.gesture === 'tap'
+              ? '\nTouch tap was sent (trusted touch). This confirms the touch events, not that the page state changed.'
+              : pointer.gesture === 'long-press'
+                ? `\nTouch long-press was held for ${String(pointer.duration_ms ?? 0)} ms and released (trusted touch, pointerType=touch).`
+                : pointer.gesture === 'swipe'
+                  ? `\nTouch swipe path was sent in ${String(pointer.steps ?? 0)} steps over ${String(pointer.duration_ms ?? 0)} ms (trusted touch).`
+                  : ''
   const stopped = pointer.stopped === undefined ? '' : `\nSTOPPED: ${pointer.stopped}`
   const button = pointer.button_state === 'unknown'
     ? '\nMouse button state is UNKNOWN. Check the page before another click or drag.'
     : ''
-  return `${lead}${stopped}${button}`
+  const touch = pointer.touch_state === 'unknown'
+    ? '\nTouch point state is UNKNOWN. Check the page before another gesture.'
+    : ''
+  return `${lead}${stopped}${button}${touch}`
 }
 
 export function formatMutationOutput(value: MutationOutput, snapshotAttached = false, fullSnapshotAttached = snapshotAttached): string {
@@ -403,6 +418,8 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
   const pointer = formatPointerFact(value.pointer)
   const fillFeedback = value.target_warning !== undefined
     ? `\nWARNING: target appears hidden/auxiliary (${value.target_warning}). Input was dispatched to this node only; NO other control was modified. Verify the visible editor text and page counters/state, or re-snapshot to pick the real editor ref.`
+    : value.action === 'compose' && value.input_kind === 'compose'
+      ? '\nIME composition input dispatched (compositionstart/update and input are trusted; CDP compositionend is isTrusted=false). Verify the visible text and page state.'
     : value.action === 'fill' && value.input_kind === 'contenteditable'
       ? '\nInput dispatched to contenteditable (does not confirm framework sync or page counters); verify visible text/counters.'
       : ''

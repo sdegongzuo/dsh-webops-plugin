@@ -9,6 +9,13 @@ it('首次速查优先复用导航回执并避免重放，脚本示例按需提�
   expect(quickRef).not.toContain('ops.')
 })
 
+it('help.script 列出新增原子交互与快照几何能力',()=>{
+  expect(SDK_VERSION).toBe('2.3')
+  for (const name of ['hover(', 'drag(', 'hold(', 'tap(', 'longPress(', 'swipe(', 'compose(', 'geometry']) {
+    expect(help.script).toContain(name)
+  }
+})
+
 it('help.script 首行要求多页与弹窗循环在单次脚本调用内完成',()=>{
   const lines = help.script.split('\n')
   expect(lines[0]).toContain('Put the full multi-page/popup loop in ONE script call; do not split 1 query per script')

@@ -21,6 +21,7 @@ const basic: Record<string, Record<string, unknown>> = {
   webpage_tabs: { action: 'list' },
   webpage_navigate: { url: 'https://example.com/' }, webpage_snapshot: { session_id: 's1' },
   webpage_screenshot: { session_id: 's1' }, webpage_mouse: { session_id: 's1', action: 'click', ref: 'e1' },
+  webpage_touch: { session_id: 's1', action: 'tap', ref: 'e1' },
   webpage_input: { session_id: 's1', action: 'fill', ref: 'e1', value: '' }, webpage_wait: { session_id: 's1', time_ms: 1 },
   webpage_debug: { session_id: 's1', action: 'console' },
   webpage_execute: { session_id: 's1', code: 'return 1;' }, webpage_find: { session_id: 's1', query: 'x' },
@@ -31,7 +32,7 @@ describe('网页工具统一参数边界', () => {
   it('webpage_execute help 优先：同传 code/session_id 被忽略且不派发服务', async () => {
     const h = mount()
     await expect(h.execute('webpage_execute', { help: 'script', session_id: 's1', code: 'return 1' }))
-      .resolves.toMatchObject({ method: 'help', sdk_version: '2.2' })
+      .resolves.toMatchObject({ method: 'help', sdk_version: '2.3' })
     expect(h.dispatched).toEqual([])
   })
 
@@ -83,6 +84,13 @@ describe('网页工具统一参数边界', () => {
     ['webpage_mouse', { session_id: 's1', action: 'drag', from_x: 0.138, from_y: 0.703, delta_x: 2, delta_y: 0 }, 'action=drag 必须提供 ref'],
     ['webpage_mouse', { session_id: 's1', action: 'click' }, 'action=click 必须提供 ref'],
     ['webpage_mouse', { session_id: 's1', action: 'hover' }, 'action=hover 必须提供 ref'],
+    ['webpage_mouse', { session_id: 's1', action: 'hold', ref: 'e1', duration_ms: 30001 }, 'duration_ms'],
+    ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', duration_ms: 100 }, 'duration_ms 仅在 action=hold 时允许'],
+    ['webpage_touch', { session_id: 's1', action: 'double_tap', ref: 'e1' }, 'action'],
+    ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1' }, '必须二选一'],
+    ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1', delta_x: 0, delta_y: 0 }, '不能为 0'],
+    ['webpage_touch', { session_id: 's1', action: 'tap', ref: 'e1', delta_x: 10 }, '仅在 action=swipe 时允许'],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '' }, '非空'],
   ] as const)('%s 拒绝非法契约并指出字段 %s', async (name, args, hint) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
@@ -111,10 +119,18 @@ describe('网页工具统一参数边界', () => {
     ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: 0.5 }],
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: 'true', timeout_ms: 200 }],
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: ' TRUE ', region_ref: 'e2' }],
+    ['webpage_mouse', { session_id: 's1', action: 'hold', ref: 'e1', duration_ms: 0 }],
+    ['webpage_mouse', { session_id: 's1', action: 'hold', ref: 'e1', duration_ms: 500, observe: true, region_ref: 'e2' }],
+    ['webpage_touch', { session_id: 's1', action: 'tap', ref: 'e1' }],
+    ['webpage_touch', { session_id: 's1', action: 'long_press', ref: 'e1', duration_ms: 650, observe: true }],
+    ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1', to_ref: 'e2', duration_ms: 200, wait_text: '完成' }],
+    ['webpage_touch', { session_id: 's1', action: 'swipe', ref: 'e1', delta_x: 120, delta_y: 0 }],
+    ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', observe: true }],
+    ['webpage_snapshot', { session_id: 's1', geometry: true }],
   ] as const)('%s 合法边界保持可派发，服务异常不改写为参数错误', async (name, args) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
-    const tracksNetwork = (name === 'webpage_mouse' || name === 'webpage_input')
+    const tracksNetwork = (name === 'webpage_mouse' || name === 'webpage_touch' || name === 'webpage_input')
       && (('observe' in args && String(args.observe).trim().toLowerCase() === 'true') || 'wait_text' in args)
     if (tracksNetwork) {
       expect(h.dispatched).toEqual(['network', 'console', 'mutate'])

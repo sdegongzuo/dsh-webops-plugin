@@ -279,7 +279,7 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
     expect(bed.visible(alice)).toEqual([
       'webpage_execute', 'webpage_input', 'webpage_mouse', 'webpage_navigate',
-      'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_wait',
+      'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_touch', 'webpage_wait',
     ])
     expect(bed.restrictCalls).toHaveLength(3)
     expect(bed.disposals).toEqual(['alice'])
@@ -551,7 +551,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     ]))
     expect(bed.visible(alice)).toEqual([
       'webpage_execute', 'webpage_input', 'webpage_mouse', 'webpage_navigate',
-      'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_wait',
+      'webpage_snapshot', 'webpage_tabs', 'webpage_tools', 'webpage_touch', 'webpage_wait',
     ])
     const afterOpen = bed.prompt(alice)
     expect(afterOpen).not.toContain('Webpage tools appear in stages')
@@ -562,7 +562,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     expect(afterOpen).toContain('收到 BROWSER_HUMAN_HOLDING 时立即停止所有浏览器操作并回报已完成进度，严禁新建标签页或重试绕过')
     expect(afterOpen).not.toContain('webpage_debug console/network_list')
     expect(afterOpen).not.toContain('webpage_screenshot stores its PNG as an attachment')
-    expect(afterOpen.length).toBeLessThanOrEqual(6_500)
+    expect(afterOpen.length).toBeLessThanOrEqual(8_000)
 
     const loaded = await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] }) as {
       loaded: string[]
@@ -593,7 +593,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     const firstText = (navDef.output.render({ url: 'https://example.com/' }, first) as { text: string }[])[0]!.text
     expect(firstText).toContain('Basic webpage tools unlocked')
     expect(firstText).toContain('webpage_wait({session_id, text?|time_ms?')
-    expect(firstText).toContain('webpage_input({session_id, action:"fill"|"press"|"select"')
+    expect(firstText).toContain('webpage_input({session_id, action:"fill"|"compose"|"press"|"select"')
 
     const second = await bed.run(alice, 'webpage_navigate', { session_id: 's1', url: 'https://example.com/2' }) as { unlocked_tools?: string[] }
     expect(second.unlocked_tools).toBeUndefined()
