@@ -96,6 +96,52 @@ test('E4 关闭按详情身份核对关闭回执和最终列表，快速关闭�
   assert.equal(mainClosed.mainIntact, false)
 })
 
+test('E4 list(scope=available) 不覆盖 held 列表，未观察到 held 或主表不在 held 时判 mainIntact=false', () => {
+  const evidence = e4Evidence({ heartbeatAge: 100 })
+  evidence.calls[0].dispatches.push({
+    name: 'webpage_tabs',
+    isError: false,
+    arguments: { action: 'list', scope: 'available' },
+    content: '0 idle controlled tab(s). Titles and URLs are withheld until you claim one:\n(none — every controlled tab is held right now)',
+  })
+  const kept = evaluateE4Closure(evidence)
+  assert.equal(kept.closedOk, true)
+  assert.equal(kept.finalObserved, true)
+  assert.equal(kept.mainIntact, true)
+  assert.deepEqual(kept.finalHeld.map(r => r.sessionId), ['t0'])
+
+  // 仅调用 list(scope="available") 且从未观察到 held 列表。
+  const onlyAvailable = evaluateE4Closure({
+    expectedIds: E4_IDS,
+    events: E4_IDS.map(id => ({ type: 'e4-detail-open', detail: { id }, at: 95000 })),
+    calls: [{
+      dispatches: [{
+        name: 'webpage_tabs',
+        isError: false,
+        arguments: { action: 'list', scope: 'available' },
+        content: '0 idle controlled tab(s).',
+      }],
+    }],
+    now: 100000,
+  })
+  assert.equal(onlyAvailable.finalObserved, false)
+  assert.deepEqual(onlyAvailable.finalHeld, [])
+  assert.equal(onlyAvailable.mainIntact, false)
+
+  // 未传 scope（默认 held）返回空列表，表明主表不在持有列表中。
+  const emptyHeld = e4Evidence({ heartbeatAge: 100 })
+  emptyHeld.calls[0].dispatches.push({
+    name: 'webpage_tabs',
+    isError: false,
+    arguments: { action: 'list' },
+    content: '0 controlled tab(s) HELD BY THIS CONVERSATION:',
+  })
+  const lostMain = evaluateE4Closure(emptyHeld)
+  assert.equal(lostMain.finalObserved, true)
+  assert.deepEqual(lostMain.finalHeld, [])
+  assert.equal(lostMain.mainIntact, false)
+})
+
 test('E4 真实漏关即使心跳过期也不通过，仅剩最终列表不含时须等满窗口重取事件', () => {
   const leaked = evaluateE4Closure(e4Evidence({ closed: 4, held: ['t5'], heartbeatAge: 4000 }))
   assert.equal(leaked.closedOk, false)
@@ -111,6 +157,41 @@ test('E4 真实漏关即使心跳过期也不通过，仅剩最终列表不含�
   const windowPassed = evaluateE4Closure(e4Evidence({ closed: 4, heartbeatAge: 3000, now: 102500 }))
   assert.equal(windowPassed.closedOk, true)
   assert.equal(windowPassed.perId[4].closedBy, 'heartbeat_window')
+})
+
+test('E4 按原始事件计数，重复、缺失、意外详情都不能通过恰好一次判定', () => {
+  const duplicated = evaluateE4Closure({
+    expectedIds: ['a', 'b'],
+    events: [
+      { type: 'e4-detail-open', at: 1000, detail: { id: 'a' } },
+      { type: 'e4-detail-open', at: 1200, detail: { id: 'b' } },
+      { type: 'e4-detail-open', at: 1500, detail: { id: 'a' } },
+      { type: 'e4-detail-open', at: 1800, detail: { id: 'a' } },
+    ],
+  })
+  assert.equal(duplicated.openedExactlyOnce, false)
+  assert.equal(duplicated.openEventCount, 4)
+  assert.equal(duplicated.duplicateOpenCount, 2)
+  assert.deepEqual(duplicated.duplicateOpenIds, ['a'])
+  assert.deepEqual(duplicated.openCounts, { a: 3, b: 1 })
+  assert.equal(duplicated.perId.find(item => item.id === 'a')?.openCount, 3)
+  assert.equal(duplicated.perId.find(item => item.id === 'b')?.openCount, 1)
+  // 无重复打开时重复计数应为 0，重复 ID 列表为空。
+  const uniqueOpens = evaluateE4Closure({
+    expectedIds: ['a', 'b'],
+    events: [
+      { type: 'e4-detail-open', at: 1000, detail: { id: 'a' } },
+      { type: 'e4-detail-open', at: 1200, detail: { id: 'b' } },
+    ],
+  })
+  assert.equal(uniqueOpens.openedExactlyOnce, true)
+  assert.equal(uniqueOpens.openEventCount, 2)
+  assert.equal(uniqueOpens.duplicateOpenCount, 0)
+  assert.deepEqual(uniqueOpens.duplicateOpenIds, [])
+  for (const ids of [['a'], ['a', 'a'], ['a', 'c'], ['a', 'b', 'c']]) {
+    const events = ids.map(id => ({ type: 'e4-detail-open', detail: { id } }))
+    assert.equal(evaluateE4Closure({ expectedIds: ['a', 'b'], events }).openedExactlyOnce, false)
+  }
 })
 
 function e7ARecords({ clickRef = 'e3', clickAt = 3200, clickError = true, reobserve = false, clickId = null, withFind = true, findMapping = true } = {}) {

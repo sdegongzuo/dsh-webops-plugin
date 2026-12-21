@@ -189,8 +189,22 @@ function outlineDepth(line: string): number {
   return match === null ? 0 : Math.floor((match[1] ?? '').length / 2)
 }
 
+/** 条目级语义作用域：收集本行前置标识而非只留最后一个，避免多列表格/列表行丢失行首编号。 */
+const ITEM_SCOPE_ROLE = /^(?:listitem|row)\b/u
+
+/** 条目内多个前置标识的紧凑分隔符。 */
+const FIND_CONTEXT_SEPARATOR = ' | '
+
+/** 按出现顺序拼接条目内前置标识，并在上下文预算内截断。 */
+function formatItemContext(parts: readonly string[]): string | undefined {
+  if (parts.length === 0) return undefined
+  return clipFindText(parts.join(FIND_CONTEXT_SEPARATOR), FIND_CONTEXT_MAX_CHARS)
+}
+
 /**
  * 用缩进恢复语义区块边界，在同一列表项、表格行等区块内优先取前文，没有再取后文。
+ * 条目作用域（listitem / row）收集当前行之前出现的所有文本/单元格标识（去重、紧凑拼接），
+ * 避免最后一个单元格覆盖掉行首编号列；非条目作用域仍只取最近一条前文。
  * TodoMVC 的标签在 checkbox 后面，不能把上一项的标签当作本项上下文。
  * 命名区块或同区块祖先可兜底；无标签的独立条目宁可不报 context，也不借用其他条目。
  */
@@ -198,10 +212,11 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
   interface Scope {
     parent?: number
     anchor: number
+    isItem: boolean
     label?: string
     lines: { index: number; text?: string }[]
   }
-  const scopes: Scope[] = [{ anchor: -1, lines: [] }]
+  const scopes: Scope[] = [{ anchor: -1, isItem: false, lines: [] }]
   const stack: { depth: number; scope: number }[] = []
   const scopeOf: number[] = []
   const contexts: (string | undefined)[] = Array.from({ length: lines.length })
@@ -218,17 +233,31 @@ function outlineContexts(lines: readonly string[]): (string | undefined)[] {
     let scope = parentScope
     if (/^(?:listitem|row|group|region|article|form|dialog|alertdialog|navigation|main)\b/u.test(body)) {
       scope = scopes.length
-      scopes.push({ parent: parentScope, anchor: index, lines: [],
+      scopes.push({ parent: parentScope, anchor: index, isItem: ITEM_SCOPE_ROLE.test(body), lines: [],
         .../"[^"\n]+"/u.test(body) ? { label: clean } : {} })
     }
     stack.push({ depth, scope })
   }
   // 两遍线性扫描，只考虑同一区块的文字；后文不会跨进相邻条目。
   for (const scope of scopes) {
-    let previous: string | undefined
-    for (const row of scope.lines) {
-      contexts[row.index] = previous
-      if (row.text !== undefined) previous = row.text
+    if (scope.isItem) {
+      const seenParts: string[] = []
+      const seenSet = new Set<string>()
+      let accumulatedLen = 0
+      for (const row of scope.lines) {
+        contexts[row.index] = formatItemContext(seenParts)
+        if (row.text !== undefined && !seenSet.has(row.text) && accumulatedLen < FIND_CONTEXT_MAX_CHARS) {
+          seenSet.add(row.text)
+          accumulatedLen += (seenParts.length > 0 ? FIND_CONTEXT_SEPARATOR.length : 0) + row.text.length
+          seenParts.push(row.text)
+        }
+      }
+    } else {
+      let previous: string | undefined
+      for (const row of scope.lines) {
+        contexts[row.index] = previous
+        if (row.text !== undefined) previous = row.text
+      }
     }
     let next: string | undefined
     for (let index = scope.lines.length - 1; index >= 0; index -= 1) {

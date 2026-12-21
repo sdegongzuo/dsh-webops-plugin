@@ -9,7 +9,8 @@ import type { SnapshotCache } from './snapshot-cache.ts'
 import { registerNavigate, registerSnapshot, registerScreenshot } from './tools/observation.ts'
 import { registerTabs } from './tools/tabs.ts'
 import { registerMutations } from './tools/mutations.ts'
-import { registerDebug, registerExecute } from './tools/diagnostics.ts'
+import { registerDebug, registerExecute, type ExecuteOutput } from './tools/diagnostics.ts'
+import { ExecuteResultStore } from './tools/execute-result-store.ts'
 import { registerDialog } from './tools/dialog.ts'
 import { registerFiles } from './tools/files.ts'
 import { registerFind, registerElement } from './tools/discovery.ts'
@@ -127,12 +128,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     registerMutations(ctx, snapshotCache, {
       click: enabled.click, hover: enabled.hover, drag: enabled.drag,
       fill: enabled.fill, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
+      networkSummary: enabled.network,
     })
   }
+  // 仅在 network 与 execute 同时启用时共享缓存，避免暴露指向已禁用工具的 result_id。
+  const sharedResults = enabled.network && enabled.execute
+    ? new ExecuteResultStore<ExecuteOutput>()
+    : undefined
   if (enabled.console || enabled.network) {
-    registerDebug(ctx, { console: enabled.console, network: enabled.network })
+    registerDebug(ctx, { console: enabled.console, network: enabled.network }, sharedResults)
   }
-  if (enabled.execute) registerExecute(ctx, snapshotCache, config, teach)
+  if (enabled.execute) registerExecute(ctx, snapshotCache, config, teach, sharedResults)
   if (enabled.find) registerFind(ctx, snapshotCache)
   if (enabled.element) registerElement(ctx, snapshotCache)
   if (enabled.dialog) registerDialog(ctx)

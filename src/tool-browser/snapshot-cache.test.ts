@@ -52,6 +52,85 @@ describe('观察缓存与完整正文检索', () => {
     expect(searchOutline(entry, line => line.includes('[ref=e1]'), 10)[0]?.context).toBe(context)
   })
 
+  it('多列表格行保留行首编号与后续单元格去重上下文，不跨行借用', () => {
+    const outline = [
+      '- table',
+      '  - row',
+      '    - cell "E4-001"',
+      '    - cell "客户甲"',
+      '    - cell "客户甲"',
+      '    - cell',
+      '      - button "详情" [ref=e1]',
+      '  - row',
+      '    - cell "E4-002"',
+      '    - cell "客户乙"',
+      '    - button "详情" [ref=e2]',
+      '  - row',
+      '    - button "详情" [ref=e3]',
+    ].join('\n')
+    const entry = rememberSnapshot(new Map(), {
+      session_id: 's1', truncated: false,
+      refs: ['e1', 'e2', 'e3'].map(ref => ({ ref, role: 'button', name: '详情' })),
+    }, outline)
+    const matches = searchOutline(entry, line => line.includes('button "详情"'), 10)
+    expect(matches.map(match => ({ ref: match.ref, context: match.context }))).toEqual([
+      { ref: 'e1', context: 'cell "E4-001" | cell "客户甲"' },
+      { ref: 'e2', context: 'cell "E4-002" | cell "客户乙"' },
+      { ref: 'e3', context: undefined },
+    ])
+  })
+
+  it('动态列表行保留编号与状态，且非条目作用域仍只保留最近一条前文', () => {
+    const outline = [
+      '- main',
+      '  - text "页面说明"',
+      '  - text "最近提示"',
+      '  - list',
+      '    - listitem level=1',
+      '      - text "编号：T-003"',
+      '      - text "批次 r1"',
+      '      - button "处理" invalid=false [ref=e1]',
+      '    - listitem level=1',
+      '      - text "编号：T-004"',
+      '      - text "批次 r2"',
+      '      - group',
+      '        - button "处理" invalid=false [ref=e2]',
+      '  - button "全局提交" [ref=e3]',
+    ].join('\n')
+    const entry = rememberSnapshot(new Map(), {
+      session_id: 's1', truncated: false,
+      refs: [
+        { ref: 'e1', role: 'button', name: '处理' },
+        { ref: 'e2', role: 'button', name: '处理' },
+        { ref: 'e3', role: 'button', name: '全局提交' },
+      ],
+    }, outline)
+    expect(searchOutline(entry, line => line.includes('button "处理"'), 10).map(m => ({ ref: m.ref, context: m.context }))).toEqual([
+      { ref: 'e1', context: 'text "编号：T-003" | text "批次 r1"' },
+      { ref: 'e2', context: 'text "编号：T-004" | text "批次 r2"' },
+    ])
+    expect(searchOutline(entry, line => line.includes('全局提交'), 10)[0]?.context).toBe('text "最近提示"')
+  })
+
+  it('表格行前置标识超长时保住行首编号并严格遵守 80 字符预算', () => {
+    const outline = [
+      '- table',
+      '  - row',
+      '    - cell "E4-001"',
+      `    - cell "${'备注信息很长'.repeat(20)}"`,
+      '    - cell "待处理"',
+      '    - button "详情" [ref=e1]',
+    ].join('\n')
+    const entry = rememberSnapshot(new Map(), {
+      session_id: 's1', truncated: false, refs: [{ ref: 'e1', role: 'button', name: '详情' }],
+    }, outline)
+    const context = searchOutline(entry, line => line.includes('[ref=e1]'), 10)[0]?.context
+    expect(context).toBeDefined()
+    expect(context!.startsWith('cell "E4-001" | cell "')).toBe(true)
+    expect(context!.length).toBeLessThanOrEqual(80)
+    expect(context!.endsWith('…')).toBe(true)
+  })
+
   it('整份正文缓存有总预算，超限明确标记，代码同组重复引用不重复消耗预算', () => {
     const cache: SnapshotCache = new Map()
     const entry = rememberSnapshot(cache, { session_id: 's1', refs: [], truncated: false }, '- text "code"', undefined,

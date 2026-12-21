@@ -1,14 +1,10 @@
 export const SDK_VERSION = '2.2'
 export const quickRef = `SDK ${SDK_VERSION} · 单页即使很多行也省略 mode，直接 return DOM 数据，result_id+code 过滤，{session_id,result_id,code:"data",export_as:"json"} 导出。
-大步法：先一次探全页面结构与接口；多步翻页/批量把整段循环写进一次脚本调用（网页内用 webpage_execute mode="script"，宿主支持脚本编排时直接用同一循环），避免逐页/逐项拆成多轮试探或首个元素单独验证；网络探完直接循环，落盘后文本列路径即可，勿再为核验多开一轮。
-1. 网页内脚本示例（先看 help="script"）：
-webpage_execute({session_id,mode:"script",code:"const {refs}=await ops.snapshot(),[r]=await ops.network.recent({urlIncludes:'/api/'}); return r?{refs,r,sample:(await ops.network.getBody(r.requestId)).text?.slice(0,500)??null}:{refs}"})
-一次 webpage_execute({session_id,mode:"script",timeout_ms:30000,code}) 后同轮核验并交付。所有 ops 都要 await。
-2. 弹窗逐项用 (await ops.snapshot()).refs 选 ref，const p=await ops.waitForPopup(()=>ops.click(ref)); const text=await ops.withTab(p.sessionId,t=>t.query(()=>document.body.innerText),{closeAfter:true})。用 trace 核验关闭。等待用 ops.wait，max_ops 默认40，最多100。
-分页包含首屏，每页 checkpoint，合并后 return {file:await ops.saveArtifact("data.json",rows),count:rows.length}，直接用 file.path。`
+先用导航 observe:true 的快照和 network_requests，已有请求用 webpage_debug 的 network_body 读取。直接组合工具，在一个循环内翻页或逐项打开、读取、关闭详情并汇总。文件交付遵循宿主要求。
+中断后核对当前状态与已完成项，跳过已处理编号；不确定是否已派发的写操作不可直接重放。需要断点续跑时查 help="script"。`
 
 export const help = {
-  script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. Use for page-local loops or resume when direct tool orchestration is unavailable. await ops methods. log(...args), checkpoint(data), signal.
+  script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. max_ops 60 (max 100). Resume from verified progress only. await ops methods. log(...args), checkpoint(data), signal.
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
 snapshot({regionRef?}?) => {refs,text,epoch}
 click(ref,{waitText?}?), fill(ref,text), press(key,{ref?,waitText?}?)

@@ -75,6 +75,27 @@ async function runScriptTool(fixture: ReturnType<typeof mount>, code: string): P
   return await fixture.tool.execute({ session_id: SESSION_ID, mode: 'script', code }, exec()) as unknown as ExecuteView
 }
 
+it('默认预算覆盖五组各十步，显式预算用尽时保留最后完成的组', async () => {
+  const fixture = mount()
+  const code = `
+    for (let i = 1; i <= 5; i++) {
+      for (let j = 0; j < 5; j++) {
+        await ops.snapshot()
+        await ops.network.recent({})
+      }
+      checkpoint({completed: i})
+    }
+    return 5`
+  try {
+    expect((await runScriptTool(fixture, code)).value).toBe(5)
+    await expect(fixture.tool.execute({
+      session_id: SESSION_ID, mode: 'script', code, max_ops: 40,
+    }, exec())).rejects.toThrow(/used_ops=40\/40[\s\S]*"completed":4/)
+  } finally {
+    fixture.release()
+  }
+})
+
 /** 取 formatExecuteOutput 的主文本块（时长标记是 defineTool 另附的块）。 */
 function renderOutputText(tool: ToolDefinition, value: unknown): string {
   const blocks = tool.output.render?.({}, value as never) ?? []

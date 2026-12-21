@@ -65,9 +65,17 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       foreground = waiting
       if (waiting && !progress.audit_flags.includes('foreground_wait_deferred')) progress.audit_flags.push('foreground_wait_deferred')
     })
-    const budget = (detail: string) => foreground
-      ? new BrowserError('Human is using the foreground. Wait for handback.', 'BROWSER_EXECUTE_FOREGROUND_BUSY')
-      : new BrowserError(detail, 'BROWSER_EXECUTE_BUDGET_EXCEEDED')
+    const startedAt = Date.now()
+    // 超限时报告已消耗步数与耗时，并提示基于 checkpoint/trace 续跑以避免重放或重复打开。
+    const budget = (detail: string) => {
+      if (foreground) return new BrowserError('Human is using the foreground. Wait for handback.', 'BROWSER_EXECUTE_FOREGROUND_BUSY')
+      const usedOps = Math.min(steps, options.maxOps)
+      const elapsedMs = Date.now() - startedAt
+      return new BrowserError(
+        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes.`,
+        'BROWSER_EXECUTE_BUDGET_EXCEEDED',
+      )
+    }
     const cancel = () => fail(new BrowserError('Script cancelled', 'BROWSER_EXECUTE_TIMEOUT'))
     const deadline = setTimeout(() => fail(budget('Script timeout')), options.timeout)
     const watch = setInterval(() => {

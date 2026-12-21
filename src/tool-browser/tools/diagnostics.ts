@@ -34,7 +34,11 @@ import { ScriptSessions } from '../orchestrator/ops.ts'
 import { help, quickRef, SDK_VERSION } from '../orchestrator/help.ts'
 import { ExecuteArtifacts } from './execute-artifacts.ts'
 import { queryResult, summarize, tooLarge } from './execute-query.ts'
-import { ExecuteResultStore, type ExecuteResultPage } from './execute-result-store.ts'
+import {
+  ExecuteResultStore,
+  EXECUTE_RESULT_MAX_STORED_CHARS,
+  type ExecuteResultPage,
+} from './execute-result-store.ts'
 import { EXECUTE_RESULT_INLINE_CHARS, EXECUTE_RESULT_MAX_CHARS, EXECUTE_RESULT_PAGE_MAX_CHARS } from '../../browser/execute-limits.ts'
 
 /**
@@ -89,6 +93,10 @@ interface NetworkOutput {
   evidence_status?: string
   http_status?: number
   note?: string
+  /** 完整非二进制未截断 JSON 响应正文关联的 execute 缓存 ID。 */
+  result_id?: string
+  /** true 表示本次读取命中缓存，未派发下层读取。 */
+  cached?: boolean
 }
 
 /** `webpage_execute` trace 中的一步，与 run.ts 的 Step 对齐。 */
@@ -102,7 +110,7 @@ interface ExecuteTraceStep {
 }
 
 /** `webpage_execute` 的输出。 */
-interface ExecuteOutput extends Partial<ExecuteResultPage> {
+export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   session_id: string
   method: string
   has_value: boolean
@@ -229,6 +237,26 @@ function formatNetworkList(value: NetworkOutput): string {
   ].join('\n')
 }
 
+/** 生成 network_body 在作用域内的缓存键，避免与其它缓存条目混用。 */
+function networkBodyCacheKey(requestId: string): string {
+  return `network_body:${requestId}`
+}
+
+/** 仅将完整、非二进制、未截断且为 JSON 对象/数组的正文纳入复用缓存。 */
+function isCompleteJsonBody(body: string | undefined, base64Encoded?: boolean, truncated?: boolean): body is string {
+  if (base64Encoded === true || truncated === true || typeof body !== 'string') return false
+  const trimmed = body.trim()
+  if (trimmed.length === 0) return false
+  const first = trimmed[0]
+  if (first !== '{' && first !== '[') return false
+  try {
+    JSON.parse(body)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** network body 的文本渲染。 */
 function formatNetworkBody(value: NetworkOutput): string {
   const notes: string[] = []
@@ -249,8 +277,11 @@ function formatNetworkBody(value: NetworkOutput): string {
   }
   return [
     `session_id=${value.session_id} — response body for request_id=${value.request_id ?? ''}`
+    + `${value.cached === true ? ' (cached)' : ''}`
+    + `${value.result_id !== undefined ? `, result_id=${value.result_id}` : ''}`
     + `${value.base64_encoded === true ? ' (base64 encoded)' : ''}${value.truncated === true ? ', truncated' : ''}:`,
     '',
+    ...(value.result_id ? ['Reuse JSON without rereading: webpage_execute({session_id, result_ids:[...], code:"data", export_as:"json"}). data is the array in ID order. For one body use result_id + code.'] : []),
     value.body ?? '',
     '',
     ...notes,
@@ -278,7 +309,7 @@ function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
 }
 
 /** execute 结果的文本渲染。 */
-function formatExecuteOutput(value: ExecuteOutput): string {
+function formatExecuteOutput(value: ExecuteOutput, batchCount?: number): string {
   const payload = value.has_value ? value.value : undefined
   const pretty = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
   const rendered = pretty !== undefined && pretty.length > EXECUTE_RESULT_INLINE_CHARS && typeof payload !== 'string'
@@ -302,8 +333,14 @@ function formatExecuteOutput(value: ExecuteOutput): string {
       : value.trace.some(step => step.op.startsWith('network.'))
         ? 'Tip: put the whole network loop (click, waitForResponse, getBody, saveArtifact) in one script.'
         : 'Tip: batch multi-step loops in one script; use mode="page" or dedicated tools for single steps.' : ''
+  const batchNote = batchCount !== undefined
+    ? [`Reused ${String(batchCount)} cached result(s) as data[]; no browser code or refetch ran.`]
+    : []
   return [
-    `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
+    value.method === 'network_body' || value.method === 'result_batch'
+      ? `${value.method} cached JSON on session_id=${value.session_id}`
+      : `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
+    ...batchNote,
     changed,
     ...(value.schema_summary !== undefined
       ? [
@@ -378,6 +415,8 @@ interface DebugOutput {
   evidence_status?: string
   http_status?: number
   note?: string
+  result_id?: string
+  cached?: boolean
 }
 
 /** `webpage_debug` 的输出契约。 */
@@ -402,6 +441,8 @@ const DEBUG_OUTPUT_SCHEMA = {
     evidence_status: { type: 'string' },
     http_status: { type: 'integer' },
     note: { type: 'string' },
+    result_id: { type: 'string' },
+    cached: { type: 'boolean' },
   },
 } as const
 
@@ -481,6 +522,7 @@ function toNetworkRequestOutput(entry: BrowserNetworkEntry): NetworkOutput['requ
 export function registerDebug(
   ctx: Context,
   enabled: { console: boolean; network: boolean } = { console: true, network: true },
+  results?: ExecuteResultStore<ExecuteOutput>,
 ): void {
   ctx.tools.register(defineTool({
     name: 'webpage_debug',
@@ -541,6 +583,8 @@ export function registerDebug(
           ...debug.evidence_status !== undefined ? { evidence_status: debug.evidence_status } : {},
           ...debug.http_status !== undefined ? { http_status: debug.http_status } : {},
           ...debug.note !== undefined ? { note: debug.note } : {},
+          ...debug.result_id !== undefined ? { result_id: debug.result_id } : {},
+          ...debug.cached !== undefined ? { cached: debug.cached } : {},
         }
         const text = netAction === 'body'
           ? formatNetworkBody(network)
@@ -611,12 +655,37 @@ export function registerDebug(
         }
       }
       if (action === 'network_body') {
+        const caller = callerOf(exec)
+        const requestId = args.request_id as string
+        const cacheKey = networkBodyCacheKey(requestId)
+        let leaseGeneration: string | undefined
+        if (results !== undefined && caller !== undefined && !exec.signal?.aborted) {
+          // 命中缓存前强制校验会话、owner 与当前租约，防止越权复用或绕过租约失效。
+          leaseGeneration = ctx.browser.assertHeld(args.session_id, caller)
+          const cached = results.find(
+            { sessionId: args.session_id, ownerId: caller.ownerId, leaseGeneration },
+            cacheKey,
+          )
+          if (cached !== undefined) {
+            return {
+              session_id: cached.metadata.session_id,
+              action: 'network_body',
+              requests: [],
+              request_id: requestId,
+              body: cached.text,
+              base64_encoded: false,
+              truncated: false,
+              result_id: cached.result_id,
+              cached: true,
+            }
+          }
+        }
         const result = await ctx.browser.network(
-          { kind: 'body', sessionId: args.session_id, requestId: args.request_id as string },
-          callerOf(exec),
+          { kind: 'body', sessionId: args.session_id, requestId },
+          caller,
           exec.signal,
         )
-        return {
+        const output: DebugOutput = {
           session_id: result.sessionId,
           action: 'network_body',
           requests: [],
@@ -625,6 +694,37 @@ export function registerDebug(
           ...result.base64Encoded !== undefined ? { base64_encoded: result.base64Encoded } : {},
           ...result.truncated !== undefined ? { truncated: result.truncated } : {},
         }
+        if (results !== undefined && caller !== undefined && !exec.signal?.aborted
+          && result.sessionId === args.session_id && result.requestId === requestId
+          && isCompleteJsonBody(result.body, result.base64Encoded, result.truncated)
+          && result.body.length <= EXECUTE_RESULT_MAX_CHARS) {
+          try {
+            // 读取返回后再次核对租约；若已变更或超限则跳过缓存，不破坏已返回的响应正文。
+            const currentGeneration = ctx.browser.assertHeld(result.sessionId, caller)
+            if (currentGeneration === leaseGeneration) {
+              const metadata: ExecuteOutput = {
+                session_id: result.sessionId,
+                method: 'network_body',
+                has_value: true,
+                epoch: 0,
+                url: '',
+                navigated: false,
+                truncated: false,
+              }
+              const stored = results.put(
+                { sessionId: result.sessionId, ownerId: caller.ownerId, leaseGeneration: currentGeneration },
+                result.body,
+                metadata,
+                cacheKey,
+              )
+              output.result_id = stored.result_id
+              output.cached = false
+            }
+          } catch (error) {
+            if (!(error instanceof BrowserError)) throw error
+          }
+        }
+        return output
       }
       const result = await ctx.browser.network({
         kind: 'list',
@@ -658,8 +758,9 @@ export function registerDebug(
  * 页面内容永远是数据不是代码。
  */
 export function registerExecute(ctx: Context, cache: SnapshotCache, config: Config = {},
-  teach: (owner: string, error?: boolean) => string | undefined = () => quickRef): void {
-  const results = new ExecuteResultStore<ExecuteOutput>()
+  teach: (owner: string, error?: boolean) => string | undefined = () => quickRef,
+  sharedResults?: ExecuteResultStore<ExecuteOutput>): void {
+  const results = sharedResults ?? new ExecuteResultStore<ExecuteOutput>()
   const artifacts = new ExecuteArtifacts()
   const scripts = new ScriptSessions(ctx, cache, artifacts, config)
   const release = (sessionId: string) => {
@@ -684,6 +785,10 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       code: { type: 'string' },
       export_as: { type: 'string', enum: ['json', 'csv', 'text', 'binary'] },
       result_id: { type: 'string' },
+      result_ids: {
+        type: 'array',
+        items: { type: 'string' },
+      },
       offset: { type: 'integer' },
       limit: { type: 'integer' },
       ref: { type: 'string' },
@@ -691,7 +796,13 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
     },
     output: {
       schema: EXECUTE_OUTPUT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: formatExecuteOutput(value as ExecuteOutput) }],
+      render: (args, value) => [{
+        type: 'text',
+        text: formatExecuteOutput(
+          value as ExecuteOutput,
+          args.help === undefined && Array.isArray(args.result_ids) ? args.result_ids.length : undefined,
+        ),
+      }],
     },
     timeoutMs: Math.max(BROWSER_NAVIGATION_TIMEOUT_MS, 125000),
     async execute(args, exec): Promise<ExecuteOutput> {
@@ -706,7 +817,8 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         const caller = callerOf(exec)
         if (args.mode === 'script') {
           if (!caller) throw new BrowserError('Missing caller', 'BROWSER_CALLER_REQUIRED')
-          const run = await scripts.run(sessionId, caller, args.code!, args.timeout_ms ?? 30000, args.max_ops ?? 40, audit, exec.signal)
+          // 五条弹窗各需约 9–10 步，预留观察余量。
+          const run = await scripts.run(sessionId, caller, args.code!, args.timeout_ms ?? 30000, args.max_ops ?? 60, audit, exec.signal)
             .catch(error => {
               const card = teach(caller.ownerId, true)
               if (card && error instanceof BrowserError) error.message += '\n' + card
@@ -732,26 +844,39 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           const { result_id, total_chars } = results.put(scope, run.text, metadata)
           return { ...base, result_id, total_chars, schema_summary: summarize(value) as SerializableJson }
         }
-        if (args.result_id !== undefined) {
+        if (args.result_id !== undefined || args.result_ids !== undefined) {
           try {
             if (caller === undefined) throw new BrowserError('execute result continuation requires caller identity', 'BROWSER_CALLER_REQUIRED')
             const leaseGeneration = ctx.browser.assertHeld(sessionId, caller)
-            if (args.code !== undefined) {
-              const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration }
-              const entry = results.lookup(scope, args.result_id)
-              const text = await queryResult(entry.text, args.code, exec.signal, args.export_as !== undefined)
-              const current = ctx.browser.assertHeld(sessionId, caller)
-              results.lookup({ ...scope, leaseGeneration: current }, args.result_id)
-              const value = JSON.parse(text) as SerializableJson
-              if (args.export_as) return { ...entry.metadata, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
-              if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...entry.metadata, value }
-              const { result_id, total_chars } = results.put(scope, text, entry.metadata)
-              return { ...entry.metadata, result_id, total_chars, schema_summary: summarize(value) as SerializableJson }
+            const scope = { sessionId, ownerId: caller.ownerId, leaseGeneration }
+            if (args.code === undefined) {
+              return results.read(scope, args.result_id!, args.offset ?? 0, args.limit ?? EXECUTE_RESULT_PAGE_MAX_CHARS)
             }
-            return results.read(
-              { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration },
-              args.result_id, args.offset ?? 0, args.limit ?? EXECUTE_RESULT_PAGE_MAX_CHARS,
-            )
+            const ids = args.result_ids ?? [args.result_id!]
+            // 逐个校验作用域与过期状态；任一 ID 失效即整体拒绝，避免泄露或导出部分数据。
+            const entries = ids.map(id => results.lookup(scope, id))
+            const totalInputChars = 2 + entries.reduce((sum, entry, index) => sum + entry.text.length + (index > 0 ? 1 : 0), 0)
+            if (totalInputChars > EXECUTE_RESULT_MAX_STORED_CHARS) {
+              throw new BrowserError(
+                'execute_state=not_started. Combined cached results exceed the size limit; query fewer result_ids at a time. No page code was dispatched.',
+                'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
+              )
+            }
+            // 按 result_ids 顺序拼接为 JSON 数组，复用现有隔离 queryResult 执行筛选与合并。
+            const combined = args.result_ids === undefined ? entries[0]!.text : `[${entries.map(entry => entry.text).join(',')}]`
+            const text = await queryResult(combined, args.code, exec.signal, args.export_as !== undefined)
+            const current = ctx.browser.assertHeld(sessionId, caller)
+            for (const id of ids) results.lookup({ ...scope, leaseGeneration: current }, id)
+            const value = JSON.parse(text) as SerializableJson
+            const base: ExecuteOutput = args.result_ids === undefined ? entries[0]!.metadata : {
+              session_id: sessionId, method: 'result_batch', has_value: true,
+              epoch: 0, url: '', navigated: false, truncated: false,
+            }
+            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
+            if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
+            if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value }
+            const { result_id, total_chars } = results.put(scope, text, base)
+            return { ...base, result_id, total_chars, schema_summary: summarize(value) as SerializableJson }
           } catch (error) {
             if (error instanceof BrowserError && !error.message.startsWith('execute_state=')) {
               throw annotateExecuteFailure(error, 'not_started')

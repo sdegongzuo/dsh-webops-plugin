@@ -127,3 +127,102 @@ E7A 三轮明细：
 - **结论**：**AC-4 仍 No-Go**。新口径下主力 E2/E3/E4 业务全部通过、E7B 3/3、E3/E4 平均轮次（6.00/6.67）>4 未达；下限 E7A 2/3 未达、E2 3/3 完整且不超时达标。原门禁并列结果：E3/E4 密度 1.06/2.10 <3.0，主力 E4 task 由 2/3 升到 3/3，E2/E3 轮次与密度、E3 轮次仍不达标；不按新口径追认历史通过。
 - **未验/限制**：未复测 E1/E5/E6/E8、未跑 GLM 臂、未跑下限 E7B；E7A 评分覆盖只围绕新增 8 行夹具；真实模型结果仅对应 2026-12-21 固定实例、夹具与上述模型/样本；最终构建 F968 仅将 `help.script` 精简 12 字符，未重跑真实模型（见 5.2）。过程中在定位 E7B 窗口时枚举到正式实例同标题窗口（PID 20504）并只读查询了 URL/按钮文本，未点击、未写入；探针已改为按 `portable-test` 可执行路径选择窗口（`p32-window-pid.py`），随后正式实例未再被访问。
 - **清理**：已删除 `D:\Temp\check-eval.mjs`、`D:\Temp\check-e7.mjs`、`D:\Temp\check-model-p32.mjs`、`D:\Temp\compare-p32.mjs`、`D:\Temp\inspect-e7b-window.py`、`D:\Temp\inspect-e7b-tree.py`、`D:\Temp\list-e7b-windows.py`、`D:\Temp\inspect-e7b-results.mjs`、`D:\Temp\p32fix-uia-pkg`、`D:\Temp\test-trim-help.py`、`.probes\p3-eval\inspect-e4-2.mjs`、`inspect-e4-closure.mjs`、`inspect-e7-refs.mjs`、`inspect-e7-refs2.mjs`；Layer 1 临时目录 `D:\Temp\dsh-p32fix2-chrome`、`D:\Temp\dsh-p32fix2-cdp-data`、`D:\Temp\dsh-p32fix2-electron-root`、`D:\Temp\dsh-p32fix2-electron-data` 已删除，隔离 Chrome 9451 进程已停止；测试自身产物目录（`db4de74a2ed13277-iaWAqB`、`628b49d96dcde97a-CAUV64`）已随测试清理（核对无 10:10 后新增残留）；保留本轮 `.probes` 证据/日志，以及 `D:\Temp\webops-artifacts` 下真实模型复测的 11 个产物目录（合计 2,685,477 字节）供 sha256 与产物完整性核对。
+
+
+## 6. Helium high 迭代与固定实例抽测（2026-12-21）
+
+- 通过 gemini-api 请求 gemini-4-helium（thinking_level=high），人工复核并修改返回的代码。统一首触改为直接组合工具，优先读导航请求，保留专项脚本帮助。按已观测每项 9–10 步把默认预算从 40 调到 60，保留显式上限 100。超限返回已用步数、耗时和恢复提醒，不承诺自动去重。
+- scripts/eval-evidence.mjs 增加 openedExactlyOnce，校验原始打开总数和每个预期 ID 的次数。未入库驱动 .probes/.probe-eval-run-p32.mjs 在原 taskOk 基础上同时要求 closure.openedExactlyOnce。上轮 fix-ds E4 重放为 0/4/4 次重复，后两次新判据失败，历史报告保留当时口径。
+- 固定 portable-test 仅更新安装目录 lib/tool-browser/index.js，SHA256 C6E40E7C05F866981169A3767C672779EB65AD54024AC3961FC4278BA73DED47。未改 vendor 包、正式实例或测试模型。桌面 dsh-app://app/ 端口 9333，workbuddy / deepseek-v4.1-flash High，各三次新会话。证据 .probes/eval-results-p32-helium-ds/ 与 .probes/p3-eval/helium-*.log。
+
+| 任务 | 业务通过 | 轮次 | 平均耗时 | 平均输入 Token |
+|---|---|---|---|---|
+| E3 | 3/3 | 9、7、10（8.67） | 52.7s | 41345 |
+| E4 | 2/3 | 6、5、12（7.67） | 35.8s | 17080 |
+
+六次均无 mode=script。E3 都读取了 1/2/3 页并完整交付，但每次都拆轮读取响应。E4 三次均关闭详情并正确回答，实际打开 5/5/6 次。第三次第 7 轮读完并关闭 t18，刷新主表后第 8 轮选了第二个详情按钮 e120，t19 又打开 E4-002。与上轮脚本预算中断不同，本次为直接调用中重复选行。下一步优先验证同名按钮的行标识关联、网络翻页与读取组合成本。不要从本组推断脚本预算变更消除了重放。
+
+- pnpm typecheck、pnpm build、全量 Vitest 1686 passed / 17 skipped、node --test scripts/execute-eval.test.mjs 11 passed。新增工具测试覆盖默认完成 50 步、显式 40 步中断保留第四组 checkpoint。live-script.test.ts 分别启用 CDP 和 Electron，各 1 passed；下载接管到停止 106/97ms，通知到停止 50/48ms。提示长度两种均 6233，total/initial/base 为 11931/2221/7498，help.script 两种编码 518/512 tokens。
+- AC-4 仍 No-Go。本轮仅抽测主力 E3/E4，未重跑 E2、E7A/B、下限臂和其余场景。运行中仓库基线从 1ec4443 变为 f0ec4e2，本轮未执行提交或切换分支。
+
+
+## 7. Helium high 第二次迭代与独立验收（2026-12-21）
+
+### 变更与控制
+
+以第 6 节 C6E40E7C 构建为对照。gemini-api 两次请求 gemini-4-helium，thinking_level=high。第一版提供 E2/E3/E4 编排与引导建议，未采用引导改动。第二次要求实现实际能力，采用其请求差集实现，补上 wait_text 排除和独立测试。仅固定 portable-test 安装目录 lib/tool-browser/index.js 更新，SHA256 为 6873CEB5D0DE033DA8FE82B475E6D259805B9BDDAAD3F3E394FA8FB70D2DD335，未更新正式实例或 vendor 包。对照沿用上轮同日历史样本，非随机同期 A/B。system-prompt.ts、orchestrator/help.ts、eval-evidence.mjs 和本地评测驱动前后 SHA256 前缀分别为 41830832、9BDD192F、11DBDF58、EC7B659E，均未变。
+
+网络开启且 click/press 请求 observe:true、未指定 wait_text 时，分别在动作前和成功观察后读取一次当前文档请求列表。按会话、文档、请求 ID 排除旧记录、缺头记录及不可靠差集，复用导航结构返回至多 5 项。只证明时间相关，不能证明由动作引发。没有新增公开入口或主动等待，迟到请求仍需原有查询。代价是符合条件的动作最多增加两次内部网络列表读取，有并发噪声的场景未做真实模型验证。
+
+### 真实工具基准
+
+Chrome 159 隔离 CDP，探针 .probes/helium-baseline.mts，证据 .probes/p3-eval/helium-b-baseline.log 与 helium-b-candidate.log。以 Gemini 草案为基础，纠正整数价格解析、按最新快照选 ref、动态识别 JSON 请求等，独立按夹具真值断言。基准针对已知页面类型编排，未证明全局最优。次数只计网页工具，文件读写和验收清理另计。
+
+| 路径 | 旧版 | 候选 | 验收 |
+|---|---:|---:|---|
+| E2 页内提取、缓存查询和导出 | 4 | 4 | 文件 500 个不同 ID，前 15 条编号、名称、价格匹配 |
+| E3 标准工具 | 8 | 6 | 两次点击直接得到新请求 ID，120 条 ID 顺序与总金额 62880 正确 |
+| E3 脚本 | 2 | 2 | 读取落盘文件核对 ID，核对汇总 |
+| E4 脚本及最终标签列表 | 3 | 3 | 五个详情各一次，状态、关闭与主标签通过 |
+
+### 固定桌面客户端
+
+workbuddy / deepseek-v4.1-flash High，9333 的 dsh-app://app/，每项三轮新会话。证据 .probes/eval-results-p32-helium-b-ds/ 与 .probes/p3-eval/helium-b-ds.log，原组 .probes/eval-results-p32-helium-ds/。下表为原组 → 本轮。
+
+| 场景 | 冻结业务评分 | 平均轮次 | 平均耗时 | 平均输入（不含缓存读取） |
+|---|---|---|---|---|
+| E3 | 3/3 → 3/3 | 8.67 → 8.00（7/7/10） | 52.7 → 46.0s | 41345 → 24247 |
+| E4 | 2/3 → 2/3 | 7.67 → 6.67（8/7/5） | 35.8 → 41.2s | 17080 → 17019 |
+
+- E3 三份合并文件哈希与记录一致，逐份解析均为 120 个不同 ID、顺序正确、金额和 62880，夹具均只收 1/2/3 页。前两场四次观察点击返回的 ID 均在后续 network_body 使用，第三场没有启用观察。三场 network_list 6 → 2，network_body 10 → 14。总输入下降不能完全归因于本改动，重复读取正文仍是缺口。
+- E4 原始事件 16 → 15 次，重复 1 → 0。三次均按序打开五条、回答及关闭通过。第一场末尾 list(scope=held) 明示只剩主表 t4，随后 list(scope=available) 返回零空闲，评分器用后者覆盖 finalHeld，误判 mainIntact=false。未修改评分器或原分。第一场走 script，第二场五次观察点击，第三场普通点击，不能把整体变化归因于网络摘要。
+- 验证通过：pnpm typecheck、pnpm build、全量 Vitest 1690 passed / 17 skipped、评分测试 11 passed。live-script.test.ts 分别启用 Chrome 和 Electron 各 1 passed，下载接管到停止 102/95ms，通知到停止 48/49ms。两种提示长度均 6233，total/initial/base 为 11931/2221/7498。日志见 .probes/p3-eval/helium-b-{build,tests-final,live-cdp,live-electron}.log。
+- 结论：保留能省去两次显式查列表的能力。AC-4 仍 No-Go，E3/E4 平均轮次均超过 4，E4 冻结业务门禁未过。未重跑桌面 E2、E7、下限臂或其他场景。下一步独立修正标签列表作用域判分，并评估避免重复回传同一请求正文，勿在本轮重算得分。
+
+
+## 8. Helium high 第三次迭代（网络 JSON 复用）实测记录（2026-12-21）
+
+- **对象与控制**：基于第 7 节 `6873CEB5` 继续改造 `diagnostics.ts`、`execute-result-store.ts`、`parameter-validation.ts`、`index.ts` 并新增 `network-json-reuse.test.ts`；构建产物 `lib/tool-browser/index.js` SHA256 `26C7331FEFC44CE18E8B6FA4A9927375B02EB4349D8A8612F2796AEB92D91F66`。冻结系统提示、速查、夹具与评分器。
+- **能力改动**：`webpage_debug(action="network_body")` 对完整、非二进制、未截断 JSON 正文按会话+持有者+租约代次缓存并返回 `result_id` 与 `cached` 标记；`webpage_execute` 支持 `result_ids` 按输入顺序合并缓存 JSON 查询/导出。
+- **固定桌面客户端复测**：`workbuddy / deepseek-v4.1-flash` High，9333 端口 `dsh-app://app/`，E3 三轮新会话。证据 `.probes/eval-results-p32-helium-c-ds/` 与 `.probes/p3-eval/helium-c-ds.log`。
+
+| 轮次 | 业务通过 | root_turns | batch_density | 耗时 | input（不含缓存） | cacheRead | `webpage_debug` | `execute` / `resultIdQueries` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| e3-1 | 通过（120 条/和正确） | 11 | 1.00 | 39.9s | 37,284 | 345,472 | 5（含 2 次 `network_list`） | 0 / 0 |
+| e3-2 | 通过（120 条/和正确） | 5 | 2.60 | 14.6s | 16,453 | 123,264 | 5（含重读 p1/p2） | 0 / 0 |
+| e3-3 | 通过（120 条/和正确） | 8 | 1.75 | 26.8s | 8,197 | 205,056 | 4（含重读 p1） | 0 / 0 |
+| **汇总/均值** | **3/3** | **8.00**（同第 7 节） | **1.78** | **27.1s**（第 7 节 46.0s） | **20,645**（第 7 节 24,247） | **224,597** | **共 14 次**（3 次 `network_body` 命中缓存） | **0 / 0（采用率 0/3）** |
+
+- **轨迹归因**：
+  1. **采用率 0/3 的根因**：`network_body` 依然把约 37KB 的完整正文直接内联吐给调用方，模型拿到 `r.body` 后直接 `JSON.parse` 并走 `write`/`pwsh`/`present`，没有动机切换去学并调用 `webpage_execute(result_ids=...)`；虽省去了底层 CDP 重复拉取，但**未减少进入上下文的正文体积，也未减少决策轮次**。
+  2. **`wait_text` 与 `network_requests` 差集互斥**：`e3-1` 点击翻页时传了 `wait_text`，因 `mutations.ts` 中 `request.waitText === undefined` 的排除条件而拿不到新增请求差集，被迫补 2 次 `network_list`，直接拉高到 11 轮、`37,284` input / `345,472` cacheRead；对照拿到差集的 `e3-2` 仅 5 轮、`14.6s`。
+  3. **跨轮重复读与交付开销**：模型仍在翻页时逐页探索，随后再重读各页并经 `write`/`pwsh`/`present` 交付（单交付校验占 1–3 轮）。
+- **结论**：底层缓存底座保留，但“全量内联正文 + 附带未采用 `result_id` 提示”本身对模型轮次与上下文无直接净收益，**AC-4 仍 No-Go**。未重跑桌面 E2/E4/E7 与下限臂。下一步聚焦高 ROI 的 P0 缺口：修复 E4 `scope="available"` 评分误判、解除 `click/press` 中 `wait_text` 与 `network_requests` 的互斥、补齐 `webpage_find` 同名控件的整行标识上下文。
+
+
+## 9. Helium high 第四次迭代（P0 三项收敛与固定实例验收，2026-12-21）
+
+- **对象与控制**：委派 `Gemini Helium (High)` 子代理实施 AC-13 / AC-14 / AC-15；**冻结** `src/tool-browser/system-prompt.ts`（SHA256 `41830832...`）与 `src/tool-browser/orchestrator/help.ts`（SHA256 `9BDD192F...`），未改提示词与速查。最终构建 `lib/tool-browser/index.js` SHA256 `B1342A6583FA098F1815A8C1EB02D520C82D42516B9D730ABA9C22F500A6B0D9`，仅更新固定测试实例 `D:\dsh-build\portable-test` 安装目录并优雅重启验证（主进程 PID 34544，测后已优雅退出；夹具 9793 PID 22616 已停止）。未触碰正式实例或 vendor 包，未提交、未推送。
+- **本轮改动**：
+  - **AC-13（E4 评分校准）**：`scripts/eval-evidence.mjs` 仅在 `webpage_tabs(action="list")` 且 `scope` 为 `held` 或缺省时更新 `finalHeld`，忽略 `scope="available"`；`scripts/execute-eval.test.mjs` 增至 12 例；只读复放第 7 节 `e4-1.json` 确认 `mainIntact` 恢复为 `true`（不改历史原分）。
+  - **AC-14（`wait_text` 兼容网络差集）**：`src/tool-browser/tools/mutations.ts` 将 `trackNetwork` 放宽为 `request.observe === true || request.waitText !== undefined`，保留全部禁用/错误/取消/非因果边界；`action-network.test.ts`、`index.test.ts`、`parameter-validation.test.ts` 同步补齐。
+  - **AC-15（`webpage_find` 整行上下文）**：`src/tool-browser/snapshot-cache.ts` 在 `row` / `listitem` 条目作用域内按顺序去重拼接当前行之前的所有文本/单元格（` | ` 分隔，80 字符内优先保留行首编号），不跨行借用且保留后文回退与非条目行为；`snapshot-cache.test.ts` 补齐 E4/E7A/跨行/截断单测。
+- **确定性验证（全部通过）**：`pnpm typecheck` 通过；`node --test scripts/execute-eval.test.mjs` **12/12 通过**；`pnpm exec vitest run --maxWorkers=2 --testTimeout=20000` **1706 passed / 0 failed / 17 skipped**；`pnpm build` 通过。
+- **固定桌面客户端复测**：`workbuddy / deepseek-v4.1-flash` High，9333 端口 `dsh-app://app/`，E3 ×3、E4 ×3 新会话。证据 `.probes/eval-results-p32-helium-d-ds/` 与 `.probes/p3-eval/helium-d-ds.log`。
+
+| 场景 | 轮次 | 业务通过 | 总轮次（网页 / 交付） | 耗时 | input（不含缓存） | cacheRead | 关键诊断 |
+|---|---|---|---|---:|---:|---:|---|
+| E3 | e3-1 | 通过 | 11（6 / 3，另 2 纯计算） | 40.0s | 43,670 | 513,920 | `netList=0`, `netBody=3`（0 重复） |
+| E3 | e3-2 | 通过 | 9（5 / 4） | 31.8s | 9,326 | 247,808 | `netList=0`, `netBody=4`（1 命中缓存） |
+| E3 | e3-3 | 通过 | 5（4 / 1） | 15.6s | 7,924 | 135,040 | `netList=0`, `netBody=3`（0 重复） |
+| **E3 均值** | **3/3** | **3/3** | **8.33（网页 5.00 / 交付 2.67）** | **29.1s** | **20,307** | **298,923** | **`netList` 彻底归零（0/3）**；`netBody` 共 10 次（第 7/8 节均为 14 次）；`execute=0` |
+| E4 | e4-1 | 通过 | 8（8 / 0） | 22.7s | 5,565 | 179,712 | `find=1`（含 `E4-001 \| 客户甲`）, `snap=5`（0 重拍主表）, `openedExactlyOnce=true`, `mainIntact=true` |
+| E4 | e4-2 | 通过 | 9（9 / 0） | 28.8s | 6,096 | 210,560 | `find=1`（含 `E4-001 \| 客户甲`）, `snap=5`（0 重拍主表）, `openedExactlyOnce=true`, `mainIntact=true` |
+| E4 | e4-3 | 通过 | 7（7 / 0） | 50.0s | 23,362 | 137,216 | `find=1`（含 `E4-001 \| 客户甲`）, `snap=5`（0 重拍主表）, `openedExactlyOnce=true`, `mainIntact=true` |
+| **E4 均值** | **3/3** | **3/3（首次全过）** | **8.00（网页 8.00 / 0）** | **33.8s**（第 7 节 41.2s） | **11,674**（第 7 节 17,019） | **175,829** | **0 重复打开、0 漏关、0 主表受损、0 次主表重拍**；`find` 3/3 命中整行编号 |
+
+- **三维度结论与未验项**：
+  - **低错误率**：E3 3/3、E4 3/3（开启 `openedExactlyOnce` 严苛口径后**首次 6/6 全业务通过**），`webpage_find` 3/3 直接关联行编号 `E4-001 | 客户甲`，主表重复快照降为 **0**。
+  - **少决策**：E3 显式 `network_list` 彻底归零（6→2→0），平均网页决策轮次已压至 5.00（`e3-3` 仅 4 网页轮），但宿主侧 `write/read/pwsh/present` 交付占去 1–4 轮（均 2.67 轮）；E4 中 `e4-1`/`e4-2` 因首屏折叠同名按钮而额外做了 2 轮 `execute(page)` 探测（占去 2 轮）且仍先单点第 1 项试探。
+  - **少上下文**：E4 平均 `input` 降至 **11,674**（相对第 7 节降 31.4%，`e4-1/e4-2` 仅 5.6K/6.1K）；E3 因 37KB `network_body` 依然全量内联进入对话，`e3-1` 经多轮交付滚动使 `cacheRead` 升至 513,920，仍是大上下文主瓶颈。
+  - **未验/限制**：本轮 E3 真实模型三场均使用 `click(observe:true)` 未自然触发 `wait_text`（AC-14 已由确定性单测完整覆盖，真实模型自然触发率 0/3）；未重跑桌面 E2、E7A/E7B、下限臂及 Layer 1 live-script。总体效率门禁仍 **No-Go**，下一步推进 P1：大 JSON `network_body` 超阈值默认摘要/按需导出（降 E3 上下文大头）与小表格同名控件减少多余探测。

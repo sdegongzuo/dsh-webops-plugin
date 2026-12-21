@@ -13,6 +13,7 @@ import {
   BROWSER_OBSERVE_TIMEOUT_MS,
 } from '../config.ts'
 import { BrowserError } from '../../browser/index.ts'
+import type { BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
@@ -22,15 +23,52 @@ export { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, remembe
 
 /** observe=true 导航后等首屏安静的预算；超时仍由 provider 附观察，不把慢页谎报成稳定。 */
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
+const NAVIGATION_NETWORK_LIMIT = 20
+const ACTION_NETWORK_LIMIT = 50
+const MAX_NETWORK_SUMMARY_ITEMS = 5
+
+/** 导航与点击/按键 observe 回执共用的近期 API 请求摘要结构。 */
+export interface NetworkRequestSummary {
+  request_id: string
+  method?: string
+  url: string
+  status?: number
+  mime_type?: string
+}
+
+/** 导航与点击/按键 observe 回执共用的 `network_requests` 输出 schema。 */
+export const NETWORK_REQUESTS_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      request_id: { type: 'string', required: true },
+      method: { type: 'string' },
+      url: { type: 'string', required: true },
+      status: { type: 'integer' },
+      mime_type: { type: 'string' },
+    },
+  },
+} as const
+
+/** 动作派发前采样的网络请求基线；仅在同一会话、可证明新旧边界时产出差集。 */
+export interface NetworkBaseline {
+  readonly sessionId: string
+  readonly requestIds: ReadonlySet<string>
+  readonly document?: number
+  readonly truncated?: boolean
+  readonly truncatedByBudget?: boolean
+}
 
 interface NavigateObservation {
   snapshot?: import('../snapshot-output.ts').SnapshotOutput
   /** 同一次 observe 附带的当前文档近期 API 请求摘要（最新在前，最多 5 条）。 */
-  network_requests?: { request_id: string; method?: string; url: string; status?: number; mime_type?: string }[]
+  network_requests?: NetworkRequestSummary[]
   observation_error?: { code: string; message: string }
 }
 
-/** 导航回执附带观察只需要这三项；不把宿主执行上下文类型拉进泛型递归。 */
+/** 导航与动作回执附带观察只需要这三项；不把宿主执行上下文类型拉进泛型递归。 */
 interface NavigateExecContext {
   readonly agent?: unknown
   readonly parent?: unknown
@@ -43,20 +81,7 @@ const NAVIGATE_OUTPUT_SCHEMA = {
   properties: {
     ...SESSION_OUTPUT_SCHEMA.properties,
     snapshot: SNAPSHOT_OUTPUT_SCHEMA,
-    network_requests: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          request_id: { type: 'string', required: true },
-          method: { type: 'string' },
-          url: { type: 'string', required: true },
-          status: { type: 'integer' },
-          mime_type: { type: 'string' },
-        },
-      },
-    },
+    network_requests: NETWORK_REQUESTS_SCHEMA,
     observation_error: {
       type: 'object',
       additionalProperties: false,
@@ -68,13 +93,133 @@ const NAVIGATE_OUTPUT_SCHEMA = {
   },
 } as const
 
+function isApiNetworkEntry(entry: BrowserNetworkEntry): boolean {
+  return entry.resourceType === 'XHR' || entry.resourceType === 'Fetch'
+    || (entry.mimeType ?? '').toLowerCase().includes('json')
+}
+
+/** 将网络列表筛选并映射为最多 5 条的 API 请求摘要（保持原有最新在前顺序）。 */
+function toNetworkRequestSummaries(entries: readonly BrowserNetworkEntry[]): NetworkRequestSummary[] | undefined {
+  const api = entries.filter(isApiNetworkEntry)
+  if (api.length === 0) return undefined
+  return api.slice(0, MAX_NETWORK_SUMMARY_ITEMS).map(entry => ({
+    request_id: entry.requestId,
+    ...entry.method !== undefined ? { method: entry.method } : {},
+    url: entry.url,
+    ...entry.status !== undefined ? { status: entry.status } : {},
+    ...entry.mimeType !== undefined ? { mime_type: entry.mimeType } : {},
+  }))
+}
+
+/** 格式化近期 API 请求摘要；动作回执显式标注仅为时间相关，不冒充因果。 */
+export function formatNetworkRequests(
+  requests: readonly NetworkRequestSummary[] | undefined,
+  source: 'navigation' | 'action',
+): string {
+  if (requests === undefined || requests.length === 0) return ''
+  const heading = source === 'navigation'
+    ? 'Recent API requests after navigation (newest first; request_id works with webpage_debug action="network_body" for JSON/body):'
+    : 'Recent API requests observed after action (newest first; timing correlation only, not proof of causation; request_id works with webpage_debug action="network_body" for JSON/body):'
+  return `\n\n${heading}\n`
+    + requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${r.url}`).join('\n')
+}
+
+/**
+ * 动作派发前采样当前文档网络请求基线（同时确保网络采集已启用）。
+ * 取消信号已触发时向上抛以阻止派发；其他网络错误返回 undefined，不阻塞原动作。
+ */
+export async function captureNetworkBaseline(
+  ctx: Context,
+  sessionId: string,
+  exec: NavigateExecContext,
+): Promise<NetworkBaseline | undefined> {
+  try {
+    const listed = await ctx.browser.network(
+      { kind: 'list', sessionId, limit: ACTION_NETWORK_LIMIT },
+      callerOf(exec),
+      exec.signal,
+    )
+    if (listed.action !== 'list' || listed.sessionId !== sessionId) return undefined
+    return {
+      sessionId: listed.sessionId,
+      requestIds: new Set(listed.requests.map(entry => entry.requestId)),
+      ...listed.document !== undefined ? { document: listed.document } : {},
+      ...listed.truncated !== undefined ? { truncated: listed.truncated } : {},
+      ...listed.truncatedByBudget !== undefined ? { truncatedByBudget: listed.truncatedByBudget } : {},
+    }
+  } catch (error: unknown) {
+    if (exec.signal?.aborted === true) throw error
+    return undefined
+  }
+}
+
+/**
+ * 基于可靠基线计算动作后新出现的近期 API 请求摘要（纯函数）。
+ * 无法证明新旧边界可靠时返回 undefined，避免把旧请求误报为新请求。
+ */
+export function diffNetworkRequests(
+  baseline: NetworkBaseline,
+  after: BrowserNetworkResult,
+): NetworkRequestSummary[] | undefined {
+  if (after.action !== 'list' || after.sessionId !== baseline.sessionId) return undefined
+  const bDoc = baseline.document
+  const aDoc = after.document
+  // 文档序号缺失状态不一致或发生倒退，均视为不可靠基线。
+  if ((bDoc === undefined) !== (aDoc === undefined)) return undefined
+  if (bDoc !== undefined && aDoc !== undefined && aDoc < bDoc) return undefined
+
+  const docAdvanced = bDoc !== undefined && aDoc !== undefined && aDoc > bDoc
+  let fresh: BrowserNetworkEntry[]
+  if (docAdvanced) {
+    // 新文档请求（allDocuments=false）晚于基线文档，仍防御性排除基线 ID 与缺请求头的降级记录。
+    fresh = after.requests.filter(entry => !baseline.requestIds.has(entry.requestId) && entry.partial !== true)
+  } else {
+    const baselineComplete = baseline.truncated === false && baseline.truncatedByBudget !== true
+    fresh = []
+    let foundAnchor = false
+    for (const entry of after.requests) {
+      if (baseline.requestIds.has(entry.requestId)) {
+        foundAnchor = true
+        break
+      }
+      fresh.push(entry)
+    }
+    // 同文档下若基线不完整且未命中任何基线锚点，无法排除旧请求混入，放弃上报。
+    if (!foundAnchor && !baselineComplete) return undefined
+    // 缺 requestWillBeSent 的孤儿记录无法证明发起于动作之后，宁可不报也不误报。
+    fresh = fresh.filter(entry => entry.partial !== true)
+  }
+  return toNetworkRequestSummaries(fresh)
+}
+
+/**
+ * 动作并观察成功后读取一次网络列表并与基线取差集。
+ * 吞掉所有异常（含读取期间取消），确保绝不丢失已派发动作回执。
+ */
+export async function observeActionNetworkRequests(
+  ctx: Context,
+  sessionId: string,
+  exec: NavigateExecContext,
+  baseline: NetworkBaseline,
+): Promise<NetworkRequestSummary[] | undefined> {
+  if (baseline.sessionId !== sessionId) return undefined
+  try {
+    const listed = await ctx.browser.network(
+      { kind: 'list', sessionId, limit: ACTION_NETWORK_LIMIT },
+      callerOf(exec),
+      exec.signal,
+    )
+    return diffNetworkRequests(baseline, listed)
+  } catch {
+    // 网络摘要只是加速信息，此时动作已派发，失败绝不丢回执。
+    return undefined
+  }
+}
+
 function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] & NavigateObservation): string {
   const base = formatSessionOutput(value)
   if (value.snapshot !== undefined) {
-    const network = value.network_requests === undefined || value.network_requests.length === 0
-      ? ''
-      : `\n\nRecent API requests after navigation (newest first; request_id works with webpage_debug action="network_body" for JSON/body):\n`
-        + value.network_requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${r.url}`).join('\n')
+    const network = formatNetworkRequests(value.network_requests, 'navigation')
     return `${base}\n\nFirst-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}`
   }
   if (value.observation_error !== undefined) {
@@ -122,18 +267,8 @@ async function observeFirstScreen(
     if (!networkSummary) return { snapshot }
     let networkRequests: NavigateObservation['network_requests']
     try {
-      const listed = await ctx.browser.network({ kind: 'list', sessionId, limit: 20 }, callerOf(exec), exec.signal)
-      const api = listed.requests.filter(entry => entry.resourceType === 'XHR' || entry.resourceType === 'Fetch'
-        || (entry.mimeType ?? '').includes('json'))
-      if (api.length > 0) {
-        networkRequests = api.slice(0, 5).map(entry => ({
-          request_id: entry.requestId,
-          ...entry.method !== undefined ? { method: entry.method } : {},
-          url: entry.url,
-          ...entry.status !== undefined ? { status: entry.status } : {},
-          ...entry.mimeType !== undefined ? { mime_type: entry.mimeType } : {},
-        }))
-      }
+      const listed = await ctx.browser.network({ kind: 'list', sessionId, limit: NAVIGATION_NETWORK_LIMIT }, callerOf(exec), exec.signal)
+      networkRequests = toNetworkRequestSummaries(listed.requests)
     } catch (error: unknown) {
       if (exec.signal?.aborted === true) throw error
       // 网络摘要只是加速信息，失败不拖垮观察回执。

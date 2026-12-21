@@ -18,7 +18,17 @@ import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS } from '../config.ts'
 import { BrowserError, type BrowserMutationRequest, type BrowserMutationResult } from '../../browser/index.ts'
 import { noteStall } from '../stall-hint.ts'
-import { SNAPSHOT_OUTPUT_SCHEMA, formatSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from './observation.ts'
+import {
+  NETWORK_REQUESTS_SCHEMA,
+  SNAPSHOT_OUTPUT_SCHEMA,
+  captureNetworkBaseline,
+  formatNetworkRequests,
+  formatSnapshotOutput,
+  observeActionNetworkRequests,
+  rememberBrowserSnapshot,
+  type NetworkRequestSummary,
+  type SnapshotOutput,
+} from './observation.ts'
 
 /** 五个 mutation 工具共用的输出契约。 */
 const COMPLETION_OUTPUT_SCHEMA = {
@@ -99,6 +109,8 @@ const MUTATION_OUTPUT_SCHEMA = {
       },
     },
     snapshot: SNAPSHOT_OUTPUT_SCHEMA,
+    // click / press 的 observe=true 或 wait_text 且观察成功时复用导航的近期 API 请求摘要结构。
+    network_requests: NETWORK_REQUESTS_SCHEMA,
     action_dispatched: { type: 'boolean' },
     // 等待后的完成证据与附观察分开：前者严格区分页面安静/新内容/本轮完成，后者只是读取范围。
     completion: COMPLETION_OUTPUT_SCHEMA,
@@ -176,6 +188,7 @@ function registerMutationTool(
     description: string
     parameters: ParameterSchemaSpec
     timeoutMs: number
+    networkSummary?: boolean
     build: (args: Record<string, unknown>, sessionId: string) => BrowserMutationRequest
     presentTitle: (args: Record<string, unknown>) => string
   },
@@ -187,28 +200,47 @@ function registerMutationTool(
     output: {
       schema: spec.action === 'wait' ? WAIT_OUTPUT_SCHEMA : MUTATION_OUTPUT_SCHEMA,
       render: (_args, value) => {
-        const mutation = value as MutationOutput & { snapshot?: SnapshotOutput }
+        const mutation = value as MutationOutput & { snapshot?: SnapshotOutput; network_requests?: NetworkRequestSummary[] }
         const hasSnapshot = mutation.snapshot !== undefined
         const full = hasSnapshot && (mutation.snapshot?.scope === undefined || mutation.snapshot.scope === 'full')
         const text = formatMutationOutput(mutation, hasSnapshot, full)
         // 完成证据恒在最前：大纲正文可能几千行，塞到末尾等于没报（会话 07e69431 的教训）。
         const completion = mutation.completion === undefined ? '' : `${formatCompletionOutput(mutation.completion)}\n\n`
+        const network = hasSnapshot && mutation.observation_error === undefined
+          ? formatNetworkRequests(mutation.network_requests, 'action')
+          : ''
         return [{ type: 'text', text: mutation.snapshot === undefined
           ? `${completion}${text}`
-          : `${completion}${text}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}` }]
+          : `${completion}${text}${network}\n\n${spec.action === 'wait' ? 'Observation after wait' : 'Observation after action'}:\n${formatSnapshotOutput(mutation.snapshot, full)}` }]
       },
     },
     timeoutMs: spec.timeoutMs,
     async execute(rawArgs, exec) {
       const args = rawArgs as Record<string, unknown>
       const sessionId = args['session_id'] as string
-      const result = await ctx.browser.mutate(spec.build(args, sessionId), callerOf(exec), exec.signal)
+      // 先构造请求并完成启用/禁用校验，确保被禁用的动作不会触碰网络采集接口。
+      const request = spec.build(args, sessionId)
+      const trackNetwork = spec.networkSummary === true
+        && (request.kind === 'click' || request.kind === 'press')
+        && (request.observe === true || request.waitText !== undefined)
+      // 派发前取可靠基线；不引入轮询或重复派发。
+      const networkBaseline = trackNetwork
+        ? await captureNetworkBaseline(ctx, sessionId, exec)
+        : undefined
+      const result = await ctx.browser.mutate(request, callerOf(exec), exec.signal)
       // 导航过的会话，其 ref 与 find 缓存里的旧大纲一起作废（理由同 registerExecute）。
       if (result.navigated) cache.delete(result.sessionId)
       const snapshot = result.snapshot === undefined ? undefined : rememberBrowserSnapshot(cache, result.snapshot)
       if (spec.action === 'wait' && snapshot === undefined) {
         throw new Error('webpage_wait completed without its required full snapshot')
       }
+      // 仅在 observe=true 或 wait_text 且观察成功（有快照且无 observationError）时读取一次差集；失败不丢已派发回执。
+      const networkRequests = trackNetwork
+        && networkBaseline !== undefined
+        && snapshot !== undefined
+        && result.observationError === undefined
+        ? await observeActionNetworkRequests(ctx, result.sessionId, exec, networkBaseline)
+        : undefined
       const completion: CompletionOutput | undefined = result.completion === undefined ? undefined : {
         condition: result.completion.condition,
         condition_met: result.completion.conditionMet,
@@ -235,6 +267,7 @@ function registerMutationTool(
         ...result.refState !== undefined ? { ref_state: result.refState } : {},
         ...result.signals !== undefined ? { signals: result.signals } : {},
         ...snapshot !== undefined ? { snapshot } : {},
+        ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
         ...result.openedTabs !== undefined ? { opened_tabs: result.openedTabs.map(toTabOutput) } : {},
         ...result.target !== undefined ? { target: result.target } : {},
         ...result.inputKind !== undefined ? { input_kind: result.inputKind } : {},
@@ -287,7 +320,7 @@ function stallHintFor(owner: string, ref: string, result: BrowserMutationResult)
 export function registerMutations(
   ctx: Context,
   cache: SnapshotCache,
-  enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean },
+  enabled: { click: boolean; hover: boolean; drag: boolean; fill: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean },
 ): void {
   // 四个 ref 工具共用的失效提示。**刻意只留「判据 + 失败码 + 下一步」**：逐工具再重复
   // "from the latest webpage_snapshot" 是纯浪费（每个工具的 ref 参数描述里已经写了），
@@ -297,6 +330,7 @@ export function registerMutations(
   if (enabled.click || enabled.hover || enabled.drag || enabled.scroll) registerMutationTool(ctx, cache, {
     name: 'webpage_mouse',
     action: 'click',
+    networkSummary: enabled.networkSummary === true,
     description:
       'Pointer tool (action required): click (left/right, click_count 2), hover, drag (to_ref or delta_x/y), scroll (wheel; ref optional). '
       + 'Observe/wait not for scroll. opened_tabs lists new tabs. '
@@ -304,10 +338,10 @@ export function registerMutations(
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['click', 'hover', 'drag', 'scroll'] },
-      ref: { type: 'string', description: 'Target ref (optional for scroll).' },
-      button: { type: 'string', enum: ['left', 'right'], description: 'click (default left).' },
-      click_count: { type: 'integer', enum: [1, 2], description: 'click (default 1).' },
-      to_ref: { type: 'string', description: 'drag drop ref.' },
+      ref: { type: 'string', description: '滚动可省略。' },
+      button: { type: 'string', enum: ['left', 'right'], description: '点击默认左键。' },
+      click_count: { type: 'integer', enum: [1, 2], description: '点击默认1次。' },
+      to_ref: { type: 'string', description: '拖放目标。' },
       delta_x: { type: 'number', description: 'drag/scroll px.' },
       delta_y: { type: 'number', description: 'drag/scroll px.' },
       from_x: { type: 'number', description: 'drag start X 0–1.' },
@@ -373,6 +407,7 @@ export function registerMutations(
   if (enabled.fill || enabled.press) registerMutationTool(ctx, cache, {
     name: 'webpage_input',
     action: 'fill',
+    networkSummary: enabled.networkSummary === true,
     description:
       'Typing tool (action required): fill (replaces value; "" clears; supports contenteditable), select (dropdown value/label), press (named key or 1 ASCII char; fill for CJK). '
       + 'Observe/wait: press only (observe=true may bump epoch; use new refs next). '

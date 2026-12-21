@@ -2,11 +2,11 @@ import { runInNewContext } from 'node:vm'
 import { expect, it } from 'vitest'
 import { SDK_VERSION, help, quickRef } from './help.ts'
 
-it('首次导航速查直接提供弹窗闭环和采集导出路径',()=>{
-  expect(quickRef).toContain('mode:"script"')
-  expect(quickRef).toContain('ops.waitForPopup(()=>ops.click(ref))')
-  expect(quickRef).toContain('closeAfter:true')
-  expect(quickRef).toContain('ops.saveArtifact')
+it('首次速查优先复用导航回执并避免重放，脚本示例按需提供',()=>{
+  expect(quickRef).toContain('network_requests')
+  expect(quickRef).toContain('不可直接重放')
+  expect(quickRef).toContain('help="script"')
+  expect(quickRef).not.toContain('ops.')
 })
 
 it('help.script 首行要求多页与弹窗循环在单次脚本调用内完成',()=>{

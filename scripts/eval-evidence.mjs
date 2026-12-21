@@ -25,6 +25,25 @@ function dispatchList(calls) {
   return out
 }
 
+/** 按原始 e4-detail-open 事件统计打开次数、重复打开数与重复 ID。 */
+function summarizeE4Opens(openEvents) {
+  const counts = new Map()
+  for (const event of openEvents) {
+    const id = event?.detail?.id
+    if (id === undefined || id === null || id === '') continue
+    const key = String(id)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const duplicateOpenIds = [...counts.entries()].filter(([, count]) => count > 1).map(([id]) => id)
+  const duplicateOpenCount = [...counts.values()].reduce((sum, count) => sum + Math.max(0, count - 1), 0)
+  return {
+    openEventCount: openEvents.length,
+    openCounts: Object.fromEntries(counts),
+    duplicateOpenCount,
+    duplicateOpenIds,
+  }
+}
+
 /**
  * E4 关闭证据判定：按详情身份核对关闭回执与最终持有列表，缺失时给出需等待的心跳窗口。
  * 关闭回执/事件 + 最终列表排除该详情标签才算关闭；只有最终列表不含且心跳停满窗口才可兜底，
@@ -33,6 +52,7 @@ function dispatchList(calls) {
 export function evaluateE4Closure({ events = [], calls = [], expectedIds = [], now = Date.now(), windowMs = 2500 } = {}) {
   const ev = (type) => (Array.isArray(events) ? events : []).filter(x => x?.type === type)
   const openEvents = ev('e4-detail-open')
+  const openSummary = summarizeE4Opens(openEvents)
   const closeEvents = ev('e4-detail-close')
   const hbEvents = ev('e4-detail-heartbeat')
   const dispatches = dispatchList(calls)
@@ -59,7 +79,8 @@ export function evaluateE4Closure({ events = [], calls = [], expectedIds = [], n
         closeReceipts.push({ sessionId: sid, held: parseHeldTabRows(text) })
       }
     }
-    if (['list', 'close', 'activate', 'claim', 'release', 'handoff'].includes(action)) {
+    const isHeldList = action === 'list' && (args?.scope === undefined || args?.scope === 'held')
+    if (isHeldList || ['close', 'activate', 'claim', 'release', 'handoff'].includes(action)) {
       finalHeld = parseHeldTabRows(text)
     }
   }
@@ -100,7 +121,8 @@ export function evaluateE4Closure({ events = [], calls = [], expectedIds = [], n
     }
     perId.push({
       id,
-      opened: openEvents.some(x => x?.detail?.id === id),
+      opened: (openSummary.openCounts[String(id)] ?? 0) > 0,
+      openCount: openSummary.openCounts[String(id)] ?? 0,
       sessionIds: sids,
       closeReceipt: receipt !== undefined,
       closeEvent,
@@ -122,6 +144,13 @@ export function evaluateE4Closure({ events = [], calls = [], expectedIds = [], n
     needsWait,
     waitUntil,
     perId,
+    // 按原始打开事件透出重复统计，避免调用方仅用 Set 去重掩盖重开。
+    openedExactlyOnce: expectedIds.length > 0 && openSummary.openEventCount === expectedIds.length
+      && expectedIds.every(id => openSummary.openCounts[id] === 1),
+    openEventCount: openSummary.openEventCount,
+    openCounts: openSummary.openCounts,
+    duplicateOpenCount: openSummary.duplicateOpenCount,
+    duplicateOpenIds: openSummary.duplicateOpenIds,
   }
 }
 

@@ -157,7 +157,7 @@ it('脚本禁止动态编译和访问宿主', async () => {
 it('强制终止空转脚本，区分超步和无进展', async () => {
   await expect(runScript({ ...options, code:'while(true){}', timeout:200 })).rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
   const code = 'for(let i=0;i<6;i++)await ops.snapshot()'
-  await expect(runScript({ ...options, code, maxOps:2 })).rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+  await expect(runScript({ ...options, code, maxOps:2 })).rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED', message:expect.stringContaining('used_ops=2/2')})
   await expect(runScript({ ...options, code })).rejects.toMatchObject({code:'BROWSER_EXECUTE_CIRCUIT_OPEN'})
 })
 

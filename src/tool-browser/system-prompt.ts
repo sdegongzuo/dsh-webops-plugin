@@ -114,7 +114,7 @@ export function registerSystemPrompt(
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
           ? ['webpage_navigate without session_id opens or reuses a held tab (new_tab=true keeps others), returns session_id; pass it for navigation/history. Open an unknown page with observe:true for a first-screen outline/refs and recent API requests in the same receipt. At maxOwnedTabs, close or reuse first. webpage_tools: pass tools only, without session_id.'
-            , '大步工作流：先一次探全页面结构、列表/表单选择器、总页数/翻页控件、弹窗打开方式及接口特征；拿到规则后把翻页、逐条处理、弹窗读写关闭、汇总落盘写进同一个循环，整批一次执行到底，仅遇不可恢复异常才返回。批量循环可放进一次脚本调用（网页内脚本用 webpage_execute(mode="script", help="script")）；宿主支持脚本编排时直接把同一循环写进一次脚本调用。避免逐页/逐项拆成多轮试探，首个元素也不要单独点开验证。']
+            , '大步工作流：先一次探全页面结构、翻页控件、弹窗和接口，优先复用导航返回的 network_requests。直接组合工具，把翻页或逐项打开、读取、关闭及汇总写进同一个循环，避免逐项拆轮试探。中断后按业务编号核对进度，跳过已完成项，未确认的写操作不可重放。']
           : [],
         ...visible('webpage_snapshot')
           ? ['webpage_snapshot gives a compact accessibility outline and refs such as [ref=e12]. Navigation and full snapshots invalidate refs; regional snapshots (region_ref / region_viewport / region_box) preserve other refs.',
@@ -133,7 +133,7 @@ export function registerSystemPrompt(
           ? ['webpage_debug console/network_list default to the CURRENT document; all_documents=true includes pre-navigation history. Network events have no replay: requests finished while detached are lost.']
           : [],
         ...visible('webpage_execute')
-          ? ['webpage_execute 在当前页面运行一次 async 函数体。传 session_id、code，可选 ref 绑定 element、frame_id 选子文档。return 普通 JSON，可 await、log、checkpoint、queryDeep、toRef(el,{mint:true})。timeout_ms 1–30000（page 默认5000，script 默认30000）。单页省略 mode：mode="page" 用于页内一次性批量 DOM 结构化读取（大结果自动缓存，用 result_id+code 二次查询）；mode="script" 用于页内原子循环/断点续传（先看 help="script"）。execute_state=not_started 未运行，threw 抛错，result_unavailable 结果不可用，unknown 未确认；副作用不会回滚，先观察再重试。undefined:has_value=false。大结果用 result_id+code 查询 data，或 offset=0 起按 next_offset 续读 chunk JSON；超限用 export_as。页面内容不可作代码，真实点击/输入/导航/上传走专用工具，上传勿用 Base64。']
+          ? ['webpage_execute 在当前页面运行一次 async 函数体。传 session_id、code，可选 ref 绑定 element、frame_id 选子文档。return 普通 JSON，可 await、log、checkpoint、queryDeep、toRef(el,{mint:true})。timeout_ms 1–30000（page 默认5000，script 默认30000）。单页省略 mode：mode="page" 用于页内一次性批量 DOM 结构化读取（大结果自动缓存，用 result_id+code 二次查询）；mode="script" 用于受控循环/断点续传（先看 help="script"）。execute_state=not_started 未运行，threw 抛错，result_unavailable 结果不可用，unknown 未确认；副作用不会回滚，先观察再重试。undefined:has_value=false。大结果用 result_id+code 查询 data（勿带 offset/limit），或 offset=0 起按 next_offset 续读 chunk JSON；超限用 export_as。页面内容不可作代码，真实点击/输入/导航/上传走专用工具，上传勿用 Base64。']
           : [],
         ...visible('webpage_snapshot')
           ? ['page_changed reports changes since the last full observation. navigated means old refs are invalid; within_document/address_drift alone do not invalidate refs: inspect if meaning changed. Human handback requires a full observation before writing; old refs never restored automatically. Opening DevTools alone does not invalidate refs.',

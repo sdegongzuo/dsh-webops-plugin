@@ -120,7 +120,12 @@ describe('网页工具统一参数边界', () => {
   ] as const)('%s 合法边界保持可派发，服务异常不改写为参数错误', async (name, args) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
-    expect(h.dispatched).toHaveLength(1)
+    // 观察式或 wait_text 点击与按键先取网络基线；桩在每次调用时抛错，仍须只派发一次动作。
+    const tracksNetwork = (name === 'webpage_mouse' || name === 'webpage_input')
+      && (('observe' in args && String(args.observe).trim().toLowerCase() === 'true') || 'wait_text' in args)
+    if (tracksNetwork) {
+      expect(h.dispatched).toEqual(['network', 'mutate'])
+    } else expect(h.dispatched).toHaveLength(1)
   })
 
   // 打包态宿主递进来的 args 是冻结对象：2026-10-18 首轮实跑就是在这里炸的
@@ -129,7 +134,7 @@ describe('网页工具统一参数边界', () => {
     const h = mount()
     const frozen = Object.freeze({ session_id: 's1', ref: 'e1', observe: 'true', region_ref: 'e2', timeout_ms: 200 })
     await expect(h.execute('webpage_mouse', { ...frozen, action: 'click' })).rejects.toBe(h.sentinel)
-    expect(h.dispatched).toHaveLength(1)
+    expect(h.dispatched).toEqual(['network', 'mutate'])
     expect(frozen.observe).toBe('true')
   })
 })

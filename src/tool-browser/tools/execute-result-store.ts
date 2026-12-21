@@ -26,6 +26,12 @@ interface Entry<T> {
   readonly metadata: T
   readonly expires: number
   readonly chars: number
+  /** 可选的作用域内复用键，随条目一并过期、淘汰和清理。 */
+  readonly indexKey?: string
+}
+
+function sameScope(a: ExecuteResultScope, b: ExecuteResultScope): boolean {
+  return a.sessionId === b.sessionId && a.ownerId === b.ownerId && a.leaseGeneration === b.leaseGeneration
 }
 
 export const EXECUTE_RESULT_TTL_MS = 5 * 60_000
@@ -38,14 +44,19 @@ export class ExecuteResultStore<T> {
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
-  put(scope: ExecuteResultScope, text: string, metadata: T): ExecuteResultPage {
+  put(scope: ExecuteResultScope, text: string, metadata: T, key?: string): ExecuteResultPage {
     this.purge()
-    const chars = text.length + JSON.stringify(metadata).length
+    const chars = text.length + JSON.stringify(metadata).length + (key?.length ?? 0)
     if (text.length > EXECUTE_RESULT_MAX_CHARS || chars > EXECUTE_RESULT_MAX_STORED_CHARS) {
       throw new BrowserError(
         'execute_state=result_unavailable. The JSON result exceeds the absolute limit; return fewer fields. The function body ran and side effects are not rolled back.',
         'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
       )
+    }
+    // 并发读取可能同时错过缓存。保留已经发出的 ID，不覆盖仍在使用的条目。
+    if (key !== undefined) {
+      const hit = this.find(scope, key)
+      if (hit && hit.text === text) return this.read(scope, hit.result_id, 0, EXECUTE_RESULT_PAGE_MAX_CHARS)
     }
     while (this.entries.size >= EXECUTE_RESULT_MAX_ENTRIES
       || this.totalChars + chars > EXECUTE_RESULT_MAX_STORED_CHARS) {
@@ -54,10 +65,30 @@ export class ExecuteResultStore<T> {
       this.delete(oldest)
     }
     const resultId = randomUUID()
-    const entry = { scope, text, metadata, expires: this.now() + EXECUTE_RESULT_TTL_MS, chars }
+    const entry: Entry<T> = {
+      scope,
+      text,
+      metadata,
+      expires: this.now() + EXECUTE_RESULT_TTL_MS,
+      chars,
+      ...(key !== undefined ? { indexKey: key } : {}),
+    }
     this.entries.set(resultId, entry)
     this.totalChars += chars
     return this.page(resultId, entry, 0, EXECUTE_RESULT_PAGE_MAX_CHARS)
+  }
+
+  /** 按严格作用域与键查找未过期的缓存条目；不延长 TTL。 */
+  find(scope: ExecuteResultScope, key: string) {
+    this.purge()
+    // 最多 16 项，直接在原表中查找，避免维护额外索引。
+    let hit
+    for (const [result_id, entry] of this.entries) {
+      if (entry.indexKey === key && sameScope(entry.scope, scope)) {
+        hit = { result_id, text: entry.text, metadata: entry.metadata }
+      }
+    }
+    return hit
   }
 
   read(scope: ExecuteResultScope, resultId: string, offset: number, limit: number): T & ExecuteResultPage {
@@ -68,8 +99,7 @@ export class ExecuteResultStore<T> {
   lookup(scope: ExecuteResultScope, resultId: string): Readonly<Entry<T>> {
     this.purge()
     const entry = this.entries.get(resultId)
-    if (entry === undefined || entry.scope.sessionId !== scope.sessionId
-      || entry.scope.ownerId !== scope.ownerId || entry.scope.leaseGeneration !== scope.leaseGeneration) {
+    if (entry === undefined || !sameScope(entry.scope, scope)) {
       // 不区分未知、过期和其他持有者的 ID，避免以续读猜测其他对话的结果。
       throw new BrowserError(
         'execute_state=not_started. This result_id is unavailable in the current session and lease (expired, evicted or inaccessible). No page code was dispatched. Inspect the page before deciding whether to execute again.',
