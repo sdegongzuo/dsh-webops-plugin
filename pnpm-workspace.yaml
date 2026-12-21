@@ -1,4 +1,3 @@
-# esbuild 是 vitest 的转译依赖。pnpm 默认挂起依赖的构建脚本，而 vitest 启动前的
-# deps-status 检查会因 "Ignored build scripts" 直接失败（ERR_PNPM_IGNORED_BUILDS）。
+# esbuild 构建脚本被挂起会导致 vitest 启动失败。
 allowBuilds:
   esbuild: true

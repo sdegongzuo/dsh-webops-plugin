@@ -1,14 +1,5 @@
 name: release
 
-# 插件发版前半：推 `v*` tag 即触发，只产出插件 tarball 与独立插件包。完整便携包由同级 dsh-portable 组装，再上传到本仓 Release。
-#
-# 为什么必须在这里 clone deepseek-harness：本仓 devDependencies 里 13 个 dsh 包用的是
-# pnpm 的 `link:../deepseek-harness/...`，指向**本机的 harness checkout**（README「接进
-# dsh」有完整理由：npm 上的 dsh 包停在 0.0.1-rc.1，且 `@deepseek-ai/dsh-type-meta`
-# 根本没发布）。所以 Actions 里不做这一步，`pnpm install` 必然失败。
-#
-# 也可以手动触发（Actions → Run workflow），用来补发某个已存在的 tag。
-
 on:
   push:
     tags: ['v*']
@@ -34,17 +25,13 @@ on:
 permissions:
   contents: write
 
-# 同一个要发的 tag 上不并跑两个 run。后来者排队，避免两份插件包互相覆盖 artifact。
-# ⚠️ 键**不能只用 `github.ref`**：tag push 是 `refs/tags/v0.1.0`，在 main 上 dispatch 补发
-# 同一个 tag 时是 `refs/heads/main` —— 两个键不同就等于没分组。这里与 `env.TAG` 用同一个
-# 表达式，保证 push 与 dispatch 落同一组；不同 tag 仍是不同组，可以并行。
 concurrency:
+  # 分组表达式必须与 env.TAG 一致，保证 tag push 与手动补发同一 tag 串行。
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
-  # 克隆 harness 只为解析 link: 依赖。桌面重编在 dsh-portable。
-  # 22a53e17f6b = tag `dsh-v0.3.0-rc.4`（2026-12-17）。
+  # 22a53e17f6b 对应 tag dsh-v0.3.0-rc.4。
   HARNESS_REF: ${{ inputs.harness_ref || '22a53e17f6b4c38096bfa655da76c46f2f9887b3' }}
   TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
@@ -65,24 +52,13 @@ jobs:
 
     steps:
       - name: 签出本仓
-        # 显式签出 `$env:TAG` 指向的 ref：
-        # checkout 默认只在 `push: tags` 下等于该 tag，`workflow_dispatch` 会签出 UI 选的
-        # 分支（默认 main）⇒ 「补发某个已存在的 tag」会变成「拿 main 的代码冒充旧 tag」。
-        # ⚠️ 因此 dispatch 的 `tag` 输入**必须带 `v` 前缀**（与推 tag 时的 `github.ref_name` 同形）；
-        # 写漏了 checkout 会直接报「找不到该 ref」——这是有意的，比静默发错包好。
-        # actions 取最小已声明 `runs.using: node24`
-        # 的大版本（v4 声明的都是 node20，runner 强制升 node24 会报弃用告警）。输入项已核过。
+        # 必须显式签出 TAG；手动触发时默认会签出分支代码，可能拿 main 冒充旧 tag。
         uses: actions/checkout@v5
         with:
           ref: ${{ env.TAG }}
 
       - name: 校验 tag 版本与 package.json 一致
-        # tag 版本必须等于本仓 package.json。漏了不会报错：打包脚本会拿传入的版本覆盖产物。
-        # `--version` 是**显式传**下去的，两个打包脚本都会拿它覆盖产物内 package.json 的
-        # version（各脚本末尾的 `const releasePkg = { ...pkg, version }`）。于是「tag 是 v0.2.9
-        # 而本仓 package.json 还停在 0.2.6」不会报任何错，只会让**仓里声明的版本**与
-        # **发出去的包**对不上 —— 之后「这个版本号到底发过没有」就无从判断了。
-        # 因为上面签出的就是该 tag，这里读工作区的 package.json 即「该 tag 的 package.json」。
+        # 打包脚本会用传入版本覆盖产物，不校验会导致 tag 与仓内声明版本不一致。
         shell: pwsh
         run: |
           $version = $env:TAG -replace '^v', ''
@@ -93,8 +69,7 @@ jobs:
       - name: 装 pnpm + Node
         uses: pnpm/action-setup@v5
         with:
-          # 与上游 harness 根 package.json 的 `packageManager: pnpm@11.28.5` 对齐：
-          # 版本低于它时 pnpm 会要求 purge 整棵 node_modules（无 TTY 直接 abort）。
+          # 与上游 packageManager 对齐；版本过低会要求 purge node_modules 并在无 TTY 时中止。
           version: 11.28.5
       - name: 初始化构建临时目录
         shell: pwsh
@@ -102,21 +77,20 @@ jobs:
           $buildTemp = Join-Path $env:RUNNER_TEMP 'webops-build-temp'
           New-Item -ItemType Directory -Path $buildTemp | Out-Null
           foreach ($name in @('TEMP', 'TMP', 'TMPDIR')) { Add-Content -Path $env:GITHUB_ENV -Value "$name=$buildTemp" }
-          # setup-node 在启动时计算 pnpm 的 store 路径，安装和收尾必须复用同一路径。
+          # setup-node 启动时即计算 store 路径，安装与收尾必须复用同一路径。
           Add-Content -Path $env:GITHUB_ENV -Value "PNPM_HOME=$(Join-Path $buildTemp 'pnpm-home')"
           Add-Content -Path $env:GITHUB_ENV -Value "ELECTRON_BUILDER_CACHE=$(Join-Path $buildTemp 'electron-builder-cache')"
           Add-Content -Path $env:GITHUB_ENV -Value "npm_config_cache=$(Join-Path $buildTemp 'npm-cache')"
       - uses: actions/setup-node@v5
         with:
-          # dsh 0.2.2-alpha.2 起 engines.node = ">=24.9.0"（0.2.1-rc.2 还是 ^22.19 || >=24），
-          # 上游 CI 的 PRIMARY_NODE_VERSION 同为 24；降到 22 会在 pnpm install 期报 engine 不符。
+          # dsh engines 要求 Node >= 24.9.0。
           node-version: 24
           cache: pnpm
 
       - name: 取 deepseek-harness 源码
         shell: pwsh
         run: |
-          # Office 载荷不支持过长路径；源码使用短根，link: 依赖仍通过原相对名字解析。
+          # 短路径避免 Office 载荷超长路径限制。
           $dest = Join-Path (Split-Path (Split-Path $env:GITHUB_WORKSPACE)) 'h'
           $link = Join-Path (Split-Path $env:GITHUB_WORKSPACE) 'deepseek-harness'
           if ((Test-Path $dest) -or (Test-Path $link)) { throw '构建输入目录已存在，拒绝覆盖' }
@@ -136,12 +110,7 @@ jobs:
       - name: 装本仓依赖
         run: pnpm install --no-frozen-lockfile
 
-      # 插件类型检查与单测仍在推 tag 前本机执行。本作业只构建插件包，不重编桌面。
-      #
-      # ⚠️ 也**故意不走** `pnpm build`：它展开是 `tsdown && node scripts/copy-assets.mjs`，
-      # 而 tsdown 配置里第一个 bundle `clean: true` —— 等于先整目录删除 lib/ 再重建。
-      # 本仓文件规则禁止任何删除分支；这里显式 `--no-clean`（CLI 覆盖配置），产物与
-      # 既有文件并存，chunk 名带内容哈希不会互相覆盖，client 那半本来就是 clean: false。
+      # 必须 --no-clean：默认 clean 会删除 lib/，本仓禁止删除分支。
       - name: 构建（no-clean，不删除既有产物）
         run: |
           pnpm exec tsdown --no-clean
@@ -164,9 +133,6 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_ZIP_KB=$([math]::Round((Get-Item $pluginZip).Length / 1KB, 1))"
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_VERSION=$version"
 
-      # 插件 tarball：出厂便携包用它做 file: 登记（本地包不在 registry，精确版本登记会让
-      # install_bundle 全量解析 404）；同时作为 Release 的第三个附件，给已装用户提供
-      # 「换 tgz → install_bundle 指向它」的官方升级通道。
       - name: 打插件 tarball（保留安全模式）
         shell: pwsh
         run: |
@@ -180,8 +146,6 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_NAME=$(Split-Path -Leaf $pluginTgz)"
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_SHA256=$((Get-FileHash $pluginTgz -Algorithm SHA256).Hash.ToLower())"
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_KB=$([math]::Round((Get-Item $pluginTgz).Length / 1KB, 1))"
-
-
 
       - name: 上传插件包给桌面仓组装
         uses: actions/upload-artifact@v4

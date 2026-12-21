@@ -1,28 +1,5 @@
-# dsh-webops-plugin 的 bundle patch（**出货版**）。
-#
-# 五行全部落在 HOST 平面：能力服务、它的 CDP provider、桌面端 provider、模型可见的工具，
-# 以及承载客户端半边的裸包名行。
-#
-# 为什么工具也放 host 平面：host 平面的行在**所有** surface（TUI / headless / web / 桌面端）
-# 都会生效，除非某个 surface 的 overlay 显式把它 disabled —— 这正是 `dsh-web-app` 必须写下
-# `disabled: true` 才能压掉 `tool-web` 的原因。因此把工具行放在这里，用户侧**不需要改 preset**。
-# （官方 bundle 把工具搬进 preset，只是为了按 preset 区分工具集；通用插件不需要这份弹性。）
-#
-# 注意：patch 命中某一行时是**整块替换 config**（不是深合并），将来若要覆盖其中一行的 config，
-# 必须把这行拥有的所有键重述一遍。
-#
-# ⚠️ 这个文件是**随包出货**的。往里加行等于给每个用户装上那个插件 —— 加之前先问自己
-# 「用户装了这个，他的真实对话会不会被改变行为」。keyless 验证用的 `fake-llm`（会把
-# `llm/stream` 整条接管并按脚本回放）**故意不在这里**，它在开发/验证专用的
-# `cordis.fake-llm.patch.yml` 里，由同级 dsh-portable 写进开发态 profile。
-# 2026-09-14：v0.2.0 的出货包曾把那一行带出去，任何真实对话都会被换成假回放。
-
-# 最后一行是**裸包名**，host 侧是空实现，唯一作用是让浏览器那半边被发现：
-# `packages/client/modules/src/index.ts` 的 `locatePkgJson()` 用
-# `exactPackageSpecifier()` 取包名，它对「非 scoped 且带 `/`」的 specifier 直接返回
-# undefined —— 也就是说上面三条 host 行永远不会被当成客户端包，只有裸包名行才会去解析
-# `dsh.client` 与 `exports["./client"]`。dsh 自己的纯客户端包
-# （如 `dsh-client-ui-brand-official`）也是这个「空 host 行 + ./client」形态。
+# 随包出货配置：新增行会影响所有用户；禁止把 fake-llm 等验证夹具放进来。
+# patch 命中某行会整块替换 config（非深合并），覆盖 config 时必须写全该行所有键。
 
 - insert:
     - id: browser
@@ -31,18 +8,7 @@
     - id: browser-cdp
       name: 'dsh-webops-plugin/browser-cdp'
 
-    # 桌面端用的 provider：开一个真的 Electron 窗口，用 webContents.debugger 驱动。
-    # 它**默认不参与 provider 选择**（`available()` 要求显式启用），所以插在这儿
-    # 不会影响 CLI 场景 —— 那边只有 browser-cdp 可用，仍然自动选中它。
-    #
-    # 便携版必须把 config 写全，两个键缺一不可（2026-09-15 补）：
-    #   - `enabled: true`：不写的话 available() 恒为 false，`browser_open` 会落到
-    #     browser-cdp，而它在桌面端里是死路（内置 Chromium 不实现 `PUT /json/new`，
-    #     只会回 `Could not create new page`）—— 症状就是「没法打开新的窗口」。
-    #   - `appMode: true`：包里**没有**独立的 electron.exe，窗口宿主只能用桌面端主 exe
-    #     起第二个实例；这个模式下脚本路径走环境变量、argv 换成 `--user-data-dir`。
-    # `electronPath` 故意不写：它是用户机器上的绝对路径，打包时无从得知，
-    # 由 shell 注入的 `DSH_APP_EXECUTABLE` 兜底（见 harness 补丁）。
+    # 便携版必须保留 enabled: true 与 appMode: true；electronPath 由 DSH_APP_EXECUTABLE 兜底。
     - id: browser-electron
       name: 'dsh-webops-plugin/browser-electron'
       config:
@@ -55,50 +21,12 @@
     - id: webops-plugin
       name: 'dsh-webops-plugin'
 
-# 默认关掉 CDP provider（2026-09-19 主上定）：桌面端场景 browser-electron 就够，
-# 连外部 Chrome 的 provider 默认不装进运行态。写法沿用上游惯例（dsh-acp-app 对
-# session-title-llm / hmr 就是顶层条目 + disabled: true）—— 这也正是插件页
-# 手动关开关时 writePluginEnabled 写回 profile patch 的同构形态，所以用户想连
-# 外部 Chrome 时把插件页那行开关打开即可（profile 层覆盖这里的默认值）。
+# 桌面端默认使用 browser-electron；外部 Chrome 的 CDP provider 默认停用。
 - id: browser-cdp
   disabled: true
 
-# 下面这条是**顶层** entry（不在 `insert:` 里），语义是「覆盖已存在的某行的 config」
-# —— `ptc-runtime` 行由 dsh 自己的 base bundle 定义
-# （`packages/bundle/base/cordis.patch.yml` 的 `- id: ptc-runtime`），所有 surface 都有，
-# 且那一行**没有 config**，所以这里只需写 `launch` 一个键，其余走 schema 默认值。
-#
-# 为什么需要它：PTC 子进程（`run_code` 的实际执行体）默认用 `process.execPath` 启动，
-# 而打包态那是 Electron 主 exe，靠 `ELECTRON_RUN_AS_NODE=1` 才进 node 模式；
-# `@deepseek-ai/dsh-ptc-runtime-node` 给子进程构造环境时会把那个变量删掉
-# （只留 PATH/PATHEXT/SYSTEMROOT/WINDIR/TEMP/TMP），于是 Electron 不再进 node 模式、
-# 控制协议永远建不起来，`run_code` 挂到超时。桌面 shell 在主 exe 起步时把
-# `DSH_PTC_NODE` 指向包内的真 node
-# （`resources\runtime\primary-runtime\dependencies\node\bin`），这里读它。
-#
-# 非桌面端没有这个变量 → 落到 `process.execPath`（那本来就是 node），**与上游默认值完全等价**。
-# 也就是说这一条不改变任何 CLI / TUI / headless 场景的行为，也不装新插件，只是给桌面端
-# 留一个可注入的入口。
-#
-# 键名史（这条覆盖**静默失效过一整个大版本**，教训在）：
-#   0.1.6 时代上游的 config 键就是顶层 `nodeExecutable`，我们照它写；
-#   上游 2026-09-12（`7c9bb5914c refactor(ptc): align runtime packages and services
-#   with PTC naming`，随 0.2.1 发货）把它改成了 `launch.executable`，顶层键**不再被读取**
-#   —— schemastery 的 object 是非 strict 的，多写的键会被原样带进 config 对象然后被忽略，
-#   **不报错**。于是 0.2.1-alpha.1 升级（2026-10-04）之后这条覆盖一直是死的，
-#   而当时的自检只验证「补丁文本能 compose、表达式能求值」，验不出「服务读不读这个键」。
-#   0.2.1-alpha.3 适配时改回新键名，并把 verify-ptc 的判据从「读回补丁文本」
-#   升级成「读回服务实际解析到的 launch.executable」。
-#
-# `kind: node-script`（而不是 `embedded`）：bootstrap 不写 `bootstrapPath`，
-# 由 `bootstrapArgs()` 把本包的 `process.js` 映射进执行世界——这正是上游
-# 「不写 launch」时的默认行为，我们只钉住 executable 一个量。
-#
-# 历史：这条原本写在 harness 的 `apps/desktop-host/config/desktop.cordis.patch.yml` 里，
-# 由 `runProfile({ patchFiles: [...] })` 挂载。0.1.6-alpha.2 把那个文件连同 `config/`
-# 目录整个删掉、`patchFiles` 变成 `[]`，桌面补丁挂载点没了 —— 索性收进这份随包出货的
-# 补丁文件（插件包是 append 到 `dsh.profile.bundles`，层序在 base 之后，目标行必然已存在），
-# 少维护一个每次上游改桌面壳都会失配的补丁目标。
+# 顶层覆盖 base bundle 的 ptc-runtime：打包态 Electron 主 exe 需靠 DSH_PTC_NODE 以 node 启动 run_code 子进程。
+# 键名必须是 launch.executable（顶层 nodeExecutable 会被静默忽略）；kind: node-script 保持上游默认 bootstrap。
 - id: ptc-runtime
   config:
     launch:

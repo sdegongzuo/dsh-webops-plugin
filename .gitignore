@@ -2,15 +2,10 @@ node_modules/
 /lib/
 dist/
 .portable-stage/
-# dsh 桌面端本体缓存（611MB，只作本地构建加速，不入库）
 .desktop-base/
-# 打包中间产物（app/ + profile/ 的临时拼装目录；`--stage` 可带后缀，故用通配）
 .desktop-stage*/
-# 插件 tarball 的 npm pack 暂存父目录（成功/失败都会清，中断时可能残留）
 .tarball-stage*/
-# verify:portable 用的解压副本（几百 MB，一次性；本机 safe-delete 会拦大目录删除）
 .rel-verify*/
-# 手工解压的便携版副本（同上，几百 MB）
 .unpack-*/
 coverage/
 *.tsbuildinfo
@@ -19,58 +14,37 @@ coverage/
 .env
 .env.*
 !.env.example
-# 本机路径配置的模板要入库；真身 `.env.local` 被上面的 `.env.*` 挡掉（别提交）。
+# 本机配置模板需入库，真身 .env.local 由上面的 .env.* 忽略。
 !.env.local.example
 .credentials.yaml
 **/.credentials.yaml
 .desktop-shot.png
 .smoke-*.png
 .probe-*
-# 本机一次性探针的集中目录（2026-11-28 从仓库根搬进来）。里面的文件仍命中上面的
-# `.probe-*` 规则，这里连目录一起挡：新加的探针不一定带 `.probe-` 前缀。
 .probes/
 .verify-card*.png
-# `verify-browser-host.mjs` 的截图产物（文档里的用法是 `--out dist/verify-browser-host.png`；
-# 不带 --out 跑一次就会落在仓库根 —— 那是运行产物，不入库）。
 verify-browser-host.png
 .workbuddy/
-# P0 事故分布采样落盘（方案 §4；dev-desktop.mjs 默认指到这里）。
-# 一次性测量产物，出结论后连模块一起删。
 .metrics/
-# 真窗口调试脚本的临时输出（一次性的证据快照，不入库）
 scripts/.last-*
 scripts/.kill-ports.txt
 
-# 真窗口调试用的一次性脚本与探针收发目录（2026-09-19 收口）
-# 点名而不是通配 `.*`：仓库根的 dotfile 里还有要入库的（`.gitignore` 自己、
-# `.env.local.example`），一条宽通配会把它们一起吞掉。
-#
-# 一次性 review 草稿（P2-P3 方案 / 状态归属规范 / asst-t*-s* 分派稿）。
-# 2026-09-19 23:33 主上定：忽略。只是**不入库**，文件仍留在本地 —— 要留档的自己搬走，
-# 忽略不等于删除。⚠️ 里面是并行会话的在途稿（最后 mtime 22:46），删除前先确认作者已完成。
 .review-tmp/
 .list-wins.py
 .shot-win*.py
 .lock-probe/
 .tmp-lockprobe-in/
 
-# 排查用的一次性脚本（_tmp* 前缀）
 _tmp*
 
-# 本机一次性小工具（2026-11-28 整理）：都是仓库根的单点调试脚本，只在本机用，
-# 依赖本机绝对路径或从别的进程里读环境，不具备复用价值，不入库。
 .apply-live.mjs
 .apply-test-instance.mjs
 .check-served.mjs
 .mint-cookie.mjs
 .readenv.mjs
-# `.readenv.mjs` 现场编译出来的 MSVC 目标文件（build 产物，非源码）
 readenv.obj
-# 手工备份的历史 manifest（留着对比用，正式清单是 vendor/plugins/manifest.json）
 vendor/plugins/manifest.json.bak-*
 
-# 本机对话与记忆数据库
 /.dsh-meow/
 
-# 真实网页回归的当次回执（基线摘要在 e2e/baseline.json）
 e2e/out/
