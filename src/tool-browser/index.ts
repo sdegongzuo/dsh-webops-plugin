@@ -118,7 +118,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // navigate 也要拿到同一份缓存与披露控制器：省略 session_id 打开/复用标签或带 session_id 导航都会作废旧 ref 纪元并展开基础组。
   if (enabled.open || enabled.navigate) {
-    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate }, teach)
+    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network }, teach)
   }
   if (enabled.snapshot) registerSnapshot(ctx, snapshotCache)
   if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)

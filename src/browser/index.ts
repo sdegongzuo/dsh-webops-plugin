@@ -58,6 +58,7 @@ import type {
   BrowserTabInfo,
   BrowserTabsRequest,
   BrowserTabsResult,
+  BrowserTextBaseline,
   BrowserUploadRequest,
   BrowserUploadResult,
   BrowserWaitEvidence,
@@ -923,6 +924,16 @@ export class BrowserRuntime extends Service {
           }
         }
       }
+      // click/press 的 wait_text 在动作派发**前**采样基线；动作后的等待只认这条基线，
+      // 避免快速页内更新在派发完成与 followUpWait 之间出现而被误判成动作前已存在。
+      let preactionBaseline: BrowserTextBaseline | undefined
+      if (isPointerPost(request) && request.waitText !== undefined && provider.readWaitTextBaseline !== undefined) {
+        try {
+          preactionBaseline = await provider.readWaitTextBaseline(request.sessionId, request.waitText, signal)
+        } catch (error: unknown) {
+          if (signal?.aborted === true) throw error
+        }
+      }
       const result = await provider.mutate(request, signal, owner.executionBatch)
       if (trigger && request.kind !== 'wait') trigger.dispatched = true
       let filtered = this.filterOpenedTabs(provider, ownerId, result)
@@ -931,6 +942,7 @@ export class BrowserRuntime extends Service {
         isPointerPost(request)
           ? request.waitText !== undefined
             ? { kind: 'wait', sessionId: request.sessionId, text: request.waitText,
+              ...(preactionBaseline !== undefined ? { preactionBaseline } : {}),
               ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}) }
             : request.observe === true && request.timeoutMs !== undefined
               ? { kind: 'wait', sessionId: request.sessionId, until: 'stable', timeoutMs: request.timeoutMs }

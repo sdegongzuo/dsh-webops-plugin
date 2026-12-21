@@ -31,15 +31,15 @@ const LOADER_OUTPUT_SCHEMA = {
   },
 } as const
 
-/** 每个可加载工具的一句话用途与紧凑参数签名；冻结 SDK 的 PTC 环境可直接照签名调用。 */
+/** 每个可加载工具的一句话用途与紧凑参数签名；仅在工具按需加载时随回执展示。 */
 const LOADABLE_PURPOSE: Readonly<Record<string, string>> = Object.freeze({
-  webpage_find: '({session_id, query, regex?, full_text?, limit?, read?, scope?}) — search cached outline (scope:"current"|"full", optional full text) — no page command',
+  webpage_find: '({session_id, query, regex?, full_text?, limit?, read?:{observation_id,line,offset}, scope?}) — search cached outline (scope:"current"|"full", optional full text) — no page command',
   webpage_element: '({session_id, ref, scroll?, highlight?}) — inspect one ref live: measure viewport box, visibility, scroll-to-centre, or highlight',
   webpage_screenshot: '({session_id, ref?, full_page?, marks?}) — capture the viewport, full page, or one element as a PNG attachment',
   webpage_debug: '({session_id, action:"console"|"network_list"|"network_body"|"network_mark"|"network_wait", level?, text?, request_id?, url?, method?, limit?, all_documents?, timeout_ms?, action_ref?}) — read console entries and network requests/bodies of the current document',
   webpage_dialog: '({session_id, action:"status"|"accept"|"dismiss", generation?, prompt_text?}) — read (status) or close (accept/dismiss with generation from status) current JS dialog',
   webpage_upload: '({session_id, files, trigger_text? (optional region_ref?) OR ref?}) — absolute local paths; prefer exact visible file picker text (add region_ref to disambiguate duplicate labels), ref only for known file inputs. Never submit',
-  webpage_download: '({session_id, action:"arm"|"status"|"cancel"|"reveal"|"save_link", task_id?, url?}) — arm or save a browser download; not the video downloader',
+  webpage_download: '({session_id, action:"listen"|"status"|"cancel"|"reveal"|"save_link", task_id?, url?}) — arm or save a browser download; not the video downloader',
 })
 
 function formatLoaderOutput(value: LoaderOutput): string {

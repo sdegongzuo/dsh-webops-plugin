@@ -122,6 +122,8 @@ export function rejectedLoadNames(
 export interface ToolDisclosure {
   /** 本插件本次实际注册的网页工具名（受配置影响）。 */
   readonly registered: readonly string[]
+  /** 该对话是否由程序化编排宿主（只暴露 `run_code` 根）驱动；仅用于可见性判定。 */
+  programmatic(agent: unknown): boolean
   /** 该对话当前可见的工具名集合。 */
   visible(agent: unknown): ReadonlySet<string>
   /** open / claim 成功：展开基础组；返回本次首次新展开的工具名列表。只有实际成功才调用。 */
@@ -201,12 +203,30 @@ export function mountToolDisclosure(
   const agentOf = (agent: unknown): DisclosureAgent | undefined =>
     agent !== null && typeof agent === 'object' ? agent as DisclosureAgent : undefined
 
+  /**
+   * 程序化编排根只向模型暴露 `run_code`；程序内绑定若按轮次屏蔽，首轮脚本拿到的是冻结的
+   * 可见集合，导航后新解锁的工具在同一次编排里调不到。因此该宿主直接放行全部已注册网页
+   * 工具；普通调用维持渐进式披露与 L0 预算。这只是可见性适配，不是第二套执行实现或指导。
+   */
+  const isPtcAgent = (agent: object): boolean => {
+    try {
+      return ctx.tools.get('run_code', agent as Parameters<Context['tools']['get']>[1]) !== undefined
+    } catch {
+      return false
+    }
+  }
+
+  /** 该对话实际可见的网页工具：PTC 根下是全部已注册项，否则按阶段状态计算。 */
+  const visibleFor = (agent: object): Set<string> =>
+    isPtcAgent(agent) ? new Set(registered) : visibleToolNames(registered, stateOf(agent))
+
   /** 重新计算并安装该对话的屏蔽；空 deny 只释放不安装（restrict({}) 是错误用法）。 */
   const applyMask = (agent: object): void => {
     const previous = masks.get(agent)
     masks.delete(agent)
     previous?.()
-    const deny = deniedToolNames(registered, visibleToolNames(registered, stateOf(agent)))
+    if (isPtcAgent(agent)) return
+    const deny = deniedToolNames(registered, visibleFor(agent))
     if (deny.length === 0) return
     const scopeCtx = (agent as DisclosureAgent).ctx
     if (scopeCtx === undefined) return
@@ -271,27 +291,37 @@ export function mountToolDisclosure(
 
   return {
     registered,
+    programmatic(agent: unknown): boolean {
+      const target = agentOf(agent)
+      if (target !== undefined) return isPtcAgent(target)
+      // scope 缺省（如全局预算测量/无 agent 的提示渲染）时按根注册表探测，与 visible() 的全可见兜底一致。
+      try {
+        return ctx.tools.get('run_code') !== undefined
+      } catch {
+        return false
+      }
+    },
     visible(agent: unknown): ReadonlySet<string> {
       const target = agentOf(agent)
       if (target === undefined) return new Set(registered)
-      return visibleToolNames(registered, stateOf(target))
+      return visibleFor(target)
     },
     markOpened(agent: unknown): readonly string[] {
       const target = agentOf(agent)
       if (target === undefined) return []
       const state = stateOf(target)
       if (state.coreOpened) return []
-      const before = visibleToolNames(registered, state)
+      const before = visibleFor(target)
       state.coreOpened = true
       applyMask(target)
-      const after = visibleToolNames(registered, state)
+      const after = visibleFor(target)
       return [...after].filter(name => !before.has(name))
     },
     load(agent: unknown, names: readonly string[]): LoadResult {
       const target = agentOf(agent)
       if (target === undefined) return { added: [], already: [] }
       const state = stateOf(target)
-      const before = visibleToolNames(registered, state)
+      const before = visibleFor(target)
       const added: string[] = []
       const already: string[] = []
       for (const name of names) {

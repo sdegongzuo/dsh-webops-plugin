@@ -71,9 +71,9 @@ export const ACTION_UNCERTAIN_BLOCK = 'action_sent=unknown. Whether the target a
 export const PROJECTION_INTERACTION_RULE =
   'Click/fill/press use [ref=eN] controls only; [anchor=eN] headings are read-only.'
 
-/** 仅在 `reason=obsolete_epoch` 的恢复正文里附带：提示 PTC 连续操作时避免复用过期 ref。 */
-export const OBSOLETE_EPOCH_PTC_HINT =
-  'Hint: an earlier observe=true or full snapshot may have advanced the ref epoch. In run_code, omit observe on intermediate steps or read the new ref from the previous receipt before the next call.'
+/** 仅在 `reason=obsolete_epoch` 的恢复正文里附带：提示批量操作时避免复用过期 ref。 */
+export const OBSOLETE_EPOCH_HINT =
+  'Hint: an earlier observe=true or full snapshot may have advanced the ref epoch. Omit observe on intermediate steps or read the new ref from the latest receipt before the next call.'
 
 /**
  * 覆盖正文形态的首行：`[CODE] receipt=error_projection[ reason=<原因>]`。

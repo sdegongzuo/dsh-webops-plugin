@@ -108,7 +108,7 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
     if (value.snapshot !== undefined) {
       notes.push(
         value.write_ready === false
-          ? 'Post-handback full snapshot was captured and cached, but write_ready=false for this PTC run: review the snapshot after ending this run_code call before writing (same-batch writes are rejected with BROWSER_OBSERVATION_UNREVIEWED).'
+          ? 'Post-handback full snapshot was captured and cached, but write_ready=false in this call/batch: review the snapshot in a following call before writing (same-batch writes are rejected with BROWSER_OBSERVATION_UNREVIEWED).'
           : 'Post-handback full snapshot was captured and cached (write_ready=true). Use the fresh refs below directly after reviewing the page.',
         '',
         formatSnapshotOutput(value.snapshot, true),

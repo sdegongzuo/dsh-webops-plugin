@@ -307,7 +307,7 @@ export function isBrowserError(value: unknown): value is BrowserError {
 const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>> = {
   BROWSER_TARGET_NOT_FOUND: 'the session is gone; open the page again with webpage_navigate.',
   BROWSER_SNAPSHOT_REQUIRED: 'take a webpage_snapshot first, then act on the fresh refs.',
-  BROWSER_OBSERVATION_UNREVIEWED: 'the post-handback full snapshot was already captured in this PTC run, but you have not reviewed it yet. End the current run_code call to inspect that snapshot before issuing any write on this tab; do not retry the write or re-snapshot in the same batch.',
+  BROWSER_OBSERVATION_UNREVIEWED: 'the post-handback full snapshot was already captured, but you have not reviewed it yet. Finish the current tool batch to inspect that snapshot before issuing any write on this tab; do not retry the write or re-snapshot in the same batch.',
   BROWSER_STALE_REF: 'this ref is obsolete — take a fresh webpage_snapshot and use the new refs; do not retry this ref.',
   BROWSER_OBSERVATION_CHANGED: 'discard the old read cursor and find the target in the current cached scope; do not re-snapshot only to resume old text.',
   BROWSER_URL_BLOCKED: 'use an http(s) URL without embedded credentials.',
@@ -771,6 +771,12 @@ export interface BrowserCompletionEvidence {
 /** provider 侧的等待原始证据；范围与完整性由 BrowserRuntime 拿到附观察后补齐。 */
 export type BrowserWaitEvidence = Pick<BrowserCompletionEvidence, 'condition' | 'conditionMet' | 'completion' | 'basis' | 'newContent'>
 
+/** 页面正文长度与指定文本是否已存在的只读基线。 */
+export interface BrowserTextBaseline {
+  readonly length: number
+  readonly textPresent: boolean
+}
+
 /**
  * P1 的页面操作请求。**全部按 ref 定位**（wait 的 hidden 语义也吃 ref）：
  * provider 必须在发出**任何**页面命令之前先过 ref 纪元 —— 旧 ref 直接
@@ -875,6 +881,8 @@ export type BrowserMutationRequest =
     readonly timeMs?: number
     /** 等页面文本包含该串。 */
     readonly text?: string
+    /** 动作前采样的正文基线（仅 click/press 的 wait_text 内部跟随等待使用，不是工具入参）。 */
+    readonly preactionBaseline?: BrowserTextBaseline
     /** 等该 ref 的元素从文档里消失（spinner 消失之类）。 */
     readonly ref?: string
     /**
@@ -1484,6 +1492,8 @@ export interface BrowserProvider {
   tabs(request: BrowserTabsRequest, signal?: AbortSignal): Promise<BrowserTabsResult>
   /** P1：按 ref 定位的页面操作。实现必须先过 ref 纪元再发任何页面命令。 */
   mutate(request: BrowserMutationRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserMutationResult>
+  /** 在动作派发前只读采样正文长度与 wait_text 标记是否已存在；缺失时回退到等待开始前采样。 */
+  readWaitTextBaseline?(sessionId: string, text: string, signal?: AbortSignal): Promise<BrowserTextBaseline | undefined>
   /** P2：读取会话的 console 环形缓冲（读取前会补发 `Runtime.enable` / `Log.enable`）。 */
   console(request: BrowserConsoleRequest, signal?: AbortSignal): Promise<BrowserConsoleResult>
   /** P2：读取 / 取回网络请求（`requestId` 直接用，不做映射）。 */

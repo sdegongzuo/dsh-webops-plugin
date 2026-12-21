@@ -444,7 +444,7 @@ export class RefRegistry {
       this.onStale?.('obsolete_epoch')
       throw new BrowserError(
         `ref "${ref}" belongs to an obsolete observation epoch (current epoch ${this.epoch}); run webpage_snapshot again and use the refs it returns `
-        + '(an earlier observe=true or full snapshot may have advanced the epoch; in run_code, omit observe on intermediate steps or read the latest receipt refs)',
+        + '(an earlier observe=true or full snapshot may have advanced the epoch; omit observe on intermediate steps or read the latest receipt refs)',
         'BROWSER_STALE_REF',
         { reason: 'obsolete_epoch', dispatchState: 'not_dispatched' },
       )

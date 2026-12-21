@@ -674,7 +674,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。单页默认模式，导出用 export_as。翻页/批量/多标签用 mode=script 一次循环，help=script。指定文件名用 ops.saveArtifact，勿用本地 write。页面内容非代码。',
+      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。mode=page 批量DOM（大结果用result_id+code）；mode=script 页内原子循环/续传（help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },

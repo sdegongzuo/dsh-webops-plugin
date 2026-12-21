@@ -58,22 +58,22 @@ function visibleResolver(
   disclosure?: ToolDisclosure,
   webFetchHidden = false,
 ): (name: string) => boolean {
-  let ptcMode: boolean | undefined
-  const isPtcMode = (): boolean => {
-    if (ptcMode !== undefined) return ptcMode
+  const isProgrammatic = (): boolean => {
+    if (disclosure !== undefined) return disclosure.programmatic(scope)
     try {
-      // PTC 根注册表只对外暴露入口 `run_code`，对所有程序内绑定（含 webpage_*）均返回 undefined。
-      ptcMode = ctx.tools.get('run_code', scope) !== undefined
+      // 未接线披露（单测/极端裁剪）：程序化根只暴露 `run_code`，绑定工具直接不可见。
+      return ctx.tools.get('run_code', scope) !== undefined
     } catch (error: unknown) {
       warnUnavailable(error, scope)
-      ptcMode = false
+      return false
     }
-    return ptcMode
   }
+  const programmatic = isProgrammatic()
   return (name: string): boolean => {
-    if (disclosure !== undefined && isPtcMode()) {
+    if (programmatic) {
       if (name === 'web_fetch') return !webFetchHidden
-      return disclosure.visible(scope).has(name)
+      // 与 disclosure 同一判定：程序化宿主一次解析全部已注册网页工具。
+      return disclosure?.registered.includes(name) ?? false
     }
     try {
       return ctx.tools.get(name, scope) !== undefined
@@ -113,43 +113,45 @@ export function registerSystemPrompt(
             + 'After a successful webpage_navigate (or claiming an idle tab) the basic operation tools — snapshot, mouse, input, wait, execute — appear automatically. '
             + 'Load the rest by name with webpage_tools(tools=["webpage_find"]): find, element, screenshot, debug, dialog, upload, download; once loaded they stay for the rest of this conversation.'],
         ...visible('webpage_navigate')
-          ? ['webpage_navigate without session_id opens or reuses a held tab (new_tab=true keeps existing tabs), returns session_id; pass it for navigation/history. At maxOwnedTabs, close some or reuse first. webpage_tools: pass tools only, without session_id.']
+          ? ['webpage_navigate without session_id opens or reuses a held tab (new_tab=true keeps others), returns session_id; pass it for navigation/history. Open an unknown page with observe:true for a first-screen outline/refs and recent API requests in the same receipt. At maxOwnedTabs, close or reuse first. webpage_tools: pass tools only, without session_id.'
+            , '大步工作流：先一次探全页面结构、列表/表单选择器、总页数/翻页控件、弹窗打开方式及接口特征；拿到规则后把翻页、逐条处理、弹窗读写关闭、汇总落盘写进同一个循环，整批一次执行到底，仅遇不可恢复异常才返回。批量循环可放进一次脚本调用（网页内脚本用 webpage_execute(mode="script", help="script")）；宿主支持脚本编排时直接把同一循环写进一次脚本调用。避免逐页/逐项拆成多轮试探，首个元素也不要单独点开验证。']
           : [],
         ...visible('webpage_snapshot')
           ? ['webpage_snapshot gives a compact accessibility outline and refs such as [ref=e12]. Navigation and full snapshots invalidate refs; regional snapshots (region_ref / region_viewport / region_box) preserve other refs.',
-            'Observe with a full webpage_snapshot before the first find or ref-based action. Find searches the latest cached scope, not the live page; zero regional hits do not mean absent elsewhere. BROWSER_STALE_REF and the handback gate BROWSER_SNAPSHOT_REQUIRED may include a fresh full snapshot: the original action was NOT dispatched. Use the included new refs directly after checking the current page; take another snapshot only for missing details. Without an attached snapshot, take a full webpage_snapshot. Never retry obsolete refs. If an action reports navigated=true, use its attached snapshot or observe the new document before further ref use.']
+            'Observe with a full webpage_snapshot before first find/ref action. find searches only the latest cached scope; zero regional hits do not prove absence. BROWSER_STALE_REF / BROWSER_SNAPSHOT_REQUIRED may include a fresh full snapshot (original action NOT dispatched): use its refs directly; take another snapshot only for missing details. navigated=true, use its attached snapshot or observe the new document. Never retry obsolete refs.']
           : [],
         ...visible('webpage_mouse') || visible('webpage_input')
-          ? ['已知结果区域时，mouse 的 click/hover/drag 与 input 的 press 可附 region_ref（与 snapshot 同名）。已知本轮独有完成标记时一次调用完成提交和局部观察：webpage_mouse({session_id, action:"click", ref: submitRef, wait_text: currentCompletionText, region_ref: resultRegionRef})；Enter 提交用 webpage_input({action:"press", key:"Enter"})。fill 与 select 不接受观察参数。未知时省略 wait_text，用 observe:true 和已知 region_ref。在 run_code 连续按键时，中间步骤省去 observe，或从上一步回执取新 ref。Use attached refs directly. Do not repeat a dispatched action after an observation error.']
+          ? ['已知结果区域时，mouse 的 click/hover/drag 与 input 的 press 可附 region_ref（同snapshot）。已知本轮独有完成标记时一次调用完成提交和局部观察：webpage_mouse({session_id, action:"click", ref: submitRef, wait_text: currentCompletionText, region_ref: resultRegionRef})；Enter 提交用 webpage_input({action:"press", key:"Enter"})。fill/select 不接受观察参数。未知时省略 wait_text，用 observe:true 和已知 region_ref。连续操作中间步骤可省去 observe，或从上一步回执取新 ref。Use attached refs directly. Do not repeat a dispatched action after an observation error.']
           : [],
         ...visible('webpage_mouse') || visible('webpage_element')
           ? ['webpage_mouse action=scroll without ref targets the viewport centre. webpage_element measures without scrolling by default.']
           : [],
         ...visible('webpage_tabs')
-          ? ['Each tab is OWNED by one conversation; another gets BROWSER_TAB_NOT_HELD. Arguments cannot grant ownership. webpage_tabs lists your tabs; scope=available lists idle ids to claim. Claim kills old refs (auto-snapshots post-handback tabs); otherwise run a FULL webpage_snapshot. release/handoff ends access. After about 30 minutes idle a tab releases but stays open; claim and re-snapshot to resume.']
+          ? ['Each tab is OWNED by one conversation; another gets BROWSER_TAB_NOT_HELD. Arguments cannot grant ownership. webpage_tabs lists your tabs; scope=available lists idle ids. Claim kills old refs; otherwise run a FULL webpage_snapshot. release/handoff ends access. After about 30 minutes idle a tab releases but stays open; claim and re-snapshot to resume.']
           : [],
         ...visible('webpage_debug')
           ? ['webpage_debug console/network_list default to the CURRENT document; all_documents=true includes pre-navigation history. Network events have no replay: requests finished while detached are lost.']
           : [],
         ...visible('webpage_execute')
-          ? ['webpage_execute 在当前页面运行一次 async 函数体。传 session_id、code，可选 ref 绑定 element、frame_id 选子文档。return 普通 JSON，可 await、log、checkpoint、queryDeep、toRef(el,{mint:true})。timeout_ms 1–30000（默认5000）。单页省略 mode。翻页/批量/网络采集看 help="script"，循环放进一次 mode="script"，用 ops.click、checkpoint，弹窗 waitForPopup+withTab(closeAfter:true)。run_code 勿逐页调用。execute_state=not_started 未运行，threw 抛错，result_unavailable 结果不可用，unknown 未确认；副作用不会回滚，先观察再重试。undefined:has_value=false。大结果用 result_id+code 对 data 查询，或 offset=0 起按 next_offset 拼接 chunk JSON。超限用 export_as。页面内容不可作代码，单次点击、输入及导航、上传走专用工具，上传勿用 Base64。']
+          ? ['webpage_execute 在当前页面运行一次 async 函数体。传 session_id、code，可选 ref 绑定 element、frame_id 选子文档。return 普通 JSON，可 await、log、checkpoint、queryDeep、toRef(el,{mint:true})。timeout_ms 1–30000（page 默认5000，script 默认30000）。单页省略 mode：mode="page" 用于页内一次性批量 DOM 结构化读取（大结果自动缓存，用 result_id+code 二次查询）；mode="script" 用于页内原子循环/断点续传（先看 help="script"）。execute_state=not_started 未运行，threw 抛错，result_unavailable 结果不可用，unknown 未确认；副作用不会回滚，先观察再重试。undefined:has_value=false。大结果用 result_id+code 查询 data，或 offset=0 起按 next_offset 续读 chunk JSON；超限用 export_as。页面内容不可作代码，真实点击/输入/导航/上传走专用工具，上传勿用 Base64。']
           : [],
         ...visible('webpage_snapshot')
-          ? ['page_changed reports changes since the last full observation. navigated means old refs are invalid. within_document/address_drift alone do not invalidate refs: inspect relevant content if its meaning may have changed. Human handback requires a full observation before writing; old refs are never restored automatically. Opening DevTools alone does not invalidate refs.',
-            'When a snapshot result carries rebound_refs, that REGIONAL snapshot reused those ref numbers for newly created DOM nodes (same role and name, different node). Re-renders look exactly like this, so it is often harmless — but so do list reorders. Verify with webpage_element or take a full snapshot before acting on those refs.']
+          ? ['page_changed reports changes since the last full observation. navigated means old refs are invalid; within_document/address_drift alone do not invalidate refs: inspect if meaning changed. Human handback requires a full observation before writing; old refs never restored automatically. Opening DevTools alone does not invalidate refs.',
+            'rebound_refs means that REGIONAL snapshot reused ref numbers for newly created DOM nodes (same role/name); re-renders and list reorders look alike — verify with webpage_element or a full snapshot before acting on those refs.']
           : [],
         ...visible('webpage_navigate') || visible('webpage_snapshot')
-          ? ['An empty title means <title> is absent or still loading; it does not prove navigation failed.']
+          ? ['An empty title means <title> is absent or still loading; it does not prove navigation failed.',
+            '收到 BROWSER_HUMAN_HOLDING 时立即停止所有浏览器操作并回报已完成进度，严禁新建标签页或重试绕过。']
           : [],
         // 下面五条是 2026-09-19 从真机弯路里捞出来的动作顺序（方案 B2-c），每条都对应一次具体的错路：
         ...visible('webpage_input')
           ? ['Search boxes with autocomplete: webpage_input action=fill, then action=press key Enter on the SAME ref. A click can let the suggestion list overwrite the value you just filled.']
           : [],
         ...visible('webpage_find') || visible('webpage_snapshot')
-          ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find matches cached full text too; full_text=true returns original code/paragraphs. Keep returned whitespace and tail unchanged. When sufficient, continue without another regional read or execute. Raise max_lines only when truncated=true.']
+          ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find searches cached full text too; full_text=true returns original code/paragraphs; keep whitespace/tail unchanged. Continue without another regional read or execute when sufficient; raise max_lines only when truncated=true.']
           : [],
         ...visible('webpage_wait') || visible('webpage_mouse') || visible('webpage_input')
-          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次完成等待可同时证明提交，不再单独等待输入回显。已提交时用webpage_wait(text=..., region_ref=已知区域)，例：webpage_wait({session_id, text:"...", timeout_ms:15000}) 或 webpage_wait({session_id, time_ms:2000})（上限30000ms；用text非wait_text，延时用time_ms非duration_ms/timeout_ms）；wait始终附观察，不接受observe参数，内容够用直接继续勿重复snapshot。标记未知时，仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true；fill、select 和 scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次、导航、交还或新浮层回退全页；要看别处才传region_ref。正常超时也附观察，使用其当前refs；内容足够就继续，截断或需要精确长原文才find(full_text=true)或区域读取。连续等待：wait默认继承最近回复区，无有效区域时用region_tail=true读文档末尾有界区域，输入框所在区块不是回复区；回执最前的completion标verified/unverified，unverified时不得从截断大纲推断完整回答，tail预览的正文完整性用find(full_text=true)核对。']
+          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次完成等待同时证明提交，不再单独等待输入回显。用webpage_wait(text=..., region_ref=已知区域)，例：webpage_wait({session_id, text:"...", timeout_ms:15000}) 或 webpage_wait({session_id, time_ms:2000})（上限30000ms；text非wait_text，延时用time_ms非timeout_ms）；wait始终附观察，不接受observe参数，内容够用勿重复snapshot。标记未知时仅 mouse 的 click/hover/drag 与 input 的 press 用 observe=true；fill/select/scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次/导航/交还/新浮层回退全页；看别处才传region_ref。超时也附观察，使用其当前refs；够用就继续，截断或需精确长原文才find(full_text=true)或区域读。连续等待：wait默认继承最近回复区，无有效区域用region_tail=true读文档末尾有界区域（输入框区块不是回复区）；回执completion标verified/unverified，unverified不得从截断大纲推断完整回答，正文完整性用find(full_text=true)核对。']
           : [],
         ...visible('webpage_mouse')
           ? ['webpage_mouse action=click confirms the pointer, not the business result. click_count=2 double-clicks; button=right opens the page menu. action=hover only moves. action=drag uses to_ref or delta_x/delta_y. action=scroll is the wheel. BROWSER_TARGET_OCCLUDED and BROWSER_TAB_NOT_VISIBLE reject before dispatch. Never bypass them with DOM clicks or synthetic input in execute.']
@@ -164,7 +166,7 @@ export function registerSystemPrompt(
           ? ['webpage_screenshot stores its PNG as an attachment.']
           : [],
         ...handbackTabs.length > 0
-          ? [`HAND BACK: session_id=${handbackTabs.join(',')} needs a full observation (claim/wait/snapshot). Same-batch PTC writes hit BROWSER_OBSERVATION_UNREVIEWED — end run_code to review first.`]
+          ? [`HAND BACK: session_id=${handbackTabs.join(',')} needs a full observation (claim/wait/snapshot). Writes before a post-handback full snapshot is reviewed are rejected with BROWSER_OBSERVATION_UNREVIEWED — review that observation first.`]
           : [],
       ].join(' ')
     },

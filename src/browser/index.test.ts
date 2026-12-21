@@ -858,6 +858,38 @@ describe('BrowserRuntime tab ownership', () => {
     await browser.dispose()
   })
 
+  it('click wait_text 的动作前基线在派发前采样并随跟随等待传给 provider', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const session = await browser.open({}, ALICE)
+    const order: unknown[] = []
+    Object.assign(provider, {
+      readWaitTextBaseline: async (sessionId: string, text: string) => {
+        order.push(['baseline', sessionId, text])
+        return { length: 12, textPresent: false }
+      },
+    })
+    provider.mutate = async request => {
+      if (request.kind === 'wait') {
+        order.push(['wait', request.preactionBaseline])
+        return { kind: 'mutation', sessionId: session.id, action: 'wait', epoch: 4,
+          url: SESSION.url, title: SESSION.title, navigated: false, satisfied: true,
+          waitEvidence: { condition: 'text', conditionMet: true, completion: 'verified',
+            basis: 'exclusive_text_marker', newContent: 'observed' } }
+      }
+      order.push(['click'])
+      return { kind: 'mutation', sessionId: session.id, action: 'click', epoch: 4,
+        url: SESSION.url, title: SESSION.title, navigated: false }
+    }
+    const result = await browser.mutate({ kind: 'click', sessionId: session.id, ref: 'e1', waitText: 'Saved' }, ALICE)
+    expect(order).toEqual([
+      ['baseline', session.id, 'Saved'],
+      ['click'],
+      ['wait', { length: 12, textPresent: false }],
+    ])
+    expect(result.completion).toMatchObject({ completion: 'verified', basis: 'exclusive_text_marker' })
+    await browser.dispose()
+  })
+
   it('keeps the wait result URL when navigation succeeds but its snapshot fails', async () => {
     const { browser, provider } = await mountWithProvider()
     const session = await browser.open({}, ALICE)

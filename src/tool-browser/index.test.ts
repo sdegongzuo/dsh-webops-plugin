@@ -48,6 +48,8 @@ interface Harness {
   leaseGeneration: string
   /** 设置后 `observe` 一律失败，用来验证工具层不吞异常。 */
   failObserve: Error | undefined
+  /** 设置后导航 observe 的等待一律失败，验证导航已成功时不倒退成导航失败。 */
+  failMutateWait: Error | undefined
   /** 设置后 `locate` 一律失败，用来验证工具层不吞异常。 */
   failLocate: Error | undefined
   /** 设置后 `open` 一律失败：验证「打开失败不清本地大纲缓存」这条取舍。 */
@@ -158,6 +160,7 @@ function mount(): Harness {
     heldError: undefined,
     leaseGeneration: 'test:1',
     failObserve: undefined,
+    failMutateWait: undefined,
     failLocate: undefined,
     failOpen: undefined,
     snapshotResponse: SNAPSHOT,
@@ -288,6 +291,7 @@ function mount(): Harness {
       },
       mutate: (args: { kind: string; sessionId?: string; ref?: string; value?: string; key?: string; deltaX?: number; deltaY?: number; timeMs?: number; text?: string; observe?: boolean; waitText?: string; timeoutMs?: number }) => {
         browserCalls.push({ method: 'mutate', args })
+        if (args.kind === 'wait' && harness.failMutateWait !== undefined) return Promise.reject(harness.failMutateWait)
         return Promise.resolve({
           kind: 'mutation',
           sessionId: harness.mutateSessionId,
@@ -506,6 +510,12 @@ describe('registration', () => {
     expect(text).toContain('truncated=true')
     expect(text).toContain('take another snapshot only for missing details')
     expect(text).toContain('Human handback requires a full observation before writing')
+    expect(text).toContain('Open an unknown page with observe:true')
+    expect(text).toContain('大步工作流：先一次探全页面结构')
+    expect(text).toContain('批量循环可放进一次脚本调用')
+    expect(text).not.toContain('PTC 硬规则')
+    expect(text).not.toContain('非 PTC')
+    expect(text).not.toContain('run_code')
   })
 
   it('精简描述仍保留仅在文案中的关键契约', () => {
@@ -802,6 +812,51 @@ describe('argument and output contracts', () => {
   it('omits the url entirely when the model opens a blank page', async () => {
     await tool(harness, 'webpage_navigate').execute({}, exec())
     expect(harness.browserCalls).toEqual([{ method: 'open', args: {} }])
+  })
+
+  it('observe=true 导航回执同次附首屏稳定快照并刷新 find 缓存', async () => {
+    const nav = tool(harness, 'webpage_navigate')
+    const value = await nav.execute({ url: 'https://example.com/', observe: true }, exec()) as {
+      snapshot?: { outline: string; refs: { ref: string }[]; epoch: number }
+      network_requests?: { request_id: string; method?: string; url: string; status?: number; mime_type?: string }[]
+      observation_error?: unknown
+    }
+    expect(harness.browserCalls).toEqual([
+      { method: 'open', args: { url: 'https://example.com/' } },
+      { method: 'mutate', args: { kind: 'wait', sessionId: 's1', until: 'stable', timeoutMs: 5000 } },
+      { method: 'network', args: { kind: 'list', sessionId: 's1', limit: 20 } },
+    ])
+    expect(value.snapshot).toMatchObject({ outline: SNAPSHOT.outline, epoch: 4, refs: SNAPSHOT.refs })
+    expect(value.network_requests).toEqual([{
+      request_id: 'req-1', method: 'GET', url: 'https://api.example.com/x', status: 200, mime_type: 'application/json',
+    }])
+    expect(value.observation_error).toBeUndefined()
+    expect(validateJsonSchemaValue(nav.output.schema, value)).toEqual([])
+    const text = (nav.output.render({ url: 'https://example.com/', observe: true }, value as never) as { text: string }[])[0]!.text
+    expect(text).toContain('First-screen observation after navigation:')
+    expect(text).toContain('Submit')
+    expect(text).toContain('Recent API requests after navigation')
+    expect(text).toContain('request_id=req-1 GET 200 application/json https://api.example.com/x')
+    const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()) as { matches: unknown[] }
+    expect(found.matches).toHaveLength(1)
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(0)
+  })
+
+  it('observe=true 的等待失败只附 observation_error，不倒退成导航失败', async () => {
+    const nav = tool(harness, 'webpage_navigate')
+    harness.failMutateWait = new BrowserError('settle failed', 'BROWSER_CDP_COMMAND_TIMEOUT')
+    const value = await nav.execute({ session_id: 's1', url: 'https://example.com/next', observe: true }, exec()) as {
+      observation_error?: { code: string; message: string }
+      snapshot?: unknown
+    }
+    expect(harness.browserCalls).toEqual([
+      { method: 'navigate', args: { sessionId: 's1', url: 'https://example.com/next' } },
+      { method: 'mutate', args: { kind: 'wait', sessionId: 's1', until: 'stable', timeoutMs: 5000 } },
+    ])
+    expect(value.snapshot).toBeUndefined()
+    expect(value.observation_error).toEqual({ code: 'BROWSER_CDP_COMMAND_TIMEOUT', message: 'settle failed' })
+    const text = (nav.output.render({ session_id: 's1', url: 'https://example.com/next', observe: true }, value as never) as { text: string }[])[0]!.text
+    expect(text).toContain('First-screen observation failed (BROWSER_CDP_COMMAND_TIMEOUT): settle failed')
   })
 
   it('passes a snapshot through the seam and returns its refs', async () => {
@@ -3397,7 +3452,8 @@ describe('本轮回复完成证据与有界读取的回执契约', () => {
     await expect(locDef.execute({ session_id: 's1', ref: 'e1' }, context)).rejects.toThrow()
     const projected = (locDef.projectContent?.(context, { isError: true } as never) as { text: string }[] | undefined)?.[0]?.text ?? ''
     expect(projected).toContain('obsolete_epoch')
-    expect(projected).toContain('In run_code, omit observe on intermediate steps')
+    expect(projected).toContain('Omit observe on intermediate steps or read the new ref from the latest receipt')
+    expect(projected).not.toContain('run_code')
     expect(projected).toContain('NOT replayed')
   })
 })

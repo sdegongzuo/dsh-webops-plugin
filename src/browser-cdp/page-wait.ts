@@ -1,6 +1,6 @@
 /** 时间、文本、元素状态及稳定性等待；导航收尾复用 PageNavigation。 */
 
-import { type BrowserMutationRequest, type BrowserMutationResult, type BrowserWaitEvidence, BrowserError } from '../browser/types.ts'
+import { type BrowserMutationRequest, type BrowserMutationResult, type BrowserTextBaseline, type BrowserWaitEvidence, BrowserError } from '../browser/types.ts'
 import type { SessionState, EvaluateResult } from './provider-session.ts'
 import { MAX_WAIT_TIME_MS, STABLE_QUIET_WINDOWS, type ResolvedConfig } from './provider-config.ts'
 import { delay, pollUntil } from './polling.ts'
@@ -46,9 +46,13 @@ export class PageWait {
     // 「旧轮完成标记」在等待前就在页面上，命中它不能证明本轮回复完成 —— 必须在这里先量一次，
     // 不能只靠回执文案提醒模型。探测一律受本次等待期限约束，不能让短期限 wait 多阻塞两条命令。
     const evidenceDeadlineMs = Date.now() + (deadlineMs ?? request.timeMs ?? this.config.waitTimeoutMs)
-    const baseline = await this.readContentBaseline(
-      session, wantsText ? request.text as string : undefined, signal, evidenceDeadlineMs - Date.now(),
-    )
+    // click/press 的 wait_text 由上层在派发前采样并注入 preactionBaseline；
+    // 否则（独立 wait）在等待开始前采样。两者都必须早于完成条件成立，避免把新文案误判为旧标记。
+    const baseline: BrowserTextBaseline | undefined = wantsText && request.preactionBaseline !== undefined
+      ? request.preactionBaseline
+      : await this.readContentBaseline(
+        session, wantsText ? request.text as string : undefined, signal, evidenceDeadlineMs - Date.now(),
+      )
     let satisfied = true
     let signals: BrowserMutationResult['signals']
     let refState: 'hidden' | 'visible' | 'removed' | undefined
@@ -230,6 +234,15 @@ export class PageWait {
       if (signal?.aborted === true) throw signal.reason ?? error
       return undefined
     }
+  }
+
+  /** 上层在动作派发前读取基线；失败按 undefined 返回，让回退路径仍可工作。 */
+  async readBaseline(
+    session: SessionState,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<BrowserTextBaseline | undefined> {
+    return this.readContentBaseline(session, text, signal, this.config.commandTimeoutMs)
   }
 
   /**

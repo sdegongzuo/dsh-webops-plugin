@@ -40,6 +40,7 @@ import {
   type BrowserUploadResult,
   type BrowserDownloadRequest,
   type BrowserDownloadResult,
+  type BrowserTextBaseline,
 } from '../browser/types.ts'
 import { RefAllocator, RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
@@ -1005,6 +1006,12 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
   }
 
+  /** 只读采样动作前正文基线；供 click/press 的 wait_text 区分「旧标记已存在」与动作后新出现。 */
+  async readWaitTextBaseline(sessionId: string, text: string, signal?: AbortSignal): Promise<BrowserTextBaseline | undefined> {
+    const session = this.require(sessionId)
+    return this.waiting.readBaseline(session, text, signal)
+  }
+
   /** mark 记下动作前水位；wait 只认这之后、本会话本文档里新开始的请求。 */
   private async networkWindow(
     session: SessionState,
@@ -1253,9 +1260,8 @@ export class CdpBrowserProvider implements BrowserProvider {
       if (requireObservation && session.reobserveBarrierToken !== undefined) {
         if (executionBatch !== undefined && executionBatch === session.reobserveBarrierToken) {
           throw new BrowserError(
-            'post-handback full snapshot was captured in this PTC run but has not been reviewed by the model yet; '
-            + 'writing in the same PTC batch is blocked. End this run_code call to review the snapshot before writing, '
-            + 'and do not retry or re-snapshot in the same batch.',
+            'post-handback full snapshot was captured in the current tool batch but has not been reviewed yet; '
+            + 'writing in the same batch is blocked until that snapshot is reviewed in a following call.',
             'BROWSER_OBSERVATION_UNREVIEWED',
             { dispatchState: 'not_dispatched' },
           )

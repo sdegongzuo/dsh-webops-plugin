@@ -5080,6 +5080,22 @@ describe('本轮回复完成证据：只有本轮独有文本标记才 verified'
     })
   })
 
+  it('动作前注入的 preactionBaseline 优先于等待开始时采样，快速更新不再误判旧标记', async () => {
+    await provider.open({})
+    await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+    chrome.waitTextFound = true
+    chrome.markerPresentBeforeWait = true
+    const result = await provider.mutate({
+      kind: 'wait', sessionId: 'tab-1', text: '本轮完成',
+      preactionBaseline: { length: 0, textPresent: false },
+    })
+    expect(result.waitEvidence).toMatchObject({
+      condition: 'text', conditionMet: true, completion: 'verified', basis: 'exclusive_text_marker',
+    })
+    const baseline = await provider.readWaitTextBaseline('tab-1', '本轮完成')
+    expect(baseline).toEqual({ length: expect.any(Number), textPresent: true })
+  })
+
   it('基线读不到 → unverified / baseline_unavailable，不把探测失败当成本轮证据', async () => {
     await provider.open({})
     await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })

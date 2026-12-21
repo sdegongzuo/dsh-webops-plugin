@@ -15,7 +15,7 @@ export interface SessionOutput {
   epoch: number
   dialog_generation?: number
   dialog_type?: string
-  /** 首次展开基础组时列出新可用工具名，供冻结 SDK 的 PTC 环境直接获取调用签名。 */
+  /** 首次展开基础组时列出新可用工具名。 */
   quick_ref?: string
   unlocked_tools?: string[]
 }

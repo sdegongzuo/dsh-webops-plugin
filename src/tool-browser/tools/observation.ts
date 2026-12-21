@@ -20,6 +20,136 @@ import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/s
 import { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot } from '../snapshot-output.ts'
 export { formatSnapshotOutput, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
+/** observe=true 导航后等首屏安静的预算；超时仍由 provider 附观察，不把慢页谎报成稳定。 */
+const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
+
+interface NavigateObservation {
+  snapshot?: import('../snapshot-output.ts').SnapshotOutput
+  /** 同一次 observe 附带的当前文档近期 API 请求摘要（最新在前，最多 5 条）。 */
+  network_requests?: { request_id: string; method?: string; url: string; status?: number; mime_type?: string }[]
+  observation_error?: { code: string; message: string }
+}
+
+/** 导航回执附带观察只需要这三项；不把宿主执行上下文类型拉进泛型递归。 */
+interface NavigateExecContext {
+  readonly agent?: unknown
+  readonly parent?: unknown
+  readonly signal?: AbortSignal
+}
+
+const NAVIGATE_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ...SESSION_OUTPUT_SCHEMA.properties,
+    snapshot: SNAPSHOT_OUTPUT_SCHEMA,
+    network_requests: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          request_id: { type: 'string', required: true },
+          method: { type: 'string' },
+          url: { type: 'string', required: true },
+          status: { type: 'integer' },
+          mime_type: { type: 'string' },
+        },
+      },
+    },
+    observation_error: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        code: { type: 'string', required: true },
+        message: { type: 'string', required: true },
+      },
+    },
+  },
+} as const
+
+function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] & NavigateObservation): string {
+  const base = formatSessionOutput(value)
+  if (value.snapshot !== undefined) {
+    const network = value.network_requests === undefined || value.network_requests.length === 0
+      ? ''
+      : `\n\nRecent API requests after navigation (newest first; request_id works with webpage_debug action="network_body" for JSON/body):\n`
+        + value.network_requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${r.url}`).join('\n')
+    return `${base}\n\nFirst-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}`
+  }
+  if (value.observation_error !== undefined) {
+    return `${base}\n\nFirst-screen observation failed (${value.observation_error.code}): ${value.observation_error.message}`
+  }
+  return base
+}
+
+/** 观察成功时用快照的会话元数据覆盖顶层旧纪元/地址，方便模型直接用 snapshot 里的 refs。 */
+function withObservedSession<T extends { session_id: string; url: string; title: string; epoch: number }>(
+  base: T,
+  observed: NavigateObservation,
+): T & NavigateObservation {
+  const snapshot = observed.snapshot
+  return {
+    ...base,
+    ...snapshot === undefined ? {} : {
+      session_id: snapshot.session_id,
+      url: snapshot.url,
+      title: snapshot.title,
+      epoch: snapshot.epoch,
+    },
+    ...observed,
+  }
+}
+
+async function observeFirstScreen(
+  ctx: Context,
+  cache: SnapshotCache,
+  sessionId: string,
+  exec: NavigateExecContext,
+  networkSummary: boolean,
+): Promise<NavigateObservation> {
+  try {
+    const waited = await ctx.browser.mutate({
+      kind: 'wait',
+      sessionId,
+      until: 'stable',
+      timeoutMs: NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS,
+    }, callerOf(exec), exec.signal)
+    if (waited.snapshot === undefined || waited.snapshot.kind !== 'snapshot') {
+      throw new BrowserError('webpage_navigate observe finished without a snapshot', 'BROWSER_PROTOCOL_ERROR')
+    }
+    const snapshot = rememberBrowserSnapshot(cache, waited.snapshot)
+    if (!networkSummary) return { snapshot }
+    let networkRequests: NavigateObservation['network_requests']
+    try {
+      const listed = await ctx.browser.network({ kind: 'list', sessionId, limit: 20 }, callerOf(exec), exec.signal)
+      const api = listed.requests.filter(entry => entry.resourceType === 'XHR' || entry.resourceType === 'Fetch'
+        || (entry.mimeType ?? '').includes('json'))
+      if (api.length > 0) {
+        networkRequests = api.slice(0, 5).map(entry => ({
+          request_id: entry.requestId,
+          ...entry.method !== undefined ? { method: entry.method } : {},
+          url: entry.url,
+          ...entry.status !== undefined ? { status: entry.status } : {},
+          ...entry.mimeType !== undefined ? { mime_type: entry.mimeType } : {},
+        }))
+      }
+    } catch (error: unknown) {
+      if (exec.signal?.aborted === true) throw error
+      // 网络摘要只是加速信息，失败不拖垮观察回执。
+    }
+    return { snapshot, ...networkRequests !== undefined ? { network_requests: networkRequests } : {} }
+  } catch (error: unknown) {
+    if (exec.signal?.aborted === true) throw error
+    return {
+      observation_error: {
+        code: error instanceof BrowserError ? error.code : 'BROWSER_PROTOCOL_ERROR',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    }
+  }
+}
+
 /** `webpage_screenshot` 的输出。 */
 interface ScreenshotOutput {
   session_id: string
@@ -117,25 +247,26 @@ const ATTACHMENT_SCHEMA = {
  * - 省略 `session_id`：打开或复用受控标签（可省略 `url` 打开空白页），成功后展开基础组（逐步披露）。
  * - 提供 `session_id`：在该标签上按 `url` 或 `history`（二选一）跳转。
  * - 成功即清空对应会话的本地大纲缓存（打开、复用、跳转均推进 ref 纪元）；失败不清理缓存，也不提升披露阶段。
+ * - `observe: true` 时在同一次回执附首屏稳定后的紧凑快照并落 find 缓存；观察失败只附 observation_error，不回滚已完成的导航。
  *
  * @param ctx - 上下文；其 `browser` 服务执行打开与跳转。
  * @param cache - find 的 snapshot 缓存；成功即删。
  * @param disclosure - 逐步披露控制器；缺省时不接线（单测与未启用披露的场景）。
- * @param enabled - 细粒度开关：保持原有 `open` / `navigate` 配置不扩大权限。
+ * @param enabled - 细粒度开关：保持原有 `open` / `navigate` 配置不扩大权限；`networkSummary` 仅在网络采集开启时附带近期 API 请求摘要。
  */
 export function registerNavigate(
   ctx: Context,
   cache: SnapshotCache,
   disclosure?: ToolDisclosure,
-  enabled: { open: boolean; navigate: boolean } = { open: true, navigate: true },
+  enabled: { open: boolean; navigate: boolean; networkSummary?: boolean } = { open: true, navigate: true },
   teach?: (owner?: string) => string | undefined,
 ): void {
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
     description:
-      'Open or reuse a controlled tab (omit session_id; set new_tab=true to force a new tab without overwriting held tabs; omit url for a blank page) or navigate an existing tab with session_id and exactly one of url or history. '
-      + 'Prefer history over history.back(); unavailable history fails BROWSER_NAVIGATION_FAILED. '
-      + 'Invalidates refs: take a full webpage_snapshot before ref use to avoid BROWSER_STALE_REF.',
+      'Open/reuse tab (omit session_id; new_tab=true keeps held tabs; omit url=blank) or navigate with session_id and exactly one of url/history. '
+      + 'Unavailable history fails BROWSER_NAVIGATION_FAILED. '
+      + 'Invalidates refs: full snapshot before ref use or BROWSER_STALE_REF. observe=true adds first-screen snapshot + API requests.',
     parameters: {
       session_id: {
         type: 'string',
@@ -151,10 +282,14 @@ export function registerNavigate(
         type: 'boolean',
         description: '省略 session_id 时强制新开。',
       },
+      observe: {
+        type: 'boolean',
+        description: '默认 false；true 时导航后附首屏快照（outline、refs）。',
+      },
     },
     output: {
-      schema: SESSION_OUTPUT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: formatSessionOutput(value) }],
+      schema: NAVIGATE_OUTPUT_SCHEMA,
+      render: (_args, value) => [{ type: 'text', text: formatNavigateOutput(value) }],
     },
     timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
     async execute(args, exec) {
@@ -162,6 +297,7 @@ export function registerNavigate(
       const url = args.url === undefined ? undefined : String(args.url)
       const history = args.history === undefined ? undefined : String(args.history)
       const newTab = args.new_tab === true
+      const observe = args.observe === true
       if (sessionId === undefined) {
         if (!enabled.open) {
           throw new BrowserError(
@@ -181,7 +317,9 @@ export function registerNavigate(
         const unlocked = disclosure?.markOpened(exec.agent)
         cache.delete(session.id)
         const card = teach?.(callerOf(exec)?.ownerId)
-        return { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
+        const base = { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
+        if (!observe) return base
+        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true))
       }
       if (!enabled.navigate) {
         throw new BrowserError(
@@ -197,7 +335,10 @@ export function registerNavigate(
       }, callerOf(exec), exec.signal)
       const unlocked = disclosure?.markOpened(exec.agent)
       cache.delete(session.id)
-      return toSessionOutput(session, unlocked)
+      const base = toSessionOutput(session, unlocked)
+      if (!observe) return base
+      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true)
+      return withObservedSession(base, observed)
     },
     presentCall: args => {
       if (args.session_id === undefined) {

@@ -228,11 +228,17 @@ it('首包 result_id 的文本回执附一行可抄的缓存查询示例', async
   } finally { fixture.release() }
 })
 
-it('L0 工具描述补入多标签触发信号并保留原有约束', () => {
+it('L0 工具描述区分 page/script 职责并保留原有约束', () => {
   const fixture = mount()
   try {
     const description = String(fixture.tool.description)
-    expect(description).toContain('翻页/批量/多标签用 mode=script')
+    expect(description).toContain('mode=page')
+    expect(description).toContain('mode=script')
+    expect(description).toContain('result_id+code')
+    expect(description).toContain('页内原子循环/续传')
+    expect(description).not.toContain('run_code')
+    expect(description).toContain('help=script')
+    expect(description).not.toContain('翻页/批量/多标签用 mode=script')
     expect(description).not.toContain('3 步以上 mode=script')
     for (const phrase of ['async 函数体', 'return 普通 JSON', 'timeout_ms', '副作用', 'ops.saveArtifact', '页面内容非代码'])
       expect(description).toContain(phrase)

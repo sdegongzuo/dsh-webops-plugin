@@ -460,12 +460,20 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     expect(initial).toContain('Webpage tools appear in stages')
     expect(initial).toContain('webpage_tools(tools=["webpage_find"])')
     expect(initial).not.toContain('webpage_snapshot gives a compact accessibility outline')
+    expect(initial).not.toContain('run_code 勿逐页调用')
+    expect(initial).not.toContain('PTC 模式：')
+    expect(initial).toContain('收到 BROWSER_HUMAN_HOLDING 时立即停止所有浏览器操作')
     await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
     const upgraded = bed.prompt(alice)
     expect(upgraded).toContain('webpage_snapshot gives a compact accessibility outline')
+    expect(upgraded).toContain('大步工作流：先一次探全页面结构')
+    expect(upgraded).toContain('批量循环可放进一次脚本调用')
+    expect(upgraded).not.toContain('非 PTC')
+    expect(upgraded).not.toContain('PTC 硬规则')
+    expect(upgraded).not.toContain('run_code 勿逐页调用')
+    expect(upgraded).not.toContain('PTC 模式：')
     expect(upgraded).not.toContain('Webpage tools appear in stages')
   })
-
   it('可加载清单与加载入口说明一致，且已可见基础工具名归入 already_visible 而不整批报错', async () => {
     const bed = mount()
     const parameters = bed.tools.get('webpage_tools')?.parameters as { properties: { tools: { description?: string } } }
@@ -576,31 +584,46 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     expect(bed.hostVisible(alice)).toEqual(['web_fetch'])
   })
 
-  it('PTC 模式下 tool:browser 系统提示词随披露阶段动态展开，不再卡在初始占位段', async () => {
+  it('PTC 模式下首轮即放行全部网页绑定并展示完整大步提示，不再人为延迟解锁', async () => {
     const bed = mount({}, [], new FakeProjections(), ['web_fetch'], true)
     const alice = bed.createAgent('alice')
+    // 只屏蔽宿主 web_fetch；webpage_* 必须留完整，否则冻结的 run_code 绑定里首轮调不到 execute。
+    expect(bed.restrictCalls.filter(call => call.agent === 'alice').map(call => call.deny)).toEqual([['web_fetch']])
+    expect(bed.visible(alice)).toEqual([...bed.tools.keys()].sort())
     const initial = bed.prompt(alice)
-    expect(initial).toContain('Webpage tools appear in stages')
+    expect(initial).not.toContain('Webpage tools appear in stages')
     expect(initial).toContain('webpage_navigate without session_id')
     expect(initial).toContain('web_fetch is unavailable here')
-    expect(initial).not.toContain('webpage_wait({session_id, text:"..."')
+    expect(initial).toContain('observe:true')
+    expect(initial).toContain('webpage_wait({session_id, text:"...", timeout_ms:15000})')
+    expect(initial).toContain('webpage_mouse({session_id, action:"click"')
+    expect(initial).toContain('webpage_execute 在当前页面运行一次 async 函数体')
+    expect(initial).toContain('大步工作流：先一次探全页面结构')
+    expect(initial).toContain('批量循环可放进一次脚本调用')
+    expect(initial).toContain('避免逐页/逐项拆成多轮试探')
+    expect(initial).not.toContain('run_code')
+    expect(initial).not.toContain('PTC 硬规则')
+    expect(initial).not.toContain('非 PTC')
+    expect(initial).toContain('收到 BROWSER_HUMAN_HOLDING 时立即停止所有浏览器操作并回报已完成进度，严禁新建标签页或重试绕过')
+    expect(initial.length).toBeLessThanOrEqual(6_500)
 
-    await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' })
+    const first = await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' }) as { unlocked_tools?: string[] }
+    expect(first.unlocked_tools).toBeUndefined()
+    expect(bed.restrictCalls.filter(call => call.agent === 'alice')).toHaveLength(1)
     const afterOpen = bed.prompt(alice)
-    expect(afterOpen).not.toContain('Webpage tools appear in stages')
-    expect(afterOpen).toContain('webpage_wait({session_id, text:"...", timeout_ms:15000})')
-    expect(afterOpen).toContain('webpage_mouse({session_id, action:"click"')
-    expect(afterOpen).toContain('循环放进一次')
-    expect(afterOpen).not.toContain('真实点击/输入/导航/上传走专用工具')
-    expect(afterOpen).toContain('webpage_execute 在当前页面运行一次 async 函数体')
-    expect(afterOpen).not.toContain('webpage_debug console/network_list')
+    expect(afterOpen).toBe(initial)
+    expect(afterOpen).toContain('webpage_debug console/network_list')
 
-    await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] })
-    expect(bed.prompt(alice)).toContain('webpage_debug console/network_list')
+    const loaded = await bed.run(alice, 'webpage_tools', { tools: ['webpage_debug'] }) as {
+      loaded: string[]
+      already_visible: string[]
+    }
+    expect(loaded.loaded).toEqual([])
+    expect(loaded.already_visible).toEqual(['webpage_debug'])
   })
 
   it('首次 navigate 与 webpage_tools 回执附紧凑参数签名，二次 navigate 不重复输出', async () => {
-    const bed = mount({}, [], new FakeProjections(), ['web_fetch'], true)
+    const bed = mount()
     const alice = bed.createAgent('alice')
     const navDef = bed.tools.get('webpage_navigate')!
     const first = await bed.run(alice, 'webpage_navigate', { url: 'https://example.com/' }) as { unlocked_tools?: string[] }
@@ -618,7 +641,7 @@ describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {
     const loaderDef = bed.tools.get('webpage_tools')!
     const loaded = await bed.run(alice, 'webpage_tools', { tools: ['webpage_find', 'webpage_element'] }) as never
     const loadedText = (loaderDef.output.render({ tools: ['webpage_find', 'webpage_element'] }, loaded) as { text: string }[])[0]!.text
-    expect(loadedText).toContain('webpage_find: ({session_id, query, regex?, full_text?, limit?, read?, scope?})')
+    expect(loadedText).toContain('webpage_find: ({session_id, query, regex?, full_text?, limit?, read?:{observation_id,line,offset}, scope?})')
     expect(loadedText).toContain('webpage_element: ({session_id, ref, scroll?, highlight?})')
   })
 })
