@@ -3794,4 +3794,16 @@ describe('AC-28 view=content 契约与输出', () => {
     const observeCall = [...harness.browserCalls].reverse().find(call => call.method === 'observe')
     expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content', section: '运行' })
   })
+
+  it('webpage_snapshot(view="content") 附带 max_lines 时放行、不透传并在回执提示已忽略', async () => {
+    const harness = mount()
+    harness.snapshotResponse = CONTENT_SNAPSHOT
+    const args = { session_id: 's1', view: 'content', max_lines: 1200 }
+    const contentValue = await tool(harness, 'webpage_snapshot').execute(args, exec())
+    const observeCall = [...harness.browserCalls].reverse().find(call => call.method === 'observe')
+    expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content' })
+    const text = renderText(harness, 'webpage_snapshot', args, contentValue)
+    expect(text).toContain('Note: max_lines is ignored in view="content"')
+    expect(text).toContain('view=content')
+  })
 })

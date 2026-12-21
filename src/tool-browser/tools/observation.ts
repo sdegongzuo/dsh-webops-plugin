@@ -805,7 +805,13 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache): void {
     },
     output: {
       schema: SNAPSHOT_OUTPUT_SCHEMA,
-      render: (_args, value) => [{ type: 'text', text: formatSnapshotOutput(value) }],
+      render: (args, value) => {
+        const text = formatSnapshotOutput(value)
+        const note = value.view === 'content' && args.max_lines !== undefined
+          ? 'Note: max_lines is ignored in view="content" (character budget applies; use section="..." to narrow).\n'
+          : ''
+        return [{ type: 'text', text: note + text }]
+      },
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {

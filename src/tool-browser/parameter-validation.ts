@@ -132,7 +132,8 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
       }
       if (args.view === 'content' || args.section !== undefined) {
-        const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'max_lines']
+        // max_lines 不再硬拒（仅在 content 渲染中忽略并提示），避免误传时打断整批 Promise.all。
+        const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full']
           .filter(field => args[field] !== undefined)
         if (conflicts.length > 0) {
           errors.push(`view="content" / section 不能与 ${conflicts.join(', ')} 同用`)

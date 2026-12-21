@@ -227,6 +227,90 @@ export interface SnapshotBuildOptions {
   readonly hiddenEditableIds?: ReadonlySet<number>
   /** 当前页面 URL（用于同源链接压缩为相对路径 `/...`；缺省时回退尝试 `RootWebArea.url`）。 */
   readonly pageUrl?: string
+  /** DOM 节点 `backendDOMNodeId -> datetime` 映射（保留 `<time>`/`<relative-time>` 精确时间）。 */
+  readonly datetimeByBackendId?: ReadonlyMap<number, string>
+}
+
+/** 从 `DOMSnapshot.captureSnapshot` 提取 `<time datetime>` / `[datetime]` 节点及后代（含 shadow）的 `backendDOMNodeId -> datetime`。 */
+export function collectDatetimeByBackendId(captured: {
+  readonly strings?: readonly string[]
+  readonly documents?: readonly {
+    readonly nodes?: {
+      readonly backendNodeId?: readonly number[]
+      readonly parentIndex?: readonly number[]
+      readonly attributes?: readonly (readonly number[])[]
+    }
+  }[]
+}): ReadonlyMap<number, string> {
+  const result = new Map<number, string>()
+  const strings = captured.strings
+  if (strings === undefined || captured.documents === undefined) return result
+  for (const doc of captured.documents) {
+    const nodes = doc.nodes
+    const attrs = nodes?.attributes
+    const backendIds = nodes?.backendNodeId
+    const parents = nodes?.parentIndex
+    if (attrs === undefined || backendIds === undefined) continue
+    const direct = new Map<number, string>()
+    for (let i = 0; i < attrs.length; i += 1) {
+      const pairs = attrs[i]
+      if (pairs === undefined || pairs.length < 2) continue
+      for (let j = 0; j + 1 < pairs.length; j += 2) {
+        const name = strings[pairs[j]!]
+        if (name === undefined || name.toLowerCase() !== 'datetime') continue
+        const raw = strings[pairs[j + 1]!]
+        const dt = raw?.trim()
+        if (dt !== undefined && dt.length > 0 && dt.length <= 64 && !/[\r\n]/.test(dt)) {
+          direct.set(i, dt)
+        }
+        break
+      }
+    }
+    if (direct.size === 0) continue
+    // 先登记命中节点自身，再沿 parentIndex 为其后代（含 #text / shadowRoot 节点）继承最近 datetime。
+    const resolved = new Map<number, string | null>()
+    const lookup = (index: number): string | null => {
+      const cached = resolved.get(index)
+      if (cached !== undefined) return cached
+      const directDt = direct.get(index)
+      if (directDt !== undefined) {
+        resolved.set(index, directDt)
+        return directDt
+      }
+      if (parents === undefined) {
+        resolved.set(index, null)
+        return null
+      }
+      const seen = new Set<number>()
+      const chain: number[] = []
+      let cur: number | undefined = index
+      let found: string | null = null
+      while (cur !== undefined && cur >= 0 && !seen.has(cur)) {
+        seen.add(cur)
+        const hit = resolved.get(cur)
+        if (hit !== undefined) {
+          found = hit
+          break
+        }
+        const dt = direct.get(cur)
+        if (dt !== undefined) {
+          found = dt
+          break
+        }
+        chain.push(cur)
+        cur = parents[cur]
+      }
+      for (const idx of chain) resolved.set(idx, found)
+      return found
+    }
+    for (let i = 0; i < backendIds.length; i += 1) {
+      const backendId = backendIds[i]
+      if (typeof backendId !== 'number') continue
+      const dt = lookup(i)
+      if (dt !== null && !result.has(backendId)) result.set(backendId, dt)
+    }
+  }
+  return result
 }
 
 /** 大纲里的一行。`targetRow` 指向同一次构建产出的 `rows` 下标。 */
@@ -398,13 +482,15 @@ function compactLinkUrl(raw: string, pageOrigin: string | undefined): string {
 }
 
 /** 把 `properties` 压成 `k=v` 片段；没有任何可报告属性时返回空数组。 */
-function describeProperties(node: AxNode, maxLength: number, pageOrigin?: string): string[] {
+function describeProperties(node: AxNode, maxLength: number, pageOrigin?: string, role?: string): string[] {
   const parts: string[] = []
   for (const name of REPORTED_PROPERTIES) {
     const value = propertyValue(node, name)
     if (value === undefined || value === false) continue
     // Chromium AXTree 对 invalid 发送 token 字符串 "false"，并非 boolean false。
     if (name === 'invalid' && typeof value === 'string' && value.toLowerCase() === 'false') continue
+    // listitem 默认层级为 1，无信息增量；保留 heading level=1 与 nested listitem level>=2。
+    if (name === 'level' && role === 'listitem' && value === 1) continue
     if (value === true) {
       parts.push(name)
       continue
@@ -463,7 +549,7 @@ function renderLine(
   if (name.length > 0) parts.push(`"${name}"`)
   if (!isStaticText && hasValue) parts.push(`value="${clippedValue}"`)
   if (implicitEditableKind !== undefined) parts.push(`editable=${implicitEditableKind}`)
-  if (!isStaticText) parts.push(...describeProperties(node, maxLength, pageOrigin))
+  if (!isStaticText) parts.push(...describeProperties(node, maxLength, pageOrigin, effectiveRole))
   return parts.join(' ')
 }
 
@@ -591,6 +677,7 @@ export function buildOutline(
 
   const threshold = limits.foldRepeatThreshold ?? DEFAULT_FOLD_REPEAT_THRESHOLD
   const hiddenEditableIds = options?.hiddenEditableIds
+  const datetimeByBackendId = options?.datetimeByBackendId
   let pageOrigin = httpOriginOf(options?.pageUrl)
   if (pageOrigin === undefined) {
     for (const root of roots) {
@@ -618,6 +705,7 @@ export function buildOutline(
     codeAxId?: string,
     insideEditable = false,
     suppressedEditableText?: string,
+    parentDatetime?: string,
   ): void => {
     if (visited.has(node.nodeId)) return
     visited.add(node.nodeId)
@@ -665,7 +753,7 @@ export function buildOutline(
     const anchorRow = !actionable && role === 'heading' && typeof node.backendDOMNodeId === 'number'
 
     let childDepth = depth
-    const text = transparent || skipDuplicateText ? undefined : renderLine(
+    const baseText = transparent || skipDuplicateText ? undefined : renderLine(
       node,
       role,
       role === 'statictext' ? previewText(raw, limits.maxTextLength) : name,
@@ -674,6 +762,14 @@ export function buildOutline(
       implicitEditable ? editableKind : undefined,
       pageOrigin,
     )
+    const nodeDatetime = typeof node.backendDOMNodeId === 'number'
+      ? datetimeByBackendId?.get(node.backendDOMNodeId)
+      : undefined
+    const appendDatetime = baseText !== undefined
+      && nodeDatetime !== undefined
+      && nodeDatetime !== parentDatetime
+      && !baseText.includes(nodeDatetime)
+    const text = appendDatetime ? `${baseText} [${nodeDatetime}]` : baseText
     if (text !== undefined) {
       const targetRow = (actionable || anchorRow) && typeof node.backendDOMNodeId === 'number'
         ? rows.push({
@@ -727,6 +823,7 @@ export function buildOutline(
     const nextSuppressedText = implicitEditable && normalizedHostValue.length > 0
       ? normalizedHostValue
       : (childInsideEditable ? suppressedEditableText : undefined)
+    const nextParentDatetime = appendDatetime ? nodeDatetime : parentDatetime
     for (const childId of node.childIds ?? []) {
       const child = byId.get(childId)
       if (child === undefined) continue
@@ -738,6 +835,7 @@ export function buildOutline(
         role === 'code' ? node.nodeId : codeAxId,
         childInsideEditable,
         nextSuppressedText,
+        nextParentDatetime,
       )
     }
   }
@@ -831,6 +929,20 @@ export function buildOutline(
     // 但「折叠不丢寻址」这条承诺没理由在去重上破例。）
     if (members.filter(index => (candidates[index] as { targetRow?: number }).targetRow !== undefined).length > 1) continue
     const survivor = survivorOf(members)
+    // 若保留行（如可操作父行）不含时间标签，而同链被去重子行带 `[ISO]`，迁移到保留行避免丢失。
+    const survivorCandidate = candidates[survivor] as { text: string }
+    const dtMember = datetimeByBackendId !== undefined
+      ? members.find((index) => {
+        if (index === survivor) return false
+        const m = candidates[index] as { text: string; backendNodeId?: number }
+        const dt = m.backendNodeId !== undefined ? datetimeByBackendId.get(m.backendNodeId) : undefined
+        return dt !== undefined && m.text.includes(`[${dt}]`) && !survivorCandidate.text.includes(dt)
+      })
+      : undefined
+    if (dtMember !== undefined) {
+      const dt = datetimeByBackendId!.get((candidates[dtMember] as { backendNodeId: number }).backendNodeId)!
+      survivorCandidate.text = `${survivorCandidate.text} [${dt}]`
+    }
     for (const index of members) {
       if (index !== survivor) redundantRows.add(index)
     }

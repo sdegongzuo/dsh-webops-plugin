@@ -220,8 +220,6 @@ describe('AC-28 view/section 参数契约', () => {
     ['webpage_snapshot', { session_id: 's1', view: 'content', region_box: { x: 0, y: 0, width: 10, height: 10 } }, 'region_box'],
     ['webpage_snapshot', { session_id: 's1', view: 'content', incremental: true }, 'incremental'],
     ['webpage_snapshot', { session_id: 's1', view: 'content', full: true }, 'full'],
-    ['webpage_snapshot', { session_id: 's1', view: 'content', max_lines: 200 }, 'max_lines'],
-    ['webpage_snapshot', { session_id: 's1', section: '运行', max_lines: 200 }, 'max_lines'],
   ] as const)('%s 拒绝非法 view/section 组合 %s', async (name, args, hint) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
@@ -234,6 +232,8 @@ describe('AC-28 view/section 参数契约', () => {
     ['webpage_navigate', { url: 'https://example.com', section: '运行' }],
     ['webpage_snapshot', { session_id: 's1', view: 'content' }],
     ['webpage_snapshot', { session_id: 's1', section: '运行' }],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', max_lines: 200 }],
+    ['webpage_snapshot', { session_id: 's1', section: '运行', max_lines: 200 }],
     ['webpage_snapshot', { session_id: 's1', view: 'outline' }],
   ] as const)('%s 合法 view/section 参数放行', async (name, args) => {
     const h = mount()

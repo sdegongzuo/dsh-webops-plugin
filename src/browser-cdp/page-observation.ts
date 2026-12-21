@@ -10,6 +10,7 @@ import {
   type AxNode,
   filterAxTreeByBackendIds,
   buildOutline,
+  collectDatetimeByBackendId,
   countReferenceableRows,
   resolveSnapshotLimits,
   renderOutline,
@@ -115,13 +116,18 @@ export class PageObservation {
     let tailBudget: number | undefined
     let scrollTop: number | undefined
     let hiddenEditableIds: ReadonlySet<number> | undefined
+    let datetimeByBackendId: ReadonlyMap<number, string> | undefined
     let outlineOptions: SnapshotBuildOptions | undefined
-    const makeOutlineOptions = (ids: ReadonlySet<number> | undefined): SnapshotBuildOptions | undefined => {
+    const makeOutlineOptions = (
+      ids: ReadonlySet<number> | undefined,
+      datetimes?: ReadonlyMap<number, string>,
+    ): SnapshotBuildOptions | undefined => {
       const pageUrl = session.url.length > 0 ? session.url : undefined
-      if (ids === undefined && pageUrl === undefined) return undefined
+      if (ids === undefined && pageUrl === undefined && (datetimes === undefined || datetimes.size === 0)) return undefined
       return {
         ...ids !== undefined ? { hiddenEditableIds: ids } : {},
         ...pageUrl !== undefined ? { pageUrl } : {},
+        ...datetimes !== undefined && datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
       }
     }
     if (region?.previous === true) {
@@ -203,8 +209,10 @@ export class PageObservation {
         regional = false
         globalNodes = undefined
         nodes = full.nodes ?? []
-        hiddenEditableIds = await this.resolveHiddenEditableIds(session, nodes, signal)
-        outlineOptions = makeOutlineOptions(hiddenEditableIds)
+        const hints = await this.resolveOutlineHints(session, nodes, signal)
+        hiddenEditableIds = hints.hiddenEditableIds
+        datetimeByBackendId = hints.datetimeByBackendId
+        outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
       } else {
         nodes = filtered
         const cached = session.lastHiddenEditable
@@ -212,10 +220,13 @@ export class PageObservation {
           && cached.epoch === session.refs.currentEpoch
           && cached.controlGeneration === controlGeneration) {
           hiddenEditableIds = cached.ids.size > 0 ? cached.ids : undefined
+          datetimeByBackendId = await this.resolveDatetimeMap(session, signal)
         } else {
-          hiddenEditableIds = await this.resolveHiddenEditableIds(session, full.nodes ?? [], signal)
+          const hints = await this.resolveOutlineHints(session, full.nodes ?? [], signal)
+          hiddenEditableIds = hints.hiddenEditableIds
+          datetimeByBackendId = hints.datetimeByBackendId
         }
-        outlineOptions = makeOutlineOptions(hiddenEditableIds)
+        outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
         const partOutline = buildOutline(nodes, limits, outlineOptions)
         outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
         prebuiltOutline = partOutline
@@ -252,8 +263,10 @@ export class PageObservation {
         nodes = partial.nodes ?? []
       }
       globalNodes = fullNodes
-      hiddenEditableIds = await this.resolveHiddenEditableIds(session, fullNodes, signal, reusedCapture)
-      outlineOptions = makeOutlineOptions(hiddenEditableIds)
+      const hints = await this.resolveOutlineHints(session, fullNodes, signal, reusedCapture)
+      hiddenEditableIds = hints.hiddenEditableIds
+      datetimeByBackendId = hints.datetimeByBackendId
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
       const partOutline = buildOutline(nodes, limits, outlineOptions)
       outsideRegion = Math.max(0, countReferenceableRows(fullNodes, limits, outlineOptions) - partOutline.rows.length)
       // 区域解析成功但里面没有可呈现内容：不能把空大纲当成「继承成功」发给模型。
@@ -273,8 +286,10 @@ export class PageObservation {
       ])
       globalNodes = full.nodes ?? []
       nodes = filterAxTreeByBackendIds(full.nodes ?? [], regionResult.keep)
-      hiddenEditableIds = await this.resolveHiddenEditableIds(session, globalNodes, signal, regionResult.capture)
-      outlineOptions = makeOutlineOptions(hiddenEditableIds)
+      const hints = await this.resolveOutlineHints(session, globalNodes, signal, regionResult.capture)
+      hiddenEditableIds = hints.hiddenEditableIds
+      datetimeByBackendId = hints.datetimeByBackendId
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
       const partOutline = buildOutline(nodes, limits, outlineOptions)
       outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
       if (partOutline.lines.length === 0) {
@@ -299,8 +314,10 @@ export class PageObservation {
       const full = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
       const fullNodes = full.nodes ?? []
       globalNodes = fullNodes
-      hiddenEditableIds = await this.resolveHiddenEditableIds(session, fullNodes, signal)
-      outlineOptions = makeOutlineOptions(hiddenEditableIds)
+      const hints = await this.resolveOutlineHints(session, fullNodes, signal)
+      hiddenEditableIds = hints.hiddenEditableIds
+      datetimeByBackendId = hints.datetimeByBackendId
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
       tailBudget = Math.max(1, Math.min(Math.floor(region.tailLines ?? DEFAULT_TAIL_LINES), MAX_TAIL_LINES))
       const source = buildOutline(fullNodes, {
         ...limits,
@@ -330,8 +347,10 @@ export class PageObservation {
     } else {
       const tree = await session.connection.send<AxTreeResult>('Accessibility.getFullAXTree', {}, options)
       nodes = tree.nodes ?? []
-      hiddenEditableIds = await this.resolveHiddenEditableIds(session, nodes, signal)
-      outlineOptions = makeOutlineOptions(hiddenEditableIds)
+      const hints = await this.resolveOutlineHints(session, nodes, signal)
+      hiddenEditableIds = hints.hiddenEditableIds
+      datetimeByBackendId = hints.datetimeByBackendId
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
     }
     const guardedOverlay = regional && guardGlobal ? await this.detectOverlay(session, signal) : undefined
     if (regional && guardGlobal && (guardedOverlay !== undefined || globalNodes?.some(node => ['dialog', 'alertdialog', 'alert'].includes(String(node.role?.value).toLowerCase())))) {
@@ -844,20 +863,30 @@ export class PageObservation {
   }
 
   /**
-   * 计算当前 AX 树中应隐藏的可编辑辅助节点集合。
-   * 没有可编辑候选时不发任何额外 CDP 命令；失败（除弹框中断和取消）时保守放行，不让快照整体失败。
+   * 一次并行/复用 `DOMSnapshot.captureSnapshot`，同时采集隐藏可编辑节点与 `[datetime]` 映射。
+   * 若页面无 `[datetime]` 且无编辑候选，仅跑一次极轻量的 `Boolean(document.querySelector('[datetime]'))`。
    */
-  private async resolveHiddenEditableIds(
+  private async resolveOutlineHints(
     session: SessionState,
     axNodes: readonly AxNode[],
     signal?: AbortSignal,
     reuse?: { captured: CaptureSnapshotResult; scale: number },
-  ): Promise<ReadonlySet<number> | undefined> {
+  ): Promise<{
+    hiddenEditableIds?: ReadonlySet<number>
+    datetimeByBackendId?: ReadonlyMap<number, string>
+  }> {
     const candidates = findEditableCandidateIds(axNodes)
-    if (candidates.size === 0) return undefined
     if (reuse !== undefined && (reuse.captured.documents?.some(doc => doc.layout?.styles !== undefined) ?? false)) {
-      const hidden = classifyHiddenEditableNodes(reuse.captured, candidates, reuse.scale)
-      return hidden.size > 0 ? hidden : undefined
+      const hidden = candidates.size > 0 ? classifyHiddenEditableNodes(reuse.captured, candidates, reuse.scale) : undefined
+      const datetimes = collectDatetimeByBackendId(reuse.captured)
+      return {
+        ...hidden !== undefined && hidden.size > 0 ? { hiddenEditableIds: hidden } : {},
+        ...datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
+      }
+    }
+    if (candidates.size === 0) {
+      const datetimeByBackendId = await this.resolveDatetimeMap(session, signal)
+      return datetimeByBackendId !== undefined ? { datetimeByBackendId } : {}
     }
     try {
       const options = { signal, timeoutMs: this.config.commandTimeoutMs }
@@ -870,7 +899,38 @@ export class PageObservation {
         ),
       ])
       const hidden = classifyHiddenEditableNodes(captured, candidates, layoutScaleFromMetrics(metrics))
-      return hidden.size > 0 ? hidden : undefined
+      const datetimes = collectDatetimeByBackendId(captured)
+      return {
+        ...hidden.size > 0 ? { hiddenEditableIds: hidden } : {},
+        ...datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
+      }
+    } catch (error) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+      if (signal?.aborted === true) throw error
+      return {}
+    }
+  }
+
+  /** 仅当页面确实存在 `[datetime]` 元素时才采集 `DOMSnapshot`，无时间元素页面零额外快照成本。 */
+  private async resolveDatetimeMap(
+    session: SessionState,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<number, string> | undefined> {
+    try {
+      const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+      const probe = await session.connection.send<EvaluateResult>(
+        'Runtime.evaluate',
+        { expression: 'typeof document !== "undefined" && Boolean(document.querySelector("[datetime]"))', returnByValue: true },
+        options,
+      )
+      if (probe.result?.value !== true) return undefined
+      const captured = await session.connection.send<CaptureSnapshotResult>(
+        'DOMSnapshot.captureSnapshot',
+        { computedStyles: [] },
+        options,
+      )
+      const datetimes = collectDatetimeByBackendId(captured)
+      return datetimes.size > 0 ? datetimes : undefined
     } catch (error) {
       if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
       if (signal?.aborted === true) throw error

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boundsToBox, boxesIntersect, buildOutline, countReferenceableRows, DEFAULT_SNAPSHOT_LIMITS, DEFAULT_TABLE_ROW_FOLD_THRESHOLD, DEFAULT_TAIL_LINES, filterAxTreeByBackendIds, MAX_SNAPSHOT_LINES, MAX_TAIL_LINES, renderOutline, resolveSnapshotLimits, sliceOutlineTail } from './snapshot.ts'
+import { boundsToBox, boxesIntersect, buildOutline, collectDatetimeByBackendId, countReferenceableRows, DEFAULT_SNAPSHOT_LIMITS, DEFAULT_TABLE_ROW_FOLD_THRESHOLD, DEFAULT_TAIL_LINES, filterAxTreeByBackendIds, MAX_SNAPSHOT_LINES, MAX_TAIL_LINES, renderOutline, resolveSnapshotLimits, sliceOutlineTail } from './snapshot.ts'
 import type { AxNode, OutlineLine, SnapshotOutline } from './snapshot.ts'
 import { RefRegistry } from './refs.ts'
 
@@ -1321,5 +1321,69 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
     expect(outline.unfoldedLines.some(line => line.full === longChild)).toBe(true)
     // 无空 `- text` 行
     expect(outline.lines.some(line => line.text === 'text')).toBe(false)
+  })
+
+  it('从 DOMSnapshot 收集 [datetime]（含 shadow 子文本），在 outline 行保留 ISO 时间且不重复、不污染 fullText', () => {
+    const captured = {
+      strings: ['', 'datetime', '2026-12-17T11:51:53Z', '2026-12-16T08:22:41Z', '   ', 'x'.repeat(80), 'bad\nline'],
+      documents: [{
+        nodes: {
+          backendNodeId: [100, 101, 102, 103, 104, 105, 106, 107],
+          parentIndex: [-1, 0, 1, 2, 0, 0, 0, 0],
+          // 1: <relative-time datetime="2026-12-17T11:51:53Z">, 2: shadowRoot, 3: #text("4 days ago")
+          // 4: <time datetime="2026-12-16T08:22:41Z">
+          // 5/6/7: 无效空白、超长、含换行
+          attributes: [[], [1, 2], [], [], [1, 3], [1, 4], [1, 5], [1, 6]],
+        },
+      }],
+    }
+    const dtMap = collectDatetimeByBackendId(captured)
+    expect(dtMap.get(101)).toBe('2026-12-17T11:51:53Z')
+    expect(dtMap.get(103)).toBe('2026-12-17T11:51:53Z')
+    expect(dtMap.get(104)).toBe('2026-12-16T08:22:41Z')
+    expect(dtMap.has(100)).toBe(false)
+    expect(dtMap.has(105)).toBe(false)
+    expect(dtMap.has(106)).toBe(false)
+    expect(dtMap.has(107)).toBe(false)
+
+    const nodes: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['cell', 'same', 'already', 'dup'], backendDOMNodeId: 100 }),
+      // 同文 cell 与子 text：去重后仍保留 [ISO]
+      node({ nodeId: 'cell', role: { value: 'cell' }, name: { value: '4 days ago' }, childIds: ['rt'], backendDOMNodeId: 200 }),
+      node({ nodeId: 'rt', role: { value: 'generic' }, childIds: ['rtText'], backendDOMNodeId: 101 }),
+      node({ nodeId: 'rtText', role: { value: 'StaticText' }, name: { value: '4 days ago' }, backendDOMNodeId: 103 }),
+      // 独立 <time> 元素
+      node({ nodeId: 'same', role: { value: 'StaticText' }, name: { value: '5 days ago' }, backendDOMNodeId: 104 }),
+      // 文本已含相同 datetime 时不重复附加
+      node({ nodeId: 'already', role: { value: 'StaticText' }, name: { value: '2026-12-16T08:22:41Z' }, backendDOMNodeId: 104 }),
+      // 父节点已标注同 datetime 时子节点不重复标注
+      node({ nodeId: 'dup', role: { value: 'cell' }, name: { value: '发布于' }, childIds: ['dupChild'], backendDOMNodeId: 104 }),
+      node({ nodeId: 'dupChild', role: { value: 'StaticText' }, name: { value: '5 days ago' }, backendDOMNodeId: 104 }),
+    ]
+    const outline = buildOutline(nodes, DEFAULT_SNAPSHOT_LIMITS, { datetimeByBackendId: dtMap })
+    const texts = outline.lines.map(line => line.text)
+    expect(texts).toEqual([
+      'text "4 days ago" [2026-12-17T11:51:53Z]',
+      'text "5 days ago" [2026-12-16T08:22:41Z]',
+      'text "2026-12-16T08:22:41Z"',
+      'cell "发布于" [2026-12-16T08:22:41Z]',
+      'text "5 days ago"',
+    ])
+    expect(outline.unfoldedLines.some(line => line.full?.includes('[2026-12-17'))).toBe(false)
+  })
+
+  it('省略 listitem 默认的 level=1，但保留 heading level=1 与嵌套 listitem level>=2', () => {
+    const nodes: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['h1', 'l1', 'l2'] }),
+      node({ nodeId: 'h1', role: { value: 'heading' }, name: { value: 'Title' }, properties: [{ name: 'level', value: { value: 1 } }], backendDOMNodeId: 1 }),
+      node({ nodeId: 'l1', role: { value: 'listitem' }, properties: [{ name: 'level', value: { value: 1 } }] }),
+      node({ nodeId: 'l2', role: { value: 'listitem' }, properties: [{ name: 'level', value: { value: 2 } }] }),
+    ]
+    const outline = buildOutline(nodes)
+    expect(outline.lines.map(line => line.text)).toEqual([
+      'heading "Title" level=1',
+      'listitem',
+      'listitem level=2',
+    ])
   })
 })

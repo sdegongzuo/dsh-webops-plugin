@@ -311,6 +311,24 @@ export class TabLeaseRegistry {
   }
 
   /**
+   * 只列出**该调用方自己**当前持有的 `session_id`（不泄露其他会话或用户标签），
+   * 让 `BROWSER_TAB_NOT_HELD` 错误就地自解释，省去再调一轮 `webpage_tabs(list)`。
+   */
+  private heldIdsHint(providerId: string, ownerId: string): string {
+    const ids: string[] = []
+    for (const [key, entry] of this.entries) {
+      const { providerId: owner, targetId } = splitLeaseKey(key)
+      if (owner === providerId && entry.state === 'held' && entry.ownerId === ownerId) {
+        ids.push(targetId)
+      }
+    }
+    if (ids.length === 0) return 'Your held session_id(s): (none).'
+    const shown = ids.slice(0, 12)
+    const more = ids.length > shown.length ? ` (+${String(ids.length - shown.length)} more)` : ''
+    return `Your held session_id(s): ${shown.join(', ')}${more}.`
+  }
+
+  /**
    * 操作前的门禁：这个标签必须正被 `ownerId` 持有。
    *
    * @throws `BROWSER_TAB_NOT_HELD`：不是自己的（空闲、别人占着、移交待领、或根本没有记录）。
@@ -323,7 +341,8 @@ export class TabLeaseRegistry {
       throw new BrowserError(
         `session "${targetId}" is not held by this conversation and is not in the controlled `
         + 'tab ledger at all — it was closed, or it belongs to a window this plugin did not open. '
-        + 'Open your own tab with webpage_navigate; a tab that is not in the ledger can never be claimed.',
+        + 'Open your own tab with webpage_navigate; a tab that is not in the ledger can never be claimed. '
+        + this.heldIdsHint(providerId, ownerId),
         'BROWSER_TAB_NOT_HELD',
       )
     }
@@ -337,7 +356,8 @@ export class TabLeaseRegistry {
             + 'using the one-time code the previous owner received, and take a fresh '
           : 'It is held by another conversation; it cannot be taken over, only waited for or handed over. '
             + 'Use a different idle tab, or take a fresh ')
-      + 'webpage_snapshot before acting: the lease change invalidated every ref from earlier snapshots.',
+      + 'webpage_snapshot before acting: the lease change invalidated every ref from earlier snapshots. '
+      + this.heldIdsHint(providerId, ownerId),
       'BROWSER_TAB_NOT_HELD',
     )
   }

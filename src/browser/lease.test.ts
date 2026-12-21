@@ -82,6 +82,9 @@ describe('TabLeaseRegistry ownership', () => {
     expectCode(() => registry.assertHeld(PROVIDER, 'never-registered', ALICE), 'BROWSER_TAB_NOT_HELD')
     expectCode(() => registry.claim(PROVIDER, 'never-registered', ALICE), 'BROWSER_TAB_NOT_HELD')
     expect(() => registry.assertHeld(PROVIDER, 't1', ALICE)).not.toThrow()
+    // 错误消息只列出调用方自己持有的 session_id，不泄露其他会话的标签。
+    expect(() => registry.assertHeld(PROVIDER, 't9', ALICE)).toThrow(/Your held session_id\(s\): t1\./)
+    expect(() => registry.assertHeld(PROVIDER, 't1', BOB)).toThrow(/Your held session_id\(s\): \(none\)\./)
   })
 
   it('keeps providers apart: the same tab id under another provider is a different tab', () => {
