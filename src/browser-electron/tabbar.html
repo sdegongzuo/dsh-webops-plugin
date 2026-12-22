@@ -83,12 +83,23 @@
   }
   #url:focus { border-color: var(--accent); }
   .tab {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; align-items: center; gap: 5px;
     flex: 0 0 auto;
-    max-width: 220px; min-width: 90px; height: 28px; padding: 0 6px 0 10px;
+    max-width: 240px; min-width: 96px; height: 28px; padding: 0 6px 0 6px;
     border-radius: 6px; cursor: pointer;
     background: transparent; color: var(--fg-dim);
     white-space: nowrap; overflow: hidden;
+  }
+  .tab .tab-id {
+    flex: 0 0 auto;
+    height: 16px; line-height: 16px; padding: 0 5px;
+    border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums;
+    background: rgba(127, 127, 127, 0.14); color: var(--fg-dim);
+  }
+  .tab[data-active="1"] .tab-id {
+    background: rgba(51, 112, 255, 0.14); color: var(--accent);
   }
   .tab:hover { background: rgba(127,127,127,0.14); }
   .tab[data-active="1"] {
@@ -125,7 +136,7 @@
   #control:disabled { opacity: 0.4; cursor: default; }
   #attribution {
     flex: 0 0 auto; color: var(--fg-dim); font-size: 12px; white-space: nowrap;
-    padding: 0 4px; max-width: 180px; overflow: hidden; text-overflow: ellipsis;
+    padding: 0 4px; max-width: 240px; overflow: hidden; text-overflow: ellipsis;
   }
   #navbar #gateway-toggle {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
@@ -199,6 +210,12 @@
     tabsBox.scrollLeft += event.deltaY
   }, { passive: false })
 
+  function formatTabBadge(id) {
+    if (typeof id !== 'string') return ''
+    const m = /^t([0-9]+)$/u.exec(id)
+    return m ? `#${m[1]}` : ''
+  }
+
   function render(tabs) {
     tabsBox.querySelectorAll('.tab').forEach(node => node.remove())
     let activeNode = null
@@ -206,11 +223,20 @@
       const node = document.createElement('div')
       node.className = 'tab'
       node.dataset.active = tab.active ? '1' : '0'
-      node.title = tab.url ?? ''
+      const badge = formatTabBadge(tab.id)
+      const label = tab.title === '' ? '新标签页' : tab.title
+      node.title = badge ? `[${badge}] ${label}${tab.url ? `\n${tab.url}` : ''}` : (tab.url ?? '')
+
+      if (badge) {
+        const idEl = document.createElement('span')
+        idEl.className = 'tab-id'
+        idEl.textContent = badge
+        node.appendChild(idEl)
+      }
 
       const title = document.createElement('span')
       title.className = 'title'
-      title.textContent = tab.title === '' ? '新标签页' : tab.title
+      title.textContent = label
       node.appendChild(title)
 
       const close = document.createElement('span')
@@ -292,11 +318,12 @@
     renderControl(state)
     const attribution = document.getElementById('attribution')
     const info = state.attribution
-    if (state.holder === 'human') {
-      attribution.textContent = info ? `你正在操作 · ${info.source} · ${info.sessionShort}` : '你正在操作'
-    } else {
-      attribution.textContent = info ? `${info.source} · ${info.sessionShort}` : ''
-    }
+    const badge = formatTabBadge(state.tabId)
+    const parts = []
+    if (state.holder === 'human') parts.push('你正在操作')
+    if (badge && (state.holder === 'human' || info)) parts.push(badge)
+    if (info) parts.push(`${info.source} · ${info.sessionShort}`)
+    attribution.textContent = parts.join(' · ')
     attribution.title = attribution.textContent
   })
 
