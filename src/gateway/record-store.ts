@@ -15,7 +15,7 @@ import type {
   GatewayDispatchState,
   GatewayInvokeResponse,
 } from './types.ts'
-import { sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
+import { sanitizeEventUrl, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
 
 export const RECORD_HEAD_VERSION = 1
 export const RECORD_LEDGER_MAX_BYTES = 5 * 1024 * 1024
@@ -143,16 +143,7 @@ export function sanitizeIntent(input: unknown): string | undefined {
 
 /** 去掉 query、fragment 与凭据，只保留 origin + pathname。 */
 export function sanitizeRecordUrl(input: unknown): string | undefined {
-  if (typeof input !== 'string' || input.trim() === '') return undefined
-  try {
-    const url = new URL(input)
-    if (url.protocol !== 'http:' && url.protocol !== 'https:' && url.protocol !== 'file:' && url.protocol !== 'about:') return undefined
-    if (url.protocol === 'about:') return clipCodePoints(`${url.protocol}${url.pathname}`, 200)
-    const value = `${url.origin}${url.pathname}`
-    return clipCodePoints(value, 200)
-  } catch {
-    return undefined
-  }
+  return sanitizeEventUrl(input)
 }
 
 export function sanitizeRecordTitle(input: unknown): string | undefined {

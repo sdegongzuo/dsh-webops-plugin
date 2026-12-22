@@ -11,6 +11,20 @@ const SOURCE_NAME_LIMIT = 32
 const ERROR_MESSAGE_LIMIT = 400
 const SUMMARY_LIMIT = 160
 const TAB_LIMIT = 64
+const URL_LIMIT = 200
+
+/** 去掉 query、fragment 与凭据，只保留 origin + pathname（about: 仅保留协议与路径）。 */
+export function sanitizeEventUrl(input: unknown): string | undefined {
+  if (typeof input !== 'string' || input.trim() === '') return undefined
+  try {
+    const url = new URL(input)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:' && url.protocol !== 'file:' && url.protocol !== 'about:') return undefined
+    const value = url.protocol === 'about:' ? `${url.protocol}${url.pathname}` : `${url.origin}${url.pathname}`
+    return Array.from(value).slice(0, URL_LIMIT).join('')
+  } catch {
+    return undefined
+  }
+}
 
 export function sanitizeSourceName(input: unknown): string {
   const raw = typeof input === 'string' ? input : 'client'
@@ -118,7 +132,9 @@ export class GatewayEventStore {
     readonly tool: string
     readonly time: number
     readonly summary: string
+    readonly url?: string
   }): GatewayEventRecord {
+    const url = sanitizeEventUrl(input.url)
     const record: GatewayEventRecord = {
       bootId: this.bootId,
       seq: this.nextSeq(),
@@ -130,6 +146,7 @@ export class GatewayEventStore {
       time: input.time,
       status: 'running',
       summary: input.summary,
+      ...(url === undefined ? {} : { url }),
     }
     this.running.set(input.requestId, record)
     return record
@@ -138,6 +155,8 @@ export class GatewayEventStore {
   finish(requestId: string, patch: {
     readonly status: GatewayEventStatus
     readonly finishedAt: number
+    readonly tab?: string
+    readonly url?: string
     readonly dispatchState?: GatewayEventRecord['dispatchState']
     readonly errorCode?: string
     readonly errorMessage?: string
@@ -148,8 +167,11 @@ export class GatewayEventStore {
     if (current === undefined) return undefined
     this.running.delete(requestId)
     const sanitizedMessage = patch.errorMessage === undefined ? undefined : sanitizeErrorMessage(patch.errorMessage)
+    const sanitizedUrl = patch.url === undefined ? undefined : sanitizeEventUrl(patch.url)
     const finished: GatewayEventRecord = {
       ...current,
+      ...(patch.tab !== undefined && patch.tab !== '-' ? { tab: patch.tab } : {}),
+      ...(sanitizedUrl === undefined ? {} : { url: sanitizedUrl }),
       status: patch.status,
       finishedAt: patch.finishedAt,
       durationMs: Math.max(0, patch.finishedAt - current.time),

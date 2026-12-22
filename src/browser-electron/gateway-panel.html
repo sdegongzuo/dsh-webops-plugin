@@ -230,6 +230,10 @@
   }
   .err-code.warn { background: var(--warn-soft); color: var(--warn); }
   .err-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--fg-soft); }
+  .op-url {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
 
   .status-badge {
     display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
@@ -546,6 +550,7 @@ function renderInspector(event, view) {
   add('时间', fmtTime(event.time, true), 'mono')
   add('来源', event.source + (event.sessionShort ? ' · ' + event.sessionShort : ''))
   add('标签', event.tab || '-', 'mono')
+  add('页面 URL', event.url, 'mono')
   add('操作摘要', event.summary)
   add('派发状态', DISPATCH_LABEL[event.dispatchState] || event.dispatchState)
   add('执行状态', EXECUTE_LABEL[event.executeState] || event.executeState)
@@ -625,7 +630,7 @@ function render() {
     if (statusFilter.value && e.status !== statusFilter.value) return false
     if (tabFilter.value && e.tab !== tabFilter.value) return false
     if (query) {
-      const hay = [e.tool, e.summary, e.source, e.sessionShort, e.tab, e.errorCode, e.errorMessage, e.requestId].filter(Boolean).join(' ').toLowerCase()
+      const hay = [e.tool, e.summary, e.url, e.source, e.sessionShort, e.tab, e.errorCode, e.errorMessage, e.requestId].filter(Boolean).join(' ').toLowerCase()
       if (!hay.includes(query)) return false
     }
     return true
@@ -692,6 +697,13 @@ function render() {
       opMain.appendChild(actEl)
     }
     opCell.appendChild(opMain)
+    if (event.url) {
+      const urlEl = document.createElement('div')
+      urlEl.className = 'op-url'
+      urlEl.textContent = event.url
+      urlEl.title = event.url
+      opCell.appendChild(urlEl)
+    }
     if (event.errorCode || event.errorMessage) {
       const sub = document.createElement('div'); sub.className = 'op-sub'
       if (event.errorCode) {

@@ -48,6 +48,7 @@ export interface GatewayEventRecord {
   durationMs?: number
   dispatchState?: GatewayDispatchState
   summary?: string
+  url?: string
   errorCode?: string
   errorMessage?: string
   recovery?: string

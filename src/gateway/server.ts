@@ -45,6 +45,7 @@ import {
 } from './discovery.ts'
 import {
   GatewayEventStore,
+  sanitizeEventUrl,
   sanitizeSourceName,
   sanitizeSummary,
   sanitizeTabId,
@@ -1076,14 +1077,18 @@ export class GatewayServer {
     }
     const startedAt = Date.now()
     session.hints.nextStep()
+    const startedTab = sanitizeTabId(args['session_id'])
+    const startedUrl = sanitizeEventUrl(args['url'])
+      ?? (startedTab !== '-' ? this.records.headSnapshot().tabs[startedTab]?.origin : undefined)
     this.events.start({
       requestId,
       source: session.source,
       sessionShort: session.sessionShort,
-      tab: sanitizeTabId(args['session_id']),
+      tab: startedTab,
       tool,
       time: startedAt,
       summary: sanitizeSummary(tool, args),
+      ...(startedUrl === undefined ? {} : { url: startedUrl }),
     })
     this.pushState()
     session.inflight.set(requestId, controller)
@@ -1133,9 +1138,15 @@ export class GatewayServer {
       const status = result.ok ? 'success'
         : result.error?.code === 'BROWSER_HUMAN_HOLDING' ? 'human_takeover'
           : outcomeUnknown ? 'unknown' : 'error'
+      const dataRecord = asRecord(result.value)
+      const resolvedTab = sanitizeTabId(args['session_id'] ?? dataRecord?.['session_id'])
+      const resolvedUrl = sanitizeEventUrl(dataRecord?.['url'] ?? args['url'])
+        ?? (resolvedTab !== '-' ? this.records.headSnapshot().tabs[resolvedTab]?.origin : undefined)
       this.events.finish(requestId, {
         status,
         finishedAt: Date.now(),
+        tab: resolvedTab,
+        ...(resolvedUrl === undefined ? {} : { url: resolvedUrl }),
         dispatchState: result.dispatchState,
         ...(result.error === undefined ? {} : {
           errorCode: result.error.code,

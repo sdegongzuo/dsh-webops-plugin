@@ -10,7 +10,7 @@ import { GatewayArtifactStore } from './artifact-store.ts'
 import { allowedExternalAuthorization, buildCatalogView, isExternallyAllowed, schemaHashOf } from './catalog.ts'
 import { GatewayClient } from './client.ts'
 import { discoveryFilePath, probeGateway, publishDiscovery, readDiscoveryFile, resolveInstanceIdentity, tokensEqual, type InstanceIdentity } from './discovery.ts'
-import { GATEWAY_HISTORY_LIMIT, GatewayEventStore, sanitizeErrorMessage, sanitizeSourceName, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
+import { GATEWAY_HISTORY_LIMIT, GatewayEventStore, sanitizeErrorMessage, sanitizeEventUrl, sanitizeSourceName, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
 import { ensureCliSession } from './session-store.ts'
 import { GatewayServer } from './server.ts'
 import { STATIC_CATALOG } from './static-catalog.ts'
@@ -95,6 +95,9 @@ describe('gateway events', () => {
     expect(sanitizeSummary('webpage_tabs', { action: 'records', lod: 2, artifact_id: 'secret-path' })).toBe('webpage_tabs records lod=2')
     expect(sanitizeSummary('webpage_tabs', { action: 'close', session_ids: ['t1', 't2'] })).toBe('webpage_tabs close batch=2')
     expect(sanitizeSummary('webpage_wait', { time_ms: 3500 })).toBe('webpage_wait time=3500ms')
+    expect(sanitizeEventUrl('https://user:pass@example.com/a/b?token=secret#frag')).toBe('https://example.com/a/b')
+    expect(sanitizeEventUrl('javascript:alert(1)')).toBeUndefined()
+    expect(sanitizeEventUrl('about:blank')).toBe('about:blank')
     const error = sanitizeErrorMessage('open https://example.com/a?token=1 failed at C:\\Users\\me\\file.txt base64=QUJD')
     expect(error).toContain('[url]')
     expect(error).toContain('[path]')
