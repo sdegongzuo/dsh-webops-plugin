@@ -19,6 +19,7 @@ import { GatewayArtifactStore } from './artifact-store.ts'
 import {
   bootId as makeBootId,
   gatewayToken,
+  isProcessAlive,
   isValidTokenFormat,
   probeGateway,
   publishDiscovery,
@@ -133,6 +134,7 @@ export class GatewayServer {
         throw new Error(`实例 ${this.options.identity.instanceId} 上已有不兼容协议的网关（protocolVersion=${String(before.protocolVersion)}），请升级客户端`)
       }
       if (probe.state === 'alive' || probe.state === 'uncertain') {
+        this.log(`已有发现文件探测：state=${probe.state} pid=${String(before.pid)} alive=${String(isProcessAlive(before.pid))} port=${String(before.port)}`)
         throw new Error(`实例 ${this.options.identity.instanceId} 的网关已在运行或身份不确定，拒绝重复监听`)
       }
     }

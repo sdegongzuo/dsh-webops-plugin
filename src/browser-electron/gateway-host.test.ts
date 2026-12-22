@@ -1,0 +1,127 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const hostDir = path.resolve(process.cwd(), 'src', 'browser-electron')
+const { createGatewayHost, sanitizeState } = require(path.join(hostDir, 'gateway-host.cjs')) as {
+  createGatewayHost: (deps: Record<string, unknown>) => {
+    setState: (raw: unknown) => void
+    sendGatewayState: () => void
+    getState: () => { connected: boolean; enabled: boolean; updatedAt: number; events: unknown[]; attribution: Record<string, unknown>; seq: number; running: number }
+  }
+  sanitizeState: (raw: unknown) => { enabled: boolean; connected: boolean; events: Record<string, unknown>[]; attribution: Record<string, { source: string; sessionShort: string }>; updatedAt: number }
+}
+
+function harness() {
+  const handlers = new Map<string, (event: Record<string, unknown>) => unknown>()
+  const listeners = new Map<string, (event: Record<string, unknown>) => void>()
+  const sent: { ch: string; payload: Record<string, unknown> }[] = []
+  const tabBarWc = { isDestroyed: () => false, send: (ch: string, payload: Record<string, unknown>) => sent.push({ ch, payload }) }
+  const gatewayWc = { isDestroyed: () => false, send: (ch: string, payload: Record<string, unknown>) => sent.push({ ch, payload }) }
+  let gatewayOpen = false
+  let returns = 0
+  const host = createGatewayHost({
+    ipcMain: {
+      handle: (ch: string, fn: (event: Record<string, unknown>) => unknown) => handlers.set(ch, fn),
+      on: (ch: string, fn: (event: Record<string, unknown>) => void) => listeners.set(ch, fn),
+    },
+    getTabBar: () => ({ webContents: tabBarWc }),
+    getActiveTab: () => ({ isGatewayTab: gatewayOpen }),
+    getGatewayTab: () => gatewayOpen ? { view: { webContents: gatewayWc } } : undefined,
+    openGatewayTab: () => { gatewayOpen = true },
+    closeGatewayTab: () => { gatewayOpen = false },
+    returnFromGatewayTab: () => { returns += 1 },
+    controlState: () => ({ holder: 'agent' }),
+  })
+  return { host, handlers, listeners, sent, tabBarWc, gatewayWc, isGatewayOpen: () => gatewayOpen, returns: () => returns, setGatewayOpen: (value: boolean) => { gatewayOpen = value } }
+}
+
+const sample = (overrides: Record<string, unknown> = {}) => ({
+  enabled: true,
+  bootId: 'boot-1',
+  seq: 3,
+  running: 1,
+  maxHistory: 500,
+  truncated: false,
+  updatedAt: 1_700_000_000_000,
+  events: [
+    { bootId: 'boot-1', seq: 1, requestId: 'req-1', source: 'CLI', sessionShort: 'ABC', tab: 't3', tool: 'webpage_execute', time: 100, status: 'success', durationMs: 42, token: 'must-not-leak' },
+    { bootId: 'boot-1', seq: 2, requestId: 'req-2', source: 'MCP', sessionShort: 'XYZ', tab: '-', tool: 'webpage_wait', time: 200, status: 'running' },
+  ],
+  attribution: { t3: { source: 'CLI', sessionShort: 'ABC' }, '../bad': { source: 'evil', sessionShort: 'X' }, t4: null },
+  token: 'discovery-secret',
+  ...overrides,
+})
+
+afterEach(() => { vi.useRealTimers() })
+
+describe('gateway host bridge', () => {
+  it('sanitizes state, keeps events, and flips to disconnected after 6s without pushing', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+    const h = harness()
+    h.setGatewayOpen(true)
+    h.host.setState(sample())
+    let view = h.host.getState()
+    expect(view.enabled).toBe(true)
+    expect(view.connected).toBe(true)
+    expect(view.events).toHaveLength(2)
+    expect(view.events[0]).not.toHaveProperty('token')
+    expect(view.attribution).toEqual({ t3: { source: 'CLI', sessionShort: 'ABC' } })
+    const last = h.sent.filter(x => x.ch === 'dsh-gateway-state').at(-1)
+    expect(last?.payload.connected).toBe(true)
+    expect(last?.payload).not.toHaveProperty('token')
+    vi.advanceTimersByTime(5_999)
+    expect(h.host.getState().connected).toBe(true)
+    vi.advanceTimersByTime(1)
+    view = h.host.getState()
+    expect(view.connected).toBe(false)
+    expect(view.updatedAt).toBe(1_700_000_000_000)
+    expect(view.events).toHaveLength(2)
+    const offline = h.sent.filter(x => x.ch === 'dsh-gateway-state').at(-1)
+    expect(offline?.payload.connected).toBe(false)
+    // 新推送恢复连接并重新计时。
+    h.host.setState(sample({ seq: 4, updatedAt: 1_700_000_010_000 }))
+    expect(h.host.getState().connected).toBe(true)
+    vi.advanceTimersByTime(5_000)
+    expect(h.host.getState().connected).toBe(true)
+  })
+
+  it('closes the internal tab when disabled and limits untrusted IPC access', () => {
+    const h = harness()
+    h.setGatewayOpen(true)
+    h.host.setState(sample({ enabled: false }))
+    expect(h.isGatewayOpen()).toBe(false)
+    expect(h.host.getState().enabled).toBe(false)
+    h.setGatewayOpen(true)
+    h.host.setState(sample())
+    const read = h.handlers.get('dsh-gateway-read')!
+    const trustedFrame = { url: pathToFileURL(path.join(hostDir, 'gateway-panel.html')).href }
+    // 普通网页/其他 webContents 读不到记录。
+    expect(read({ sender: h.tabBarWc, senderFrame: { url: 'https://example.com/' } })).toMatchObject({ enabled: false, events: [] })
+    expect(read({ sender: h.gatewayWc, senderFrame: { url: 'file:///evil.html' } })).toMatchObject({ enabled: false, events: [] })
+    expect(read({ sender: h.gatewayWc, senderFrame: trustedFrame })).toMatchObject({ enabled: true, seq: 3 })
+    // 只有可信工具栏能打开，只有可信内部页能返回。
+    const open = h.listeners.get('dsh-gateway-open')!
+    const back = h.listeners.get('dsh-gateway-back')!
+    h.setGatewayOpen(false)
+    open({ sender: h.gatewayWc, senderFrame: { url: 'https://example.com/' } })
+    expect(h.isGatewayOpen()).toBe(false)
+    open({ sender: h.tabBarWc, senderFrame: { url: pathToFileURL(path.join(hostDir, 'tabbar.html')).href } })
+    expect(h.isGatewayOpen()).toBe(true)
+    back({ sender: h.gatewayWc, senderFrame: { url: 'https://example.com/' } })
+    expect(h.returns()).toBe(0)
+    back({ sender: h.gatewayWc, senderFrame: trustedFrame })
+    expect(h.returns()).toBe(1)
+  })
+
+  it('normalizes malformed raw state without throwing', () => {
+    const cleaned = sanitizeState({ enabled: 'yes', events: 'bad', attribution: [] })
+    expect(cleaned.enabled).toBe(false)
+    expect(cleaned.connected).toBe(true)
+    expect(cleaned.events).toEqual([])
+    expect(cleaned.attribution).toEqual({})
+  })
+})

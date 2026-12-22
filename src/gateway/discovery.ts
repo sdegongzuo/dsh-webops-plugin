@@ -134,6 +134,8 @@ export function probeGateway(file: GatewayDiscoveryFile, timeoutMs = 1500): Prom
       settled = true
       resolve(result)
     }
+    // 已记录的 PID 死亡时，端口拒绝/超时/被无关服务占用都只能说明旧代残留；不能因探测不到健康响应就永久锁死重启。
+    const unreachable = (): ProbeResult => ({ state: isProcessAlive(file.pid) ? 'uncertain' : 'dead' })
     const req = request({
       host: '127.0.0.1',
       port: file.port,
@@ -147,7 +149,7 @@ export function probeGateway(file: GatewayDiscoveryFile, timeoutMs = 1500): Prom
       response.on('data', (chunk: string) => { if (body.length < 16_384) body += chunk })
       response.on('end', () => {
         if (response.statusCode !== 200) {
-          finish({ state: 'uncertain' })
+          finish(unreachable())
           return
         }
         try {
@@ -156,15 +158,15 @@ export function probeGateway(file: GatewayDiscoveryFile, timeoutMs = 1500): Prom
             && health.protocolVersion === GATEWAY_PROTOCOL_VERSION) {
             finish({ state: 'alive', health })
           } else {
-            finish({ state: 'uncertain' })
+            finish(unreachable())
           }
         } catch {
-          finish({ state: 'uncertain' })
+          finish(unreachable())
         }
       })
     })
-    req.on('timeout', () => { req.destroy(); finish({ state: 'uncertain' }) })
-    req.on('error', () => { finish({ state: isProcessAlive(file.pid) ? 'uncertain' : 'dead' }) })
+    req.on('timeout', () => { req.destroy(); finish(unreachable()) })
+    req.on('error', () => { finish(unreachable()) })
     req.end()
   })
 }

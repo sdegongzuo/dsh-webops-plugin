@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -9,7 +9,7 @@ import { BrowserError } from '../browser/types.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
 import { allowedExternalAuthorization, buildCatalogView, isExternallyAllowed, schemaHashOf } from './catalog.ts'
 import { GatewayClient } from './client.ts'
-import { discoveryFilePath, publishDiscovery, readDiscoveryFile, resolveInstanceIdentity, tokensEqual, type InstanceIdentity } from './discovery.ts'
+import { discoveryFilePath, probeGateway, publishDiscovery, readDiscoveryFile, resolveInstanceIdentity, tokensEqual, type InstanceIdentity } from './discovery.ts'
 import { GATEWAY_HISTORY_LIMIT, GatewayEventStore, sanitizeErrorMessage, sanitizeSourceName, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
 import { GatewayServer } from './server.ts'
 import { STATIC_CATALOG } from './static-catalog.ts'
@@ -170,6 +170,31 @@ describe('gateway discovery', () => {
     writeFileSync(path, JSON.stringify({ ...lease.file, bootId: 'boot-live', port: 12345, token: 'T'.repeat(43) }))
     await expect(publishDiscovery({ identity, pluginVersion: '0.2.36', schemaHash: 'h', bootId: 'boot-2', port: 12346, provider: 'electron', token })).rejects.toThrow(/存活或身份不确定/u)
     rmSync(path, { force: true })
+  })
+
+  it('treats a dead-PID discovery record as stale even when its old port blackholes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'webops-stale-probe-'))
+    const identity: InstanceIdentity = { instanceId: 'stale-inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
+    const blackhole = createServer(() => { /* 永不响应，模拟旧端口挂起 */ })
+    await new Promise<void>(resolve => blackhole.listen(0, '127.0.0.1', resolve))
+    const addr = blackhole.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+    const stale = { protocolVersion: 1, pluginVersion: '0.2.36', schemaHash: 'h', instanceId: 'stale-inst', bootId: 'dead-boot', pid: 999_999_999, port, provider: 'electron', startedAt: 1, token: 'A'.repeat(43) }
+    mkdirSync(identity.discoveryRoot, { recursive: true })
+    writeFileSync(discoveryFilePath(identity), JSON.stringify(stale), { mode: 0o600 })
+    writeFileSync(join(identity.discoveryRoot, 'stale-inst.lock'), JSON.stringify({ pid: stale.pid, bootId: stale.bootId }), { mode: 0o600 })
+    try {
+      expect(await probeGateway(stale as never, 60)).toEqual({ state: 'dead' })
+      const lease = await publishDiscovery({ identity, pluginVersion: '0.2.36', schemaHash: 'h', bootId: 'fresh-boot', port: 12345, provider: 'electron', token: 'B'.repeat(43) })
+      expect(readDiscoveryFile(discoveryFilePath(identity))?.bootId).toBe('fresh-boot')
+      expect(existsSync(lease.lockPath)).toBe(true)
+      lease.cleanup()
+      expect(existsSync(discoveryFilePath(identity))).toBe(false)
+    } finally {
+      blackhole.closeAllConnections?.()
+      await new Promise<void>(resolve => blackhole.close(() => resolve()))
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 
