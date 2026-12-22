@@ -9,6 +9,7 @@ import {
   apply,
   googleDigest,
   lastRef,
+  searchRef,
 } from './index.ts'
 
 function recordingContext(events: string[]): Context {
@@ -51,7 +52,7 @@ describe('AI 模式入口查询', () => {
     expect(AI_MODE_FIND_QUERY).toBe('AI 模式')
     expect('tab "图片"').not.toContain(AI_MODE_FIND_QUERY)
     expect('button "AI 模式"').toContain(AI_MODE_FIND_QUERY)
-    expect(PROMPT_FIND_QUERY).toBe('textbox')
+    expect(PROMPT_FIND_QUERY).toBe('搜索')
     expect(DEFAULT_URL).toContain('google.com')
     expect(DEFAULT_QUESTION).toContain('天空')
   })
@@ -71,6 +72,21 @@ describe('lastRef', () => {
   it('returns undefined when find missed, so click will not use the last snapshot ref', () => {
     const history = '- button "图片" [ref=e22]\n(no outline line matches)'
     expect(lastRef(history)).toBeUndefined()
+  })
+})
+
+describe('searchRef', () => {
+  it('uses the current combo/textbox ref from the latest snapshot, ignoring old epoch refs', () => {
+    const history = [
+      'webpage_snapshot session_id=t1 [ref=e1] combobox "搜索"',
+      'webpage_wait → ok [ref=e2] button "旧按钮"',
+      'webpage_snapshot → ok',
+      '- button "AI 模式" pressed=true [ref=e33]',
+      '- combobox "搜索" haspopup=listbox [ref=e54]',
+      'webpage_find → ok [e54]',
+    ].join('\n')
+    expect(searchRef(history)).toBe('e54')
+    expect(searchRef('webpage_snapshot → ok\n- link "旧" [ref=e1]')).toBeUndefined()
   })
 })
 

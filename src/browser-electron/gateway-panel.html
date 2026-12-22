@@ -180,12 +180,21 @@ function syncOptions(select, values, labelOf) {
   }
   select.value = values.includes(current) ? current : ''
 }
+let renderTimer
+// 高频外部调用会连续推送整表状态；按 16ms 合并 DOM 重建，避免 500+ 条记录时逐事件渲染积压。
+function scheduleRender() {
+  if (renderTimer !== undefined) return
+  renderTimer = setTimeout(() => {
+    renderTimer = undefined
+    render()
+  }, 16)
+}
 function applyView(view) {
   if (!view || typeof view !== 'object') return
   if (view.bootId && state.bootId && view.bootId !== state.bootId) state.expanded.clear()
   if (view.bootId) state.bootId = view.bootId
   state.view = view
-  render()
+  scheduleRender()
 }
 function makeCell(text, className) {
   const td = document.createElement('td')
@@ -253,7 +262,7 @@ function render() {
     tr.addEventListener('click', () => {
       if (state.expanded.has(event.requestId)) state.expanded.delete(event.requestId)
       else state.expanded.add(event.requestId)
-      render()
+      scheduleRender()
     })
     fragment.appendChild(tr)
     if (expanded) {

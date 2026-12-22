@@ -1,7 +1,7 @@
 <!-- sharp-wish: verifying -->
 # WebOps 本机网关方案
 
-**状态**　已实现并在固定实例完成主要 CLI/MCP、桌面外调页、接管/交还、内部↔外部双向移交、三页并发、真实双实例/崩溃恢复、长任务续期、在途释放与取消/未知结果实测；仅 R3 发布候选包验收受同级脚本缺陷与固定目录非候选包限制未全绿，任务保持 verifying。基线为 `dsh-webops-plugin` 的 `main@450724b`。本文取代原稿中的接口和验收设计，原稿保留。
+**状态**　已实现并通过本轮完整候选包 R3 门禁；在固定实例完成主要 CLI/MCP、桌面外调页、接管/交还、内部↔外部双向移交、三页并发、真实双实例/崩溃恢复、长任务续期、在途释放与取消/未知结果实测。本轮补齐真实打包态浏览器宿主的 GUI 断线/恢复重连、旧发现令牌与旧会话令牌 401、重复释放幂等及外调页高频渲染合并（505 次推送实测 2173ms→605ms）。仅 R1「内部对话中单独触发截图并目检附件图」保留为人工目检项，任务保持 verifying。基线为 `dsh-webops-plugin` 的 `main@450724b`。本文取代原稿中的接口和验收设计，原稿保留。
 
 ## 1. 用户路径与范围
 
@@ -140,7 +140,7 @@ webops --instance portable-test --session qa1 release
 
 ## 7. 验收与回归
 
-以下全部待验。桌面验收优先复用固定测试实例，双实例场景使用隔离测试数据。只在打包态 DeepSeek Harness.exe 中验证窗口和接管。涉及 DSH 对话时新建短会话。保存候选版本、实例代次、脱敏请求编号、页面前后状态和实际副作用证据。
+以下为验收判据，实际结果与证据见第 9 节。桌面验收优先复用固定测试实例，双实例场景使用隔离测试数据。只在打包态 DeepSeek Harness.exe 中验证窗口和接管。涉及 DSH 对话时新建短会话。保存候选版本、实例代次、脱敏请求编号、页面前后状态和实际副作用证据。
 
 | 编号 | 目标 | 操作与通过条件 |
 | --- | --- | --- |
@@ -176,7 +176,7 @@ webops --instance portable-test --session qa1 release
 
 **实现范围**　新增 `src/gateway/`（目录与授权、事件脱敏、截图私有产物、实例发现、工具适配、回环 HTTP 服务、运行时、共享客户端、CLI 会话存储、静态目录）与 `src/peripheral/`（`webops` CLI、`webops-mcp` stdio MCP、参数 schema、独立外围包与 `SKILL.md` / `README.md`）。接入 `src/browser/lease.ts`、`src/browser/index.ts` 的释放明细与归属快照、`tool-browser` 注册收集与截图落盘钩子、Electron 桥接/工具栏/二级页（`gateway-host.cjs`、`gateway-panel.html`、`gateway-channel.ts`）及构建/资源拷贝。
 
-**固定测试实例**　插件 `0.2.36`，部署至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin`；最终运行代次 `376b211656e615ba310e83b25844edcf`，schemaHash `62dc187da8c3bfea34b06db725689aab7254366c85e12395f787d6ef2a17fff7`，协议 v1，提供方 electron。启动使用临时 WMI 包装命令注入 `DSH_WEBOPS_GATEWAY=1`、`DSH_WEBOPS_EXTERNAL_ALLOW=execute,upload,download,debug`、`DSH_WEBOPS_INSTANCE_ID=portable-test`、`DSH_WEBOPS_CLI_IDLE_MS=15000`。验收用临时 fixture 服务（9781）已停止，临时脚本 `.probe-fixture.cjs`、`.probe-mcp*.cjs`、`.probe-abort.cjs`、`.probe-truncate.cjs`、`.probe-gateway-probe.mts` 及临时双实例目录 `D:\dsh-build\portable-second`、调试日志、shim 均已删除；桌面保留最终构建的外调页（2 条本次启动记录）与已释放的 `t3` 标签。
+**固定测试实例**　插件 `0.2.36`，部署至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin`；本轮最终运行代次 `16b38ef6880976d0ba406d831bbb210f`（历史验收代次含 `376b2116…`、`46d1b24c…`、`8f8528e3…`、`3ce7db85…`），schemaHash `62dc187da8c3bfea34b06db725689aab7254366c85e12395f787d6ef2a17fff7`，协议 v1，提供方 electron。启动使用临时 WMI 包装命令注入 `DSH_WEBOPS_GATEWAY=1`、`DSH_WEBOPS_EXTERNAL_ALLOW=execute,upload,download,debug`、`DSH_WEBOPS_INSTANCE_ID=portable-test`、`DSH_WEBOPS_CLI_IDLE_MS=15000`。验收用临时 fixture 服务（9781）已停止，临时脚本 `.probe-fixture.cjs`、`.probe-mcp*.cjs`、`.probe-abort.cjs`、`.probe-truncate.cjs`、`.probe-gateway-probe.mts` 及临时双实例目录 `D:\dsh-build\portable-second`、调试日志、shim 均已删除；桌面保留最终构建的外调页（2 条本次启动记录）与已释放的 `t3` 标签。
 
 **已验证**
 
@@ -196,8 +196,22 @@ webops --instance portable-test --session qa1 release
 - R3（尝试与外部限制）：同级 `dsh-portable` 原始 `pnpm run verify:portable -- --dir D:/dsh-build/portable-test` 因该仓 `scripts/verify-portable.mjs:349 PORTABLE_ROOT is not defined` 提前退出；用临时 shim 注入该变量后完成全部 5 步，产物完整性/运行时校验与插件热启动客户端 bundle 等通过，但固定测试目录本身不是新候选包，3 项与出厂 profile/候选一致性相关的断言失败：固定目录 profile 缺 `dsh-auto-memory`/`meow-memory` 出厂 bundles，以及固定目录 `vendor/dsh-webops-plugin-0.2.36.tgz` 与手工更新后的 `node_modules/dsh-webops-plugin/lib/index.js` 不一致（5 项失败）。`verify:card` 需要带 `fake-llm` 的 `dev:desktop`，未对固定便携实例运行；本轮未组装新发布候选包。已在最终构建中核对 Host `lib` 无 `@modelcontextprotocol` 引用，MCP SDK 仅在外围产物，固定实例 profile patch 与依赖无 `fake-llm`/`llm/stream`。
 - 基线后修复的缺陷（补充）：`probeGateway` 对死 PID 记录的旧端口超时/非健康响应误判 `uncertain`，修复为按 PID 存活区分 `dead`/`uncertain`，并增加死 PID+黑洞端口回归测试；新增 `gateway-host.test.ts` 覆盖断线计时/恢复与 IPC 隔离。此前修复：`GatewayClient` 心跳/释放透传真实 HTTP 状态（202 待释放不再误报成功）；会话存储 `heartbeatIntervalMs` 持久化，CLI 在 invoke 在途期间按服务端间隔续期，修复长任务被空闲回收；工具目录取消 500ms 缓存使撤销权限立即反映到 `/tools` 与 `/health`；HTTP 响应增加 `res.destroyed` 与 `error` 防护；invoke 结果按 `dispatchState/execute_state/action_sent` 判定 unknown；外调页详情按终态/executeState/dispatchState 显示结果未知警示。
 
-**未完成 / 下一步**
+**续做补齐（2026-12-22 下午）**
 
-1. R3 发布前候选包验收：需在同级 `dsh-portable` 修复 `verify-portable.mjs:349` 的 `PORTABLE_ROOT` 未定义缺陷（本仓未改同级仓），用同一 `--lib-dir` 打出的 tarball/独立 ZIP 重新组装完整候选便携包，再对新鲜候选运行 `verify:portable`、`verify:card` 等发布门禁；固定测试目录的上述 5 项失败属非候选产物差异，不代表已发布验收通过。
-2. 未单独实测的边角：AC11 真实 GUI 断线重连画面（已由单测覆盖桥接状态机）、R1 附件截图视觉对照、AC8 异常崩溃后的同实例复用已实测恢复但旧会话令牌 401 未单独核对、AC1 旧会话令牌直接 401 未单独实测。
-3. 已知性能遗留：高频 505 次调用时外调页逐事件全量重绘导致约 4s 更新积压（最终一致），后续可合并渲染。
+- R3 最终候选产物：用新鲜 lib `D:\dsh-build\webops-lib-20261222-final`（`tsdown --no-clean` + `copy-assets.mjs`）打出最终插件包与完整便携候选包，位于 `D:\dsh-build\webops-candidate-20261222-final`：
+  - `dsh-webops-plugin-0.2.36.tgz`：465920 字节，sha256 `3ac1daa845ea63b076631175fe951a1c0b61594ae2869fc6299cc12d66d26594`（出货 lib 已过滤 `fake-llm`）；
+  - `webops-plugin-0.2.36.zip`：490774 字节，sha256 `54ede704cbc43f4a2376185de9081512ac6c540759e877d1c28f222211682419`；
+  - `webops-portable-0.2.36.zip`：461175933 字节，sha256 `a9f4637d5b9e3a446e12950ba293c1d8340d2266a6286961f48ae9678c34b40b`，暂存 `D:\dsh-build\webops-release-stage-final-20261222\release-portable-DzyXB9`；桌面回执为固定实例已有 app：dshVersion `0.3.0-rc.4`，patchSha256 `d5d7f194…`，asarSha256 `df304523…`，runtimeSha256 `7753a8c6…`。
+  - 对最终候选实际运行：`pnpm run verify:portable -- --dir <最终暂存>` 全部通过（不再使用 shim）；`node scripts/verify-ptc.mjs --dir <最终暂存>`、`node scripts/verify-settings.mjs --dir <最终暂存>`、`node scripts/verify-browser-host.mjs --dir <最终暂存> --out …` 全部 exit 0；`verify-browser-host` 在包内 app 真开窗口、快照、截图（`verify-browser-host.png`）。
+  - 同级 `dsh-portable` 修复并保留未提交改动：`scripts/verify-portable.mjs` 将未定义的 `PORTABLE_ROOT` 改为 `packageRoot`；`scripts/verify-card.mjs` 优先选 `dsh-app://app/`、工具名更新为 `webpage_navigate/snapshot/find/mouse/wait/input` 并断言 `webpage_open`→`webpage_navigate`；`scripts/dev-desktop.mjs` 曾修 `pluginRoot` 静态导入问题但因 harness 工作区缺少 electron 二进制（`apps/desktop/node_modules/electron/dist/electron.exe` 不存在）无法走完整 `dev:desktop`，已撤回该文件改动。R3 的真实工具卡片验证改用最终候选包临时开发副本（仅副本内加 dev-only `fake-llm`、导出及 overlay；不进发布包），`node scripts/verify-card.mjs` exit 0：`webpage_navigate/snapshot/find/mouse/wait/input` 卡片全部 `state=ok`，Google 首页→AI 模式→fill/press 全链路 PASS；证据 `verify-card.log`、`verify-card.png`、`verify-card-clean.png`、`verify-card-dock-open.png`（最终 lib 重建后重跑，11 张卡片均 ok、Dock「网页操作 11 次调用完成」）。dev-only `src/fake-llm/index.ts` 修复：不再用过期 ref / 并行 fill+press，改为顺序 `wait → snapshot → fill → snapshot → press`，新增 `searchRef(history)` 从最近快照解析当前 combobox/textbox ref，`PROMPT_FIND_QUERY` 改为「搜索」，补单测。
+- AC11 真实 GUI 断线与恢复（打包态 Electron 真实浏览器窗口）：用最终候选包 `host.cjs` 在已授权固定 app 可执行文件上启动独立打包态浏览器宿主（`DSH_BROWSER_WINDOW_KEEP_ALIVE=1`，独立 userData；用真实网关状态行协议经回环 TCP 推送状态并打开 fixture 页）。面板在线显示 2 条成功记录；断开状态通道后宿主 6s 计时器真实触发，面板显示红条「连接中断，已保留记录；数据时间 13:08:11，恢复后自动补齐。」且原 2 条记录保留（截图 `verify-disconnect-offline.png`，CUA 真实窗口截图）；重新接入状态通道并心跳推送含第 3 条 `webpage_snapshot` 的新状态后，红条消失、自动补齐为 3 条（`verify-disconnect-recovered.png`）。说明：浏览器宿主是网关主进程子进程；强杀主进程时 Windows/Electron 进程树同时退出，无法在同一主进程窗口内造断线，因此用同包真实宿主 + 真实网关状态协议完成 GUI 画面与恢复验证；`gateway-host.test.ts` 单测仍覆盖状态机。
+- AC1 旧令牌真实 HTTP：重启固定实例后旧代发现令牌 `46d1b24c…` 对新代 `8f8528e3…` 的 `GET /health` 与 `GET /tools` 均返回 `401 GATEWAY_UNAUTHORIZED`（`凭据缺失或错误`），新代 CLI `health` 正常；再用新代创建 CLI 会话（心跳 200），重启至 `3ce7db85…` 后用旧会话令牌调用 `POST /invoke` 与 `POST /sessions/current/heartbeat` 均返回 `401 GATEWAY_UNAUTHORIZED`（`会话凭据缺失或错误`）。最终固定实例已重新部署最终 lib 并运行于 `16b38ef6880976d0ba406d831bbb210f`（pid 26780，port 51411，`webops health` 在线）。
+- AC8 重复释放真实 HTTP：在 `8f8528e3…` 代对同一已释放 CLI 会话连续两次 `DELETE /sessions/current`，两次均 `200`、`{"state":"released","released":[],"pending":[],"failed":[]}`，无额外影响（此前在途 202 幂等与取消/未知结果已由真实 CLI/单测覆盖）。
+- 性能遗留修复：`src/browser-electron/gateway-panel.html` 的 `applyView` 不再逐事件全量 `render()`，新增 `scheduleRender()` 以 16ms 定时器合并 DOM 重建（展开/筛选/刷新保持即时可见语义，初始与终态最终一致）。同一真实打包态宿主 + CDP 实测：连续推送 505 个完整状态（每次 `events.slice(-500)`），旧逐事件版（`verify2` lib）从开始推送到 DOM 出现 500 行/「共 500 条」/末行 `webpage_perf_505` 用时 `2173ms`（发送 43ms）；合并版用时 `605ms`（发送 50ms），约 3.6 倍改善且无积压丢失。相关单测：`pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test` 通过（91 passed / 2 skipped 文件，1883 passed / 17 skipped 用例；`fake-llm` 10 项、`gateway-host` 3 项、`gateway` 19 项），`pnpm check:tab-lease` 通过。
+- R1 真实内部对话视觉：最终 lib 的临时候选开发副本中 fake-llm 触发 11 次内部网页工具调用，DOM 检查 11 张 `data-dsh-browser-row` 卡片全部 `state=ok`，截图显示聊天、内部「网页操作 11 次调用完成」Dock 及展开面板（`verify-card-clean.png`、`verify-card-dock-open.png`）；外部 CLI/MCP 记录仍不写入聊天/Dock。未在内部对话中单独调用 `webpage_screenshot` 并目检其附件图（截图落盘可读/过期单测见 AC5、AC15 记录）。
+- 清理：临时 dev 副本 `D:\dsh-build\webops-card-stage-20261222`、旧候选/旧 lib/旧 stage/临时 fixture/状态脚本/日志/独立宿主数据目录、为 dev 尝试临时建的 4 个 harness node_modules junction 均已按绝对路径核对删除；未触碰固定实例以外的用户数据。固定实例最终部署：将最终 lib（排除 dev-only `fake-llm`）复制到固定插件 lib，核对 `gateway-panel.html` 哈希一致后以正常环境重启，最终在线。同步对 `D:\app\dsh\home\profiles\desktop` 的一次误写已立即从 dev-desktop 自动备份完整恢复并核对哈希。
+
+**未完成 / 下一步（截至 2026-12-22 续做后）**
+
+1. R1 内部附件截图视觉对照：如需把「在内部对话中调用 `webpage_screenshot` 后附件缩略图/图片消息外观」纳入出货目检，需在带 `fake-llm` 或真实模型的候选开发副本再跑一次截图型内部会话；当前已验证内部工具卡片 11 张、Dock 与展开面板，以及外部/CLI 截图落盘可读。
+2. 同级 `dsh-portable` 的 `dev:desktop` 仍受该工作区自身缺少 Electron 二进制/部分依赖链接阻塞，未在本轮修复（R3 已用候选开发副本完成等价的真实工具卡片与候选包门禁）。

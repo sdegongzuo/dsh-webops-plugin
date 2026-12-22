@@ -17,7 +17,7 @@ export const GATE_ENV = 'DSH_FAKE_LLM'
 export const DEFAULT_URL = 'https://www.google.com/?hl=zh-CN'
 export const DEFAULT_QUESTION = '为什么天空是蓝色的'
 export const AI_MODE_FIND_QUERY = 'AI 模式'
-export const PROMPT_FIND_QUERY = 'textbox'
+export const PROMPT_FIND_QUERY = '搜索'
 const DEFAULT_TEXT = '已走完「打开谷歌首页 → 点击 AI 模式 → 提问」工具链，回答在轨迹的 snapshot 里。'
 const DEFAULT_FALLBACK_TEXT = '（fake-llm：脚本已耗尽，这是兜底回复。）'
 
@@ -79,6 +79,18 @@ export function lastRef(history: string): string | undefined {
   return [...history.matchAll(/\[(e\d+)\]/gu)].at(-1)?.[1]
 }
 
+/** 从最近一次完整快照里取搜索框/输入框的当前 ref；不猜 find 文本，也不复用旧 epoch。 */
+export function searchRef(history: string): string | undefined {
+  const start = history.lastIndexOf('webpage_snapshot')
+  const tail = start >= 0 ? history.slice(start) : history
+  for (const line of tail.split('\n').reverse()) {
+    if (!/\b(?:combobox|textbox)\b/u.test(line)) continue
+    const match = /\[ref=(e\d+)\]/u.exec(line)
+    if (match !== null) return match[1]
+  }
+  return undefined
+}
+
 export interface GoogleDigest {
   url: string
   question: string
@@ -124,6 +136,7 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
   const text = config.text ?? DEFAULT_TEXT
   const fallbackText = config.fallbackText ?? DEFAULT_FALLBACK_TEXT
 
+  let promptRef: string | undefined
   const script: ((request: unknown) => StreamChunk[] | undefined)[] = [
     () => toolCallTurn([{ id: 'c1', name: 'webpage_navigate', args: { url } }]),
     (request) => {
@@ -151,37 +164,42 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
     (request) => {
       const sessionId = firstSessionId(historyText(request))
       if (sessionId === undefined) return undefined
-      return toolCallTurn([
-        { id: 'c5a', name: 'webpage_wait', args: { session_id: sessionId, time_ms: 2000 } },
-        { id: 'c5', name: 'webpage_snapshot', args: { session_id: sessionId } },
-      ])
+      return toolCallTurn([{ id: 'c5a', name: 'webpage_wait', args: { session_id: sessionId, time_ms: 2000 } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
       if (sessionId === undefined) return undefined
-      return toolCallTurn([{
-        id: 'c6',
-        name: 'webpage_find',
-        args: { session_id: sessionId, query: PROMPT_FIND_QUERY },
-      }])
+      return toolCallTurn([{ id: 'c5', name: 'webpage_snapshot', args: { session_id: sessionId } }])
     },
     (request) => {
       const history = historyText(request)
       const sessionId = firstSessionId(history)
-      const ref = lastRef(history)
+      const ref = searchRef(history)
       if (sessionId === undefined || ref === undefined) return undefined
-      return toolCallTurn([
-        { id: 'c7', name: 'webpage_input', args: { session_id: sessionId, action: 'fill', ref, value: question } },
-        { id: 'c8', name: 'webpage_input', args: { session_id: sessionId, action: 'press', ref, key: 'Enter' } },
-      ])
+      promptRef = ref
+      return toolCallTurn([{ id: 'c6', name: 'webpage_input', args: { session_id: sessionId, action: 'fill', ref, value: question } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
       if (sessionId === undefined) return undefined
-      return toolCallTurn([
-        { id: 'c9a', name: 'webpage_wait', args: { session_id: sessionId, time_ms: 4000 } },
-        { id: 'c9', name: 'webpage_snapshot', args: { session_id: sessionId } },
-      ])
+      return toolCallTurn([{ id: 'c7', name: 'webpage_snapshot', args: { session_id: sessionId } }])
+    },
+    (request) => {
+      const history = historyText(request)
+      const sessionId = firstSessionId(history)
+      const ref = searchRef(history) ?? promptRef
+      if (sessionId === undefined || ref === undefined) return undefined
+      return toolCallTurn([{ id: 'c8', name: 'webpage_input', args: { session_id: sessionId, action: 'press', ref, key: 'Enter' } }])
+    },
+    (request) => {
+      const sessionId = firstSessionId(historyText(request))
+      if (sessionId === undefined) return undefined
+      return toolCallTurn([{ id: 'c9a', name: 'webpage_wait', args: { session_id: sessionId, time_ms: 4000 } }])
+    },
+    (request) => {
+      const sessionId = firstSessionId(historyText(request))
+      if (sessionId === undefined) return undefined
+      return toolCallTurn([{ id: 'c9', name: 'webpage_snapshot', args: { session_id: sessionId } }])
     },
     (request) => {
       const history = historyText(request)
