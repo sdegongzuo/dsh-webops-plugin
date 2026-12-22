@@ -388,4 +388,34 @@ describe('任务上限淘汰与截图产物运行时回收', () => {
     const remaining = [a, b, c].filter(item => existsSync(item.path))
     expect(remaining.length).toBeLessThanOrEqual(1)
   })
+
+  it('readLod1 支持 query 关键词过滤，且过滤态只返回匹配条目关联的产物', () => {
+    const root = tempRoot()
+    const store = new GatewayRecordStore({ dataRoot: root, instanceId: 'inst' })
+    store.recordInvocation({
+      tool: 'webpage_screenshot',
+      args: { session_id: 't1', intent: '首页截图' },
+      response: okResponse({ session_id: 't1' }, { artifacts: [{ path: join(root, 'a.png'), name: 'a.png', mime: 'image/png', bytes: 1, sha256: '1'.repeat(64) }] }),
+      requestId: 'r-shot',
+      sessionShort: 'AAA',
+      source: 'MCP',
+    })
+    store.recordInvocation({
+      tool: 'webpage_tabs',
+      args: { action: 'close', session_ids: ['t2'] },
+      response: okResponse({ action: 'close', closed_session_ids: ['t2'] }),
+      requestId: 'r-close',
+      sessionShort: 'BBB',
+      source: 'CLI',
+    })
+    const filtered = store.readLod1({ query: 'batch=1' })
+    expect(filtered.total).toBe(1)
+    expect(filtered.entries[0]!.tab).toBe('#2')
+    expect(filtered.artifacts).toEqual([])
+    const shotFiltered = store.readLod1({ query: '首页截图' })
+    expect(shotFiltered.total).toBe(1)
+    expect(shotFiltered.artifacts).toHaveLength(1)
+    expect(shotFiltered.artifacts[0]!.name).toBe('a.png')
+    expect(store.readLod1().artifacts).toHaveLength(1)
+  })
 })

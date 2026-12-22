@@ -62,7 +62,7 @@ export function toolDescriptor(name: string, definition: ToolDefinition): Gatewa
     name,
     description: definition.description,
     parameters: definition.parameters,
-    ...(SENSITIVE.has(name) ? { safety: '该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。' } : {}),
+    ...(SENSITIVE.has(name) ? { safety: '高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。' } : {}),
   }
 }
 

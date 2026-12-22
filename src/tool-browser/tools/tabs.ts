@@ -178,7 +178,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       offset: { type: 'integer' },
       artifact_id: { type: 'string' },
       artifactId: { type: 'string' },
-      query: { type: 'string', description: 'records lod=0 keyword filter.' },
+      query: { type: 'string', description: 'records lod=0/1 keyword filter.' },
       intent: { type: 'string' },
     },
     output: {
@@ -215,6 +215,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
               ...(asString(args.session_short) === undefined ? {} : { sessionShort: asString(args.session_short)! }),
               ...(asString(args.status) === undefined ? {} : { status: asString(args.status)! }),
               ...(asString(args.tool) === undefined ? {} : { tool: asString(args.tool)! }),
+              ...(asString(args.query) === undefined ? {} : { query: asString(args.query)! }),
               ...(asNumber(args.since) === undefined ? {} : { since: asNumber(args.since)! }),
               ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }),
             })

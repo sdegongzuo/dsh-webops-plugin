@@ -368,11 +368,15 @@ export class GatewayRecordStore {
     leaseOwner?: string | undefined
     humanTakeover?: boolean
     intent?: string
+    prependAction?: RecordLastAction
   }): RecordTabHead | undefined {
     const tab = this.normalizeTab(tabId)
     if (tab === '-') return undefined
     const existing = this.head.tabs[tab]
     const now = this.now()
+    const lastActions = patch.prependAction === undefined
+      ? existing?.lastActions ?? []
+      : [patch.prependAction, ...(existing?.lastActions ?? [])].slice(0, 3)
     const next: RecordTabHead = {
       tab,
       ...(patch.origin !== undefined ? { origin: patch.origin } : existing?.origin === undefined ? {} : { origin: existing.origin }),
@@ -380,7 +384,7 @@ export class GatewayRecordStore {
       ...(patch.leaseOwner !== undefined ? { leaseOwner: patch.leaseOwner } : existing?.leaseOwner === undefined ? {} : { leaseOwner: existing.leaseOwner }),
       humanTakeover: patch.humanTakeover ?? existing?.humanTakeover ?? false,
       ...(patch.intent !== undefined ? { intent: patch.intent } : existing?.intent === undefined ? {} : { intent: existing.intent }),
-      lastActions: existing?.lastActions ?? [],
+      lastActions,
       updatedAt: now,
     }
     const tabs: Record<string, RecordTabHead> = { ...this.head.tabs, [tab]: next }
@@ -470,7 +474,6 @@ export class GatewayRecordStore {
     }
     this.appendLedger(entry, artifacts)
     if (tab !== '-') {
-      const existing = this.head.tabs[tab]
       const action: RecordLastAction = {
         time,
         ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
@@ -479,17 +482,13 @@ export class GatewayRecordStore {
         status: input.status,
         ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
       }
-      const updated = this.touchTab(tab, {
+      this.touchTab(tab, {
         ...(cleanIntent === undefined ? {} : { intent: cleanIntent }),
         ...(origin === undefined ? {} : { origin }),
         ...(title === undefined ? {} : { title }),
         ...(input.leaseOwner === undefined ? {} : { leaseOwner: input.leaseOwner }),
+        prependAction: action,
       })
-      if (updated !== undefined) {
-        const next: RecordTabHead = { ...updated, lastActions: [action, ...(existing?.lastActions ?? [])].slice(0, 3) }
-        this.head = { ...this.head, tabs: { ...this.head.tabs, [tab]: next } }
-        this.saveHead()
-      }
     }
     return entry
   }
@@ -604,22 +603,43 @@ export class GatewayRecordStore {
     readonly sessionShort?: string
     readonly status?: string
     readonly tool?: string
+    readonly query?: string
     readonly since?: number
     readonly limit?: number
   } = {}): RecordLod1 {
     const tab = options.tab === undefined ? undefined : this.normalizeTab(options.tab)
+    const query = options.query?.trim().toLowerCase()
+    const hasQuery = query !== undefined && query.length > 0
+    const isFiltered = tab !== undefined
+      || options.sessionShort !== undefined
+      || options.status !== undefined
+      || options.tool !== undefined
+      || options.since !== undefined
+      || hasQuery
     const filtered = this.ledger.filter(entry => {
       if (tab !== undefined && entry.tab !== tab) return false
       if (options.sessionShort !== undefined && entry.sessionShort !== options.sessionShort) return false
       if (options.status !== undefined && entry.status !== options.status) return false
       if (options.tool !== undefined && entry.tool !== options.tool) return false
       if (options.since !== undefined && entry.time < options.since) return false
+      if (hasQuery) {
+        const hay = [entry.tab, entry.tool, entry.summary, entry.origin, entry.title, entry.intent, entry.errorCode, entry.source, entry.sessionShort]
+          .filter((item): item is string => typeof item === 'string' && item.length > 0)
+          .join(' ')
+          .toLowerCase()
+        if (!hay.includes(query!)) return false
+      }
       return true
     })
     const limitRaw = options.limit ?? 50
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50
     const entries = filtered.slice(-limit).reverse()
-    const artifacts = [...this.artifacts.values()].map(({ path: _path, ...index }) => index)
+    const artifactList = isFiltered
+      ? [...new Set(entries.flatMap(entry => entry.artifactIds))]
+        .map(id => this.artifacts.get(id))
+        .filter((item): item is RecordArtifact => item !== undefined)
+      : [...this.artifacts.values()]
+    const artifacts = artifactList.map(({ path: _path, ...index }) => index)
     return {
       action: 'records',
       lod: 1,

@@ -118,15 +118,49 @@ function createGatewayHost(deps) {
     if (state.enabled) tabBar.webContents.send('dsh-control-state', controlState())
   }
 
+  function stateSignature(view) {
+    const first = view.events[0]
+    const last = view.events[view.events.length - 1]
+    return JSON.stringify([
+      view.enabled,
+      view.bootId,
+      view.seq,
+      view.running,
+      view.truncated,
+      view.events.length,
+      first?.seq ?? 0,
+      first?.status ?? '',
+      last?.seq ?? 0,
+      last?.status ?? '',
+      view.attribution,
+    ])
+  }
+
+  let lastSignature = stateSignature(state)
+
   function setState(raw) {
-    state = sanitizeState(raw)
+    const wasConnected = state.connected
+    const next = sanitizeState(raw)
+    const nextSignature = stateSignature(next)
+    const changed = nextSignature !== lastSignature || !wasConnected
+    if (changed) {
+      state = next
+      lastSignature = nextSignature
+    } else {
+      state.connected = true
+      state.lastPushAt = next.lastPushAt
+    }
     if (disconnectTimer !== undefined) clearTimeout(disconnectTimer)
-    disconnectTimer = setTimeout(() => {
-      disconnectTimer = undefined
-      state.connected = false
-      sendGatewayState()
-    }, DISCONNECT_AFTER_MS)
-    disconnectTimer.unref?.()
+    disconnectTimer = undefined
+    if (state.enabled) {
+      disconnectTimer = setTimeout(() => {
+        disconnectTimer = undefined
+        state.connected = false
+        sendGatewayState()
+      }, DISCONNECT_AFTER_MS)
+      disconnectTimer.unref?.()
+    }
+    if (!changed) return
     if (!state.enabled) closeGatewayTab()
     broadcastTabBar()
     sendGatewayState()

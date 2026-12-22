@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "b318f3da7e270ecda15e2230bf704b3059593bebf140a035df892204f1a48757",
+  "schemaHash": "dba9f2f2456101554e6d87ba6bc81a6f8c3619973b2c8e823bf8dfa487d3960b",
   "warnings": [],
   "tools": [
     {
@@ -67,7 +67,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         ],
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
+      "safety": "高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。"
     },
     {
       "name": "webpage_dialog",
@@ -132,7 +132,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         ],
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
+      "safety": "高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。"
     },
     {
       "name": "webpage_element",
@@ -226,7 +226,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         },
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
+      "safety": "高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。"
     },
     {
       "name": "webpage_find",
@@ -704,7 +704,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "query": {
             "type": "string",
-            "description": "records lod=0 keyword filter."
+            "description": "records lod=0/1 keyword filter."
           },
           "intent": {
             "type": "string"
@@ -818,7 +818,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         ],
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
+      "safety": "高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。"
     },
     {
       "name": "webpage_wait",

@@ -18,6 +18,7 @@ const VALUE_FLAGS = new Set([
   'instance', 'session', 'source', 'screenshot', 'view', 'section', 'max-lines', 'ref',
   'region-ref', 'action', 'scope', 'handoff-code', 'tab', 'args', 'code', 'result-id', 'offset',
   'mode', 'export-as', 'max-ops', 'lod', 'query', 'limit', 'intent',
+  'artifact-id', 'status', 'tool', 'session-short',
   'since', 'wait', 'timeout',
 ])
 const BOOLEAN_FLAGS = new Set([
@@ -107,7 +108,7 @@ function printHelp(out: (line: string) => void): void {
   out('  snapshot [--view content] [--section 标题] [--max-lines N] [--full] [--incremental] [--geometry]')
   out('  screenshot [--ref <ref>] [--full-page]')
   out('  execute [<code>] [--mode ...] [--result-id ...] [--offset N] [--export-as fmt] [--intent 意图]')
-  out('  tabs [--action list|claim|release|handoff|activate|close|records] [--scope held|available] [--tab id] [--lod 0|1|2] [--query 词] [--limit N]')
+  out('  tabs [--action list|claim|release|handoff|activate|close|records] [--scope held|available] [--tab id] [--lod 0|1|2] [--query 词] [--limit N] [--result-id id] [--offset N] [--artifact-id id]')
   out('  events [--since <cursor>] [--wait <name>] [--timeout <ms>]')
   out('  call <工具名> [JSON 参数 | --args JSON | 从 stdin 读取 JSON]')
   out('  release            释放当前 CLI 会话持有的标签')
@@ -184,6 +185,11 @@ export async function main(argv: readonly string[]): Promise<number> {
   const env = process.env
   const out = (line: string): void => { process.stdout.write(`${line}\n`) }
   const err = (line: string): void => { process.stderr.write(`${line}\n`) }
+  const screenshotPolicy = flagString(parsed, 'screenshot') ?? 'path'
+  if (screenshotPolicy !== 'path' && screenshotPolicy !== 'image' && screenshotPolicy !== 'both') {
+    err('--screenshot 只接受 path、image 或 both')
+    return 1
+  }
   const controller = new AbortController()
   let interrupted = false
   const onSignal = (): void => {
@@ -192,11 +198,6 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
   process.once('SIGINT', onSignal)
   process.once('SIGTERM', onSignal)
-  const screenshotPolicy = flagString(parsed, 'screenshot') ?? 'path'
-  if (screenshotPolicy !== 'path' && screenshotPolicy !== 'image' && screenshotPolicy !== 'both') {
-    err('--screenshot 只接受 path、image 或 both')
-    return 1
-  }
 
   try {
     const instanceId = resolveInstanceId(flagString(parsed, 'instance'), env)
@@ -455,6 +456,24 @@ export async function main(argv: readonly string[]): Promise<number> {
       const limit = parseIntFlag(parsed, 'limit', 1)
       if (!limit.ok) { err(limit.error); return 1 }
       if (limit.value !== undefined) toolArgs['limit'] = limit.value
+      if (action === 'records') {
+        for (const [flag, key] of [
+          ['result-id', 'result_id'],
+          ['artifact-id', 'artifact_id'],
+          ['status', 'status'],
+          ['tool', 'tool'],
+          ['session-short', 'session_short'],
+        ] as const) {
+          const value = flagString(parsed, flag)
+          if (value !== undefined) toolArgs[key] = value
+        }
+        const offset = parseIntFlag(parsed, 'offset', 0)
+        if (!offset.ok) { err(offset.error); return 1 }
+        if (offset.value !== undefined) toolArgs['offset'] = offset.value
+        const since = parseIntFlag(parsed, 'since', 0)
+        if (!since.ok) { err(since.error); return 1 }
+        if (since.value !== undefined) toolArgs['since'] = since.value
+      }
       return await callTool('webpage_tabs', toolArgs)
     }
     if (command === 'call') {

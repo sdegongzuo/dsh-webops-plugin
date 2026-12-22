@@ -370,11 +370,6 @@ export async function runMcp(): Promise<void> {
       lastBootId = next.file.bootId
       if (session !== undefined && session.bootId !== next.file.bootId) clearSession()
       await ensureSession(next)
-      if (refreshTimer !== undefined) {
-        clearInterval(refreshTimer)
-        refreshTimer = setInterval(() => { if (!online) void refreshOnline() }, RETRY_OFFLINE_MS)
-        refreshTimer.unref?.()
-      }
     } catch {
       if (online) {
         online = false
@@ -542,6 +537,7 @@ export async function runMcp(): Promise<void> {
     const taskId = view.taskId
     if (notifiedTasks.has(taskId)) return
     notifiedTasks.add(taskId)
+    pruneFinishedTasks()
     if (negotiatedCapabilities.events) return
     writeFrame({
       jsonrpc: '2.0',
@@ -705,20 +701,29 @@ export async function runMcp(): Promise<void> {
         elicitationId: request.id,
       }
     const outgoingRequest = requestElicitation(params, signal)
+    const gatewayPollAbort = new AbortController()
+    const forwardAbort = (): void => { gatewayPollAbort.abort() }
+    signal.addEventListener('abort', forwardAbort, { once: true })
+    if (signal.aborted) gatewayPollAbort.abort()
     const clientTask = outgoingRequest.promise.then(response => ({ kind: 'client' as const, response }))
-    const gatewayTask = waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
+    const gatewayTask = waitGatewayElicitation(activeClient, activeSession.token, request.id, gatewayPollAbort.signal)
       .then(response => ({ kind: 'gateway' as const, response }))
+    gatewayTask.catch(() => undefined)
     let winner: { kind: 'client'; response: { result?: unknown; error?: unknown } } | { kind: 'gateway'; response: GatewayInvokeResponse | GatewayTaskHandle }
     try {
       winner = await Promise.race([clientTask, gatewayTask])
     } catch (error) {
+      gatewayPollAbort.abort()
       outgoingRequest.cancel('gateway request failed')
       throw error
+    } finally {
+      signal.removeEventListener('abort', forwardAbort)
     }
     if (winner.kind === 'gateway') {
       outgoingRequest.cancel('gateway already resolved')
       return winner.response
     }
+    gatewayPollAbort.abort()
     if (winner.response.error !== undefined) {
       const status = await activeClient.respondElicitation(activeSession.token, request.id, { action: 'cancel' }, signal)
       if (status.request !== undefined) return status.request
@@ -899,7 +904,13 @@ export async function runMcp(): Promise<void> {
       if (view === undefined || (view.status !== 'working' && view.result === undefined)) {
         view = await client.getTask(active.token, taskId)
         const entry = tasks.get(taskId)
-        if (entry !== undefined) entry.view = view
+        if (entry !== undefined) {
+          entry.view = view
+          if (view.status !== 'working') {
+            stopTaskWatcher(entry)
+            pruneFinishedTasks()
+          }
+        }
       }
       if (view.status === 'working') {
         writeFrame({
@@ -1012,7 +1023,7 @@ export async function runMcp(): Promise<void> {
         result: {
           protocolVersion,
           capabilities,
-          serverInfo: { name: 'webops-mcp', version: '0.1.0' },
+          serverInfo: { name: 'webops-mcp', version: LOCAL_PLUGIN_VERSION ?? '0.1.0' },
           instructions: [currentCatalog().untrustedNotice, currentCatalog().guidance].join('\n'),
         },
       })
@@ -1059,7 +1070,6 @@ export async function runMcp(): Promise<void> {
 
   refreshTimer = setInterval(() => { if (!online && !shuttingDown) void refreshOnline() }, RETRY_OFFLINE_MS)
   refreshTimer.unref?.()
-  if (initialized) void refreshOnline()
   // 启动即尝试发现并建立会话；宿主未起时保持离线静态目录。
   void refreshOnline()
 
@@ -1093,7 +1103,7 @@ export async function runMcp(): Promise<void> {
 
   rl.on('close', () => { void shutdown() })
   process.once('SIGINT', () => { void shutdown() })
-  process.on('SIGTERM', () => { void shutdown() })
+  process.once('SIGTERM', () => { void shutdown() })
   // 避免未捕获的异步刷新错误污染 stdout。
   process.on('unhandledRejection', () => undefined)
 }

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import type { BrowserControlChange, BrowserRuntime, BrowserTabGone } from '../browser/index.ts'
@@ -54,6 +54,7 @@ import {
 import { executeSharedTool } from './tool-adapter.ts'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
+const MAX_SYNC_HASH_BYTES = 16 * 1024 * 1024
 const BODY_READ_TIMEOUT_MS = 5000
 const MAX_CONCURRENT_REQUESTS = 64
 const SESSION_TOKEN_LIMIT = 256
@@ -230,7 +231,7 @@ export class GatewayServer {
   private closing = false
   private timers: ReturnType<typeof setInterval>[] = []
   private currentCatalog: GatewayCatalogView
-  private catalogAt = 0
+  private lastSweepAt = 0
   private readonly log: (line: string) => void
 
   constructor(options: GatewayServerOptions) {
@@ -261,7 +262,6 @@ export class GatewayServer {
     })
     setActiveRecordStore(this.records)
     this.installBrowserSubscriptions()
-    this.catalogAt = Date.now()
   }
 
   private installBrowserSubscriptions(): void {
@@ -304,6 +304,10 @@ export class GatewayServer {
 
   private handleTabGone(event: BrowserTabGone): void {
     const sessionId = this.targetSessions.get(event.targetId)
+    if (event.reason === 'closed') {
+      this.targetSessions.delete(event.targetId)
+      this.lastHolders.delete(event.targetId)
+    }
     this.edge.emit({
       name: 'tab.crashed',
       ...(sessionId === undefined ? {} : { sessionId }),
@@ -486,14 +490,11 @@ export class GatewayServer {
       }
     }
     this.expireElicitations(now)
-    if (now - this.catalogAt > 2000) {
-      this.catalogAt = now
-      this.currentCatalog = buildCatalogView(this.options.definitions)
-      this.pushState()
-    } else {
-      this.pushState()
+    this.pushState()
+    if (now - this.lastSweepAt >= 60_000) {
+      this.lastSweepAt = now
+      this.artifacts.sweep(now)
     }
-    if (now % 60000 < 1000) this.artifacts.sweep(now)
   }
 
   private expireElicitations(now: number): void {
@@ -568,6 +569,9 @@ export class GatewayServer {
       if (oldest === undefined) break
       this.sessions.delete(oldest.sessionId)
       this.sessionByToken.delete(oldest.token)
+      for (const [targetId, ownerSessionId] of this.targetSessions) {
+        if (ownerSessionId === oldest.sessionId) this.targetSessions.delete(targetId)
+      }
     }
   }
 
@@ -616,7 +620,6 @@ export class GatewayServer {
 
   private catalogViewCached(): GatewayCatalogView {
     // 目录必须即时反映当前能力开关与授权；撤销敏感能力后旧客户端不能继续看到或调用它。
-    this.catalogAt = Date.now()
     this.currentCatalog = buildCatalogView(this.options.definitions)
     return this.currentCatalog
   }
@@ -943,7 +946,9 @@ export class GatewayServer {
       }
       const controller = new AbortController()
       let promoted = false
-      req.on('aborted', () => { controller.abort(new Error('client disconnected')) })
+      req.on('aborted', () => {
+        if (!promoted) controller.abort(new Error('client disconnected'))
+      })
       res.on('close', () => {
         if (!res.writableEnded && !promoted) controller.abort(new Error('client disconnected'))
       })
@@ -1144,7 +1149,7 @@ export class GatewayServer {
         : result.error?.code === 'BROWSER_HUMAN_HOLDING' ? 'human_takeover'
           : outcomeUnknown ? 'unknown' : 'error'
       const dataRecord = asRecord(result.value)
-      const resolvedTab = sanitizeTabId(args['session_id'] ?? dataRecord?.['session_id'])
+      const resolvedTab = sanitizeTabId(args['session_id'] ?? singleBatchTab ?? dataRecord?.['session_id'])
       const resolvedUrl = sanitizeEventUrl(dataRecord?.['url'] ?? args['url'])
         ?? (resolvedTab !== '-' ? this.records.headSnapshot().tabs[resolvedTab]?.origin : undefined)
       this.events.finish(requestId, {
@@ -1261,7 +1266,11 @@ export class GatewayServer {
       const path = typeof data['path'] === 'string' ? data['path'] : undefined
       let sha256: string | undefined
       if (path !== undefined) {
-        try { sha256 = createHash('sha256').update(readFileSync(path)).digest('hex') } catch { }
+        try {
+          if (statSync(path).size <= MAX_SYNC_HASH_BYTES) {
+            sha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
+          }
+        } catch { }
       }
       this.edge.emit({
         name: 'download.completed',
@@ -1481,6 +1490,7 @@ export class GatewayServer {
           pending.errorMessage = cancelled ? '敏感工具审批已取消或客户端未完成交互审批。' : '用户拒绝了敏感工具调用。'
           pending.finalResponse = denied('GATEWAY_TOOL_DENIED', reason)
           session.recent.set(pending.requestId, Promise.resolve(pending.finalResponse))
+          this.pruneRecent(session)
           try {
             this.records.recordAction({
               tool: pending.tool,
@@ -1503,6 +1513,7 @@ export class GatewayServer {
         const response = await this.invokeCore(session, pending.requestId, pending.tool, pending.args, controller, pending.screenshotPolicy, pending.caps)
         pending.finalResponse = response
         session.recent.set(pending.requestId, Promise.resolve(response))
+        this.pruneRecent(session)
         pending.status = response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
         if (response.error !== undefined) {
           pending.errorCode = response.error.code
@@ -1517,6 +1528,7 @@ export class GatewayServer {
         pending.errorMessage = '用户未交还控制权。'
         pending.finalResponse = pending.originalResponse ?? denied('BROWSER_HUMAN_HOLDING', '页面仍由人工控制，操作未派发。')
         session.recent.set(pending.requestId, Promise.resolve(pending.finalResponse))
+        this.pruneRecent(session)
         return
       }
       if (pending.tabId !== undefined && this.lastHolders.get(pending.tabId) !== 'agent') {
@@ -1534,6 +1546,7 @@ export class GatewayServer {
       }
       pending.finalResponse = response
       session.recent.set(pending.requestId, Promise.resolve(response))
+      this.pruneRecent(session)
       pending.status = response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
       if (response.error !== undefined) {
         pending.errorCode = response.error.code
@@ -1578,6 +1591,15 @@ export class GatewayServer {
     })
     res.flushHeaders?.()
     let closed = false
+    let state: EventStreamState | undefined
+    const closeStream = (): void => {
+      if (closed) return
+      closed = true
+      clearInterval(timer)
+      unsubscribe()
+      if (state !== undefined) this.eventStreams.delete(state)
+      if (!res.writableEnded && !res.destroyed) res.end()
+    }
     const writeEvent = (event: GatewayEdgeEvent): boolean => {
       if (closed || res.writableEnded || res.destroyed) return false
       if (event.sessionId !== session.sessionId) return false
@@ -1588,38 +1610,34 @@ export class GatewayServer {
         res.write(`id: ${String(event.cursor)}\nevent: ${event.name}\ndata: ${JSON.stringify(event)}\n\n`)
         return true
       } catch {
-        closed = true
+        closeStream()
         return false
       }
     }
     const unsubscribe = this.edge.subscribe(event => { writeEvent(event) })
     const timer = setInterval(() => {
-      if (closed || res.writableEnded || res.destroyed) return
+      if (closed || res.writableEnded || res.destroyed) {
+        closeStream()
+        return
+      }
       try {
         res.write(': ping\n\n')
       } catch {
-        closed = true
+        closeStream()
       }
     }, 15_000)
     timer.unref?.()
-    const state: EventStreamState = {
+    state = {
       res,
       sessionId: session.sessionId,
       names,
       timer,
       unsubscribe,
-      close: () => {
-        if (closed) return
-        closed = true
-        clearInterval(timer)
-        unsubscribe()
-        this.eventStreams.delete(state)
-        if (!res.writableEnded && !res.destroyed) res.end()
-      },
+      close: closeStream,
     }
     this.eventStreams.add(state)
-    res.on('close', () => { state.close() })
-    req.on('aborted', () => { state.close() })
+    res.on('close', closeStream)
+    req.on('aborted', closeStream)
     // 连接建立后注册监听，再顺序回放缓冲，避免回放与实时事件交错或漏发。
     for (const event of this.edge.since(lastCursor)) writeEvent(event)
   }

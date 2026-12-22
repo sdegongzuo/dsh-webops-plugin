@@ -74,8 +74,13 @@ export function saveStoredSession(instanceId: string, session: StoredCliSession,
     ...(session.lastTab === undefined ? {} : { lastTab: session.lastTab }),
     ...(session.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: session.heartbeatIntervalMs }),
   }
-  writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
-  renameSync(temp, path)
+  try {
+    writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
+    renameSync(temp, path)
+  } catch (error) {
+    try { unlinkSync(temp) } catch { }
+    throw error
+  }
 }
 
 export function removeStoredSession(instanceId: string, alias: string, env: NodeJS.ProcessEnv = process.env): void {
@@ -232,7 +237,8 @@ export function updateStoredLastTab(
   lastTab: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
+  if (lastTab === undefined) return
   const stored = loadStoredSession(instanceId, alias, env)
-  if (stored === undefined) return
-  saveStoredSession(instanceId, { ...stored, ...(lastTab === undefined ? {} : { lastTab }) }, env)
+  if (stored === undefined || stored.lastTab === lastTab) return
+  saveStoredSession(instanceId, { ...stored, lastTab }, env)
 }

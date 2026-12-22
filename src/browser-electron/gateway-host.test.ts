@@ -134,4 +134,27 @@ describe('gateway host bridge', () => {
     expect(cleaned.events).toEqual([])
     expect(cleaned.attribution).toEqual({})
   })
+
+  it('skips redundant IPC broadcasts when state signature is unchanged while resetting watchdog', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_700_000_000_000)
+    const h = harness()
+    h.setGatewayOpen(true)
+    h.host.setState(sample())
+    const initialCount = h.sent.length
+    expect(initialCount).toBeGreaterThan(0)
+    // 连续推送相同内容仅续期看门狗，不重复广播 IPC。
+    vi.advanceTimersByTime(3_000)
+    h.host.setState(sample({ updatedAt: 1_700_000_003_000 }))
+    expect(h.sent.length).toBe(initialCount)
+    vi.advanceTimersByTime(5_999)
+    expect(h.host.getState().connected).toBe(true)
+    // 一旦发生断连，即使后续恢复推送相同内容也要立即重新广播 connected=true。
+    vi.advanceTimersByTime(1)
+    expect(h.host.getState().connected).toBe(false)
+    const offlineCount = h.sent.length
+    h.host.setState(sample({ updatedAt: 1_700_000_009_000 }))
+    expect(h.sent.length).toBeGreaterThan(offlineCount)
+    expect(h.host.getState().connected).toBe(true)
+  })
 })

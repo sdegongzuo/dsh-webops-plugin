@@ -107,7 +107,6 @@ export async function executeSharedTool(input: {
     failed = true
     thrown = error
   }
-  const signalAborted = signal.aborted
   if (!failed) {
     const render = definition.output.render?.bind(definition.output)
     let rawBlocks: unknown
@@ -122,7 +121,7 @@ export async function executeSharedTool(input: {
     try {
       const projected = definition.projectContent?.(exec as never, result)
       if (projected !== undefined) rawBlocks = projected
-      const finalized = definition.finalizeContent?.(exec as never, { ...result, content: projected ?? rawBlocks } as never)
+      const finalized = definition.finalizeContent?.(exec as never, { ...result, content: rawBlocks } as never)
       if (finalized !== undefined) rawBlocks = finalized
     } catch {
     }

@@ -146,7 +146,14 @@ export function probeGateway(file: GatewayDiscoveryFile, timeoutMs = 1500): Prom
     }, response => {
       let body = ''
       response.setEncoding('utf8')
-      response.on('data', (chunk: string) => { if (body.length < 16_384) body += chunk })
+      response.on('data', (chunk: string) => {
+        if (body.length + chunk.length > 16_384) {
+          response.destroy()
+          finish(unreachable())
+          return
+        }
+        body += chunk
+      })
       response.on('end', () => {
         if (response.statusCode !== 200) {
           finish(unreachable())
@@ -256,10 +263,15 @@ export async function publishDiscovery(input: {
       startedAt: Date.now(),
       token: input.token,
     }
-    // 临时文件与目标同目录同私有权限，再原子替换。
+    // 临时文件与目标同目录同私有权限，再原子替换；异常时回收残留临时文件。
     const tempPath = `${path}.${randomBytes(6).toString('hex')}.tmp`
-    writeFileSync(tempPath, JSON.stringify(file), { mode: 0o600, flag: 'wx' })
-    renameSync(tempPath, path)
+    try {
+      writeFileSync(tempPath, JSON.stringify(file), { mode: 0o600, flag: 'wx' })
+      renameSync(tempPath, path)
+    } catch (error) {
+      try { unlinkSync(tempPath) } catch { }
+      throw error
+    }
     let cleaned = false
     return {
       file,
