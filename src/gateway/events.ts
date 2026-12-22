@@ -41,12 +41,43 @@ function clip(value: string, limit: number): string {
 
 export function sanitizeSummary(tool: string, args: Record<string, unknown>): string {
   const safeTool = tool.replace(/[^A-Za-z0-9_]/gu, '').slice(0, 48)
-  const action = typeof args['action'] === 'string' && /^[A-Za-z0-9_-]{1,24}$/u.test(args['action'])
-    ? args['action']
+  const enumField = (key: string): string | undefined => {
+    const value = args[key]
+    return typeof value === 'string' && /^[A-Za-z0-9_-]{1,24}$/u.test(value) ? value : undefined
+  }
+  const action = enumField('action')
+  const scope = enumField('scope')
+  const history = enumField('history')
+  const view = enumField('view')
+  const mode = enumField('mode')
+  const help = enumField('help')
+  const lod = typeof args['lod'] === 'number' && Number.isInteger(args['lod']) && args['lod'] >= 0 && args['lod'] <= 2
+    ? `lod=${String(args['lod'])}`
+    : undefined
+  const timeMs = typeof args['time_ms'] === 'number' && Number.isFinite(args['time_ms']) && args['time_ms'] >= 0
+    ? `time=${String(Math.round(args['time_ms']))}ms`
+    : undefined
+  const newTab = args['new_tab'] === true ? 'new_tab' : undefined
+  const batchClose = Array.isArray(args['session_ids']) && args['session_ids'].length > 0
+    ? `batch=${String(args['session_ids'].length)}`
     : undefined
   const hasRef = typeof args['ref'] === 'string' && /^(ref:)?e[0-9]+$/u.test(args['ref'])
   const region = typeof args['region_ref'] === 'string'
-  const pieces = [safeTool, ...(action === undefined ? [] : [action]), ...(hasRef ? ['ref'] : []), ...(region ? ['region_ref'] : [])]
+  const pieces = [
+    safeTool,
+    ...(action === undefined ? [] : [action]),
+    ...(scope === undefined ? [] : [scope]),
+    ...(lod === undefined ? [] : [lod]),
+    ...(history === undefined ? [] : [history]),
+    ...(view === undefined ? [] : [view]),
+    ...(mode === undefined ? [] : [mode]),
+    ...(help === undefined ? [] : [`help=${help}`]),
+    ...(newTab === undefined ? [] : [newTab]),
+    ...(batchClose === undefined ? [] : [batchClose]),
+    ...(timeMs === undefined ? [] : [timeMs]),
+    ...(hasRef ? ['ref'] : []),
+    ...(region ? ['region_ref'] : []),
+  ]
   // 专门不记录 URL 参数、脚本、表单值、文件路径或原始返回。
   return clip(pieces.join(' '), SUMMARY_LIMIT)
 }
