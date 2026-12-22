@@ -39,9 +39,7 @@ import {
   type BrowserDownloadRequest,
   type BrowserDownloadResult,
   type BrowserTextBaseline,
-  type BrowserKeyModifier,
 } from '../browser/types.ts'
-import { planComposition, type ComposeOptions } from '../browser/compose.ts'
 import { RefAllocator, RefRegistry, type RefTarget } from './refs.ts'
 import { ConsoleCollector } from './console.ts'
 import { scriptInput } from '../browser/script-input.ts'
@@ -51,7 +49,6 @@ import { SessionDirtyTracker } from './dirty.ts'
 import { attachDialogTracker, type DialogTracker } from './dialog-tracker.ts'
 import { handlePageDialog } from './page-dialog.ts'
 import { sendDownload, setPageFiles } from './page-files.ts'
-import { extractEvaluateException } from './execute.ts'
 import {
   CDP_PROVIDER_ID,
   type ResolvedConfig,
@@ -59,7 +56,6 @@ import {
   DEFAULT_CONFIG,
   TAB_OPEN_WATCH_MS,
   TAB_OPEN_WATCH_POLL_MS,
-  WHEEL_ACK_TIMEOUT_MS,
   MAX_WAIT_TIME_MS,
 } from './provider-config.ts'
 import {
@@ -70,7 +66,6 @@ import {
   type NavigationHistoryResult,
   type BrowserHolder,
   type HitTestOutcome,
-  type EvaluateResult,
 } from './provider-session.ts'
 import { PageNavigation } from './page-navigation.ts'
 import { PageObservation } from './page-observation.ts'
@@ -78,10 +73,17 @@ import { PageNodes } from './page-nodes.ts'
 import { PageExecution } from './page-execution.ts'
 import { PageWait } from './page-wait.ts'
 import { pollUntil, delay } from './polling.ts'
-import { normalizeLimit, describeKey, rejectFill } from './provider-helpers.ts'
-import { dispatchKeyPress } from './keyboard-actions.ts'
-import { FILL_FUNCTION, COMPOSE_PREP_FUNCTION } from './page-scripts.ts'
+import { normalizeLimit } from './provider-helpers.ts'
 import { performClick, performDrag, performHold, performHover, performTouch, type PointerEnv } from './pointer-actions.ts'
+import {
+  ensureInputDispatchable,
+  performCompose,
+  performFill,
+  performPress,
+  performScroll,
+  waitForInputFrames,
+  type InputActionEnv,
+} from './input-actions.ts'
 
 export {
   CDP_PROVIDER_ID,
@@ -663,16 +665,16 @@ export class CdpBrowserProvider implements BrowserProvider {
           ...request.durationMs !== undefined ? { durationMs: request.durationMs } : {},
         }, signal)
       case 'fill':
-        return this.fill(session, request.ref, request.value, signal, executionBatch)
+        return performFill(this.inputEnv(executionBatch), session, request.ref, request.value, signal)
       case 'compose':
-        return this.compose(session, request.ref, request.value, {
+        return performCompose(this.inputEnv(executionBatch), session, request.ref, request.value, {
           ...request.steps !== undefined ? { steps: request.steps } : {},
           ...request.cancel === true ? { cancel: true } : {},
-        }, signal, executionBatch)
+        }, signal)
       case 'press':
-        return this.press(session, request.ref, request.key, request.modifiers, signal, executionBatch)
+        return performPress(this.inputEnv(executionBatch), session, request.ref, request.key, request.modifiers, signal)
       case 'scroll':
-        return this.scroll(session, request.ref, request.deltaX, request.deltaY, signal)
+        return performScroll(this.inputEnv(executionBatch), session, request.ref, request.deltaX, request.deltaY, signal)
       case 'wait':
         return this.waiting.wait(session, request, signal)
     }
@@ -1103,15 +1105,30 @@ export class CdpBrowserProvider implements BrowserProvider {
     return changed === undefined ? {} : { pageChanged: changed }
   }
 
+  private inputEnv(executionBatch?: symbol): InputActionEnv {
+    return {
+      commandTimeoutMs: this.config.commandTimeoutMs,
+      transport: this.transport,
+      nodes: this.nodes,
+      navigation: this.navigation,
+      executionBatch,
+      acquireWindowInput: (tabId, signal) => this.acquireWindowInput(tabId, signal),
+      assertWritable: (session, allowHuman, requireReady, batch) => { this.assertWritable(session, allowHuman, requireReady, batch) },
+      assertInputNotRevoked: (lease) => { this.assertInputNotRevoked(lease) },
+      assertInteractive: (target, action) => { this.assertInteractive(target, action) },
+    }
+  }
+
   private pointerEnv(executionBatch?: symbol): PointerEnv {
+    const input = this.inputEnv(executionBatch)
     return {
       commandTimeoutMs: this.config.commandTimeoutMs,
       assertInteractive: (target, action) => { this.assertInteractive(target, action) },
       assertWritable: (session) => { this.assertWritable(session, false, true, executionBatch) },
       assertInputNotRevoked: (lease) => { this.assertInputNotRevoked(lease) },
       acquireWindowInput: (tabId, signal) => this.acquireWindowInput(tabId, signal),
-      ensureInputDispatchable: (session, signal, allowActivation, ticket) => this.ensureInputDispatchable(session, signal, allowActivation, ticket),
-      waitForInputFrames: (session, signal) => this.waitForInputFrames(session, signal),
+      ensureInputDispatchable: (session, signal, allowActivation, ticket) => ensureInputDispatchable(input, session, signal, allowActivation, ticket),
+      waitForInputFrames: (session, signal) => waitForInputFrames(input, session, signal),
       occludedMessage: (hit) => this.occludedMessage(hit),
       nodes: this.nodes,
       settle: (session, action, beforeUrl, awaitNavigation, signal) => this.navigation.settleMutation(session, action, beforeUrl, awaitNavigation, signal),
@@ -1175,452 +1192,6 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
   }
 
-  private async fill(
-    session: SessionState,
-    ref: string,
-    value: string,
-    signal?: AbortSignal,
-    executionBatch?: symbol,
-  ): Promise<BrowserMutationResult> {
-    const beforeUrl = session.url
-    this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=fill')
-    let objectId: string | undefined
-    let inputKind: 'value' | 'select' | 'contenteditable' | undefined
-    let targetWarning: string | undefined
-    try {
-      const lease = await this.acquireWindowInput(session.targetId, signal)
-      try {
-        this.assertWritable(session, false, true, executionBatch)
-        if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
-        await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
-        const frameTarget = session.refs.resolve(ref)
-        objectId = await this.nodes.resolveObjectId(session, ref, signal)
-        const outcome = await session.connection.send<EvaluateResult>(
-          'Runtime.callFunctionOn',
-          { objectId, functionDeclaration: FILL_FUNCTION, arguments: [{ value }, { value: true }], returnByValue: true },
-          {
-            signal,
-            timeoutMs: this.config.commandTimeoutMs,
-            ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
-          },
-        )
-        const rawFilled = outcome.result?.value
-        const filled = typeof rawFilled === 'object' && rawFilled !== null
-          ? (rawFilled as { status?: unknown }).status
-          : rawFilled
-        targetWarning = typeof rawFilled === 'object' && rawFilled !== null
-          && typeof (rawFilled as { targetWarning?: unknown }).targetWarning === 'string'
-          ? (rawFilled as { targetWarning: string }).targetWarning
-          : undefined
-        if (filled === 'select-miss') {
-          throw new BrowserError(
-            'webpage_input action=fill did not change the dropdown: no option value or label matched the requested text. '
-            + 'Existing options were left intact and nothing was written. Choose a value or label from the latest snapshot.',
-            'BROWSER_OPTION_NOT_FOUND',
-            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve' },
-          )
-        }
-        if (filled !== 'value' && filled !== 'select' && filled !== 'editable') {
-          throw rejectFill(filled)
-        }
-        inputKind = filled === 'editable' ? 'contenteditable' : filled
-        await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
-        this.assertWritable(session, false, true, executionBatch)
-        this.assertInputNotRevoked(lease)
-        if (filled === 'editable') {
-          await session.connection.send(
-            'Input.insertText',
-            { text: value },
-            {
-              signal,
-              timeoutMs: this.config.commandTimeoutMs,
-              ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
-            },
-          )
-        }
-      } finally {
-        if (lease !== undefined) {
-          session.connection.setWindowTicket(undefined)
-          await lease.release()
-        }
-      }
-    } finally {
-      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
-    }
-    const settled = await this.navigation.settleMutation(session, 'fill', beforeUrl, false, signal)
-    return {
-      ...settled,
-      ...inputKind !== undefined ? { inputKind } : {},
-      ...targetWarning !== undefined ? { targetWarning } : {},
-    }
-  }
-
-  private async compose(
-    session: SessionState,
-    ref: string,
-    value: string,
-    options: ComposeOptions,
-    signal?: AbortSignal,
-    executionBatch?: symbol,
-  ): Promise<BrowserMutationResult> {
-    const beforeUrl = session.url
-    this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=compose')
-    if (value.length === 0) {
-      throw new BrowserError(
-        'webpage_input action=compose needs a non-empty value; nothing was focused or typed.',
-        'BROWSER_PROTOCOL_ERROR',
-        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
-      )
-    }
-    const plan = planComposition(value, options)
-    if (!plan.ok) {
-      const detail = plan.error === 'invalid-steps'
-        ? 'steps must contain 1 to 32 non-empty strings'
-        : 'steps plus the final value must contain at most 32 candidates'
-      throw new BrowserError(
-        `webpage_input action=compose ${detail}; nothing was focused or typed.`,
-        'BROWSER_PROTOCOL_ERROR',
-        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
-      )
-    }
-    const cancel = plan.outcome === 'cancelled'
-    const candidates = plan.candidates
-    let updates = 0
-    let objectId: string | undefined
-    try {
-      const lease = await this.acquireWindowInput(session.targetId, signal)
-      try {
-        this.assertWritable(session, false, true, executionBatch)
-        if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
-        await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
-        const frameTarget = session.refs.resolve(ref)
-        objectId = await this.nodes.resolveObjectId(session, ref, signal)
-        const frameOptions = {
-          signal,
-          timeoutMs: this.config.commandTimeoutMs,
-          ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
-        }
-        const preparedOutcome = await session.connection.send<EvaluateResult>(
-          'Runtime.callFunctionOn',
-          {
-            objectId,
-            functionDeclaration: COMPOSE_PREP_FUNCTION,
-            arguments: [{ value }, { value: cancel ? 'cancel' : 'commit' }],
-            returnByValue: true,
-          },
-          frameOptions,
-        )
-        const prepared = preparedOutcome.result?.value
-        if (prepared !== 'value' && prepared !== 'editable') {
-          const reason = prepared === 'disabled'
-            ? 'the control is disabled'
-            : prepared === 'readonly'
-              ? 'the control is read-only'
-              : prepared === 'maxlength'
-                ? 'the text is longer than the control maxlength (UTF-16 code units)'
-                : prepared === 'cancel-unsupported'
-                  ? 'the control does not support caret placement for cancel'
-                  : 'the target does not accept text'
-          throw new BrowserError(
-            `webpage_input action=compose was not dispatched: ${reason}. The current value was left unchanged, and no composition or input event was sent.`,
-            'BROWSER_FILL_REJECTED',
-            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
-          )
-        }
-        await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
-        let composing = false
-        try {
-          for (const candidate of candidates) {
-            this.assertWritable(session, false, true, executionBatch)
-            this.assertInputNotRevoked(lease)
-            composing = true
-            await session.connection.send(
-              'Input.imeSetComposition',
-              { text: candidate, selectionStart: candidate.length, selectionEnd: candidate.length },
-              frameOptions,
-            )
-            updates += 1
-          }
-          this.assertWritable(session, false, true, executionBatch)
-          this.assertInputNotRevoked(lease)
-          if (cancel) {
-            await session.connection.send(
-              'Input.imeSetComposition',
-              { text: '', selectionStart: 0, selectionEnd: 0 },
-              frameOptions,
-            )
-          } else {
-            await session.connection.send('Input.insertText', { text: value }, frameOptions)
-          }
-          composing = false
-        } catch (error) {
-          if (composing) {
-            try {
-              await session.connection.send(
-                'Input.imeSetComposition',
-                { text: '', selectionStart: 0, selectionEnd: 0 },
-                frameOptions,
-              )
-            } catch {}
-          }
-          throw error
-        }
-      } finally {
-        if (lease !== undefined) {
-          session.connection.setWindowTicket(undefined)
-          await lease.release()
-        }
-      }
-    } finally {
-      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
-    }
-    const settled = await this.navigation.settleMutation(session, 'compose', beforeUrl, false, signal)
-    return {
-      ...settled,
-      inputKind: 'compose',
-      composition: { candidateSteps: updates, outcome: plan.outcome },
-    }
-  }
-
-  private async press(
-    session: SessionState,
-    ref: string,
-    key: string,
-    modifiers?: readonly BrowserKeyModifier[],
-    signal?: AbortSignal,
-    executionBatch?: symbol,
-  ): Promise<BrowserMutationResult> {
-    const beforeUrl = session.url
-    describeKey(key)
-    this.assertInteractive(session.refs.resolve(ref), 'webpage_input action=press')
-    let objectId: string | undefined
-    try {
-      const lease = await this.acquireWindowInput(session.targetId, signal)
-      try {
-        this.assertWritable(session, false, true, executionBatch)
-        if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
-        await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
-        const frameTarget = session.refs.resolve(ref)
-        objectId = await this.nodes.resolveObjectId(session, ref, signal)
-        const options = { signal, timeoutMs: this.config.commandTimeoutMs }
-        const focusOptions = {
-          ...options,
-          ...frameTarget.cdpSessionId !== undefined ? { sessionId: frameTarget.cdpSessionId } : {},
-        }
-        await session.connection.send(
-          'Runtime.callFunctionOn',
-          { objectId, functionDeclaration: 'function () { this.focus(); }', returnByValue: true },
-          focusOptions,
-        )
-        await this.transport.projectTyping?.(session.targetId, objectId).catch(() => undefined)
-        this.assertWritable(session, false, true, executionBatch)
-        await dispatchKeyPress(
-          session.connection,
-          key,
-          modifiers,
-          options,
-          () => { this.assertInputNotRevoked(lease) },
-        )
-      } catch (error) {
-        this.assertInputNotRevoked(lease)
-        throw error
-      } finally {
-        if (lease !== undefined) {
-          session.connection.setWindowTicket(undefined)
-          await lease.release()
-        }
-      }
-    } finally {
-      if (objectId !== undefined) this.nodes.releaseObject(session, objectId, signal)
-    }
-    return this.navigation.settleMutation(session, 'press', beforeUrl, true, signal)
-  }
-
-  private async scroll(
-    session: SessionState,
-    ref: string | undefined,
-    deltaX: number | undefined,
-    deltaY: number | undefined,
-    signal?: AbortSignal,
-  ): Promise<BrowserMutationResult> {
-    const dx = typeof deltaX === 'number' && Number.isFinite(deltaX) ? deltaX : 0
-    const dy = typeof deltaY === 'number' && Number.isFinite(deltaY) ? deltaY : 0
-    if (dx === 0 && dy === 0) {
-      throw new BrowserError('webpage_mouse action=scroll needs a non-zero deltaX or deltaY', 'BROWSER_PROTOCOL_ERROR')
-    }
-    const lease = await this.acquireWindowInput(session.targetId, signal)
-    try {
-      if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
-      await this.ensureForeground(session, signal, lease?.ticket)
-      const beforeUrl = session.url
-      const point = ref === undefined
-        ? await this.nodes.viewportCenter(session, signal)
-        : await (async (): Promise<{ x: number; y: number }> => {
-          const scrollTarget = session.refs.resolve(ref)
-          const objectId = await this.nodes.resolveObjectId(session, ref, signal)
-          try {
-            const framed = await this.nodes.frameClickPoint(session, scrollTarget, objectId, signal)
-            if (framed !== undefined) return { x: framed.x + framed.width / 2, y: framed.y + framed.height / 2 }
-            const box = await this.nodes.elementViewportBox(session, objectId, signal, true, 'visible', scrollTarget.cdpSessionId)
-            return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-          } finally {
-            this.nodes.releaseObject(session, objectId, signal)
-          }
-        })()
-      const before = await this.readScrollPosition(session, signal)
-      const acked = await this.dispatchWheel(session, point, dx, dy, signal)
-      const result = await this.navigation.settleMutation(session, 'scroll', beforeUrl, false, signal)
-      const after = await this.readScrollPosition(session, signal)
-      return {
-        ...(acked ? result : { ...result, unconfirmed: true }),
-        ...after !== undefined ? { scrollTop: after.top, scrollHeight: after.height } : {},
-        ...before !== undefined && after !== undefined ? { scrollMoved: before.top !== after.top } : {},
-      }
-    } finally {
-      if (lease !== undefined) {
-        session.connection.setWindowTicket(undefined)
-        await lease.release()
-      }
-    }
-  }
-
-  private async ensureForeground(session: SessionState, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<void> {
-    const activeTargetId = this.transport.activeTargetId
-    if (activeTargetId === undefined) return
-    const activeId = await activeTargetId.call(this.transport).catch(() => undefined)
-    if (activeId === undefined || activeId === session.targetId) return
-    const activate = this.transport.activateTarget
-    if (activate === undefined) {
-      throw new BrowserError(
-        `session_id=${session.targetId} is in the background; `
-        + 'run webpage_tabs(action=activate, session_id=...) first, then scroll again',
-        'BROWSER_NOT_IMPLEMENTED',
-      )
-    }
-    await activate.call(this.transport, session.targetId, signal, ticket)
-  }
-
-  private async readScrollPosition(
-    session: SessionState,
-    signal?: AbortSignal,
-  ): Promise<{ top: number; height: number } | undefined> {
-    try {
-      const evaluated = await session.connection.send<EvaluateResult>(
-        'Runtime.evaluate',
-        {
-          expression: '({ top: document.scrollingElement ? document.scrollingElement.scrollTop : window.scrollY,'
-            + ' height: document.scrollingElement ? document.scrollingElement.scrollHeight : document.documentElement.scrollHeight })',
-          returnByValue: true,
-        },
-        { signal, timeoutMs: this.config.commandTimeoutMs },
-      )
-      const value = evaluated.result?.value
-      if (typeof value !== 'object' || value === null) return undefined
-      const record = value as { top?: unknown; height?: unknown }
-      if (typeof record.top !== 'number' || typeof record.height !== 'number') return undefined
-      if (!Number.isFinite(record.top) || !Number.isFinite(record.height)) return undefined
-      return { top: Math.round(record.top), height: Math.round(record.height) }
-    } catch (error) {
-      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
-      if (signal?.aborted === true) throw error
-      return undefined
-    }
-  }
-
-  private async readVisibilityState(session: SessionState, signal?: AbortSignal): Promise<string | undefined> {
-    try {
-      const evaluated = await session.connection.send<EvaluateResult>(
-        'Runtime.evaluate',
-        { expression: 'document.visibilityState', returnByValue: true },
-        { signal, timeoutMs: this.config.commandTimeoutMs },
-      )
-      return typeof evaluated.result?.value === 'string' ? evaluated.result.value : undefined
-    } catch {
-      return undefined
-    }
-  }
-
-  private async waitForInputFrames(session: SessionState, signal?: AbortSignal): Promise<void> {
-    const evaluated = await session.connection.send<EvaluateResult>(
-      'Runtime.evaluate',
-      {
-        expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
-        awaitPromise: true,
-        returnByValue: true,
-      },
-      { signal, timeoutMs: this.config.commandTimeoutMs },
-    )
-    if (extractEvaluateException(evaluated) !== undefined || evaluated.result?.value !== true) {
-      throw new BrowserError(
-        'the visible page did not confirm input frame readiness; no mouse event was dispatched',
-        'BROWSER_PROTOCOL_ERROR',
-      )
-    }
-  }
-
-  private async ensureInputDispatchable(session: SessionState, signal?: AbortSignal, allowActivation = true, ticket?: CdpWindowTicket): Promise<void> {
-    const state = await this.readVisibilityState(session, signal)
-    if (state === undefined || state === 'visible') return
-    if (!allowActivation) {
-      throw new BrowserError(
-        `session_id=${session.targetId} became visibilityState=${state} after the click position was measured. `
-          + 'No mouse event was dispatched; activate the tab and retry once so scrolling and hit testing '
-          + 'start from the current visible layout.',
-        'BROWSER_TAB_NOT_VISIBLE',
-      )
-    }
-    const activate = this.transport.activateTarget
-    if (activate === undefined) {
-      throw new BrowserError(
-        `session_id=${session.targetId} is not visible (visibilityState=${state}); real input only lands on a `
-          + `visible tab — run webpage_tabs(action=activate, session_id=${session.targetId}) first, then retry`,
-        'BROWSER_TAB_NOT_VISIBLE',
-      )
-    }
-    await activate.call(this.transport, session.targetId, signal, ticket)
-    let last = state
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const probe = await this.readVisibilityState(session, signal)
-      if (probe === 'visible') return
-      if (probe !== undefined) last = probe
-      await delay(40, signal)
-    }
-    throw new BrowserError(
-      `session_id=${session.targetId} stayed visibilityState=${last} after activation — the controlled "dsh网页窗口" window is `
-        + 'probably minimized or not shown. No input event was dispatched; ask the user to restore "dsh网页窗口" '
-        + '(or click "打开网页窗口"), do not use desktop CUA to search other browsers (Chrome/Brave/Edge), then retry.',
-      'BROWSER_TAB_NOT_VISIBLE',
-    )
-  }
-
-  private async dispatchWheel(
-    session: SessionState,
-    point: { x: number; y: number },
-    deltaX: number,
-    deltaY: number,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(resolve, WHEEL_ACK_TIMEOUT_MS, 'timeout')
-    })
-    const sent = session.connection.send('Input.dispatchMouseEvent', {
-      type: 'mouseWheel',
-      x: point.x,
-      y: point.y,
-      deltaX,
-      deltaY,
-    }, { signal }).then((): 'acked' => 'acked').catch((error: unknown) => ({ failed: error }))
-    try {
-      const outcome = await Promise.race([sent, timeout])
-      if (outcome === 'acked') return true
-      if (outcome === 'timeout') return false
-      throw outcome.failed
-    } finally {
-      if (timer !== undefined) clearTimeout(timer)
-    }
-  }
-
   private async listTabs(signal?: AbortSignal): Promise<readonly BrowserTabInfo[]> {
     const activeId = this.transport.activeTargetId === undefined
       ? undefined
@@ -1639,7 +1210,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const lease = await this.acquireWindowInput(session.targetId, signal)
     try {
       if (lease !== undefined) session.connection.setWindowTicket(lease.ticket)
-      await this.ensureInputDispatchable(session, signal, true, lease?.ticket)
+      await ensureInputDispatchable(this.inputEnv(), session, signal, true, lease?.ticket)
       return await this.nodes.locate(session, request, signal)
     } finally {
       if (lease !== undefined) {

@@ -226,8 +226,11 @@ export class GatewayRecordStore {
   private readonly resultReader: GatewayResultReader | undefined
   private readonly asyncHead: boolean
   private headDirty = false
+  private headGen = 0
   private headTimer: ReturnType<typeof setTimeout> | undefined
   private headWriteChain: Promise<void> = Promise.resolve()
+  private rotatedCounts: number[] = []
+  private readonly entryArtifacts = new Map<string, readonly RecordArtifact[]>()
 
   constructor(options: {
     readonly dataRoot: string
@@ -280,6 +283,8 @@ export class GatewayRecordStore {
     this.ledger = []
     this.ledgerLines = 0
     this.ledgerBytes = 0
+    this.rotatedCounts = []
+    this.entryArtifacts.clear()
     this.artifacts.clear()
     const seen = new Set<string>()
     const files = [
@@ -295,6 +300,7 @@ export class GatewayRecordStore {
         continue
       }
       const active = file === this.ledgerPath
+      let fileAccepted = 0
       for (const line of content.split(/\r?\n/u)) {
         if (line.trim() === '') continue
         if (active) this.ledgerLines += 1
@@ -304,25 +310,61 @@ export class GatewayRecordStore {
           if (seen.has(parsed.eventId)) continue
           seen.add(parsed.eventId)
           this.ledger.push(parsed)
+          fileAccepted += 1
           this.indexArtifactsFromEntry(parsed)
         } catch { }
       }
+      if (!active) this.rotatedCounts.push(fileAccepted)
     }
-    if (this.ledger.length > RECORD_MEMORY_ENTRIES) this.ledger.splice(0, this.ledger.length - RECORD_MEMORY_ENTRIES)
+    this.trimLedgerMemory()
+  }
+
+  private trimLedgerMemory(): void {
+    if (this.ledger.length <= RECORD_MEMORY_ENTRIES) return
+    const overflow = this.ledger.length - RECORD_MEMORY_ENTRIES
+    const evicted = this.ledger.splice(0, overflow)
+    for (const entry of evicted) this.entryArtifacts.delete(entry.eventId)
+    let remaining = overflow
+    while (remaining > 0 && this.rotatedCounts.length > 0) {
+      const head = this.rotatedCounts[0]!
+      if (head <= remaining) {
+        remaining -= head
+        this.rotatedCounts.shift()
+      } else {
+        this.rotatedCounts[0] = head - remaining
+        remaining = 0
+      }
+    }
+    this.rebuildArtifactIndex()
+  }
+
+  private rebuildArtifactIndex(): void {
+    this.artifacts.clear()
+    for (const entry of this.ledger) {
+      const items = this.entryArtifacts.get(entry.eventId)
+      if (items === undefined) continue
+      for (const item of items) this.artifacts.set(item.artifactId, item)
+    }
   }
 
   private indexArtifactsFromEntry(entry: RecordLedgerEntry): void {
     const raw = entry as unknown as Record<string, unknown>
     if (!Array.isArray(raw['artifacts'])) return
+    const list: RecordArtifact[] = []
     for (const candidate of raw['artifacts']) {
       if (candidate === null || typeof candidate !== 'object') continue
       const item = candidate as RecordArtifact
-      if (typeof item.artifactId === 'string') this.artifacts.set(item.artifactId, item)
+      if (typeof item.artifactId === 'string') {
+        list.push(item)
+        this.artifacts.set(item.artifactId, item)
+      }
     }
+    if (list.length > 0) this.entryArtifacts.set(entry.eventId, list)
   }
 
   private saveHead(): void {
     this.head = { ...this.head, updatedAt: this.now() }
+    this.headGen += 1
     if (this.asyncHead) {
       this.headDirty = true
       if (this.headTimer !== undefined) return
@@ -330,9 +372,10 @@ export class GatewayRecordStore {
         this.headTimer = undefined
         if (!this.headDirty) return
         this.headDirty = false
+        const gen = this.headGen
         const snapshot = JSON.stringify(this.head)
         this.headWriteChain = this.headWriteChain
-          .then(() => this.writeHeadAsync(snapshot))
+          .then(() => this.writeHeadAsync(snapshot, gen))
           .catch(() => undefined)
       }, 50)
       this.headTimer.unref?.()
@@ -357,14 +400,25 @@ export class GatewayRecordStore {
     }
   }
 
-  private async writeHeadAsync(payload: string): Promise<void> {
+  private async writeHeadAsync(payload: string, gen: number): Promise<void> {
+    if (gen !== this.headGen) return
     await mkdir(this.root, { recursive: true, mode: 0o700 })
+    if (gen !== this.headGen) return
     const temp = `${this.headPath}.${randomBytes(5).toString('hex')}.tmp`
     try {
       await writeFile(temp, payload, { mode: 0o600 })
+      // 落盘期间若 flush() 或更新代次已写入，放弃重命名避免旧快照覆盖新 head.json。
+      if (gen !== this.headGen) {
+        try { await unlink(temp) } catch { }
+        return
+      }
       try {
         await rename(temp, this.headPath)
       } catch {
+        if (gen !== this.headGen) {
+          try { await unlink(temp) } catch { }
+          return
+        }
         try { await unlink(this.headPath) } catch { }
         await rename(temp, this.headPath)
       }
@@ -373,7 +427,7 @@ export class GatewayRecordStore {
     }
   }
 
-  /** 在进程关闭前同步冲刷待落盘的 head.json，避免异步防抖窗口内丢状态。 */
+  /** 在进程关闭前同步冲刷待落盘的 head.json，避免异步防抖窗口内丢状态或被旧写入覆盖。 */
   flush(): void {
     if (this.headTimer !== undefined) {
       clearTimeout(this.headTimer)
@@ -381,6 +435,7 @@ export class GatewayRecordStore {
     }
     if (!this.headDirty) return
     this.headDirty = false
+    this.headGen += 1
     try {
       this.writeHeadSync(JSON.stringify(this.head))
     } catch { }
@@ -392,10 +447,11 @@ export class GatewayRecordStore {
     this.ledgerLines += 1
     this.ledgerBytes += Buffer.byteLength(line)
     this.ledger.push(entry)
-    if (this.ledger.length > RECORD_MEMORY_ENTRIES) {
-      this.ledger.splice(0, this.ledger.length - RECORD_MEMORY_ENTRIES)
+    if (artifacts.length > 0) {
+      this.entryArtifacts.set(entry.eventId, artifacts)
+      for (const artifact of artifacts) this.artifacts.set(artifact.artifactId, artifact)
     }
-    for (const artifact of artifacts) this.artifacts.set(artifact.artifactId, artifact)
+    this.trimLedgerMemory()
     if (this.ledgerLines > RECORD_LEDGER_MAX_LINES || this.ledgerBytes > RECORD_LEDGER_MAX_BYTES) this.rotateLedger()
   }
 
@@ -411,10 +467,21 @@ export class GatewayRecordStore {
       } catch { }
     }
     try { unlinkSync(this.ledgerPath) } catch { }
+    const activeCount = Math.max(0, this.ledger.length - this.rotatedCounts.reduce((sum, n) => sum + n, 0))
+    this.rotatedCounts.push(activeCount)
     this.ledgerLines = 0
     this.ledgerBytes = 0
-    // 轮转后以盘上保留的备份为准重建内存与产物索引，避免继续展示已被淘汰的旧备份。
-    this.loadLedger()
+    // 轮转直接在内存按备份边界裁掉已淘汰的 .2 条目并重建产物索引，避免同步全量重读盘上 6000 行。
+    let evictedAny = false
+    while (this.rotatedCounts.length > RECORD_LEDGER_KEEP) {
+      const drop = this.rotatedCounts.shift() ?? 0
+      if (drop > 0) {
+        const removed = this.ledger.splice(0, drop)
+        for (const item of removed) this.entryArtifacts.delete(item.eventId)
+        evictedAny = true
+      }
+    }
+    if (evictedAny) this.rebuildArtifactIndex()
   }
 
   private normalizeTab(tabId: unknown): string {

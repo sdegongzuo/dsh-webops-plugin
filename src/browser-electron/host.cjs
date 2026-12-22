@@ -2,6 +2,7 @@ const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, 
 const { createActionOverlay } = require('./action-overlay.cjs')
 const { configureVideoDownloadTools, getVideoDownloadConfig, readToolSetup, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
 const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manager.cjs')
+const { createVideoDownloadPanelController } = require('./video-download-panel-controller.cjs')
 const { validateVideoDownloadTools } = require('./video-download-runner.cjs')
 const { classifyVideoPage, identifyVideoTarget } = require('./video-download-target.cjs')
 const { WindowInputQueue, WRITE_AGENT, WRITE_BG_READ, WRITE_HUMAN } = require('./window-input-queue.cjs')
@@ -17,8 +18,6 @@ const { evaluateMemoryPressure } = require('./memory-pressure.cjs')
 const { selectTabsToSleep } = require('./tab-sleeper.cjs')
 const net = require('node:net')
 const path = require('node:path')
-const { constants: fsConstants } = require('node:fs')
-const { access, mkdir } = require('node:fs/promises')
 const { pathToFileURL } = require('node:url')
 
 let persistenceFlushStarted = false
@@ -173,13 +172,7 @@ function clearAction() {
 let activeTabId
 let sequence = 0
 let connection
-let downloadPanelOpen = false
 let downloadPanel
-let downloadPanelHeight
-let pickingDirectory = false
-let downloadSetup
-let downloadSetupNotice
-let checkingDownloadTools = false
 let selectTarget
 let selectWriteActive = false
 let startupBaselineMB
@@ -391,10 +384,7 @@ function releaseWindowResources() {
     destroyWebContentsNow(downloadPanel.webContents)
     downloadPanel = undefined
   }
-  downloadPanelOpen = false
-  downloadPanelHeight = undefined
-  downloadSetup = undefined
-  downloadSetupNotice = undefined
+  videoDownloadPanel.reset()
   gatewayReturnTabId = undefined
   historyController?.detachViews()
   lastNormalContentSize = undefined
@@ -486,11 +476,7 @@ function findHistoryTab() {
 }
 
 function openHistoryTab() {
-  if (downloadPanelOpen) {
-    downloadPanelOpen = false
-    if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-    sendVideoDownloadState()
-  }
+  videoDownloadPanel.closeIfOpen()
   const existing = findHistoryTab()
   if (existing !== undefined) {
     inputQueue.noteHumanSelect()
@@ -557,11 +543,7 @@ function findGatewayTab() {
 }
 
 function openGatewayTab() {
-  if (downloadPanelOpen) {
-    downloadPanelOpen = false
-    if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-    sendVideoDownloadState()
-  }
+  videoDownloadPanel.closeIfOpen()
   historyController?.closeHistoryPopover()
   const existing = findGatewayTab()
   if (existing !== undefined) {
@@ -652,346 +634,50 @@ function getHistoryController() {
     openTab: (url, options) => openTab(url, undefined, options),
     navigateActiveTab: (url) => handleNav('navigate', url),
     closeOtherPanels: () => {
-      if (!downloadPanelOpen) return
-      downloadPanelOpen = false
-      if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-      sendVideoDownloadState()
+      videoDownloadPanel.closeIfOpen()
     },
     history: browserHistory,
   })
   return historyController
 }
 
-function mergedDownloadPanel() {
-  const video = downloadManager.getPanelState(getActiveDownloadPage)
-  const files = browserDownloads.panelRows()
-  const activeFiles = files.filter(row => row.status === 'downloading').length
-  return {
-    ...video,
-    items: [...files, ...video.items],
-    activeCount: video.activeCount + activeFiles,
-  }
-}
-
+const videoDownloadPanel = createVideoDownloadPanelController({
+  app,
+  dialog,
+  systemShell,
+  getShell: () => shell,
+  getTabBar: () => tabBar,
+  getDownloadPanel: () => downloadPanel,
+  getHistoryController: () => historyController,
+  getActiveDownloadPage,
+  downloadManager,
+  browserDownloads,
+  idleController,
+  getInputQueue: () => inputQueue,
+  WRITE_HUMAN,
+  TAB_BAR_HEIGHT,
+  TAB_BAR_FILE,
+  DOWNLOAD_PANEL_FILE,
+  DRAFT_ID,
+  setupPathTitles,
+  downloadToolSites,
+  classifyVideoPage,
+  getVideoDownloadConfig,
+  validateVideoDownloadTools,
+  readToolSetup,
+  configureVideoDownloadTools,
+  rememberVideoDownloadDirectory,
+  openTab,
+  activateTab,
+})
 function tabBarHeight() {
   return TAB_BAR_HEIGHT
 }
 
-function sendVideoDownloadState() {
-  idleController.syncDownloadState()
-  const toolbar = downloadManager.getToolbarState()
-  if (tabBar && !tabBar.webContents.isDestroyed()) {
-    tabBar.webContents.send('dsh-video-download-state', {
-      open: downloadPanelOpen,
-      status: toolbar.status,
-      activeCount: toolbar.activeCount + browserDownloads.panelRows().filter(row => row.status === 'downloading').length,
-      queuedCount: toolbar.queuedCount,
-    })
-  }
-  if (downloadPanel && !downloadPanel.webContents.isDestroyed()) {
-    const panelState = mergedDownloadPanel()
-    if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-    const setup = downloadSetup
-    downloadPanel.webContents.send('dsh-video-download-state', {
-      ...panelState,
-      setup: setup && {
-        values: setup.values, locked: setup.locked, pending: Boolean(setup.page),
-        busy: setup.busy, message: setup.message, revision: setup.revision,
-      },
-      setupNotice: downloadSetupNotice,
-    })
-  }
-}
-
-function layoutDownloadPanel(bounds) {
-  if (!downloadPanel) return
-  const width = Math.min(460, bounds.width - 16)
-  const panelState = mergedDownloadPanel()
-  const rows = panelState.items.length
-  const topItem = panelState.items[0]
-  const detailsHeight = topItem?.status === 'confirming' ? 180 : topItem?.status === 'downloading' ? 84 : topItem?.message ? 46 : 0
-  const height = Math.min(560, downloadPanelHeight ?? Math.max(168, 68 + rows * 92 + detailsHeight), bounds.height - TAB_BAR_HEIGHT - 8)
-  const visible = downloadPanelOpen && width > 0 && height > 0
-  downloadPanel.setVisible(visible)
-  if (visible) {
-    const x = bounds.width - width - 8
-    const currentBounds = downloadPanel.getBounds()
-    if (currentBounds.x !== x || currentBounds.y !== TAB_BAR_HEIGHT || currentBounds.width !== width || currentBounds.height !== height) {
-      downloadPanel.setBounds({ x, y: TAB_BAR_HEIGHT, width, height })
-    }
-  }
-}
-
-function setDownloadPanel(open) {
-  void inputQueue.enqueueWindowWrite(() => {
-    if (shell === undefined || shell.isDestroyed()) return
-    if (open) {
-      historyController?.closeHistoryPopover()
-      historyController?.closeSuggest()
-    }
-    if (downloadPanelOpen !== open) {
-      downloadPanelOpen = open
-      layoutDownloadPanel(shell.getContentBounds())
-      if (open && downloadPanel) downloadPanel.webContents.focus()
-    }
-    sendVideoDownloadState()
-  }, { kind: WRITE_HUMAN })
-}
-
-function isDownloadPageCurrent(page) {
-  const active = getActiveDownloadPage()
-  return Boolean(page && active && active.contents === page.contents && active.pageUrl === page.pageUrl)
-}
-
-function openVideoDownloadSetup(page, message) {
-  if (downloadSetup) return
-  downloadSetupNotice = undefined
-  try {
-    const { values, locked } = readToolSetup(app)
-    const hasTools = Boolean(values.ytDlpBin || values.ffmpegBin || values.ffprobeBin || values.tempDir)
-    downloadSetup = { values, locked, page, message: hasTools || locked.length ? message : undefined, revision: 0 }
-  } catch (error) {
-    downloadSetupNotice = `无法读取视频下载配置。请检查配置文件后重试。(${error.message})`
-  }
-  sendVideoDownloadState()
-}
-
-async function startVideoDownload() {
-  setDownloadPanel(true)
-  if (downloadSetup || checkingDownloadTools) return
-  downloadSetupNotice = undefined
-  const page = getActiveDownloadPage()
-  if (!classifyVideoPage(page?.pageUrl)) return downloadManager.startIdentify(getActiveDownloadPage)
-  checkingDownloadTools = true
-  try {
-    await validateVideoDownloadTools(getVideoDownloadConfig(app))
-  } catch (error) {
-    if (isDownloadPageCurrent(page)) openVideoDownloadSetup(page, error.message)
-    return
-  } finally {
-    checkingDownloadTools = false
-  }
-  if (!downloadSetup && isDownloadPageCurrent(page)) await downloadManager.startIdentify(getActiveDownloadPage)
-}
-
-function updateDownloadSetupValues(setup, values) {
-  for (const field of Object.keys(setupPathTitles)) {
-    if (!setup.locked.includes(field) && typeof values?.[field] === 'string') {
-      setup.values[field] = values[field]
-    }
-  }
-}
-
-async function chooseVideoDownloadTool(payload) {
-  const setup = downloadSetup
-  const field = payload?.field
-  if (!setup || setup.busy || pickingDirectory || typeof field !== 'string' || !Object.hasOwn(setupPathTitles, field)
-    || setup.locked.includes(field) || !shell || shell.isDestroyed()) return
-  updateDownloadSetupValues(setup, payload.values)
-  setup.busy = true
-  pickingDirectory = true
-  sendVideoDownloadState()
-  try {
-    const chosen = setup.values[field]
-    const defaultPath = field === 'jsRuntime' ? /^node:(.+)$/u.exec(chosen)?.[1] : chosen
-    const result = await dialog.showOpenDialog(shell, {
-      title: setupPathTitles[field],
-      defaultPath: defaultPath && path.isAbsolute(defaultPath) ? defaultPath : undefined,
-      ...(field === 'tempDir'
-        ? { properties: ['openDirectory', 'createDirectory'] }
-        : { properties: ['openFile'], filters: [{ name: '可执行文件', extensions: ['exe'] }] }),
-    })
-    const location = result.filePaths[0]
-    if (downloadSetup !== setup || result.canceled || !location || !path.isAbsolute(location)) return
-    setup.values[field] = field === 'jsRuntime' ? `node:${location}` : location
-    if (field === 'ffmpegBin' && !setup.values.ffprobeBin && !setup.locked.includes('ffprobeBin')) {
-      setup.values.ffprobeBin = path.join(path.dirname(location), 'ffprobe.exe')
-    }
-    setup.message = undefined
-  } catch {
-    setup.message = '无法打开文件选择窗口，请重试或手动填写路径。'
-  } finally {
-    pickingDirectory = false
-    setup.busy = false
-    setup.revision++
-    if (downloadSetup === setup && shell && !shell.isDestroyed()) setDownloadPanel(true)
-  }
-}
-
-async function saveVideoDownloadSetup(values) {
-  const setup = downloadSetup
-  if (!setup || setup.busy || pickingDirectory) return
-  updateDownloadSetupValues(setup, values)
-  setup.busy = true
-  setup.message = undefined
-  setup.revision++
-  sendVideoDownloadState()
-  try {
-    await configureVideoDownloadTools(app, setup.values, async config => {
-      await validateVideoDownloadTools(config)
-      try {
-        await mkdir(config.tempDir, { recursive: true })
-        await access(config.tempDir, fsConstants.W_OK)
-      } catch {
-        throw Error('暂存目录不可写，请选择 D 盘上有写入权限的目录。')
-      }
-    })
-  } catch (error) {
-    setup.busy = false
-    setup.message = error.message
-    if (downloadSetup === setup) sendVideoDownloadState()
-    return
-  }
-  if (downloadSetup !== setup) return
-  downloadSetup = undefined
-  if (setup.page && !isDownloadPageCurrent(setup.page)) {
-    downloadSetupNotice = '下载配置已保存。网页已切换，请在目标视频页重新点击下载。'
-  }
-  sendVideoDownloadState()
-  if (setup.page && isDownloadPageCurrent(setup.page)) await downloadManager.startIdentify(getActiveDownloadPage)
-}
-
-function openVideoSource(taskId) {
-  const rawUrl = downloadManager.getTaskSourceUrl(taskId ?? DRAFT_ID)
-  const page = classifyVideoPage(rawUrl)
-  const sourceUrl = page?.site === 'youtube' ? page.url : page?.site === 'x' && page.post ? page.post.url : undefined
-  if (!sourceUrl) return
-  const entry = openTab(sourceUrl, undefined, { foreground: false, announce: true })
-  activateTab(entry.id)
-}
-
-async function chooseRecoveryDirectory(taskId) {
-  if (pickingDirectory || typeof taskId !== 'string' || !shell || shell.isDestroyed()) return
-  const task = downloadManager.findTask(taskId)
-  if (!task || !task.stagedFilePath) return
-  pickingDirectory = true
-  downloadManager.setPickingTarget(taskId)
-  try {
-    const result = await dialog.showOpenDialog(shell, {
-      title: '选择另一个目录保存视频',
-      buttonLabel: '保存到这里',
-      defaultPath: typeof task.downloadsDir === 'string' ? task.downloadsDir : undefined,
-      properties: ['openDirectory', 'createDirectory'],
-    })
-    const directory = result.filePaths[0]
-    if (result.canceled || !directory || !path.isAbsolute(directory)) return
-    const normalized = path.normalize(directory)
-    try { rememberVideoDownloadDirectory(app, normalized) } catch {  }
-    downloadManager.recoverTaskToDirectory(taskId, normalized)
-  } catch {
-    downloadManager.setTaskMessage(taskId, '无法打开文件夹选择窗口。完整视频仍在 D 盘。')
-  } finally {
-    pickingDirectory = false
-    downloadManager.setPickingTarget(undefined)
-    if (shell && !shell.isDestroyed()) setDownloadPanel(true)
-  }
-}
-
-async function chooseVideoDownloadDirectory() {
-  const currentDraft = downloadManager.getDraft()
-  const prepared = currentDraft?.prepared
-  if (!prepared || pickingDirectory || currentDraft.checking || !shell || shell.isDestroyed()) return
-  pickingDirectory = true
-  downloadManager.setPickingTarget(DRAFT_ID)
-  try {
-    const result = await dialog.showOpenDialog(shell, {
-      title: '选择视频保存位置',
-      buttonLabel: '选择文件夹',
-      defaultPath: prepared.prepared.details.downloadsDir,
-      properties: ['openDirectory', 'createDirectory'],
-    })
-    const directory = result.filePaths[0]
-    if (downloadManager.getDraft() !== currentDraft || currentDraft.prepared !== prepared
-      || result.canceled || !directory || !path.isAbsolute(directory)) return
-    try {
-      rememberVideoDownloadDirectory(app, directory)
-      downloadManager.setDraftDirectory(directory, '')
-    } catch {
-      downloadManager.setDraftDirectory(directory, '保存位置已更改，本次下载有效。无法记住该目录。')
-    }
-  } catch {
-    if (downloadManager.getDraft() === currentDraft) {
-      downloadManager.setTaskMessage(DRAFT_ID, '无法打开文件夹选择窗口，请重试。')
-    }
-  } finally {
-    pickingDirectory = false
-    downloadManager.setPickingTarget(undefined)
-    if (downloadManager.getDraft() === currentDraft && shell && !shell.isDestroyed()) setDownloadPanel(true)
-  }
-}
-
-function handleVideoDownload(event, action, payload) {
-  const toolbarAction = action === 'start' || action === 'toggle'
-  const source = toolbarAction ? tabBar : downloadPanel
-  const file = toolbarAction ? TAB_BAR_FILE : DOWNLOAD_PANEL_FILE
-  if (!source || event.sender !== source.webContents || event.senderFrame !== event.sender.mainFrame
-    || event.senderFrame?.url !== pathToFileURL(file).href) return
-  if (action === 'start') {
-    void startVideoDownload()
-  }
-  else if (action === 'toggle') setDownloadPanel(!downloadPanelOpen)
-  else if (action === 'hide') setDownloadPanel(false)
-  else if (action === 'open-setup') openVideoDownloadSetup()
-  else if (action === 'close-setup' && !downloadSetup?.busy) {
-    downloadSetup = undefined
-    sendVideoDownloadState()
-  }
-  else if (action === 'choose-setup-path') void chooseVideoDownloadTool(payload)
-  else if (action === 'save-setup') void saveVideoDownloadSetup(payload)
-  else if (action === 'download-tool-site' && typeof payload === 'string' && Object.hasOwn(downloadToolSites, payload)) {
-    void systemShell.openExternal(downloadToolSites[payload]).catch(() => {
-      if (!downloadSetup) return
-      downloadSetup.message = '无法打开工具下载页面，请检查默认浏览器。'
-      sendVideoDownloadState()
-    })
-  }
-  else if (action === 'panel-size') {
-    if (!Number.isInteger(payload) || payload < 50 || payload > 10000) return
-    const height = Math.min(payload, 560)
-    if (downloadPanelHeight === height) return
-    downloadPanelHeight = height
-    if (downloadPanelOpen && shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
-  }
-  else if (action === 'preview' && !pickingDirectory) {
-    void downloadManager.previewDraftChoice(downloadManager.getDraft(), payload, getActiveDownloadPage)
-  }
-  else if (action === 'select-quality' && !pickingDirectory) {
-    downloadManager.selectDraftQuality(payload)
-  }
-  else if (action === 'confirm') void downloadManager.confirmDraft(payload, getActiveDownloadPage)
-  else if (action === 'open-existing') {
-    const location = downloadManager.getTaskFileLocation(DRAFT_ID)
-    if (typeof location === 'string' && path.isAbsolute(location)) {
-      void systemShell.openPath(location).then(error => {
-        if (error) reportOpenDownloadFailure(DRAFT_ID)
-      }, () => reportOpenDownloadFailure(DRAFT_ID))
-    }
-  }
-  else if (action === 'choose-directory') void chooseVideoDownloadDirectory()
-  else if (action === 'choose-recovery-directory') void chooseRecoveryDirectory(payload)
-  else if (action === 'open-source') openVideoSource(payload)
-  else if (action === 'cancel') {
-    if (typeof payload === 'string' && payload.startsWith('file-')) browserDownloads.cancelLocal(payload)
-    else downloadManager.cancelTask(payload)
-    sendVideoDownloadState()
-  }
-  else if (action === 'retry') downloadManager.retryTask(payload, getActiveDownloadPage)
-  else if (action === 'reveal' || action === 'open-file') {
-    const fileLocation = typeof payload === 'string' && payload.startsWith('file-') ? browserDownloads.location(payload) : undefined
-    const location = fileLocation ?? downloadManager.getTaskFileLocation(payload)
-    if (action === 'open-file' && downloadManager.isPlayableFile(location)) {
-      void systemShell.openPath(location).then(error => {
-        if (error) reportOpenDownloadFailure(payload)
-      }, () => reportOpenDownloadFailure(payload))
-    } else if (action === 'reveal' && typeof location === 'string' && path.isAbsolute(location)) {
-      systemShell.showItemInFolder(location)
-    }
-  }
-}
-
-function reportOpenDownloadFailure(id) {
-  downloadManager.setTaskMessage(id, '无法打开视频。请在所在文件夹中检查文件或系统播放器。')
-}
+function sendVideoDownloadState() { videoDownloadPanel.sendState() }
+function layoutDownloadPanel(bounds) { videoDownloadPanel.layout(bounds) }
+function setDownloadPanel(open) { videoDownloadPanel.setOpen(open) }
+function handleVideoDownload(event, action, payload) { videoDownloadPanel.handleIpc(event, action, payload) }
 
 const inputQueue = new WindowInputQueue({
   onStateChange: () => { sendControlState() },
@@ -1377,7 +1063,7 @@ function attachTabView(entry, window) {
   })
   view.setVisible(false)
   window.contentView.addChildView(view, 0)
-  view.webContents.on('focus', () => { if (downloadPanelOpen) setDownloadPanel(false) })
+  view.webContents.on('focus', () => { if (videoDownloadPanel.isOpen()) setDownloadPanel(false) })
   view.webContents.on('context-menu', (event) => { event.preventDefault() })
   entry.view = view
   entry.debugger = view.webContents.debugger

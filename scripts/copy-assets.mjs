@@ -21,6 +21,7 @@ const ASSETS = [
   ['src/browser-electron/video-download-config.cjs', 'lib/browser-electron/video-download-config.cjs'],
   ['src/browser-electron/video-download-history.cjs', 'lib/browser-electron/video-download-history.cjs'],
   ['src/browser-electron/video-download-manager.cjs', 'lib/browser-electron/video-download-manager.cjs'],
+  ['src/browser-electron/video-download-panel-controller.cjs', 'lib/browser-electron/video-download-panel-controller.cjs'],
   ['src/browser-electron/video-download-panel.html', 'lib/browser-electron/video-download-panel.html'],
   ['src/browser-electron/video-download-runner.cjs', 'lib/browser-electron/video-download-runner.cjs'],
   ['src/browser-electron/video-download-target.cjs', 'lib/browser-electron/video-download-target.cjs'],
