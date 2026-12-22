@@ -12,6 +12,31 @@ const ERROR_MESSAGE_LIMIT = 400
 const SUMMARY_LIMIT = 160
 const TAB_LIMIT = 64
 const URL_LIMIT = 200
+export const RECORD_INTENT_LIMIT = 120
+
+function clipCodePoints(text: string, limit: number): string {
+  const chars = Array.from(text)
+  return chars.length <= limit ? text : chars.slice(0, limit).join('')
+}
+
+function cleanSingleLine(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+}
+
+/** 意图是人工/Agent 提交的 Why，最多 120 字符；写入前统一清掉控制字符、凭据样式片段与 URL 查询串。 */
+export function sanitizeIntent(input: unknown): string | undefined {
+  if (typeof input !== 'string') return undefined
+  let text = cleanSingleLine(input)
+  text = text.replace(/(\bhttps?:\/\/[^\s?#]+)\?[^\s]*/giu, '$1?[redacted]')
+  text = text.replace(/\b(password|passwd|pwd|secret|token|api[_-]?key|cookie|authorization)\s*[=:]\s*\S+/giu, '$1=[redacted]')
+  text = text.replace(/\bBearer\s+\S+/giu, 'Bearer [redacted]')
+  text = text.replace(/\b(set-cookie|cookie)\s*:\s*[^;]+/giu, '$1=[redacted]')
+  text = clipCodePoints(text.trim(), RECORD_INTENT_LIMIT).trim()
+  return text.length === 0 ? undefined : text
+}
 
 /** 去掉 query、fragment 与凭据，只保留 origin + pathname（about: 仅保留协议与路径）。 */
 export function sanitizeEventUrl(input: unknown): string | undefined {
@@ -65,6 +90,16 @@ export function sanitizeSummary(tool: string, args: Record<string, unknown>): st
   const view = enumField('view')
   const mode = enumField('mode')
   const help = enumField('help')
+  const exportAs = enumField('export_as')
+  const hasResultId = typeof args['result_id'] === 'string' && args['result_id'].length > 0
+  const hasCode = typeof args['code'] === 'string'
+  const execKind = safeTool === 'webpage_execute' && help === undefined
+    ? hasResultId
+      ? (hasCode ? 'query_cache' : 'read_chunk')
+      : mode === undefined
+        ? 'page'
+        : undefined
+    : undefined
   const lod = typeof args['lod'] === 'number' && Number.isInteger(args['lod']) && args['lod'] >= 0 && args['lod'] <= 2
     ? `lod=${String(args['lod'])}`
     : undefined
@@ -84,8 +119,10 @@ export function sanitizeSummary(tool: string, args: Record<string, unknown>): st
     ...(lod === undefined ? [] : [lod]),
     ...(history === undefined ? [] : [history]),
     ...(view === undefined ? [] : [view]),
+    ...(execKind === undefined ? [] : [execKind]),
     ...(mode === undefined ? [] : [mode]),
     ...(help === undefined ? [] : [`help=${help}`]),
+    ...(exportAs === undefined ? [] : [`export=${exportAs}`]),
     ...(newTab === undefined ? [] : [newTab]),
     ...(batchClose === undefined ? [] : [batchClose]),
     ...(timeMs === undefined ? [] : [timeMs]),
@@ -133,8 +170,10 @@ export class GatewayEventStore {
     readonly time: number
     readonly summary: string
     readonly url?: string
+    readonly intent?: string
   }): GatewayEventRecord {
     const url = sanitizeEventUrl(input.url)
+    const intent = sanitizeIntent(input.intent)
     const record: GatewayEventRecord = {
       bootId: this.bootId,
       seq: this.nextSeq(),
@@ -147,6 +186,7 @@ export class GatewayEventStore {
       status: 'running',
       summary: input.summary,
       ...(url === undefined ? {} : { url }),
+      ...(intent === undefined ? {} : { intent }),
     }
     this.running.set(input.requestId, record)
     return record

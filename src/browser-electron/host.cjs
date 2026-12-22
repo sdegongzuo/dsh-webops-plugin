@@ -192,6 +192,7 @@ const STANDBY_ABSOLUTE_HIGH_MB = 700
 const STANDBY_DELTA_HIGH_MB = 250
 const TAB_SLEEP_SWEEP_MS = 30 * 1000
 const UNOWNED_TAB_SLEEP_MS = 2 * 60 * 1000
+const WAKE_READY_TIMEOUT_MS = 5 * 1000
 const STANDBY_SETTLE_CHECK_MS = 2 * 1000
 
 function stopBackgroundTimers() {
@@ -1516,14 +1517,35 @@ function openTab(url, size, options) {
 }
 
 function wakeTab(entry) {
-  if (!entry || entry.sleeping !== true || shell === undefined || shell.isDestroyed()) return
+  if (!entry || entry.sleeping !== true || shell === undefined || shell.isDestroyed()) return Promise.resolve()
   const view = attachTabView(entry, shell)
   entry.sleeping = false
   entry.lastActiveAt = Date.now()
   const targetUrl = entry.savedUrl || 'about:blank'
-  void view.webContents.loadURL(targetUrl).catch(() => undefined)
+  const wc = view.webContents
+  const wakePromise = new Promise((resolve) => {
+    let settled = false
+    let timer
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      wc.removeListener('did-finish-load', finish)
+      wc.removeListener('did-fail-load', finish)
+      wc.removeListener('destroyed', finish)
+      resolve()
+    }
+    wc.once('did-finish-load', finish)
+    wc.once('did-fail-load', finish)
+    wc.once('destroyed', finish)
+    timer = setTimeout(finish, WAKE_READY_TIMEOUT_MS)
+    timer.unref?.()
+    void wc.loadURL(targetUrl).catch(finish)
+  })
+  entry.wakeReady = wakePromise
   send({ type: 'tab-woken', tabId: entry.id })
   logLifecycleMemory('tab-woke', { tabId: entry.id })
+  return wakePromise
 }
 
 function activateTab(id) {
@@ -2017,7 +2039,10 @@ async function handle(command) {
         if (shell.isMinimized()) shell.restore()
         if (!shell.isVisible()) shell.showInactive()
       }
+      const targetEntry = tabs.get(command.tabId)
+      const wasSleeping = targetEntry?.sleeping === true
       activateTab(command.tabId)
+      if (wasSleeping && targetEntry?.wakeReady !== undefined) await targetEntry.wakeReady
       send({ type: 'activated', id: command.id, tabId: command.tabId })
       return
     }

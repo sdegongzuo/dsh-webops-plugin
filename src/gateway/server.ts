@@ -1080,6 +1080,7 @@ export class GatewayServer {
     const startedTab = sanitizeTabId(args['session_id'])
     const startedUrl = sanitizeEventUrl(args['url'])
       ?? (startedTab !== '-' ? this.records.headSnapshot().tabs[startedTab]?.origin : undefined)
+    const startedIntent = sanitizeIntent(args['intent'])
     this.events.start({
       requestId,
       source: session.source,
@@ -1089,6 +1090,7 @@ export class GatewayServer {
       time: startedAt,
       summary: sanitizeSummary(tool, args),
       ...(startedUrl === undefined ? {} : { url: startedUrl }),
+      ...(startedIntent === undefined ? {} : { intent: startedIntent }),
     })
     this.pushState()
     session.inflight.set(requestId, controller)

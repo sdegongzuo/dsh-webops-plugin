@@ -15,13 +15,14 @@ import type {
   GatewayDispatchState,
   GatewayInvokeResponse,
 } from './types.ts'
-import { sanitizeEventUrl, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
+import { RECORD_INTENT_LIMIT, sanitizeEventUrl, sanitizeIntent, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
+
+export { RECORD_INTENT_LIMIT, sanitizeIntent }
 
 export const RECORD_HEAD_VERSION = 1
 export const RECORD_LEDGER_MAX_BYTES = 5 * 1024 * 1024
 export const RECORD_LEDGER_MAX_LINES = 2000
 export const RECORD_LEDGER_KEEP = 2
-export const RECORD_INTENT_LIMIT = 120
 // 内存保留量必须覆盖活动账本与全部轮转备份，否则 LOD1 会在轮转/重启后丢掉仍在盘上的历史。
 export const RECORD_MEMORY_ENTRIES = RECORD_LEDGER_MAX_LINES * (RECORD_LEDGER_KEEP + 1)
 export const RECORD_TAB_LIMIT = 64
@@ -83,13 +84,32 @@ export interface RecordHeadFile {
   readonly tabs: Readonly<Record<string, RecordTabHead>>
 }
 
+export interface RecordLod0Action {
+  readonly time: number
+  readonly tool: string
+  readonly summary?: string
+  readonly status: string
+  readonly errorCode?: string
+}
+
+export interface RecordLod0Tab {
+  readonly tab: string
+  readonly origin?: string
+  readonly title?: string
+  readonly leaseOwner?: string
+  readonly humanTakeover?: true
+  readonly intent?: string
+  readonly lastActions: readonly RecordLod0Action[]
+  readonly updatedAt: number
+}
+
 export interface RecordLod0 {
   readonly action: 'records'
   readonly lod: 0
   readonly instanceId: string
   readonly updatedAt: number
   readonly total: number
-  readonly tabs: readonly RecordTabHead[]
+  readonly tabs: readonly RecordLod0Tab[]
 }
 
 export interface RecordLod1 {
@@ -127,18 +147,6 @@ function cleanText(raw: string): string {
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()
-}
-
-/** 意图是人工/Agent 提交的 Why，最多 120 字符；写入前统一清掉控制字符、凭据样式片段与 URL 查询串。 */
-export function sanitizeIntent(input: unknown): string | undefined {
-  if (typeof input !== 'string') return undefined
-  let text = cleanText(input)
-  text = text.replace(/(\bhttps?:\/\/[^\s?#]+)\?[^\s]*/giu, '$1?[redacted]')
-  text = text.replace(/\b(password|passwd|pwd|secret|token|api[_-]?key|cookie|authorization)\s*[=:]\s*\S+/giu, '$1=[redacted]')
-  text = text.replace(/\bBearer\s+\S+/giu, 'Bearer [redacted]')
-  text = text.replace(/\b(set-cookie|cookie)\s*:\s*[^;]+/giu, '$1=[redacted]')
-  text = clipCodePoints(text.trim(), RECORD_INTENT_LIMIT).trim()
-  return text.length === 0 ? undefined : text
 }
 
 /** 去掉 query、fragment 与凭据，只保留 origin + pathname。 */
@@ -532,27 +540,53 @@ export class GatewayRecordStore {
     })
   }
 
-  readLod0(options: { readonly tab?: string; readonly limit?: number } = {}): RecordLod0 {
+  readLod0(options: { readonly tab?: string; readonly query?: string; readonly limit?: number } = {}): RecordLod0 {
     let tabs = Object.values(this.head.tabs).slice()
     if (options.tab !== undefined) {
       const key = this.normalizeTab(options.tab)
       tabs = tabs.filter(tab => tab.tab === key)
     }
+    const query = options.query?.trim().toLowerCase()
+    if (query !== undefined && query.length > 0) {
+      tabs = tabs.filter(tab => {
+        const last = tab.lastActions[0]
+        const hay = [tab.tab, tab.origin, tab.title, tab.intent, tab.leaseOwner, last?.tool, last?.summary, last?.errorCode]
+          .filter((item): item is string => typeof item === 'string' && item.length > 0)
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(query)
+      })
+    }
     tabs.sort((a, b) => b.updatedAt - a.updatedAt)
     const total = tabs.length
     const limitRaw = options.limit ?? RECORD_LOD0_DEFAULT_LIMIT
     const limit = Number.isFinite(limitRaw) ? Math.max(0, Math.min(RECORD_TAB_LIMIT, Math.floor(limitRaw))) : RECORD_LOD0_DEFAULT_LIMIT
-    tabs = tabs.slice(0, limit).map(tab => ({
-      ...tab,
-      lastActions: tab.lastActions.slice(0, 1),
-    }))
+    const slimTabs: RecordLod0Tab[] = tabs.slice(0, limit).map(tab => {
+      const lastActions: RecordLod0Action[] = tab.lastActions.slice(0, 1).map(action => ({
+        time: action.time,
+        tool: action.tool,
+        ...(action.summary && action.summary !== action.tool ? { summary: action.summary } : {}),
+        status: action.status,
+        ...(action.errorCode === undefined ? {} : { errorCode: action.errorCode }),
+      }))
+      return {
+        tab: tab.tab,
+        ...(tab.origin === undefined ? {} : { origin: tab.origin }),
+        ...(tab.title === undefined ? {} : { title: tab.title }),
+        ...(tab.leaseOwner === undefined ? {} : { leaseOwner: tab.leaseOwner }),
+        ...(tab.humanTakeover ? { humanTakeover: true } : {}),
+        ...(tab.intent === undefined ? {} : { intent: tab.intent }),
+        lastActions,
+        updatedAt: tab.updatedAt,
+      }
+    })
     return {
       action: 'records',
       lod: 0,
       instanceId: this.head.instanceId,
       updatedAt: this.head.updatedAt,
       total,
-      tabs,
+      tabs: slimTabs,
     }
   }
 

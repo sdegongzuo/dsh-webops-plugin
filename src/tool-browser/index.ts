@@ -86,9 +86,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   const snapshotCache: SnapshotCache = new Map()
   const noticeTracker = createNoticeTracker()
   const taught = new Set<string>()
-  const teach = (owner?: string, error = false) => {
+  const teach = (owner?: string, error = false, source: 'navigate' | 'execute' = 'execute') => {
     if (!enabled.execute || !owner) return undefined
     if (config.quickRefPolicy === 'on_error') return error ? quickRef : undefined
+    if (config.quickRefPolicy === 'on_execute' && source !== 'execute' && !error) return undefined
     if (config.quickRefPolicy !== 'always' && taught.has(owner)) return undefined
     taught.add(owner)
     return quickRef

@@ -571,7 +571,7 @@ export function registerNavigate(
   cache: SnapshotCache,
   disclosure?: ToolDisclosure,
   enabled: { open: boolean; navigate: boolean; networkSummary?: boolean; consoleSummary?: boolean } = { open: true, navigate: true },
-  teach?: (owner?: string) => string | undefined,
+  teach?: (owner?: string, error?: boolean, source?: 'navigate' | 'execute') => string | undefined,
   noticeTracker?: NoticeTracker,
 ): void {
   ctx.tools.register(defineTool({
@@ -645,7 +645,7 @@ export function registerNavigate(
         )
         const unlocked = disclosure?.markOpened(exec.agent)
         cache.delete(session.id)
-        const card = teach?.(callerOf(exec)?.ownerId)
+        const card = teach?.(callerOf(exec)?.ownerId, false, 'navigate')
         const base = { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
         if (!observe) return base as never
         return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)) as never

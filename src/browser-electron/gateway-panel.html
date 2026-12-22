@@ -254,6 +254,15 @@
     font-family: var(--mono); font-size: 11px; color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
   }
+  .op-intent {
+    font-size: 11.5px; color: var(--fg-soft);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .inline-action {
+    margin-left: 6px; height: 20px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 5px;
+    background: var(--surface-sub); color: var(--fg-soft); font: inherit; font-size: 11px; cursor: pointer; vertical-align: middle;
+  }
+  .inline-action:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 
   .status-badge {
     display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
@@ -415,7 +424,26 @@ const STATUS_OPTIONS = ['running', 'success', 'error', 'human_takeover', 'unknow
 const DISPATCH_LABEL = { not_dispatched: '未派发', dispatched: '已派发', unknown: '结果未知' }
 const EXECUTE_LABEL = { not_started: '未开始', started: '已开始', completed: '已完成', failed: '失败', unknown: '结果未知' }
 
-const state = { view: null, bootId: '', selectedId: '', slowOnly: false, sortBy: 'time', sortDir: 'desc', lastFiltered: [] }
+const PREFS_KEY = 'dsh-gateway-panel-prefs-v1'
+function loadPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}')
+    return {
+      slowOnly: raw.slowOnly === true,
+      sortBy: raw.sortBy === 'duration' ? 'duration' : 'time',
+      sortDir: raw.sortDir === 'asc' ? 'asc' : 'desc',
+    }
+  } catch {
+    return { slowOnly: false, sortBy: 'time', sortDir: 'desc' }
+  }
+}
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ slowOnly: state.slowOnly, sortBy: state.sortBy, sortDir: state.sortDir }))
+  } catch {}
+}
+const initialPrefs = loadPrefs()
+const state = { view: null, bootId: '', selectedId: '', sessionFilter: '', slowOnly: initialPrefs.slowOnly, sortBy: initialPrefs.sortBy, sortDir: initialPrefs.sortDir, lastFiltered: [] }
 const rowsBox = document.getElementById('rows')
 const recordsBox = document.getElementById('records')
 const emptyBox = document.getElementById('empty')
@@ -476,6 +504,7 @@ function sanitizedSummaryPayload(list) {
       status: e.status,
     }
     if (e.summary) item.summary = e.summary
+    if (e.intent) item.intent = e.intent
     if (e.url) item.url = e.url
     if (Number.isFinite(e.durationMs)) item.durationMs = e.durationMs
     if (e.dispatchState) item.dispatchState = e.dispatchState
@@ -627,16 +656,43 @@ function renderInspector(event, view) {
     dl.append(dt, dd)
   }
   add('时间', fmtTime(event.time, true), 'mono')
-  add('来源', event.source + (event.sessionShort ? ' · ' + event.sessionShort : ''))
+  {
+    const dt = document.createElement('dt'); dt.textContent = '来源'
+    const dd = document.createElement('dd')
+    dd.append(document.createTextNode(event.source + (event.sessionShort ? ' · ' + event.sessionShort : '')))
+    if (event.sessionShort) {
+      const onlyBtn = document.createElement('button')
+      onlyBtn.type = 'button'
+      onlyBtn.className = 'inline-action'
+      onlyBtn.textContent = '只看此会话'
+      onlyBtn.addEventListener('click', () => {
+        sourceFilter.value = event.source || ''
+        state.sessionFilter = event.sessionShort
+        render()
+      })
+      dd.appendChild(onlyBtn)
+    }
+    dl.append(dt, dd)
+  }
   const insRawTab = tabIdToRaw(event.tab)
   if (insRawTab) {
     const dt = document.createElement('dt'); dt.textContent = '标签'
     const dd = document.createElement('dd')
     dd.appendChild(makeTabJumpButton(event.tab, insRawTab, 'tab-chip', '跳转到标签 ' + event.tab))
+    const filterTabBtn = document.createElement('button')
+    filterTabBtn.type = 'button'
+    filterTabBtn.className = 'inline-action'
+    filterTabBtn.textContent = '只看此标签'
+    filterTabBtn.addEventListener('click', () => {
+      tabFilter.value = event.tab
+      render()
+    })
+    dd.appendChild(filterTabBtn)
     dl.append(dt, dd)
   } else {
     add('标签', event.tab || '-', 'mono')
   }
+  add('操作意图', event.intent)
   add('页面 URL', event.url, 'mono')
   add('操作摘要', event.summary)
   add('派发状态', DISPATCH_LABEL[event.dispatchState] || event.dispatchState)
@@ -714,11 +770,12 @@ function render() {
   const query = searchInput.value.trim().toLowerCase()
   const filtered = events.filter(e => {
     if (sourceFilter.value && e.source !== sourceFilter.value) return false
+    if (state.sessionFilter && e.sessionShort !== state.sessionFilter) return false
     if (statusFilter.value && e.status !== statusFilter.value) return false
     if (tabFilter.value && e.tab !== tabFilter.value) return false
     if (state.slowOnly && eventDurationMs(e, view) < 1000) return false
     if (query) {
-      const hay = [e.tool, e.summary, e.url, e.source, e.sessionShort, e.tab, e.errorCode, e.errorMessage, e.requestId].filter(Boolean).join(' ').toLowerCase()
+      const hay = [e.tool, e.summary, e.intent, e.url, e.source, e.sessionShort, e.tab, e.errorCode, e.errorMessage, e.requestId].filter(Boolean).join(' ').toLowerCase()
       if (!hay.includes(query)) return false
     }
     return true
@@ -740,8 +797,9 @@ function render() {
   thDuration.setAttribute('aria-sort', state.sortBy === 'duration' ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none')
   slowBtn.setAttribute('aria-pressed', state.slowOnly ? 'true' : 'false')
 
-  const hasFilter = Boolean(query || sourceFilter.value || statusFilter.value || tabFilter.value || state.slowOnly)
+  const hasFilter = Boolean(query || sourceFilter.value || state.sessionFilter || statusFilter.value || tabFilter.value || state.slowOnly)
   clearBtn.hidden = !hasFilter
+  clearBtn.textContent = state.sessionFilter ? '清除筛选（会话 ' + state.sessionFilter + '）' : '清除筛选'
   copySummaryBtn.disabled = filtered.length === 0
   countEl.textContent = events.length === 0 ? '' : (filtered.length === events.length ? '共 ' + String(events.length) + ' 条' : String(filtered.length) + ' / ' + String(events.length) + ' 条')
 
@@ -807,6 +865,13 @@ function render() {
       opMain.appendChild(actEl)
     }
     opCell.appendChild(opMain)
+    if (event.intent) {
+      const intentEl = document.createElement('div')
+      intentEl.className = 'op-intent'
+      intentEl.textContent = event.intent
+      intentEl.title = event.intent
+      opCell.appendChild(intentEl)
+    }
     if (event.url) {
       const urlEl = document.createElement('div')
       urlEl.className = 'op-url'
@@ -874,19 +939,23 @@ for (const pill of statPills) {
 clearBtn.addEventListener('click', () => {
   searchInput.value = ''
   sourceFilter.value = ''
+  state.sessionFilter = ''
   statusFilter.value = ''
   tabFilter.value = ''
   state.slowOnly = false
+  savePrefs()
   render()
 })
 slowBtn.addEventListener('click', () => {
   state.slowOnly = !state.slowOnly
+  savePrefs()
   render()
 })
 for (const [btn, key] of [[sortTimeBtn, 'time'], [sortDurationBtn, 'duration']]) {
   btn.addEventListener('click', () => {
     if (state.sortBy === key) state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc'
     else { state.sortBy = key; state.sortDir = 'desc' }
+    savePrefs()
     render()
   })
 }

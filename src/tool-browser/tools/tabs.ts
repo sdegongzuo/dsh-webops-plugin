@@ -178,6 +178,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       offset: { type: 'integer' },
       artifact_id: { type: 'string' },
       artifactId: { type: 'string' },
+      query: { type: 'string', description: 'records lod=0 keyword filter.' },
       intent: { type: 'string' },
     },
     output: {
@@ -203,7 +204,11 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         const asNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
         const asString = (value: unknown): string | undefined => typeof value === 'string' && value.length > 0 ? value : undefined
         const result = lod === 0
-          ? store.readLod0({ ...(asString(args.tab) === undefined ? {} : { tab: asString(args.tab)! }), ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }) })
+          ? store.readLod0({
+            ...(asString(args.tab) === undefined ? {} : { tab: asString(args.tab)! }),
+            ...(asString(args.query) === undefined ? {} : { query: asString(args.query)! }),
+            ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }),
+          })
           : lod === 1
             ? store.readLod1({
               ...(asString(args.tab) === undefined ? {} : { tab: asString(args.tab)! }),

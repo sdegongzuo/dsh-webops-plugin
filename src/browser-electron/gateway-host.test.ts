@@ -49,7 +49,7 @@ const sample = (overrides: Record<string, unknown> = {}) => ({
   truncated: false,
   updatedAt: 1_700_000_000_000,
   events: [
-    { bootId: 'boot-1', seq: 1, requestId: 'req-1', source: 'CLI', sessionShort: 'ABC', tab: 't3', tool: 'webpage_execute', time: 100, status: 'success', durationMs: 42, token: 'must-not-leak' },
+    { bootId: 'boot-1', seq: 1, requestId: 'req-1', source: 'CLI', sessionShort: 'ABC', tab: 't3', tool: 'webpage_execute', intent: '批量采集表格', time: 100, status: 'success', durationMs: 42, token: 'must-not-leak' },
     { bootId: 'boot-1', seq: 2, requestId: 'req-2', source: 'MCP', sessionShort: 'XYZ', tab: '-', tool: 'webpage_wait', time: 200, status: 'running' },
   ],
   attribution: { t3: { source: 'CLI', sessionShort: 'ABC' }, '../bad': { source: 'evil', sessionShort: 'X' }, t4: null },
@@ -71,6 +71,7 @@ describe('gateway host bridge', () => {
     expect(view.connected).toBe(true)
     expect(view.events).toHaveLength(2)
     expect(view.events[0]).not.toHaveProperty('token')
+    expect(view.events[0]).toMatchObject({ intent: '批量采集表格' })
     expect(view.attribution).toEqual({ t3: { source: 'CLI', sessionShort: 'ABC' } })
     const last = h.sent.filter(x => x.ch === 'dsh-gateway-state').at(-1)
     expect(last?.payload.connected).toBe(true)

@@ -47,7 +47,7 @@ function sanitizeEvent(raw) {
   if (Number.isFinite(raw.finishedAt)) event.finishedAt = raw.finishedAt
   if (Number.isFinite(raw.durationMs)) event.durationMs = raw.durationMs
   if (dispatchState !== undefined) event.dispatchState = dispatchState
-  for (const key of ['summary', 'url', 'errorCode', 'errorMessage', 'recovery', 'executeState']) {
+  for (const key of ['summary', 'url', 'intent', 'errorCode', 'errorMessage', 'recovery', 'executeState']) {
     const value = optionalText(raw[key], 400)
     if (value !== undefined) event[key] = value
   }
