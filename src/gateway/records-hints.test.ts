@@ -134,7 +134,12 @@ describe('记录系统脱敏与持久化', () => {
     const ledgerPath = join(dir, 'ledger.jsonl')
     const lines: string[] = []
     for (let i = 0; i < 2000; i++) {
-      lines.push(JSON.stringify({ eventId: `e${String(i)}`, time: i, tab: 't', sessionShort: 'SH', source: 'CLI', tool: 'webpage_snapshot', summary: 'ok', status: 'success', artifactIds: [] }))
+      lines.push(JSON.stringify({
+        eventId: `e${String(i)}`, time: i, tab: 't', sessionShort: 'SH', source: 'CLI',
+        tool: i === 0 ? 'webpage_navigate' : 'webpage_snapshot', summary: 'ok', status: 'success',
+        artifactIds: i === 0 ? ['art-old'] : [],
+        ...(i === 0 ? { artifacts: [{ artifactId: 'art-old', name: 'old.png', mime: 'image/png', bytes: 3, sha256: 'c'.repeat(64) }] } : {}),
+      }))
     }
     writeFileSync(ledgerPath, lines.join('\n') + '\n')
     const store = new GatewayRecordStore({ dataRoot: root, instanceId: 'inst' })
@@ -149,6 +154,9 @@ describe('记录系统脱敏与持久化', () => {
     })
     expect(existsSync(join(dir, 'ledger.jsonl'))).toBe(false)
     expect(existsSync(`${ledgerPath}.1`)).toBe(true)
+    expect(store.readLod1({ tool: 'webpage_navigate' }).entries).toHaveLength(1)
+    expect(store.readLod1({ limit: 1 }).total).toBe(2001)
+    expect(store.readLod2({ artifactId: 'art-old' }).artifact).toMatchObject({ artifactId: 'art-old', name: 'old.png' })
     store.recordInvocation({
       tool: 'webpage_snapshot',
       args: { session_id: 't' },
@@ -158,6 +166,10 @@ describe('记录系统脱敏与持久化', () => {
       response: okResponse({ session_id: 't' }),
     })
     expect(existsSync(ledgerPath)).toBe(true)
+    const restarted = new GatewayRecordStore({ dataRoot: root, instanceId: 'inst' })
+    expect(restarted.readLod1({ tool: 'webpage_navigate' }).entries).toHaveLength(1)
+    expect(restarted.readLod1({ limit: 1 }).total).toBe(2002)
+    expect(restarted.readLod2({ artifactId: 'art-old' }).artifact).toMatchObject({ artifactId: 'art-old', name: 'old.png' })
     void store0
   })
 
@@ -264,6 +276,26 @@ describe('可信提示轨与冷却', () => {
     expect(hints.join('\n')).toContain('generation=2')
     expect(hints.join('\n')).toContain('会话租约')
     expect(hints.join('\n')).not.toContain('伪造')
+  })
+
+  it('首次大结果缓存回执即使未截断也给出续读提示，后续按 3 步冷却', () => {
+    const engine = new HintEngine({ cooldownSteps: 3, cooldownMs: 60_000 })
+    const cached = okResponse({
+      method: 'script', truncated: false, result_id: 'res-long', total_chars: 20002,
+      schema_summary: { type: 'array', length: 500 },
+    })
+    const input = { tool: 'webpage_execute', args: { session_id: 'tab-1', code: 'return rows' }, response: cached }
+    engine.nextStep()
+    const first = engine.collect({ ...input, now: 1000 })
+    expect(first.join('\n')).toContain('结果较长已缓存')
+    expect(first.join('\n')).toContain('result_id=res-long')
+    expect(first.join('\n')).toContain('offset=0')
+    engine.nextStep()
+    expect(engine.collect({ ...input, now: 2000 })).toEqual([])
+    engine.nextStep()
+    expect(engine.collect({ ...input, now: 3000 })).toEqual([])
+    engine.nextStep()
+    expect(engine.collect({ ...input, now: 4000 })).toHaveLength(1)
   })
 
   it('租约预警阈值随会话 idleMs 动态缩放，避免 60s MCP 新会话误报', () => {

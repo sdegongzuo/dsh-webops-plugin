@@ -458,7 +458,7 @@ describe('网关 v2 原生协议集成', () => {
       expect(dl.body['ok']).toBe(true)
       await waitFor(() => sse.events.some(e => e.name === 'download.completed'))
       const downloadEvent = sse.events.find(e => e.name === 'download.completed')!
-      expect(downloadEvent.data).toMatchObject({ tab: '#ab-1', action: 'listen', name: 'download.txt', bytes: 3 })
+      expect(downloadEvent.data).toMatchObject({ tab: '#ab-1', action: 'listen', name: 'download.txt', bytes: 3, path: ctx.state.downloadPath })
       expect(downloadEvent.data['sha256']).toMatch(/^[a-f0-9]{64}$/u)
 
       ctx.browser.fireTabGone({ targetId: 'tab-1', reason: 'crashed' })

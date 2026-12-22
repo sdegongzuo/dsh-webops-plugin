@@ -85,14 +85,17 @@ export class HintEngine {
         })
       }
       const resultId = data['result_id']
+      const cachedLongResult = typeof data['total_chars'] === 'number' && data['schema_summary'] !== undefined
       if (typeof resultId === 'string' && resultId.length > 0
-        && (data['truncated'] === true || typeof data['next_offset'] === 'number' || typeof data['offset'] === 'number')) {
+        && (data['truncated'] === true || typeof data['next_offset'] === 'number' || typeof data['offset'] === 'number' || cachedLongResult)) {
         const nextOffset = typeof data['next_offset'] === 'number'
           ? data['next_offset']
           : typeof data['offset'] === 'number' ? data['offset'] : 0
+        const cachedOnly = cachedLongResult && data['truncated'] !== true
+          && typeof data['next_offset'] !== 'number' && typeof data['offset'] !== 'number'
         candidates.push({
           code: 'truncated',
-          text: `输出已截断，可直接续读：result_id=${resultId} offset=${String(nextOffset)}（webpage_execute 传 result_id+offset，不重新执行代码）`,
+          text: `${cachedOnly ? '结果较长已缓存' : '输出已截断'}，可直接续读：result_id=${resultId} offset=${String(nextOffset)}（webpage_execute 传 result_id+offset，不重新执行代码）`,
         })
       } else if (data['truncated'] === true || data['truncated_by_budget'] === true) {
         candidates.push({

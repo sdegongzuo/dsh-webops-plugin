@@ -195,7 +195,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
       ...task.reason !== undefined ? { reason: task.reason } : {},
       ...task.received !== undefined ? { received: task.received } : {},
       ...task.total !== undefined ? { total: task.total } : {},
-      ...reveal && task.file !== undefined ? { path: task.file } : {},
+      ...(reveal || task.phase === 'complete' || task.phase === 'partial') && task.file !== undefined ? { path: task.file } : {},
     }
   }
 
@@ -231,7 +231,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     const phase = expected !== undefined && expected !== body.length ? 'partial' : 'complete'
     tasks.set(id, { id, ownerId, sessionId, name, phase, file, received: body.length, total: expected ?? body.length })
     pruneFinished()
-    return { id, phase, name, size: body.length }
+    return { id, phase, name, size: body.length, path: file }
   }
 
   function panelRows() {

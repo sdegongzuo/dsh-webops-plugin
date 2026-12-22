@@ -218,10 +218,10 @@ describe('setPageFiles', () => {
     expect(result).toMatchObject({ stage: 'human', reason: 'dialog_open', action_sent: 'unknown' })
   })
 
-  it('状态查询不带回路径；外部浏览器没有宿主方法时拒绝', async () => {
+  it('完成后的状态查询带回路径；外部浏览器没有宿主方法时拒绝', async () => {
     const fake = page({ kind: 'input' })
     const status = await sendDownload(fake.command, { kind: 'status', ownerId: 'a', taskId: 'file-1', sessionId: 's' })
-    expect(status.path).toBeUndefined()
+    expect(status.path).toBe('D:\\secret\\a.txt')
     expect(status.name).toBe('a.txt')
     await expect(sendDownload({
       async send() { throw new Error("method wasn't found") },

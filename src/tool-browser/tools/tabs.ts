@@ -163,7 +163,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         required: true,
         enum: ['list', 'claim', 'release', 'handoff', 'activate', 'close', 'records'],
       },
-      session_id: { type: 'string', description: 'Omit for list or batch close.' },
+      session_id: { type: 'string', description: 'Omit for list, records, or batch close.' },
       session_ids: { type: 'array', items: { type: 'string' }, description: 'Batch close ids (action=close).' },
       scope: { type: 'string', enum: ['held', 'available'], description: 'list only (default held).' },
       handoff_code: { type: 'string', description: 'For handed-over claim.' },

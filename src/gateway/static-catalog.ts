@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "940ffdad0897a6fc1320d156a0b57040a18a9d440156792f5a52269b89a08044",
+  "schemaHash": "3a4da6f18f34b61da06acc78e5d0df7ef176369ed8cc7998f3c60a0808ef550f",
   "warnings": [],
   "tools": [
     {
@@ -643,7 +643,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "session_id": {
             "type": "string",
-            "description": "Omit for list or batch close."
+            "description": "Omit for list, records, or batch close."
           },
           "session_ids": {
             "type": "array",

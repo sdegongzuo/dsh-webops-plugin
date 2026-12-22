@@ -154,6 +154,12 @@ describe('网页工具统一参数边界', () => {
     expect(h.dispatched).toEqual(['network', 'console', 'mutate'])
     expect(frozen.observe).toBe('true')
   })
+
+  it('webpage_tabs records 查询无需 session_id，不再被误判为参数错误', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_tabs', { action: 'records', lod: 0 }))
+      .rejects.toMatchObject({ code: 'BROWSER_RECORDS_UNAVAILABLE' })
+  })
 })
 
 describe('region_tail 参数契约（会话 07e69431）', () => {

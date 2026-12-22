@@ -913,16 +913,17 @@ export async function runMcp(): Promise<void> {
       negotiatedSignature = nextSignature
       const requested = message.params?.['protocolVersion']
       const protocolVersion = typeof requested === 'string' ? requested : '2024-11-05'
+      const capabilities: Record<string, unknown> = { tools: {} }
+      if (nextCaps.tasks) {
+        capabilities['tasks'] = { list: {}, cancel: {} }
+        capabilities['extensions'] = { 'io.modelcontextprotocol/tasks': {} }
+      }
       writeFrame({
         jsonrpc: '2.0',
         id,
         result: {
           protocolVersion,
-          capabilities: {
-            tools: {},
-            tasks: { list: {}, cancel: {} },
-            extensions: { 'io.modelcontextprotocol/tasks': {} },
-          },
+          capabilities,
           serverInfo: { name: 'webops-mcp', version: '0.1.0' },
           instructions: [currentCatalog().untrustedNotice, currentCatalog().guidance].join('\n'),
         },

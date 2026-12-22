@@ -18,7 +18,7 @@ const { createBrowserDownloadManager } = createRequire(import.meta.url)('./brows
     cancel: (id: string, ownerId: string) => { phase: string }
     markUnknown: (sessionId: string) => void
     reveal: (id: string, ownerId: string) => { path?: string; phase: string }
-    saveInline: (input: { sessionId: string; ownerId: string; url: string; fetch: (url: string) => Promise<{ body: Buffer; mime?: string; name?: string; expectedSize?: number }> }) => Promise<{ phase: string; name?: string; size?: number; reason?: string }>
+    saveInline: (input: { sessionId: string; ownerId: string; url: string; fetch: (url: string) => Promise<{ body: Buffer; mime?: string; name?: string; expectedSize?: number }> }) => Promise<{ phase: string; name?: string; size?: number; reason?: string; path?: string }>
     panelRows: () => Array<{ title: string; executor: string; status: string }>
     location: (id: string) => string | undefined
   }
@@ -67,7 +67,7 @@ describe('browser download', () => {
     manager.arm('s', 'agent-1')
     expect(manager.latest('s', 'agent-1').phase).toBe('listening')
     expect(manager.status(claimed.id ?? '', 'agent-1').phase).toBe('complete')
-    expect(manager.status(claimed.id ?? '', 'agent-1').path).toBeUndefined()
+    expect(manager.status(claimed.id ?? '', 'agent-1').path).toContain('a.txt')
     expect(manager.reveal(claimed.id ?? '', 'agent-1').path).toContain('a.txt')
   })
 
@@ -116,6 +116,7 @@ describe('browser download', () => {
       fetch: async () => ({ body: Buffer.from('LAB-EXPORT-1\n'), mime: 'text/plain', name: 'report.txt', expectedSize: 13 }),
     })
     expect(saved).toMatchObject({ phase: 'complete', name: 'report.txt', size: 13 })
+    expect(saved.path).toContain('report.txt')
     const rows = manager.panelRows()
     expect(rows.every(row => row.executor === 'file' && row.title !== '视频')).toBe(true)
   })

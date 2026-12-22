@@ -280,7 +280,7 @@ export async function sendDownload(page: Pick<PageFileCommand, 'send'>, request:
     ...typeof raw['name'] === 'string' ? { name: raw['name'] } : {},
     ...reason === undefined ? {} : { reason },
     ...typeof raw['size'] === 'number' ? { size: raw['size'] } : {},
-    ...request.kind === 'reveal' && typeof raw['path'] === 'string' ? { path: raw['path'] } : {},
+    ...typeof raw['path'] === 'string' ? { path: raw['path'] } : {},
     action_sent: sent,
     retry: phase === 'unknown' || sent === 'unknown' ? 'reobserve' : 'never',
   }

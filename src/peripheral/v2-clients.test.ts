@@ -318,6 +318,7 @@ describe('MCP 外围 v2 协议', () => {
         capabilities: {},
       })
       expect(init.error).toBeUndefined()
+      expect(init.result?.['capabilities']).toEqual({ tools: {} })
       proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
       const call = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
       expect(call.result?.['taskId']).toBeUndefined()

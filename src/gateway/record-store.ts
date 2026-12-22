@@ -22,7 +22,8 @@ export const RECORD_LEDGER_MAX_BYTES = 5 * 1024 * 1024
 export const RECORD_LEDGER_MAX_LINES = 2000
 export const RECORD_LEDGER_KEEP = 2
 export const RECORD_INTENT_LIMIT = 120
-export const RECORD_MEMORY_ENTRIES = 1000
+// 内存保留量必须覆盖活动账本与全部轮转备份，否则 LOD1 会在轮转/重启后丢掉仍在盘上的历史。
+export const RECORD_MEMORY_ENTRIES = RECORD_LEDGER_MAX_LINES * (RECORD_LEDGER_KEEP + 1)
 export const RECORD_TAB_LIMIT = 64
 export const RECORD_LOD0_DEFAULT_LIMIT = 20
 
@@ -266,26 +267,38 @@ export class GatewayRecordStore {
   }
 
   private loadLedger(): void {
-    let content = ''
-    try {
-      content = readFileSync(this.ledgerPath, 'utf8')
-      this.ledgerBytes = statSync(this.ledgerPath).size
-    } catch {
-      return
-    }
-    for (const line of content.split(/\r?\n/u)) {
-      if (line.trim() === '') continue
-      this.ledgerLines += 1
+    this.ledger = []
+    this.ledgerLines = 0
+    this.ledgerBytes = 0
+    this.artifacts.clear()
+    const seen = new Set<string>()
+    const files = [
+      ...Array.from({ length: RECORD_LEDGER_KEEP }, (_value, index) => `${this.ledgerPath}.${String(RECORD_LEDGER_KEEP - index)}`),
+      this.ledgerPath,
+    ]
+    for (const file of files) {
+      let content = ''
       try {
-        const parsed = JSON.parse(line) as RecordLedgerEntry
-        if (typeof parsed.eventId !== 'string' || typeof parsed.time !== 'number' || typeof parsed.tool !== 'string') continue
-        this.ledger.push(parsed)
-        this.indexArtifactsFromEntry(parsed)
-      } catch { }
+        content = readFileSync(file, 'utf8')
+        if (file === this.ledgerPath) this.ledgerBytes = statSync(file).size
+      } catch {
+        continue
+      }
+      const active = file === this.ledgerPath
+      for (const line of content.split(/\r?\n/u)) {
+        if (line.trim() === '') continue
+        if (active) this.ledgerLines += 1
+        try {
+          const parsed = JSON.parse(line) as RecordLedgerEntry
+          if (typeof parsed.eventId !== 'string' || typeof parsed.time !== 'number' || typeof parsed.tool !== 'string') continue
+          if (seen.has(parsed.eventId)) continue
+          seen.add(parsed.eventId)
+          this.ledger.push(parsed)
+          this.indexArtifactsFromEntry(parsed)
+        } catch { }
+      }
     }
-    if (this.ledger.length > RECORD_MEMORY_ENTRIES) {
-      this.ledger.splice(0, this.ledger.length - RECORD_MEMORY_ENTRIES)
-    }
+    if (this.ledger.length > RECORD_MEMORY_ENTRIES) this.ledger.splice(0, this.ledger.length - RECORD_MEMORY_ENTRIES)
   }
 
   private indexArtifactsFromEntry(entry: RecordLedgerEntry): void {
@@ -337,6 +350,8 @@ export class GatewayRecordStore {
     try { unlinkSync(this.ledgerPath) } catch { }
     this.ledgerLines = 0
     this.ledgerBytes = 0
+    // 轮转后以盘上保留的备份为准重建内存与产物索引，避免继续展示已被淘汰的旧备份。
+    this.loadLedger()
   }
 
   private normalizeTab(tabId: unknown): string {

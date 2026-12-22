@@ -189,7 +189,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         }
       }
       if (args.action === 'list' && args.session_id !== undefined) errors.push('action=list 时省略 session_id')
-      if (args.action !== 'list' && args.session_id === undefined && !(args.action === 'close' && args.session_ids !== undefined)) {
+      if (args.action !== 'list' && args.action !== 'records' && args.session_id === undefined && !(args.action === 'close' && args.session_ids !== undefined)) {
         errors.push(`action=${String(args.action)} 必须提供 session_id`)
       }
       onlyWith('scope', 'action', 'list')
