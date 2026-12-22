@@ -175,7 +175,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     .filter(key => enabled[key])
   noteLoaded('webpage-tools', `registered ${registered.join(', ')}`)
 
-  const stopGateway = startGatewayFromPlugin(ctx, sharedDefinitions, resultReader)
+  const stopGateway = startGatewayFromPlugin(ctx, sharedDefinitions, resultReader, {
+    gatewayEnabled: config.gatewayEnabled,
+  })
   ctx.effect(function* () {
     yield stopGateway
   }, 'webpage-tools.gateway()')

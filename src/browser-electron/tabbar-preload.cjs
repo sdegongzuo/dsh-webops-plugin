@@ -77,6 +77,7 @@ contextBridge.exposeInMainWorld('dshTabBar', {
   gatewayOpen: () => { ipcRenderer.send('dsh-gateway-open') },
   gatewayBack: () => { ipcRenderer.send('dsh-gateway-back') },
   gatewaySelectTab: (tabId) => { ipcRenderer.send('dsh-gateway-select-tab', tabId) },
+  gatewayToggle: (enabled) => { ipcRenderer.send('dsh-gateway-toggle', { enabled: enabled === true }) },
   gatewayRead: () => ipcRenderer.invoke('dsh-gateway-read'),
   onElicitation: (listener) => {
     const handler = (_event, prompt) => { listener(prompt ?? null) }

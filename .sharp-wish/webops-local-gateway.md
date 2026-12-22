@@ -66,7 +66,7 @@ CLI ───────┘                  └─ 脱敏事件 ─ 网页窗�
 
 ## 4. 网关启动与实例发现
 
-1. 默认关闭，选定桌面实例显式设置 `DSH_WEBOPS_GATEWAY=1`。仅当 Electron 提供方就绪后监听 `127.0.0.1:0`。启动失败给出诊断，内部浏览器继续可用。
+1. Electron 桌面实例默认开启（可通过插件配置 `gatewayEnabled` 或外调页右上角「对外监听」开关热启停，选择持久化在 `%LOCALAPPDATA%\dsh-webops\preferences\<instanceId>.json`；环境变量 `DSH_WEBOPS_GATEWAY=1/0` 优先级最高并锁定界面开关）。仅当 Electron 提供方就绪后监听 `127.0.0.1:0`。启动失败给出诊断，内部浏览器继续可用。
 2. 沿用[多实例方案](../../dsh-portable/docs/本地多实例测试方案.md)的实例隔离。持久实例标识绑定独立数据目录，与 PID、端口分离。示例别名为 `daily`、`portable-test`，实际映射在装配时核对。每次启动新建随机 `bootId` 和 32 字节随机网关凭据。
 3. Windows 默认在用户私有目录 `%LOCALAPPDATA%\dsh-webops\gateways\<instanceId>.json` 发布发现文件。允许覆盖发现根目录以隔离测试。实例名只允许受限字符，不接受路径。临时文件与目标使用相同私有权限，同目录原子替换。
 4. 文件字段为 `protocolVersion、pluginVersion、schemaHash、instanceId、bootId、pid、port、provider、startedAt、token`。客户端固定连接回环地址，校验端口和版本，禁止跟随重定向。日志与诊断隐藏 token。
@@ -144,7 +144,7 @@ webops --instance portable-test --session qa1 release
 
 | 编号 | 目标 | 操作与通过条件 |
 | --- | --- | --- |
-| AC1 | G1 | 默认关闭无监听、发现文件和入口。启用后重启、换端口、换凭据，原配置可恢复，旧会话失效 |
+| AC1 | G1 | Electron 实例默认开启（配置 `gatewayEnabled: false`、偏好关闭或 `DSH_WEBOPS_GATEWAY=0` 时无监听与发现文件）；外调页开关支持热启停并持久化，切换后重启、换端口、换凭据，旧会话失效 |
 | AC2 | G1 | 双实例同时运行，分别操作不同测试页。退出、崩溃、旧代迟到清理均不影响另一实例。目标离线时不串连 |
 | AC3 | G1 / C1 | 覆盖缺失或错误凭据、非法 Host、Origin、超限请求。核对拒绝状态及零页面操作，诊断无秘密 |
 | AC4 | G1 / C5 | 真实 MCP 客户端先于宿主启动，离线列举、调用报错、上线刷新、导航、快照和图像显示均符合预期 |

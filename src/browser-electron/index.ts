@@ -9,7 +9,7 @@ import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
 import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
-import { dispatchGatewayElicitationAction, setGatewayWindowChannel } from './gateway-channel.ts'
+import { dispatchGatewayElicitationAction, dispatchGatewayToggle, setGatewayWindowChannel } from './gateway-channel.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
 export { APP_HOST_ENV, BridgeError, ElectronWindowBridge } from './bridge.ts'
@@ -78,6 +78,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       clearElicitation: id => transport.clearElicitation(id),
     })
     void transport.onElicitationAction(action => dispatchGatewayElicitationAction(action))
+    void transport.onGatewayToggle(enabled => dispatchGatewayToggle(enabled))
   }
   const provider = new ElectronBrowserProvider(
     {

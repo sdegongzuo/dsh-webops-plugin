@@ -857,7 +857,7 @@ function handleNav(action, url) {
     return
   }
   if (action === 'navigate' && String(url ?? '').trim().toLowerCase() === GATEWAY_TAB_URL) {
-    if (gatewayHost?.isEnabled()) openGatewayTab()
+    if (gatewayHost?.isAvailable()) openGatewayTab()
     return
   }
   const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
@@ -1917,6 +1917,10 @@ app.whenReady().then(() => {
           if (entry && !isInternalTab(entry)) activateTab(chosen)
         }
       }, { kind: WRITE_HUMAN })
+    },
+    onToggleGateway: (enabled) => {
+      idleController.noteActivity()
+      send({ type: 'gateway-toggle', enabled: enabled === true })
     },
     controlState: () => controlStatePayload(),
   })

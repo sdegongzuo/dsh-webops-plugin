@@ -41,6 +41,7 @@ export interface Config {
   download?: boolean
   hideHostWebFetch?: boolean
   progressiveDisclosure?: boolean
+  gatewayEnabled?: boolean
 }
 
 export const Config: z<Config> = z.object({
@@ -73,6 +74,7 @@ export const Config: z<Config> = z.object({
   download: z.boolean().default(true),
   hideHostWebFetch: z.boolean().default(true),
   progressiveDisclosure: z.boolean().default(true),
+  gatewayEnabled: z.boolean().default(true),
 })
 
 export const BROWSER_TOOL_CAPABILITIES: Readonly<Record<string, 'read' | 'mutate'>> = Object.freeze({

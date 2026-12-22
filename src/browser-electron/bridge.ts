@@ -189,6 +189,7 @@ export interface TabHostChannel {
   showElicitation?: (prompt: GatewayElicitationPrompt) => Promise<void>
   clearElicitation?: (id: string) => Promise<void>
   onElicitationAction?: (listener: (action: GatewayElicitationAction) => void) => () => void
+  onGatewayToggle?: (listener: (enabled: boolean) => void) => () => void
   onTabGone?: (listener: (tabId: string, reason: 'crashed' | 'closed') => void) => () => void
 }
 
@@ -206,6 +207,7 @@ export class ElectronWindowBridge implements TabHostChannel {
   private readonly waitingInputs = new Map<string, (waiting: boolean) => void>()
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
   private readonly elicitationActionListeners = new Set<(action: GatewayElicitationAction) => void>()
+  private readonly gatewayToggleListeners = new Set<(enabled: boolean) => void>()
   private readonly tabGoneListeners = new Set<(tabId: string, reason: 'crashed' | 'closed') => void>()
   private readonly closeListeners = new Set<() => void>()
   private readonly windowSize: { readonly width: number; readonly height: number } | undefined
@@ -347,6 +349,11 @@ export class ElectronWindowBridge implements TabHostChannel {
   onElicitationAction(listener: (action: GatewayElicitationAction) => void): () => void {
     this.elicitationActionListeners.add(listener)
     return () => { this.elicitationActionListeners.delete(listener) }
+  }
+
+  onGatewayToggle(listener: (enabled: boolean) => void): () => void {
+    this.gatewayToggleListeners.add(listener)
+    return () => { this.gatewayToggleListeners.delete(listener) }
   }
 
   onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): () => void {
@@ -673,6 +680,13 @@ export class ElectronWindowBridge implements TabHostChannel {
       const action = typeof message['action'] === 'string' ? message['action'] : ''
       if (elicitationId.length > 0 && action.length > 0) {
         for (const listener of [...this.elicitationActionListeners]) listener({ id: elicitationId, action })
+      }
+      return
+    }
+
+    if (type === 'gateway-toggle') {
+      if (typeof message['enabled'] === 'boolean') {
+        for (const listener of [...this.gatewayToggleListeners]) listener(message['enabled'])
       }
       return
     }

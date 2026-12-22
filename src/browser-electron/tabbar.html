@@ -146,6 +146,7 @@
     width: 26px; height: 26px; padding: 0; position: relative;
   }
   #navbar #gateway-toggle[hidden] { display: none; }
+  #navbar #gateway-toggle[data-enabled="0"] { opacity: 0.5; }
   #navbar #gateway-toggle[data-running="1"] { color: var(--accent); }
   #navbar #gateway-toggle .badge {
     position: absolute; top: -2px; right: -2px;
@@ -343,12 +344,16 @@
   const gatewayBadge = gatewayToggle.querySelector('.badge')
   window.dshTabBar?.onGatewayState(state => {
     const enabled = Boolean(state?.enabled)
-    gatewayToggle.hidden = !enabled
-    const running = Number(state?.running) || 0
+    const available = typeof state?.available === 'boolean' ? state.available : enabled
+    gatewayToggle.hidden = !available
+    gatewayToggle.dataset.enabled = enabled ? '1' : '0'
+    const running = enabled ? (Number(state?.running) || 0) : 0
     gatewayToggle.dataset.running = running > 0 ? '1' : '0'
     gatewayBadge.hidden = running <= 0
     gatewayBadge.textContent = running > 99 ? '99+' : String(running)
-    gatewayToggle.title = running > 0 ? `外部调用（${running} 运行中）` : '外部调用'
+    gatewayToggle.title = !enabled
+      ? '外部调用（对外监听已关闭，点击可重新开启）'
+      : running > 0 ? `外部调用（${running} 运行中）` : '外部调用'
     gatewayToggle.setAttribute('aria-expanded', String(Boolean(state?.open)))
   })
   gatewayToggle.addEventListener('click', () => { window.dshTabBar?.gatewayOpen() })

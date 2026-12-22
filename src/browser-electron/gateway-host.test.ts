@@ -9,7 +9,9 @@ const { createGatewayHost, sanitizeState } = require(path.join(hostDir, 'gateway
   createGatewayHost: (deps: Record<string, unknown>) => {
     setState: (raw: unknown) => void
     sendGatewayState: () => void
-    getState: () => { connected: boolean; enabled: boolean; updatedAt: number; events: unknown[]; attribution: Record<string, unknown>; seq: number; running: number }
+    getState: () => { available: boolean; connected: boolean; enabled: boolean; lockedByEnv: boolean; busy: boolean; instanceId: string; error?: string; updatedAt: number; events: unknown[]; attribution: Record<string, unknown>; seq: number; running: number }
+    isAvailable: () => boolean
+    isEnabled: () => boolean
   }
   sanitizeState: (raw: unknown) => { enabled: boolean; connected: boolean; events: Record<string, unknown>[]; attribution: Record<string, { source: string; sessionShort: string }>; updatedAt: number }
 }
@@ -23,6 +25,7 @@ function harness() {
   let gatewayOpen = false
   let returns = 0
   const selectedTabs: string[] = []
+  const toggles: boolean[] = []
   const host = createGatewayHost({
     ipcMain: {
       handle: (ch: string, fn: (event: Record<string, unknown>) => unknown) => handlers.set(ch, fn),
@@ -35,9 +38,10 @@ function harness() {
     closeGatewayTab: () => { gatewayOpen = false },
     returnFromGatewayTab: () => { returns += 1 },
     selectTab: (tabId: string) => { selectedTabs.push(tabId) },
+    onToggleGateway: (enabled: boolean) => { toggles.push(enabled) },
     controlState: () => ({ holder: 'agent' }),
   })
-  return { host, handlers, listeners, sent, tabBarWc, gatewayWc, isGatewayOpen: () => gatewayOpen, returns: () => returns, selectedTabs, setGatewayOpen: (value: boolean) => { gatewayOpen = value } }
+  return { host, handlers, listeners, sent, tabBarWc, gatewayWc, isGatewayOpen: () => gatewayOpen, returns: () => returns, selectedTabs, toggles, setGatewayOpen: (value: boolean) => { gatewayOpen = value } }
 }
 
 const sample = (overrides: Record<string, unknown> = {}) => ({
@@ -130,7 +134,7 @@ describe('gateway host bridge', () => {
   it('normalizes malformed raw state without throwing', () => {
     const cleaned = sanitizeState({ enabled: 'yes', events: 'bad', attribution: [] })
     expect(cleaned.enabled).toBe(false)
-    expect(cleaned.connected).toBe(true)
+    expect(cleaned.connected).toBe(false)
     expect(cleaned.events).toEqual([])
     expect(cleaned.attribution).toEqual({})
   })
@@ -156,5 +160,36 @@ describe('gateway host bridge', () => {
     h.host.setState(sample({ updatedAt: 1_700_000_009_000 }))
     expect(h.sent.length).toBeGreaterThan(offlineCount)
     expect(h.host.getState().connected).toBe(true)
+  })
+
+  it('keeps the panel open when available but paused and gates dsh-gateway-toggle IPC', () => {
+    const h = harness()
+    const trustedFrame = { url: pathToFileURL(path.join(hostDir, 'gateway-panel.html')).href }
+    const tabBarFrame = { url: pathToFileURL(path.join(hostDir, 'tabbar.html')).href }
+    h.setGatewayOpen(true)
+    h.host.setState(sample({ available: true, enabled: false, running: 0, instanceId: 'portable-test', attribution: {} }))
+    expect(h.isGatewayOpen()).toBe(true)
+    expect(h.host.isAvailable()).toBe(true)
+    expect(h.host.isEnabled()).toBe(false)
+    expect(h.host.getState()).toMatchObject({ available: true, enabled: false, connected: false, instanceId: 'portable-test' })
+
+    const open = h.listeners.get('dsh-gateway-open')!
+    h.setGatewayOpen(false)
+    open({ sender: h.tabBarWc, senderFrame: tabBarFrame })
+    expect(h.isGatewayOpen()).toBe(true)
+
+    const toggle = h.listeners.get('dsh-gateway-toggle') as (event: Record<string, unknown>, payload: unknown) => void
+    toggle({ sender: h.gatewayWc, senderFrame: { url: 'https://example.com/' } }, { enabled: true })
+    toggle({ sender: h.tabBarWc, senderFrame: tabBarFrame }, { enabled: true })
+    toggle({ sender: h.gatewayWc, senderFrame: trustedFrame }, { enabled: 'yes' })
+    toggle({ sender: h.gatewayWc, senderFrame: trustedFrame }, { enabled: true })
+    expect(h.toggles).toEqual([true])
+
+    // 不可用时禁止切换并关闭内部页。
+    h.host.setState(sample({ available: false, enabled: false }))
+    expect(h.isGatewayOpen()).toBe(false)
+    h.setGatewayOpen(true)
+    toggle({ sender: h.gatewayWc, senderFrame: trustedFrame }, { enabled: true })
+    expect(h.toggles).toEqual([true])
   })
 })

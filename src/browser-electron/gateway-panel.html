@@ -79,6 +79,24 @@
   }
   .conn-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .conn-chip[data-offline="1"] { background: var(--danger-soft); color: var(--danger); }
+  .conn-chip[data-paused="1"] { background: var(--chip); color: var(--muted); }
+  .listen-toggle {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px 0 8px;
+    border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface);
+    color: var(--fg-soft); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+  }
+  .listen-toggle:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+  .listen-toggle:disabled { opacity: 0.6; cursor: default; }
+  .switch-track {
+    position: relative; width: 28px; height: 16px; border-radius: 999px;
+    background: var(--line-strong); transition: background 0.15s ease; flex: none;
+  }
+  .switch-thumb {
+    position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.15s ease;
+  }
+  .listen-toggle[aria-checked="true"] .switch-track { background: var(--accent); }
+  .listen-toggle[aria-checked="true"] .switch-thumb { transform: translateX(12px); }
   .boot-id { font-family: var(--mono); font-size: 11px; color: var(--muted); }
   .top-right { display: flex; align-items: center; gap: 8px; flex: none; }
   #running {
@@ -100,6 +118,7 @@
     background: var(--warn-soft); color: var(--warn); font-size: 12.5px;
   }
   #banner[data-offline="1"] { background: var(--danger-soft); color: var(--danger); }
+  #banner[data-paused="1"] { background: var(--chip); color: var(--fg-soft); }
 
   /* 主体 */
   main {
@@ -338,6 +357,10 @@
         <span id="conn" class="conn-chip">网关已连接</span>
       </div>
       <div class="top-right">
+        <button id="listen-toggle" class="listen-toggle" type="button" role="switch" aria-checked="false" title="开关对外监听（立即生效并记住选择）">
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+          <span id="listen-label">对外监听</span>
+        </button>
         <span id="running" data-zero="1">运行中 0</span>
         <button id="refresh" type="button" title="重新读取记录">刷新</button>
       </div>
@@ -455,6 +478,8 @@ const insDuration = document.getElementById('ins-duration')
 const insBody = document.getElementById('ins-body')
 const banner = document.getElementById('banner')
 const connEl = document.getElementById('conn')
+const listenToggle = document.getElementById('listen-toggle')
+const listenLabel = document.getElementById('listen-label')
 const runningEl = document.getElementById('running')
 const countEl = document.getElementById('count')
 const attrBar = document.getElementById('attr-bar')
@@ -721,15 +746,33 @@ function renderInspector(event, view) {
 function render() {
   const view = state.view
   if (!view) return
-  const running = Number(view.running) || 0
+  const enabled = Boolean(view.enabled)
+  const paused = !enabled && Boolean(view.available)
+  const busy = Boolean(view.busy)
+  const lockedByEnv = Boolean(view.lockedByEnv)
+  const running = enabled ? (Number(view.running) || 0) : 0
   runningEl.textContent = '运行中 ' + String(running)
   runningEl.dataset.zero = running === 0 ? '1' : '0'
-  connEl.textContent = view.connected ? '网关已连接' : '网关已断开'
-  connEl.dataset.offline = view.connected ? '0' : '1'
+  listenToggle.setAttribute('aria-checked', enabled ? 'true' : 'false')
+  listenToggle.disabled = busy || lockedByEnv
+  listenLabel.textContent = busy ? '切换中…' : enabled ? '对外监听' : '监听已关'
+  const envTip = lockedByEnv ? '当前由环境变量 DSH_WEBOPS_GATEWAY 锁定，无法在此切换' : ''
+  listenToggle.title = envTip || (enabled ? '点击立即关闭对外监听并记住选择（清理发现文件）' : '点击立即开启对外监听并记住选择')
   const bootShort = view.bootId ? view.bootId.slice(0, 8) : ''
-  connEl.title = view.connected
-    ? '与本机 WebOps 网关状态通道连接正常（6s 心跳）' + (bootShort ? '\n当前启动编号：' + bootShort + '（重启后重新生成，旧会话与内存记录清空）' : '')
-    : '与本机 WebOps 网关状态通道断开，恢复后自动补齐' + (bootShort ? '\n上次启动编号：' + bootShort : '')
+  const instanceText = view.instanceId ? '（实例 ' + view.instanceId + '）' : ''
+  if (paused) {
+    connEl.textContent = '监听已关闭'
+    connEl.dataset.offline = '0'
+    connEl.dataset.paused = '1'
+    connEl.title = '对外监听已关闭' + instanceText + '；本地发现文件已清理，外部 MCP / CLI 无法连接。'
+  } else {
+    connEl.textContent = view.connected ? '网关已连接' : '网关已断开'
+    connEl.dataset.offline = view.connected ? '0' : '1'
+    connEl.dataset.paused = '0'
+    connEl.title = view.connected
+      ? '与本机 WebOps 网关状态通道连接正常（6s 心跳）' + instanceText + (bootShort ? '\n当前启动编号：' + bootShort + '（重启后重新生成，旧会话与内存记录清空）' : '')
+      : '与本机 WebOps 网关状态通道断开，恢复后自动补齐' + (bootShort ? '\n上次启动编号：' + bootShort : '')
+  }
 
   const events = Array.isArray(view.events) ? view.events : []
   const counts = { all: events.length, running: 0, success: 0, error: 0, human_takeover: 0, unknown: 0 }
@@ -753,17 +796,30 @@ function render() {
   }
   renderAttribution(view.attribution)
 
-  if (!view.connected) {
+  if (view.error) {
     banner.hidden = false
     banner.dataset.offline = '1'
+    banner.dataset.paused = '0'
+    banner.textContent = '网关操作失败：' + view.error
+  } else if (paused) {
+    banner.hidden = false
+    banner.dataset.offline = '0'
+    banner.dataset.paused = '1'
+    banner.textContent = '对外监听已关闭' + instanceText + '：本地发现文件已清理，外部 MCP / CLI 无法连接。' + (lockedByEnv ? '（当前由环境变量 DSH_WEBOPS_GATEWAY=0 锁定）' : '点击右上角开关即可立即开启。')
+  } else if (!view.connected) {
+    banner.hidden = false
+    banner.dataset.offline = '1'
+    banner.dataset.paused = '0'
     banner.textContent = '连接中断，已保留记录；数据时间 ' + fmtTime(view.updatedAt) + '，恢复后自动补齐。'
   } else if (view.truncated) {
     banner.hidden = false
     banner.dataset.offline = '0'
+    banner.dataset.paused = '0'
     banner.textContent = '仅保留最近 ' + String(view.maxHistory) + ' 条已结束调用；重启后清空。'
   } else {
     banner.hidden = true
     banner.dataset.offline = '0'
+    banner.dataset.paused = '0'
     banner.textContent = ''
   }
 
@@ -998,6 +1054,13 @@ document.addEventListener('keydown', (ev) => {
   }
 })
 document.getElementById('back').addEventListener('click', () => { window.dshTabBar?.gatewayBack() })
+listenToggle.addEventListener('click', () => {
+  const view = state.view
+  if (!view || view.busy || view.lockedByEnv) return
+  listenToggle.disabled = true
+  listenLabel.textContent = '切换中…'
+  window.dshTabBar?.gatewayToggle(!view.enabled)
+})
 document.getElementById('refresh').addEventListener('click', () => {
   window.dshTabBar?.gatewayRead().then(view => { applyView(view) })
 })

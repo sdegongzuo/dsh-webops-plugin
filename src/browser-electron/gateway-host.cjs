@@ -7,8 +7,12 @@ const DISCONNECT_AFTER_MS = 6000
 
 function emptyState() {
   return {
+    available: false,
     enabled: false,
     connected: false,
+    lockedByEnv: false,
+    busy: false,
+    instanceId: '',
     bootId: '',
     seq: 0,
     running: 0,
@@ -65,9 +69,15 @@ function sanitizeState(raw) {
     }
   }
   const events = Array.isArray(raw.events) ? raw.events.slice(0, 600).map(sanitizeEvent).filter(Boolean) : []
-  return {
-    enabled: raw.enabled === true,
-    connected: true,
+  const enabled = raw.enabled === true
+  const available = typeof raw.available === 'boolean' ? raw.available : enabled
+  const out = {
+    available,
+    enabled,
+    connected: enabled,
+    lockedByEnv: raw.lockedByEnv === true,
+    busy: raw.busy === true,
+    instanceId: text(raw.instanceId, 64),
     bootId: text(raw.bootId, 64),
     seq: Number.isFinite(raw.seq) ? Math.floor(raw.seq) : 0,
     running: Number.isFinite(raw.running) ? Math.max(0, Math.floor(raw.running)) : 0,
@@ -78,18 +88,25 @@ function sanitizeState(raw) {
     attribution,
     lastPushAt: Date.now(),
   }
+  const err = optionalText(raw.error, 400)
+  if (err !== undefined && err !== '') out.error = err
+  return out
 }
 
 function createGatewayHost(deps) {
-  const { ipcMain, getTabBar, getActiveTab, getGatewayTab, openGatewayTab, closeGatewayTab, returnFromGatewayTab, selectTab, controlState } = deps
+  const { ipcMain, getTabBar, getActiveTab, getGatewayTab, openGatewayTab, closeGatewayTab, returnFromGatewayTab, selectTab, onToggleGateway, controlState } = deps
   let state = emptyState()
   let disconnectTimer
 
   function currentView() {
     const connected = state.enabled && state.connected && Date.now() - state.lastPushAt < DISCONNECT_AFTER_MS
-    return {
+    const out = {
+      available: state.available,
       enabled: state.enabled,
       connected,
+      lockedByEnv: state.lockedByEnv,
+      busy: state.busy,
+      instanceId: state.instanceId,
       bootId: state.bootId,
       seq: state.seq,
       running: state.running,
@@ -99,6 +116,8 @@ function createGatewayHost(deps) {
       events: state.events,
       attribution: state.attribution,
     }
+    if (state.error !== undefined) out.error = state.error
+    return out
   }
 
   function sendGatewayState() {
@@ -111,6 +130,7 @@ function createGatewayHost(deps) {
     const tabBar = getTabBar()
     if (!tabBar || !tabBar.webContents || tabBar.webContents.isDestroyed()) return
     tabBar.webContents.send('dsh-gateway-state', {
+      available: state.available,
       enabled: state.enabled,
       running: state.running,
       open: Boolean(getActiveTab?.()?.isGatewayTab),
@@ -122,7 +142,12 @@ function createGatewayHost(deps) {
     const first = view.events[0]
     const last = view.events[view.events.length - 1]
     return JSON.stringify([
+      view.available,
       view.enabled,
+      view.lockedByEnv,
+      view.busy,
+      view.instanceId,
+      view.error ?? '',
       view.bootId,
       view.seq,
       view.running,
@@ -154,17 +179,19 @@ function createGatewayHost(deps) {
     const wasConnected = state.connected
     const next = sanitizeState(raw)
     const nextSignature = stateSignature(next)
-    const changed = nextSignature !== lastSignature || !wasConnected
+    const changed = nextSignature !== lastSignature || (next.enabled && !wasConnected)
     if (changed) {
       state = next
       lastSignature = nextSignature
-    } else {
+    } else if (next.enabled) {
       state.connected = true
+      state.lastPushAt = next.lastPushAt
+    } else {
       state.lastPushAt = next.lastPushAt
     }
     armDisconnectTimer()
     if (!changed) return
-    if (!state.enabled) closeGatewayTab()
+    if (!state.available) closeGatewayTab()
     broadcastTabBar()
     sendGatewayState()
   }
@@ -197,7 +224,7 @@ function createGatewayHost(deps) {
   ipcMain.on('dsh-gateway-open', (event) => {
     const tabBar = getTabBar()
     if (!tabBar || !tabBar.webContents || event.sender !== tabBar.webContents || !trusted(event, path.join(__dirname, 'tabbar.html'))) return
-    if (!state.enabled) return
+    if (!state.available) return
     openGatewayTab()
   })
   ipcMain.on('dsh-gateway-back', (event) => {
@@ -209,6 +236,12 @@ function createGatewayHost(deps) {
     if (typeof rawTabId !== 'string' || !/^t[0-9]+$/u.test(rawTabId)) return
     selectTab?.(rawTabId)
   })
+  ipcMain.on('dsh-gateway-toggle', (event, payload) => {
+    if (!senderIsGatewayTab(event) || !trusted(event, GATEWAY_PANEL_FILE)) return
+    if (!state.available) return
+    if (payload === null || typeof payload !== 'object' || typeof payload.enabled !== 'boolean') return
+    onToggleGateway?.(payload.enabled)
+  })
 
   return {
     setState,
@@ -218,6 +251,7 @@ function createGatewayHost(deps) {
     getState: currentView,
     getAttribution: tabId => state.enabled && state.attribution[tabId] !== undefined ? state.attribution[tabId] : undefined,
     isEnabled: () => state.enabled,
+    isAvailable: () => state.available,
   }
 }
 
