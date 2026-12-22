@@ -578,7 +578,8 @@ export function registerNavigate(
     name: 'webpage_navigate',
     description:
       'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. '
-      + 'BROWSER_NAVIGATION_FAILED if unavailable. Read-only view="content"; observe=true gives outline+refs.',
+      + 'BROWSER_NAVIGATION_FAILED if unavailable. Read-only view="content" (no find cache; use observe=true or webpage_snapshot before webpage_find). '
+      + 'Multi-URL/pagination batch: check webpage_execute(help="script") + mode="script" (ops.navigate).',
     parameters: {
       session_id: {
         type: 'string',

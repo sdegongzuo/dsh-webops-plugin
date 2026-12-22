@@ -178,7 +178,8 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
       const cached = cache.get(args.session_id)
       if (cached === undefined) {
         throw new BrowserError(
-          `no snapshot is cached for session "${args.session_id}"; run webpage_snapshot first, `
+          `no snapshot is cached for session "${args.session_id}"; run webpage_snapshot first `
+          + '(read-only view="content" does not populate the find cache), '
           + 'then webpage_find searches its cached text. The cache is dropped by navigation or release; '
           + 'a successful snapshot establishes a new cache, and a regional snapshot replaces its search scope',
           'BROWSER_SNAPSHOT_REQUIRED',

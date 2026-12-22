@@ -6,7 +6,7 @@ import { BrowserError } from '../browser/types.ts'
 import type { BrowserSnapshot } from '../browser/types.ts'
 import { scriptInput } from '../browser/script-input.ts'
 import { METRICS_ENV, StaleRefMetrics } from './metrics.ts'
-import { CdpBrowserProvider } from './provider.ts'
+import { CdpBrowserProvider, isAllowedScriptWriteOrigin } from './provider.ts'
 import type { BrowserHolder } from './provider.ts'
 import { PAGE_DOCUMENT_STATE_KEY } from './state.ts'
 import { CdpConnection } from './protocol.ts'
@@ -5013,5 +5013,44 @@ describe('AC-27 view=content 只读正文提取安全不变式', () => {
       'keyUp:Shift:2',
       'keyUp:Control:0',
     ])
+  })
+})
+
+describe('script 跨域写守卫（watchScript / isAllowedScriptWriteOrigin）', () => {
+  it('允许同源及同协议同端口的直属子域遥测写请求，阻断跨站、兄弟多租户子域、协议降级与端口变更', () => {
+    expect(isAllowedScriptWriteOrigin('https://github.com/api', 'https://github.com/openai/codex')).toBe(true)
+    expect(isAllowedScriptWriteOrigin('https://collector.github.com/github/collect', 'https://github.com/openai/codex/issues')).toBe(true)
+    expect(isAllowedScriptWriteOrigin('https://evil.com/steal', 'https://github.com/openai/codex')).toBe(false)
+    expect(isAllowedScriptWriteOrigin('https://other.github.io/steal', 'https://sub.github.io/app')).toBe(false)
+    expect(isAllowedScriptWriteOrigin('http://collector.github.com/steal', 'https://github.com/openai/codex')).toBe(false)
+    expect(isAllowedScriptWriteOrigin('https://collector.github.com:8443/steal', 'https://github.com/openai/codex')).toBe(false)
+    expect(isAllowedScriptWriteOrigin('http://evil.localhost/steal', 'http://localhost/page')).toBe(false)
+    expect(isAllowedScriptWriteOrigin('http://sub.127.0.0.1/steal', 'http://127.0.0.1/page')).toBe(false)
+    expect(isAllowedScriptWriteOrigin('not-a-url', 'https://github.com/openai/codex')).toBe(false)
+  })
+
+  it('watchScript 在 about:blank 过渡期优先用 documentURL 判定，放行直属子域 POST 并仍拦跨站 POST', async () => {
+    const chrome = new FakeChrome()
+    chrome.axeNodes = [{ nodeId: '1', role: { value: 'document' }, name: { value: 'Example' } }]
+    chrome.page = { url: 'about:blank', title: '' }
+    const provider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+    const session = await provider.open({ url: 'about:blank' })
+    const monitor = provider.watchScript(session.id)
+    try {
+      const socket = chrome.sockets.at(-1)!
+      emitCdp(socket, 'Network.requestWillBeSent', {
+        documentURL: 'https://github.com/openai/codex/issues/14507',
+        request: { method: 'POST', url: 'https://collector.github.com/github/collect' },
+      })
+      expect(() => monitor.check()).not.toThrow()
+
+      emitCdp(socket, 'Network.requestWillBeSent', {
+        documentURL: 'https://github.com/openai/codex/issues/14507',
+        request: { method: 'POST', url: 'https://evil.example/exfil' },
+      })
+      expect(() => monitor.check()).toThrow(/cross_origin_write_detected: https:\/\/evil\.example/)
+    } finally {
+      monitor.dispose()
+    }
   })
 })

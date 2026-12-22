@@ -109,6 +109,29 @@ export {
   OVERLAY_PROBE_EXPRESSION,
 } from './page-scripts.ts'
 
+/**
+ * 判断 script 模式下观测到的写请求是否仍在当前页面同源或同主域直属子域内。
+ * GitHub 等真实站点在页面加载期间会向 collector.github.com 等同主域子域发遥测 POST；
+ * 仅允许同协议、同端口且为非单标签/非 IP 主机名的直属子域，跨站写与降级协议仍阻断。
+ */
+export function isAllowedScriptWriteOrigin(destUrl: string, currentUrl: string): boolean {
+  let dest: URL
+  let current: URL
+  try {
+    dest = new URL(destUrl)
+    current = new URL(currentUrl)
+  } catch {
+    return false
+  }
+  if (dest.origin === current.origin) return true
+  if (dest.protocol !== 'https:' && dest.protocol !== 'http:') return false
+  if (dest.protocol !== current.protocol || dest.port !== current.port) return false
+  const curHost = current.hostname.toLowerCase()
+  const destHost = dest.hostname.toLowerCase()
+  if (!curHost.includes('.') || /^(\d+\.){3}\d+$/.test(curHost) || curHost.includes(':')) return false
+  return destHost.endsWith(`.${curHost}`)
+}
+
 export class CdpBrowserProvider implements BrowserProvider {
   private readonly execution: PageExecution
   private readonly nodes: PageNodes
@@ -886,12 +909,15 @@ export class CdpBrowserProvider implements BrowserProvider {
     const generation = session.controlGeneration
     let blocked = ''
     const dispose = session.connection.on('Network.requestWillBeSent', event => {
-      const request = (event as { request?: { method?: string; url?: string } })?.request
+      const payload = event as { request?: { method?: string; url?: string }; documentURL?: string }
+      const request = payload?.request
       if (!request?.url || !/^(POST|PUT|PATCH|DELETE)$/i.test(request.method ?? '')) return
-      try {
-        const dest = new URL(request.url)
-        if (dest.origin !== new URL(session.url).origin) blocked = dest.origin
-      } catch { blocked = 'unknown' }
+      const baseUrl = /^https?:/i.test(session.url)
+        ? session.url
+        : (typeof payload.documentURL === 'string' && /^https?:/i.test(payload.documentURL) ? payload.documentURL : session.url)
+      if (!isAllowedScriptWriteOrigin(request.url, baseUrl)) {
+        try { blocked = new URL(request.url).origin } catch { blocked = 'unknown' }
+      }
     })
     return {
       check: () => {

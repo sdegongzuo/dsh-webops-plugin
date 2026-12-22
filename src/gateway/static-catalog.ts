@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "d23c796e95c8d97d3ba46bfd01f5eaa1ebd1e40d56cbb398771c370bb592f8a5",
+  "schemaHash": "c9ddc0c1010812ef51618156bf18b736a048c77b3fe7af26c4d19a8b4e1d4e11",
   "warnings": [],
   "tools": [
     {
@@ -466,7 +466,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_navigate",
-      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. Read-only view=\"content\"; observe=true gives outline+refs.",
+      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. Read-only view=\"content\" (no find cache; use observe=true or webpage_snapshot before webpage_find). Multi-URL/pagination batch: check webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
       "parameters": {
         "type": "object",
         "properties": {
