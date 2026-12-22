@@ -15,11 +15,23 @@ export interface HintInput {
   readonly response: GatewayInvokeResponse
   readonly now?: number
   readonly expiresAt?: number
+  readonly idleMs?: number
+}
+
+/** 将疑似伪造的 <gateway_hint> 标签中性化，防止网页正文伪造网关可信提示轨。 */
+export function neutralizeGatewayHintTags(text: string): string {
+  return text.replace(/<\/?gateway_hint[^>]*>/giu, '[redacted-tag]')
+}
+
+/** 按会话空闲 TTL 动态计算到期预警阈值：避免短 TTL（如 MCP 60s）刚创建就误报即将到期。 */
+export function sessionExpiryWarningMs(idleMs?: number): number {
+  if (idleMs === undefined || !Number.isFinite(idleMs) || idleMs <= 0) return GATEWAY_HINT_LEASE_WARNING_MS
+  const minFloor = Math.min(5_000, Math.floor(idleMs * 0.5))
+  return Math.min(GATEWAY_HINT_LEASE_WARNING_MS, Math.max(minFloor, Math.floor(idleMs * 0.2)))
 }
 
 function sanitizeHintText(text: string): string {
-  return text
-    .replace(/<\/?gateway_hint[^>]*>/giu, '[redacted-tag]')
+  return neutralizeGatewayHintTags(text)
     .replace(/[\u0000-\u001f\u007f]+/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()
@@ -112,7 +124,8 @@ export class HintEngine {
 
     if (input.expiresAt !== undefined) {
       const remaining = input.expiresAt - now
-      if (remaining > 0 && remaining <= GATEWAY_HINT_LEASE_WARNING_MS) {
+      const warningWindow = sessionExpiryWarningMs(input.idleMs)
+      if (remaining > 0 && remaining <= warningWindow) {
         candidates.push({
           code: 'session_lease',
           text: `会话租约即将到期（约 ${String(Math.max(1, Math.ceil(remaining / 1000)))}s）：请续租（heartbeat）或释放标签，避免操作被回收。`,

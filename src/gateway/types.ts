@@ -168,7 +168,7 @@ export type GatewayElicitationAction = 'accept' | 'allow_once' | 'allow_session'
 
 export interface GatewayElicitationStatus {
   readonly id: string
-  readonly status: 'pending' | 'completed' | 'failed' | 'declined' | 'expired'
+  readonly status: 'pending' | 'completed' | 'failed' | 'declined' | 'cancelled' | 'expired'
   readonly request?: GatewayInvokeResponse | GatewayTaskHandle
   readonly errorCode?: string
   readonly errorMessage?: string

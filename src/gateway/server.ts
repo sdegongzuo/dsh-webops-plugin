@@ -23,7 +23,7 @@ import {
 import { buildCatalogView, catalogDigestOf, isExternallyAllowed, type SharedToolCatalog } from './catalog.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
 import { GatewayEdgeEvents } from './edge-events.ts'
-import { HintEngine } from './hint-engine.ts'
+import { HintEngine, sessionExpiryWarningMs } from './hint-engine.ts'
 import { GatewayRecordStore, getActiveRecordStore, sanitizeIntent, setActiveRecordStore } from './record-store.ts'
 import { GATEWAY_TASK_FAST_WINDOW_MS, GatewayTaskStore } from './task-store.ts'
 import {
@@ -63,7 +63,6 @@ const ALIAS_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
 const ELICITATION_TTL_MS = 5 * 60 * 1000
 const ELICITATION_RETENTION_MS = 10 * 60 * 1000
 const ELICITATION_LIMIT = 128
-const SESSION_EXPIRY_WARNING_MS = 60_000
 
 type BodyError = { error: { status: number; code: string; message: string } }
 
@@ -175,7 +174,7 @@ interface PendingElicitation {
   readonly createdAt: number
   readonly expiresAt: number
   readonly originalResponse?: GatewayInvokeResponse
-  status: 'pending' | 'completed' | 'failed' | 'declined' | 'expired'
+  status: 'pending' | 'completed' | 'failed' | 'declined' | 'cancelled' | 'expired'
   resolving: boolean
   finalResponse?: GatewayInvokeResponse | GatewayTaskHandle
   errorCode?: string
@@ -452,12 +451,19 @@ export class GatewayServer {
     return Math.min(Math.floor(raw), 24 * 60 * 60 * 1000)
   }
 
+  private sessionIdleMs(clientType: GatewayClientType): number {
+    return clientType === 'mcp'
+      ? this.clampIdle(this.options.mcpIdleMs, 60_000)
+      : this.clampIdle(this.options.cliIdleMs, 30 * 60 * 1000)
+  }
+
   private async periodic(): Promise<void> {
     if (this.disposed) return
     const now = Date.now()
     for (const session of [...this.sessions.values()]) {
+      const warningWindow = sessionExpiryWarningMs(this.sessionIdleMs(session.clientType))
       if (session.state === 'active' && !session.expiringWarned
-        && session.expiresAt - now > 0 && session.expiresAt - now <= SESSION_EXPIRY_WARNING_MS) {
+        && session.expiresAt - now > 0 && session.expiresAt - now <= warningWindow) {
         session.expiringWarned = true
         this.edge.emit({
           name: 'session.expiring',
@@ -814,11 +820,9 @@ export class GatewayServer {
         session.state = 'releasing'
         return this.sendJson(res, 202, { sessionId: session.sessionId, bootId: this.bootId, state: 'releasing' })
       }
-      const idle = session.clientType === 'mcp'
-        ? this.clampIdle(this.options.mcpIdleMs, 60_000)
-        : this.clampIdle(this.options.cliIdleMs, 30 * 60 * 1000)
+      const idle = this.sessionIdleMs(session.clientType)
       session.expiresAt = now + idle
-      if (session.expiresAt - now > SESSION_EXPIRY_WARNING_MS) session.expiringWarned = false
+      if (session.expiresAt - now > sessionExpiryWarningMs(idle)) session.expiringWarned = false
       return this.sendJson(res, 200, {
         sessionId: session.sessionId,
         bootId: this.bootId,
@@ -1021,9 +1025,7 @@ export class GatewayServer {
   private createSession(clientType: GatewayClientType, displayName: string, alias?: unknown, clientCapabilities: GatewayClientCapabilities = {}): GatewaySessionInfo {
     const sessionId = randomBytes(12).toString('base64url')
     const token = gatewayToken()
-    const idle = clientType === 'mcp'
-      ? this.clampIdle(this.options.mcpIdleMs, 60_000)
-      : this.clampIdle(this.options.cliIdleMs, 30 * 60 * 1000)
+    const idle = this.sessionIdleMs(clientType)
     const session: SessionState = {
       sessionId,
       token,
@@ -1174,6 +1176,7 @@ export class GatewayServer {
       args,
       response,
       expiresAt: session.expiresAt,
+      idleMs: this.sessionIdleMs(session.clientType),
     })
     if (hints.length > 0) response = { ...response, hints }
 
@@ -1453,10 +1456,14 @@ export class GatewayServer {
       if (pending.kind === 'tool_approval') {
         const allowed = rawAction === 'allow_once' || rawAction === 'allow_session'
         if (!allowed) {
-          pending.status = 'declined'
+          const cancelled = rawAction === 'cancel'
+          const reason = cancelled
+            ? '敏感工具审批已取消或客户端未完成交互审批，未派发任何页面操作。'
+            : '用户拒绝了敏感工具调用，未派发任何页面操作。'
+          pending.status = cancelled ? 'cancelled' : 'declined'
           pending.errorCode = 'GATEWAY_TOOL_DENIED'
-          pending.errorMessage = '用户拒绝了敏感工具调用。'
-          pending.finalResponse = denied('GATEWAY_TOOL_DENIED', '用户拒绝了敏感工具调用，未派发任何页面操作。')
+          pending.errorMessage = cancelled ? '敏感工具审批已取消或客户端未完成交互审批。' : '用户拒绝了敏感工具调用。'
+          pending.finalResponse = denied('GATEWAY_TOOL_DENIED', reason)
           session.recent.set(pending.requestId, Promise.resolve(pending.finalResponse))
           try {
             this.records.recordAction({

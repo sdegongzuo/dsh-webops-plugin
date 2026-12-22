@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeToolCallArguments, singleFlight } from './mcp.ts'
+import { toolMcpDescription } from './schema.ts'
+import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 
 describe('webops-mcp review regressions', () => {
   it('treats omitted tools/call arguments as an empty object', () => {
@@ -24,5 +26,13 @@ describe('webops-mcp review regressions', () => {
     expect(calls).toBe(1)
     expect(await run()).toBe(2)
     expect(calls).toBe(2)
+  })
+
+  it('toolMcpDescription 不再重复拼接全局 untrustedNotice，保留安全说明', () => {
+    const execTool = STATIC_CATALOG.tools.find(tool => tool.name === 'webpage_execute')!
+    const desc = toolMcpDescription(execTool)
+    expect(desc).toContain(execTool.description)
+    expect(desc).toContain('安全说明：')
+    expect(desc).not.toContain(STATIC_CATALOG.untrustedNotice)
   })
 })

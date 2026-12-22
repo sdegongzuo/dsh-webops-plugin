@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { GatewayClient, GatewayClientError, listInstances } from '../gateway/client.ts'
-import { formatGatewayHintBlock } from '../gateway/hint-engine.ts'
+import { formatGatewayHintBlock, neutralizeGatewayHintTags } from '../gateway/hint-engine.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 import {
   GATEWAY_UNTRUSTED_NOTICE,
@@ -141,7 +141,8 @@ function responseText(response: GatewayInvokeResponse, mcp: boolean): { content:
   }
   const texts = (response.content ?? []).filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
   if (texts.length > 0) {
-    for (const block of texts) content.push({ type: 'text', text: block.text })
+    // 网页内容属不可信数据；中性化其中的伪造 <gateway_hint> 标签，避免宿主拼接文本块后与可信提示轨混淆。
+    for (const block of texts) content.push({ type: 'text', text: neutralizeGatewayHintTags(block.text) })
   } else if (response.error !== undefined) {
     content.push({ type: 'text', text: `错误 [${response.error.code}]: ${response.error.message}` })
   }
@@ -591,9 +592,16 @@ export async function runMcp(): Promise<void> {
     signal: AbortSignal,
   ): Promise<GatewayInvokeResponse | GatewayTaskHandle> => {
     if (!negotiatedCapabilities.elicitation) {
-      const status = await activeClient.respondElicitation(activeSession.token, request.id, { action: 'deny' }, signal)
+      const status = await activeClient.respondElicitation(activeSession.token, request.id, { action: 'cancel' }, signal)
       if (status.request !== undefined) return status.request
-      return waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
+      const message = '当前 MCP 客户端未声明交互审批（elicitation）能力，且敏感工具未获外部静态授权，未派发任何页面操作。'
+      return {
+        ok: false,
+        requestId: '',
+        dispatchState: 'not_dispatched',
+        content: [{ type: 'text', text: message }],
+        error: { code: 'GATEWAY_TOOL_FORBIDDEN', message, dispatchState: 'not_dispatched' },
+      }
     }
     const modes = negotiatedCapabilities.elicitationModes
     const gatewayModes = request.modes
@@ -936,7 +944,7 @@ export async function runMcp(): Promise<void> {
         result: {
           tools: catalog.tools.map(tool => ({
             name: tool.name,
-            description: toolMcpDescription(tool, catalog.untrustedNotice),
+            description: toolMcpDescription(tool),
             inputSchema: toolInputSchema(tool),
           })),
         },

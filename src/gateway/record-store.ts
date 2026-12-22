@@ -24,6 +24,7 @@ export const RECORD_LEDGER_KEEP = 2
 export const RECORD_INTENT_LIMIT = 120
 export const RECORD_MEMORY_ENTRIES = 1000
 export const RECORD_TAB_LIMIT = 64
+export const RECORD_LOD0_DEFAULT_LIMIT = 20
 
 export interface RecordLastAction {
   readonly time: number
@@ -86,6 +87,7 @@ export interface RecordLod0 {
   readonly lod: 0
   readonly instanceId: string
   readonly updatedAt: number
+  readonly total: number
   readonly tabs: readonly RecordTabHead[]
 }
 
@@ -531,12 +533,16 @@ export class GatewayRecordStore {
       tabs = tabs.filter(tab => tab.tab === key)
     }
     tabs.sort((a, b) => b.updatedAt - a.updatedAt)
-    if (options.limit !== undefined) tabs = tabs.slice(0, Math.max(0, Math.floor(options.limit)))
+    const total = tabs.length
+    const limitRaw = options.limit ?? RECORD_LOD0_DEFAULT_LIMIT
+    const limit = Number.isFinite(limitRaw) ? Math.max(0, Math.min(RECORD_TAB_LIMIT, Math.floor(limitRaw))) : RECORD_LOD0_DEFAULT_LIMIT
+    tabs = tabs.slice(0, limit)
     return {
       action: 'records',
       lod: 0,
       instanceId: this.head.instanceId,
       updatedAt: this.head.updatedAt,
+      total,
       tabs,
     }
   }

@@ -29,6 +29,7 @@ export function toolInputSchema(tool: GatewayToolDescriptor): Record<string, unk
   return schema
 }
 
-export function toolMcpDescription(tool: GatewayToolDescriptor, untrustedNotice: string): string {
-  return `${tool.description}\n\n${tool.safety ? `安全说明：${tool.safety}\n\n` : ''}${untrustedNotice}`
+export function toolMcpDescription(tool: GatewayToolDescriptor): string {
+  // untrustedNotice 已在 initialize.instructions 中全局下发，避免在 15 个工具描述中重复占用上下文。
+  return `${tool.description}${tool.safety ? `\n\n安全说明：${tool.safety}` : ''}`
 }

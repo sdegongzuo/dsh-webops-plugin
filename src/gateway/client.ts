@@ -277,7 +277,7 @@ function validateElicitationStatus(raw: unknown): ElicitationStatusResponse {
   const view = raw as Record<string, unknown>
   const status = view['status']
   if (typeof view['id'] !== 'string'
-    || (status !== 'pending' && status !== 'completed' && status !== 'failed' && status !== 'declined' && status !== 'expired')) {
+    || (status !== 'pending' && status !== 'completed' && status !== 'failed' && status !== 'declined' && status !== 'cancelled' && status !== 'expired')) {
     throw new GatewayClientError('原位交互响应字段无效。', 'GATEWAY_PROTOCOL_ERROR')
   }
   return view as unknown as ElicitationStatusResponse

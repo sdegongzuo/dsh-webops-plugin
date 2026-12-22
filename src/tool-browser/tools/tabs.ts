@@ -219,6 +219,16 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
               ...(asNumber(args.offset) === undefined ? {} : { offset: asNumber(args.offset)! }),
               ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }),
             })
+        if (lod === 2 && 'error' in result && result.error !== undefined) {
+          const browserCode = result.error.code === 'GATEWAY_RECORD_INVALID_QUERY'
+            ? 'BROWSER_INVALID_PARAMS'
+            : 'BROWSER_RECORDS_UNAVAILABLE'
+          throw new BrowserError(`${result.error.message}（${result.error.code}）`, browserCode, {
+            actionSent: 'false',
+            dispatchState: 'not_dispatched',
+            retry: 'never',
+          })
+        }
         return { ...result, records: result, tabs: lod === 0 && 'tabs' in result ? result.tabs : [] } as never
       }
       if (action === 'close' && Array.isArray(args.session_ids)) {

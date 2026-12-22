@@ -262,6 +262,7 @@ describe('网关 v2 原生协议集成', () => {
       const cancelled = await httpCall(ctx.port, 'POST', `/v1/tasks/${cancelHandle.taskId}/cancel`, { token, body: {} })
       expect(cancelled.status).toBe(200)
       expect(cancelled.body['status']).toBe('cancelled')
+      expect(cancelled.body['errorCode']).toBe('GATEWAY_ABORTED')
       expect(['dispatched', 'unknown', 'not_dispatched']).toContain(cancelled.body['dispatchState'])
       await waitFor(() => ctx.state.slowAborts >= 1)
       await waitFor(() => sse.events.some(e => e.name === 'task.failed' && e.data['taskId'] === cancelHandle.taskId))
@@ -336,6 +337,14 @@ describe('网关 v2 原生协议集成', () => {
       expect(ctx.state.uploadCalls).toBe(1)
       const ledger = readFileSync(join(ctx.identity.dataRoot, 'records', 'inst', 'ledger.jsonl'), 'utf8')
       expect(ledger).toContain('GATEWAY_TOOL_DENIED')
+      // cancel 与 deny 区分状态与提示语，不再误报为用户拒绝
+      const cancelledAppr = await invokeUpload('appr-cancel')
+      const reqCancel = (cancelledAppr.body['elicitation'] as { id: string }).id
+      const cancelResp = await httpCall(ctx.port, 'POST', `/v1/elicitations/${reqCancel}/respond`, { token, body: { action: 'cancel' } })
+      expect(cancelResp.body['status']).toBe('cancelled')
+      expect(String((cancelResp.body['request'] as GatewayInvokeResponse).error?.message ?? '')).toContain('取消')
+      expect(String((cancelResp.body['request'] as GatewayInvokeResponse).error?.message ?? '')).not.toContain('用户拒绝')
+      expect(ctx.state.uploadCalls).toBe(1)
       const third = await invokeUpload('appr-3')
       const req3 = (third.body['elicitation'] as { id: string }).id
       const sessionAllow = await httpCall(ctx.port, 'POST', `/v1/elicitations/${req3}/respond`, { token, body: { action: 'allow_session' } })

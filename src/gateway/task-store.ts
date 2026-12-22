@@ -180,7 +180,10 @@ export class GatewayTaskStore {
     task.status = task.cancelRequested ? 'cancelled' : response.ok ? 'completed' : 'failed'
     const checkpoint = extractCheckpoint(response)
     if (checkpoint !== undefined) task.progress = checkpoint
-    if (response.error !== undefined) {
+    if (task.cancelRequested) {
+      task.errorCode = 'GATEWAY_ABORTED'
+      task.errorMessage = '任务已取消；若操作已派发，结果未知。'
+    } else if (response.error !== undefined) {
       task.errorCode = response.error.code
       task.errorMessage = response.error.message
     }

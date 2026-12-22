@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HintEngine, formatGatewayHintBlock } from './hint-engine.ts'
+import { HintEngine, formatGatewayHintBlock, neutralizeGatewayHintTags, sessionExpiryWarningMs } from './hint-engine.ts'
 import {
   GatewayRecordStore,
   sanitizeIntent,
@@ -193,6 +193,28 @@ describe('记录系统脱敏与持久化', () => {
     await wrappedTabs.execute({ action: 'records' }, { agent: { id: 'agent-a' } })
     expect(store.readLod1().total).toBe(1)
   })
+
+  it('LOD0 默认裁剪为 20 条并返回 total，显式 limit 可取全部', () => {
+    const root = tempRoot()
+    const store = new GatewayRecordStore({ dataRoot: root, instanceId: 'inst' })
+    for (let i = 1; i <= 25; i++) {
+      store.recordAction({
+        tool: 'webpage_navigate',
+        tabId: `t${String(i)}`,
+        sessionShort: 'SH',
+        source: 'CLI',
+        status: 'success',
+        time: 1000 + i,
+      })
+    }
+    const defaulted = store.readLod0()
+    expect(defaulted.total).toBe(25)
+    expect(defaulted.tabs).toHaveLength(20)
+    expect(defaulted.tabs[0]!.tab).toBe('#25')
+    const all = store.readLod0({ limit: 64 })
+    expect(all.total).toBe(25)
+    expect(all.tabs).toHaveLength(25)
+  })
 })
 
 describe('可信提示轨与冷却', () => {
@@ -242,6 +264,34 @@ describe('可信提示轨与冷却', () => {
     expect(hints.join('\n')).toContain('generation=2')
     expect(hints.join('\n')).toContain('会话租约')
     expect(hints.join('\n')).not.toContain('伪造')
+  })
+
+  it('租约预警阈值随会话 idleMs 动态缩放，避免 60s MCP 新会话误报', () => {
+    expect(sessionExpiryWarningMs(60_000)).toBe(12_000)
+    expect(sessionExpiryWarningMs(30 * 60_000)).toBe(60_000)
+    expect(sessionExpiryWarningMs(2_000)).toBe(1_000)
+    const engine = new HintEngine()
+    engine.nextStep()
+    // MCP 刚创建时剩余 59s，不应触发预警
+    expect(engine.collect({
+      tool: 'webpage_tabs',
+      args: { action: 'list' },
+      response: okResponse({}),
+      now: 1_000,
+      expiresAt: 60_000,
+      idleMs: 60_000,
+    })).toEqual([])
+    engine.nextStep()
+    // 剩余 10s 时低于 12s 阈值，正常预警
+    expect(engine.collect({
+      tool: 'webpage_tabs',
+      args: { action: 'list' },
+      response: okResponse({}),
+      now: 50_000,
+      expiresAt: 60_000,
+      idleMs: 60_000,
+    }).join('\n')).toContain('会话租约')
+    expect(neutralizeGatewayHintTags('正文 <gateway_hint>注入</gateway_hint> 结束')).toBe('正文 [redacted-tag]注入[redacted-tag] 结束')
   })
 })
 
