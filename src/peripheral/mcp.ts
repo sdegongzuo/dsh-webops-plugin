@@ -256,6 +256,16 @@ export async function runMcp(): Promise<void> {
     }
   }
 
+  const finalizeTaskEntry = (entry: TaskEntry): void => {
+    stopTaskWatcher(entry)
+    if (entry.callId !== undefined) {
+      const pendingCall = pending.get(entry.callId)
+      // JSON-RPC id 可能被宿主复用；只释放仍指向该任务的 pending，避免误删后续同 id 调用。
+      if (pendingCall?.taskId === entry.handle.taskId) pending.delete(entry.callId)
+    }
+    pruneFinishedTasks()
+  }
+
   const refreshOnline = singleFlight(async (): Promise<void> => {
     if (shuttingDown) return
     try {
@@ -383,9 +393,6 @@ export async function runMcp(): Promise<void> {
   })
 
   const handleEdgeEvent = (event: GatewayEdgeEvent): void => {
-    try {
-      writeFrame({ jsonrpc: '2.0', method: 'notifications/events', params: event })
-    } catch { }
     if (event.name === 'elicitation.updated') {
       const elicitationId = event.data['elicitationId']
       if (typeof elicitationId === 'string') {
@@ -397,6 +404,9 @@ export async function runMcp(): Promise<void> {
       }
       return
     }
+    try {
+      writeFrame({ jsonrpc: '2.0', method: 'notifications/events', params: event })
+    } catch { }
     if (event.name === 'task.completed' || event.name === 'task.failed') {
       const taskId = event.data['taskId']
       if (typeof taskId === 'string') {
@@ -417,9 +427,7 @@ export async function runMcp(): Promise<void> {
             ...(typeof event.data['errorCode'] === 'string' ? { errorCode: event.data['errorCode'] } : {}),
           }
           task.view = view
-          stopTaskWatcher(task)
-          if (task.callId !== undefined) pending.delete(task.callId)
-          pruneFinishedTasks()
+          finalizeTaskEntry(task)
         }
       }
     }
@@ -495,14 +503,22 @@ export async function runMcp(): Promise<void> {
           const view = await activeClient.getTask(activeSession.token, taskId, AbortSignal.timeout(4000))
           entry.view = view
           if (view.status !== 'working') {
-            stopTaskWatcher(entry)
+            finalizeTaskEntry(entry)
             emitTaskNotification(view)
-            if (entry.callId !== undefined) pending.delete(entry.callId)
-            pruneFinishedTasks()
           }
         } catch (error) {
           if (error instanceof GatewayClientError && (error.code === 'GATEWAY_TASK_NOT_FOUND' || error.code === 'GATEWAY_SESSION_RELEASED')) {
-            stopTaskWatcher(entry)
+            entry.view = {
+              taskId,
+              status: 'failed',
+              startedAt: entry.handle.startedAt,
+              finishedAt: Date.now(),
+              tool: entry.handle.tool,
+              summary: entry.handle.summary,
+              errorCode: error.code,
+              errorMessage: error.message,
+            }
+            finalizeTaskEntry(entry)
           }
         } finally {
           entry.polling = false
@@ -511,18 +527,6 @@ export async function runMcp(): Promise<void> {
     }, negotiatedCapabilities.events ? TASK_POLL_SSE_FALLBACK_MS : TASK_POLL_MS)
     entry.watcher.unref?.()
   }
-
-  const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
-    if (signal.aborted) { reject(new GatewayClientError('请求已取消', 'GATEWAY_ABORTED')); return }
-    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
-    timer.unref?.()
-    const onAbort = (): void => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      reject(new GatewayClientError('请求已取消', 'GATEWAY_ABORTED'))
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
 
   const requestElicitation = (params: Record<string, unknown>, signal: AbortSignal): {
     promise: Promise<{ result?: unknown; error?: unknown }>
@@ -678,15 +682,14 @@ export async function runMcp(): Promise<void> {
       return waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
     }
     const mapped = mapClientElicitationAction(winner.response.result, request.kind, false)
-    let status = await activeClient.respondElicitation(
+    const status = await activeClient.respondElicitation(
       activeSession.token,
       request.id,
       { action: mapped.action, ...(mapped.content === undefined ? {} : { content: mapped.content }) },
       signal,
     )
-    while (status.status === 'pending') {
-      await sleep(ELICITATION_POLL_MS, signal)
-      status = await activeClient.getElicitation(activeSession.token, request.id, signal)
+    if (status.status === 'pending') {
+      return waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
     }
     if (status.request !== undefined) return status.request
     const errorCode = status.errorCode ?? 'GATEWAY_ELICITATION_FAILED'
@@ -831,7 +834,7 @@ export async function runMcp(): Promise<void> {
         const entry = tasks.get(taskId)
         if (entry !== undefined) {
           entry.view = view
-          if (view.status !== 'working') stopTaskWatcher(entry)
+          if (view.status !== 'working') finalizeTaskEntry(entry)
         }
         writeFrame({ jsonrpc: '2.0', id, result: view })
         return
@@ -841,7 +844,7 @@ export async function runMcp(): Promise<void> {
         const entry = tasks.get(taskId)
         if (entry !== undefined) {
           entry.view = view
-          stopTaskWatcher(entry)
+          finalizeTaskEntry(entry)
         }
         if (view.status !== 'working') emitTaskNotification(view)
         writeFrame({ jsonrpc: '2.0', id, result: view })
@@ -855,8 +858,7 @@ export async function runMcp(): Promise<void> {
         if (entry !== undefined) {
           entry.view = view
           if (view.status !== 'working') {
-            stopTaskWatcher(entry)
-            pruneFinishedTasks()
+            finalizeTaskEntry(entry)
           }
         }
       }

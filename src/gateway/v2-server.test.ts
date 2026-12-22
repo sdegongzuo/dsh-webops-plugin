@@ -110,7 +110,7 @@ interface Harness {
   identity: InstanceIdentity
   port: number
   token: string
-  state: { humanHolding: boolean; uploadCalls: number; mouseCalls: number; slowAborts: number; downloadPath: string }
+  state: { humanHolding: boolean; uploadCalls: number; mouseCalls: number; slowAborts: number; slowUpload: boolean; downloadPath: string }
   restoreEnv: () => void
 }
 
@@ -118,12 +118,13 @@ async function startServer(options: {
   allow?: string
   cliIdleMs?: number
   taskFastWindowMs?: number
+  slowUpload?: boolean
 } = {}): Promise<Harness> {
   const root = tempDir()
   cleanupDirs.push(root)
   const identity: InstanceIdentity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
   const browser = new FakeBrowser()
-  const state = { humanHolding: false, uploadCalls: 0, mouseCalls: 0, slowAborts: 0, downloadPath: join(root, 'download.txt') }
+  const state = { humanHolding: false, uploadCalls: 0, mouseCalls: 0, slowAborts: 0, slowUpload: options.slowUpload === true, downloadPath: join(root, 'download.txt') }
   writeFileSync(state.downloadPath, 'abc')
   const prev = process.env['DSH_WEBOPS_EXTERNAL_ALLOW']
   process.env['DSH_WEBOPS_EXTERNAL_ALLOW'] = options.allow ?? 'all'
@@ -151,7 +152,17 @@ async function startServer(options: {
       state.mouseCalls += 1
       return { ok: true, session_id: args['session_id'], action: args['action'] }
     }),
-    webpage_upload: makeDefinition('webpage_upload', async () => {
+    webpage_upload: makeDefinition('webpage_upload', async (_args, exec) => {
+      if (state.slowUpload) {
+        const signal = (exec as { signal?: AbortSignal }).signal
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 180)
+          signal?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(new Error('aborted'))
+          }, { once: true })
+        })
+      }
       state.uploadCalls += 1
       return { ok: true, uploaded: 1 }
     }),
@@ -291,6 +302,25 @@ describe('网关 v2 原生协议集成', () => {
       const otherToken = await createSession(ctx.port, ctx.token, { tasks: true }, 'cli')
       const foreign = await httpCall(ctx.port, 'GET', `/v1/tasks/${handle.taskId}`, { token: otherToken })
       expect(foreign.status).toBe(404)
+      // 其他会话取消任务必须在动作前拒绝，不能中止当前会话仍在运行的任务
+      const protectedSlow = await httpCall(ctx.port, 'POST', '/v1/invoke', {
+        token,
+        body: { requestId: 'slow-auto-foreign-cancel', tool: 'webpage_wait', args: { session_id: 'tab-1' }, asyncMode: 'auto' },
+      })
+      const protectedHandle = protectedSlow.body as unknown as GatewayTaskHandle
+      expect(typeof protectedHandle.taskId).toBe('string')
+      const abortsBefore = ctx.state.slowAborts
+      const foreignCancel = await httpCall(ctx.port, 'POST', `/v1/tasks/${protectedHandle.taskId}/cancel`, { token: otherToken, body: {} })
+      expect(foreignCancel.status).toBe(404)
+      expect(ctx.state.slowAborts).toBe(abortsBefore)
+      let protectedView = await httpCall(ctx.port, 'GET', `/v1/tasks/${protectedHandle.taskId}`, { token })
+      const protectedDeadline = Date.now() + 3000
+      while (protectedView.body['status'] === 'working' && Date.now() < protectedDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+        protectedView = await httpCall(ctx.port, 'GET', `/v1/tasks/${protectedHandle.taskId}`, { token })
+      }
+      expect(protectedView.body['status']).toBe('completed')
+      expect((protectedView.body['result'] as GatewayInvokeResponse).ok).toBe(true)
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()
@@ -362,6 +392,37 @@ describe('网关 v2 原生协议集成', () => {
       })
       expect(forbidden.status).toBe(403)
       expect((forbidden.body['error'] as { code?: string }).code).toBe('GATEWAY_TOOL_FORBIDDEN')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('elicitation 放行后的慢调用遵守 asyncMode:auto 并升级为后台任务', async () => {
+    const ctx = await startServer({ allow: '', taskFastWindowMs: 50, slowUpload: true })
+    try {
+      const token = await createSession(ctx.port, ctx.token, { elicitation: { form: {} }, tasks: true })
+      const first = await httpCall(ctx.port, 'POST', '/v1/invoke', {
+        token,
+        body: { requestId: 'approval-auto-1', tool: 'webpage_upload', args: { session_id: 'tab-1' }, asyncMode: 'auto' },
+      })
+      expect(first.body['status']).toBe('elicitation_required')
+      const id = (first.body['elicitation'] as { id: string }).id
+      const approved = await httpCall(ctx.port, 'POST', `/v1/elicitations/${id}/respond`, { token, body: { action: 'allow_once' } })
+      expect(approved.status).toBe(200)
+      expect(approved.body['status']).toBe('completed')
+      const handle = approved.body['request'] as GatewayTaskHandle
+      expect(typeof handle.taskId).toBe('string')
+      expect(handle.status).toBe('working')
+      let view = await httpCall(ctx.port, 'GET', `/v1/tasks/${handle.taskId}`, { token })
+      const deadline = Date.now() + 3000
+      while (view.body['status'] === 'working' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+        view = await httpCall(ctx.port, 'GET', `/v1/tasks/${handle.taskId}`, { token })
+      }
+      expect(view.body['status']).toBe('completed')
+      expect((view.body['result'] as GatewayInvokeResponse).ok).toBe(true)
+      expect(ctx.state.uploadCalls).toBe(1)
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()

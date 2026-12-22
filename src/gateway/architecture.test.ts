@@ -121,6 +121,33 @@ describe('architecture modules & root-cause fixes', () => {
     expect(head.tabs['#1']?.origin).toBe('https://example.com/')
   })
 
+  it('flushes head.json synchronously while an async head write is still in flight', async () => {
+    const root = tempDir()
+    const store = new GatewayRecordStore({ dataRoot: root, instanceId: 'inst', asyncHead: true })
+    const internal = store as unknown as { writeHeadAsync(payload: string, gen: number): Promise<void> }
+    const original = internal.writeHeadAsync.bind(store)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let writeStarted = false
+    internal.writeHeadAsync = async (payload, gen) => {
+      writeStarted = true
+      await gate
+      return original(payload, gen)
+    }
+    store.recordAction({ tool: 'webpage_navigate', tabId: 't1', status: 'success', origin: 'https://example.com/one' })
+    const deadline = Date.now() + 2000
+    while (!writeStarted && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+    expect(writeStarted).toBe(true)
+    store.flush()
+    const headPath = join(root, 'records', 'inst', 'head.json')
+    const flushed = JSON.parse(readFileSync(headPath, 'utf8')) as { tabs: Record<string, { origin?: string }> }
+    expect(flushed.tabs['#1']?.origin).toBe('https://example.com/one')
+    release()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const after = JSON.parse(readFileSync(headPath, 'utf8')) as { tabs: Record<string, { origin?: string }> }
+    expect(after.tabs['#1']?.origin).toBe('https://example.com/one')
+  })
+
   it('records lateOutcome when cancelled task settles after cancel timeout', async () => {
     const terminals: string[] = []
     const store = new GatewayTaskStore({ onTerminal: info => terminals.push(info.task.status) })

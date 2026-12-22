@@ -25,7 +25,7 @@ import { GatewayArtifactStore } from './artifact-store.ts'
 import { GatewayEdgeEvents } from './edge-events.ts'
 import { resolveInvocationStatus, resolveInvocationUrl, resolveRawInvocationTab } from './event-projector.ts'
 import { HintEngine, sessionExpiryWarningMs } from './hint-engine.ts'
-import { mergeClientCapabilities, normalizeElicitationAction, parsePartialClientCapabilities } from './protocol-shared.ts'
+import { isTaskHandle, mergeClientCapabilities, normalizeElicitationAction, parsePartialClientCapabilities } from './protocol-shared.ts'
 import { GatewayRecordStore, getActiveRecordStore, sanitizeIntent, setActiveRecordStore, type GatewayResultReader } from './record-store.ts'
 import { GATEWAY_TASK_FAST_WINDOW_MS, GatewayTaskStore } from './task-store.ts'
 import {
@@ -831,9 +831,9 @@ export class GatewayServer {
       const session = this.findSessionByToken(req)
       if (session === undefined) return this.sendError(res, 401, 'GATEWAY_UNAUTHORIZED', '会话凭据缺失或错误')
       if (session.state === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
+      if (this.tasks.sessionOf(taskId) !== session.sessionId) return this.sendError(res, 404, 'GATEWAY_TASK_NOT_FOUND', '任务不存在或已过期')
       const view = cancel ? await this.tasks.cancel(taskId) : this.tasks.get(taskId)
       if (view === undefined) return this.sendError(res, 404, 'GATEWAY_TASK_NOT_FOUND', '任务不存在或已过期')
-      if (this.tasks.sessionOf(taskId) !== session.sessionId) return this.sendError(res, 404, 'GATEWAY_TASK_NOT_FOUND', '任务不存在或已过期')
       return this.sendJson(res, 200, view)
     }
 
@@ -936,37 +936,18 @@ export class GatewayServer {
         if (!res.writableEnded && !promoted) controller.abort(new Error('client disconnected'))
       })
       const startedAt = Date.now()
-      let promise: Promise<GatewayInvokeResponse | GatewayTaskHandle>
-      if (asyncMode === 'auto') {
-        const corePromise = this.invokeCore(session, requestId, tool, argsRecord, controller, screenshotPolicy ?? 'both', effectiveCaps)
-        promise = (async () => {
-          let timer: ReturnType<typeof setTimeout> | undefined
-          const fastWindowMs = this.options.taskFastWindowMs ?? GATEWAY_TASK_FAST_WINDOW_MS
-          const timeout = new Promise<'timeout'>(resolve => {
-            timer = setTimeout(() => resolve('timeout'), fastWindowMs)
-            timer.unref?.()
-          })
-          const outcome = await Promise.race([
-            corePromise.then(response => ({ kind: 'done' as const, response })),
-            timeout.then(() => ({ kind: 'timeout' as const })),
-          ])
-          if (timer !== undefined) clearTimeout(timer)
-          if (outcome.kind === 'done') return outcome.response
-          promoted = true
-          const adopted = this.tasks.adopt({
-            sessionId: session.sessionId,
-            requestId,
-            tool,
-            summary: sanitizeSummary(tool, argsRecord),
-            controller,
-            pending: corePromise,
-            startedAt,
-          })
-          return adopted.handle
-        })()
-      } else {
-        promise = this.invokeCore(session, requestId, tool, argsRecord, controller, screenshotPolicy ?? 'both', effectiveCaps)
-      }
+      const promise = this.startInvocation({
+        session,
+        requestId,
+        tool,
+        args: argsRecord,
+        controller,
+        screenshotPolicy: screenshotPolicy ?? 'both',
+        caps: effectiveCaps,
+        asyncMode,
+        startedAt,
+        onPromote: () => { promoted = true },
+      })
       session.recent.set(requestId, promise)
       this.pruneRecent(session)
       const response = await promise
@@ -1045,6 +1026,58 @@ export class GatewayServer {
     }
   }
 
+  /** /v1/invoke 与 Elicitation 放行后的续跑共享同一套 fastWindow 升级后台任务语义。 */
+  private startInvocation(input: {
+    readonly session: SessionState
+    readonly requestId: string
+    readonly tool: string
+    readonly args: Record<string, unknown>
+    readonly controller: AbortController
+    readonly screenshotPolicy: 'path' | 'image' | 'both'
+    readonly caps: GatewayClientCapabilities
+    readonly asyncMode: 'auto' | 'sync'
+    readonly startedAt: number
+    readonly onPromote?: () => void
+    readonly finalize?: (response: GatewayInvokeResponse) => GatewayInvokeResponse
+  }): Promise<GatewayInvokeResponse | GatewayTaskHandle> {
+    const corePromise = this.invokeCore(
+      input.session,
+      input.requestId,
+      input.tool,
+      input.args,
+      input.controller,
+      input.screenshotPolicy,
+      input.caps,
+      input.asyncMode,
+    ).then(response => input.finalize === undefined ? response : input.finalize(response))
+    if (input.asyncMode !== 'auto') return corePromise
+    return (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const fastWindowMs = this.options.taskFastWindowMs ?? GATEWAY_TASK_FAST_WINDOW_MS
+      const timeout = new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), fastWindowMs)
+        timer.unref?.()
+      })
+      const outcome = await Promise.race([
+        corePromise.then(response => ({ kind: 'done' as const, response })),
+        timeout.then(() => ({ kind: 'timeout' as const })),
+      ])
+      if (timer !== undefined) clearTimeout(timer)
+      if (outcome.kind === 'done') return outcome.response
+      input.onPromote?.()
+      const adopted = this.tasks.adopt({
+        sessionId: input.session.sessionId,
+        requestId: input.requestId,
+        tool: input.tool,
+        summary: sanitizeSummary(input.tool, input.args),
+        controller: input.controller,
+        pending: corePromise,
+        startedAt: input.startedAt,
+      })
+      return adopted.handle
+    })()
+  }
+
   private async invokeCore(
     session: SessionState,
     requestId: string,
@@ -1053,6 +1086,7 @@ export class GatewayServer {
     controller: AbortController,
     screenshotPolicy: 'path' | 'image' | 'both',
     caps: GatewayClientCapabilities,
+    asyncMode: 'auto' | 'sync',
   ): Promise<GatewayInvokeResponse> {
     const definition = this.options.definitions.get(tool)
     if (definition === undefined) {
@@ -1199,7 +1233,7 @@ export class GatewayServer {
         args,
         screenshotPolicy,
         caps,
-        asyncMode: 'sync',
+        asyncMode,
         kind: 'human_takeover',
         ...(tabId === undefined ? {} : { tabId }),
         originalResponse: response,
@@ -1478,12 +1512,22 @@ export class GatewayServer {
         }
         if (rawAction === 'allow_session') session.approvals.add(pending.tool)
         const controller = new AbortController()
-        const response = await this.invokeCore(session, pending.requestId, pending.tool, pending.args, controller, pending.screenshotPolicy, pending.caps)
+        const response = await this.startInvocation({
+          session,
+          requestId: pending.requestId,
+          tool: pending.tool,
+          args: pending.args,
+          controller,
+          screenshotPolicy: pending.screenshotPolicy,
+          caps: pending.caps,
+          asyncMode: pending.asyncMode,
+          startedAt: Date.now(),
+        })
         pending.finalResponse = response
         session.recent.set(pending.requestId, Promise.resolve(response))
         this.pruneRecent(session)
-        pending.status = response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
-        if (response.error !== undefined) {
+        pending.status = isTaskHandle(response) || response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
+        if (!isTaskHandle(response) && response.error !== undefined) {
           pending.errorCode = response.error.code
           pending.errorMessage = response.error.message
         }
@@ -1504,19 +1548,29 @@ export class GatewayServer {
         this.emitTakeoverReleased(pending.tabId)
       }
       const controller = new AbortController()
-      let response = await this.invokeCore(session, pending.requestId, pending.tool, pending.args, controller, pending.screenshotPolicy, pending.caps)
-      if (response.ok && pending.tabId !== undefined) {
-        const head = this.records.headSnapshot().tabs[sanitizeTabId(pending.tabId)]
-        if (head?.origin !== undefined) {
+      const response = await this.startInvocation({
+        session,
+        requestId: pending.requestId,
+        tool: pending.tool,
+        args: pending.args,
+        controller,
+        screenshotPolicy: pending.screenshotPolicy,
+        caps: pending.caps,
+        asyncMode: pending.asyncMode,
+        startedAt: Date.now(),
+        finalize: candidate => {
+          if (!candidate.ok || pending.tabId === undefined) return candidate
+          const head = this.records.headSnapshot().tabs[sanitizeTabId(pending.tabId)]
+          if (head?.origin === undefined) return candidate
           const summary = head.title === undefined ? head.origin : `${head.origin}（${head.title}）`
-          response = { ...response, content: [...(response.content ?? []), { type: 'text', text: `页面已交还：${summary}` }] }
-        }
-      }
+          return { ...candidate, content: [...(candidate.content ?? []), { type: 'text', text: `页面已交还：${summary}` }] }
+        },
+      })
       pending.finalResponse = response
       session.recent.set(pending.requestId, Promise.resolve(response))
       this.pruneRecent(session)
-      pending.status = response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
-      if (response.error !== undefined) {
+      pending.status = isTaskHandle(response) || response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
+      if (!isTaskHandle(response) && response.error !== undefined) {
         pending.errorCode = response.error.code
         pending.errorMessage = response.error.message
       }

@@ -227,6 +227,8 @@ export class GatewayRecordStore {
   private readonly asyncHead: boolean
   private headDirty = false
   private headGen = 0
+  // 只有 rename 成功落盘后才推进；异步写入挂起期间 headDirty 已提前清零，flush 需靠代次判断是否真的写过。
+  private headFlushedGen = 0
   private headTimer: ReturnType<typeof setTimeout> | undefined
   private headWriteChain: Promise<void> = Promise.resolve()
   private rotatedCounts: number[] = []
@@ -381,10 +383,10 @@ export class GatewayRecordStore {
       this.headTimer.unref?.()
       return
     }
-    this.writeHeadSync(JSON.stringify(this.head))
+    this.writeHeadSync(JSON.stringify(this.head), this.headGen)
   }
 
-  private writeHeadSync(payload: string): void {
+  private writeHeadSync(payload: string, gen: number): void {
     const temp = `${this.headPath}.${randomBytes(5).toString('hex')}.tmp`
     try {
       writeFileSync(temp, payload, { mode: 0o600 })
@@ -394,6 +396,7 @@ export class GatewayRecordStore {
         try { unlinkSync(this.headPath) } catch { }
         renameSync(temp, this.headPath)
       }
+      this.headFlushedGen = Math.max(this.headFlushedGen, gen)
     } catch (error) {
       try { unlinkSync(temp) } catch { }
       throw error
@@ -422,6 +425,11 @@ export class GatewayRecordStore {
         try { await unlink(this.headPath) } catch { }
         await rename(temp, this.headPath)
       }
+      this.headFlushedGen = Math.max(this.headFlushedGen, gen)
+      // await rename 期间 flush/新代次可能已写入更新快照；旧 rename 若晚到完成，需用当前代次修复盘上文件。
+      if (gen !== this.headGen) {
+        try { this.writeHeadSync(JSON.stringify(this.head), this.headGen) } catch { }
+      }
     } catch {
       try { await unlink(temp) } catch { }
     }
@@ -433,11 +441,12 @@ export class GatewayRecordStore {
       clearTimeout(this.headTimer)
       this.headTimer = undefined
     }
-    if (!this.headDirty) return
+    if (!this.headDirty && this.headFlushedGen >= this.headGen) return
     this.headDirty = false
     this.headGen += 1
+    const gen = this.headGen
     try {
-      this.writeHeadSync(JSON.stringify(this.head))
+      this.writeHeadSync(JSON.stringify(this.head), gen)
     } catch { }
   }
 
