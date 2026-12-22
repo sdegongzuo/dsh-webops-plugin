@@ -112,7 +112,7 @@ export class GatewayServer {
     this.options = options
     this.log = options.log ?? (() => undefined)
     this.currentCatalog = buildCatalogView(options.definitions)
-    this.artifacts = new GatewayArtifactStore({ root: options.identity.dataRoot })
+    this.artifacts = new GatewayArtifactStore({ root: options.identity.dataRoot, instanceId: options.identity.instanceId })
     this.catalogAt = Date.now()
   }
 
@@ -521,6 +521,11 @@ export class GatewayServer {
       if (session.state === 'releasing') return this.sendError(res, 409, 'GATEWAY_SESSION_RELEASING', '会话正在回收，拒绝新操作')
       const body = await this.readBody(req)
       if (isBodyError(body)) return this.sendError(res, body.error.status, body.error.code, body.error.message)
+      // readBody 可能挂起数秒；等待期间会话可能被释放、过期或网关进入关闭流程，派发前必须重新判定。
+      if (this.disposed || this.closing) return this.sendError(res, 503, 'GATEWAY_CLOSING', '网关正在关闭')
+      const stateAfterBody = session.state as SessionState['state']
+      if (stateAfterBody === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
+      if (stateAfterBody === 'releasing') return this.sendError(res, 409, 'GATEWAY_SESSION_RELEASING', '会话正在回收，拒绝新操作')
       const requestId = body['requestId']
       const tool = body['tool']
       const args = body['args']
@@ -679,7 +684,7 @@ export class GatewayServer {
       })
       const artifacts = [...saved, ...result.artifacts.filter(item => !saved.some(existing => existing.path === item.path))]
       const content = result.content.map(block => block.type === 'image' && block.artifactPath === undefined && artifacts[0] !== undefined
-        ? { ...block, artifactPath: artifacts[0].path }
+        ? { ...block, artifactPath: artifacts[0].path, mimeType: artifacts[0].mime }
         : block)
       response = {
         ok: result.ok,

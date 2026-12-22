@@ -1,11 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -15,6 +14,7 @@ import { isProcessAlive, isValidTokenFormat } from './discovery.ts'
 import type { GatewaySessionInfo } from './types.ts'
 
 const ALIAS_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
+const LOCK_CREATE_GRACE_MS = 500
 
 export interface StoredCliSession {
   readonly alias: string
@@ -94,9 +94,8 @@ async function withAliasLock<T>(instanceId: string, alias: string, env: NodeJS.P
   const deadline = Date.now() + 4000
   for (;;) {
     try {
-      const fd = openSync(lockPath, 'wx', 0o600)
-      writeFileSync(fd, JSON.stringify({ pid: process.pid }))
-      closeSync(fd)
+      // 单次带内容创建，避免出现“文件已存在但 JSON 尚未写入”的 0 字节窗口。
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid }), { flag: 'wx', mode: 0o600 })
       break
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
@@ -107,8 +106,13 @@ async function withAliasLock<T>(instanceId: string, alias: string, env: NodeJS.P
           continue
         }
       } catch {
-        try { unlinkSync(lockPath) } catch { }
-        continue
+        // 并发进程可能刚创建锁文件尚未落盘；宽限期内只等待，不误判为残留锁抢占。
+        let fresh = false
+        try { fresh = Date.now() - statSync(lockPath).mtimeMs < LOCK_CREATE_GRACE_MS } catch { }
+        if (!fresh) {
+          try { unlinkSync(lockPath) } catch { }
+          continue
+        }
       }
       if (Date.now() >= deadline) throw new Error(`会话别名 ${alias} 正在被另一个进程创建或释放`)
       await new Promise(resolve => setTimeout(resolve, 50))

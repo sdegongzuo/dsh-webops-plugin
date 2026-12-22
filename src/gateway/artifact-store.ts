@@ -25,11 +25,12 @@ export class GatewayArtifactStore {
 
   constructor(options: {
     readonly root: string
+    readonly instanceId?: string
     readonly maxImageBytes?: number
     readonly ttlMs?: number
     readonly capacityBytes?: number
   }) {
-    this.root = join(options.root, 'shots')
+    this.root = options.instanceId === undefined ? join(options.root, 'shots') : join(options.root, 'shots', options.instanceId)
     this.maxImageBytes = options.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES
     this.ttlMs = options.ttlMs ?? DEFAULT_ARTIFACT_TTL_MS
     this.capacityBytes = options.capacityBytes ?? DEFAULT_ARTIFACT_CAPACITY_BYTES

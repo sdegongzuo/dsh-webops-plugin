@@ -1,11 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -19,6 +18,7 @@ import {
 } from './types.ts'
 
 const INSTANCE_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
+const LOCK_CREATE_GRACE_MS = 500
 
 export interface InstanceIdentity {
   readonly instanceId: string
@@ -191,9 +191,10 @@ export async function publishDiscovery(input: {
   mkdirSync(identity.discoveryRoot, { recursive: true, mode: 0o700 })
   const path = discoveryFilePath(identity)
   const lockPath = lockFilePath(identity)
-  let lockFd: number
+  const lockPayload = JSON.stringify({ pid: process.pid, bootId: input.bootId })
   try {
-    lockFd = openSync(lockPath, 'wx', 0o600)
+    // 单次带内容创建，避免出现“文件已存在但 JSON 尚未写入”的 0 字节窗口。
+    writeFileSync(lockPath, lockPayload, { flag: 'wx', mode: 0o600 })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       let stale = false
@@ -205,12 +206,15 @@ export async function publishDiscovery(input: {
         } else stale = true
       } catch (readError) {
         if (readError instanceof Error && readError.message.includes('拒绝覆盖')) throw readError
+        let fresh = false
+        try { fresh = Date.now() - statSync(lockPath).mtimeMs < LOCK_CREATE_GRACE_MS } catch { }
+        if (fresh) throw new Error(`实例 ${identity.instanceId} 的发现文件锁正在创建或状态不明，拒绝覆盖`)
         stale = true
       }
       if (!stale) throw new Error(`实例 ${identity.instanceId} 的发现文件锁状态不明，拒绝覆盖`)
       try { unlinkSync(lockPath) } catch { }
       try {
-        lockFd = openSync(lockPath, 'wx', 0o600)
+        writeFileSync(lockPath, lockPayload, { flag: 'wx', mode: 0o600 })
       } catch {
         throw new Error(`实例 ${identity.instanceId} 的发现文件锁竞争失败，拒绝覆盖`)
       }
@@ -219,8 +223,6 @@ export async function publishDiscovery(input: {
     }
   }
   try {
-    writeFileSync(lockFd, JSON.stringify({ pid: process.pid, bootId: input.bootId }))
-    closeSync(lockFd)
     if (existsSync(path)) {
       const existing = readDiscoveryFile(path)
       if (existing !== undefined) {
@@ -280,7 +282,10 @@ export async function publishDiscovery(input: {
       },
     }
   } catch (error) {
-    try { unlinkSync(lockPath) } catch { }
+    try {
+      const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as { bootId?: unknown }
+      if (lock.bootId === input.bootId) unlinkSync(lockPath)
+    } catch { }
     throw error
   }
 }

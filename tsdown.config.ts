@@ -40,7 +40,6 @@ export default defineConfig([
       'src/browser-electron/index.ts',
       'src/tool-browser/index.ts',
       'src/fake-llm/index.ts',
-      'src/fake-llm/index.ts',
     ],
     outDir: 'lib',
     format: ['esm'],

@@ -82,16 +82,11 @@ export async function executeSharedTool(input: {
     width?: number
     height?: number
   }>
-  readonly onImageSaved?: (artifact: GatewayArtifactRef) => void
   readonly imagePolicy?: 'path' | 'image' | 'both'
 }): Promise<AdapterResult> {
   const { definition, args, ownerId, signal } = input
   const token = Symbol('webops-gateway-exec')
-  const savedArtifacts: GatewayArtifactRef[] = []
-  const saveImage = input.saveImage === undefined ? undefined : async (image: { data: Uint8Array; mediaType: string; name?: string }) => {
-    const result = await input.saveImage!(image)
-    return result
-  }
+  const saveImage = input.saveImage === undefined ? undefined : async (image: { data: Uint8Array; mediaType: string; name?: string }) => input.saveImage!(image)
   const exec = {
     agent: { id: ownerId },
     parent: { token },
@@ -133,9 +128,8 @@ export async function executeSharedTool(input: {
       if (block.type === 'text' && typeof block.text === 'string') content.push({ type: 'text', text: block.text })
       else if (block.type === 'image') content.push({ type: 'image', mimeType: 'image/png' })
     }
-    // 截图工具通过 saveImage 钩子落盘私有产物；适配器把产物引用挂到响应上。
-    for (const artifact of savedArtifacts) input.onImageSaved?.(artifact)
-    const artifacts = collectArtifacts(value, savedArtifacts)
+    // 截图工具通过 saveImage 钩子落盘私有产物；适配器只收集工具返回值自带的产物引用，服务端再合并已落盘产物。
+    const artifacts = collectArtifacts(value)
     const enhanced = mergeImageArtifactInfo(content, artifacts, input.imagePolicy ?? 'both')
     return {
       ok: true,
@@ -170,8 +164,8 @@ export async function executeSharedTool(input: {
   }
 }
 
-function collectArtifacts(value: unknown, saved: GatewayArtifactRef[]): GatewayArtifactRef[] {
-  const out = [...saved]
+function collectArtifacts(value: unknown): GatewayArtifactRef[] {
+  const out: GatewayArtifactRef[] = []
   if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>
     const candidates = Array.isArray(record['artifacts']) ? record['artifacts'] : record['artifact'] !== undefined ? [record['artifact']] : []
@@ -198,12 +192,4 @@ function mergeImageArtifactInfo(
   return content.map(block => block.type === 'image'
     ? { type: 'image', mimeType: image.mime, artifactPath: image.path }
     : block)
-}
-
-export function attachSavedImage(
-  artifact: GatewayArtifactRef,
-  sink: GatewayArtifactRef[],
-): GatewayArtifactRef {
-  sink.push(artifact)
-  return artifact
 }

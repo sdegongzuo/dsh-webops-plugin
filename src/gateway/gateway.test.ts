@@ -11,6 +11,7 @@ import { allowedExternalAuthorization, buildCatalogView, isExternallyAllowed, sc
 import { GatewayClient } from './client.ts'
 import { discoveryFilePath, probeGateway, publishDiscovery, readDiscoveryFile, resolveInstanceIdentity, tokensEqual, type InstanceIdentity } from './discovery.ts'
 import { GATEWAY_HISTORY_LIMIT, GatewayEventStore, sanitizeErrorMessage, sanitizeSourceName, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
+import { ensureCliSession } from './session-store.ts'
 import { GatewayServer } from './server.ts'
 import { STATIC_CATALOG } from './static-catalog.ts'
 import type { GatewayEventView, GatewayInvokeResponse } from './types.ts'
@@ -135,6 +136,20 @@ describe('gateway artifacts', () => {
     expect(existsSync(c.path)).toBe(true)
     expect(readFileSync(foreign, 'utf8')).toBe('keep me')
   })
+
+  it('isolates screenshot capacity and expiry by instance id', () => {
+    const root = tempDir(); cleanupDirs.push(root)
+    const storeA = new GatewayArtifactStore({ root, instanceId: 'inst-a' })
+    const refA = storeA.saveImage(Uint8Array.from([1, 2, 3, 4]), 'image/png')
+    expect(refA.path).toBe(join(root, 'shots', 'inst-a', refA.name))
+    const storeB = new GatewayArtifactStore({ root, instanceId: 'inst-b', capacityBytes: 1 })
+    const refB = storeB.saveImage(Uint8Array.from([5, 6, 7, 8]), 'image/png')
+    expect(refB.path).toBe(join(root, 'shots', 'inst-b', refB.name))
+    // inst-b 的容量清理只动自己目录，不删除 inst-a 的截图。
+    storeB.sweep(Date.now())
+    expect(existsSync(refB.path)).toBe(false)
+    expect(existsSync(refA.path)).toBe(true)
+  })
 })
 
 describe('gateway discovery', () => {
@@ -170,6 +185,22 @@ describe('gateway discovery', () => {
     writeFileSync(path, JSON.stringify({ ...lease.file, bootId: 'boot-live', port: 12345, token: 'T'.repeat(43) }))
     await expect(publishDiscovery({ identity, pluginVersion: '0.2.36', schemaHash: 'h', bootId: 'boot-2', port: 12346, provider: 'electron', token })).rejects.toThrow(/存活或身份不确定/u)
     rmSync(path, { force: true })
+  })
+
+  it('does not steal a fresh empty lock file and recovers an old corrupt one', async () => {
+    const root = tempDir(); cleanupDirs.push(root)
+    const identity: InstanceIdentity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
+    mkdirSync(identity.discoveryRoot, { recursive: true })
+    const lockPath = join(identity.discoveryRoot, 'inst.lock')
+    writeFileSync(lockPath, '')
+    const input = { identity, pluginVersion: '0.2.36', schemaHash: 'h', bootId: 'boot-fresh-lock', port: 12345, provider: 'electron', token: 'A'.repeat(43) }
+    await expect(publishDiscovery(input)).rejects.toThrow(/正在创建或状态不明/u)
+    expect(existsSync(lockPath)).toBe(true)
+    const old = Date.now() - 5000
+    utimesSync(lockPath, new Date(old), new Date(old))
+    const lease = await publishDiscovery({ ...input, bootId: 'boot-after-stale-lock' })
+    expect(readDiscoveryFile(discoveryFilePath(identity))?.bootId).toBe('boot-after-stale-lock')
+    lease.cleanup()
   })
 
   it('treats a dead-PID discovery record as stale even when its old port blackholes', async () => {
@@ -375,6 +406,120 @@ describe('gateway server protocol', () => {
       ctx.restoreEnv()
       await ctx.server.dispose()
     }
+  })
+
+  it('rejects invoke when its session is released while the request body is still pending', async () => {
+    const ctx = await startServer('execute')
+    try {
+      const created = await httpCall(ctx.port, 'POST', '/sessions', { token: ctx.token, body: { clientType: 'cli', displayName: 'CLI' } })
+      const token = String(created.body['token'])
+      const payload = JSON.stringify({ requestId: 'body-race-1', tool: 'webpage_execute', args: { code: 'return 1' } })
+      let finishUpload: (() => void) | undefined
+      const responsePromise = new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+        const req = request({
+          host: '127.0.0.1', port: ctx.port, path: '/invoke', method: 'POST', agent: false,
+          headers: {
+            Host: `127.0.0.1:${String(ctx.port)}`,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'Content-Length': String(Buffer.byteLength(payload)),
+          },
+        }, res => {
+          let text = ''
+          res.setEncoding('utf8')
+          res.on('data', chunk => { text += chunk })
+          res.on('end', () => {
+            try { resolve({ status: res.statusCode ?? 0, body: text === '' ? {} : JSON.parse(text) as Record<string, unknown> }) }
+            catch { reject(new Error(`bad json ${String(res.statusCode)}: ${text}`)) }
+          })
+        })
+        req.on('error', reject)
+        req.flushHeaders()
+        req.write(payload.slice(0, 1))
+        finishUpload = () => { req.end(payload.slice(1)) }
+      })
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const released = await httpCall(ctx.port, 'DELETE', '/sessions/current', { token })
+      expect(released.status).toBe(200)
+      expect(released.body['state']).toBe('released')
+      finishUpload!()
+      const rejected = await responsePromise
+      expect(rejected.status).toBe(410)
+      expect((rejected.body['error'] as { code?: string } | undefined)?.code).toBe('GATEWAY_SESSION_RELEASED')
+      expect(ctx.calls).not.toContain('execute')
+      expect(ctx.browser.owned.size).toBe(0)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('records JPEG screenshots under the instance directory and returns the real MIME', async () => {
+    const ctx = await startServer('', {
+      extraDefinitions: {
+        webpage_screenshot: makeDefinition('webpage_screenshot', async (_args, exec) => {
+          await (exec as { saveImage: (image: { data: Uint8Array; mediaType: string }) => Promise<unknown> }).saveImage({ data: Uint8Array.from([255, 216, 255, 224]), mediaType: 'image/jpeg' })
+          return { ok: true }
+        }, () => [{ type: 'text', text: 'Captured screenshot' }, { type: 'image', attachment: { id: 'x' } }]),
+      },
+    })
+    try {
+      const created = await httpCall(ctx.port, 'POST', '/sessions', { token: ctx.token, body: { clientType: 'cli', displayName: 'CLI' } })
+      const token = String(created.body['token'])
+      const shot = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'jpeg-1', tool: 'webpage_screenshot', args: {} } })
+      expect(shot.status).toBe(200)
+      const response = shot.body as unknown as GatewayInvokeResponse
+      expect(response.ok).toBe(true)
+      expect(response.artifacts).toHaveLength(1)
+      const artifact = response.artifacts![0]!
+      expect(artifact.mime).toBe('image/jpeg')
+      expect(artifact.name).toMatch(/\.jpg$/u)
+      expect(artifact.path).toBe(join(ctx.identity.dataRoot, 'shots', 'inst', artifact.name))
+      expect(existsSync(artifact.path)).toBe(true)
+      const imageBlock = response.content?.find(block => block.type === 'image')
+      expect(imageBlock).toMatchObject({ mimeType: 'image/jpeg', artifactPath: artifact.path })
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('waits out a fresh empty alias lock instead of deleting it immediately, then recovers an old one', async () => {
+    const root = tempDir(); cleanupDirs.push(root)
+    const sessionRoot = join(root, 'sessions')
+    const env = { DSH_WEBOPS_SESSION_DIR: sessionRoot }
+    mkdirSync(join(sessionRoot, 'inst'), { recursive: true })
+    const lockPath = join(sessionRoot, 'inst', 'alias.lock')
+    writeFileSync(lockPath, '')
+    let createdCount = 0
+    const client = {
+      discovered: { instanceId: 'inst' },
+      file: { bootId: 'boot-1' },
+      createSession: async () => {
+        createdCount += 1
+        return {
+          sessionId: 'session-' + String(createdCount), token: 'T'.repeat(43), bootId: 'boot-1', heartbeatIntervalMs: 1000,
+          expiresAt: Date.now() + 60_000, source: 'CLI', sessionShort: 'ABC',
+        }
+      },
+    } as unknown as GatewayClient
+    const pending = ensureCliSession(client, 'alias', 'CLI', env)
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(settled).toBe(false)
+    expect(existsSync(lockPath)).toBe(true)
+    const created = await pending
+    expect(created.sessionId).toBe('session-1')
+    expect(existsSync(lockPath)).toBe(false)
+    writeFileSync(lockPath, '')
+    const old = Date.now() - 5000
+    utimesSync(lockPath, new Date(old), new Date(old))
+    const started = Date.now()
+    const recovered = await ensureCliSession(client, 'alias', 'CLI', env)
+    expect(recovered.sessionId).toBe('session-2')
+    expect(Date.now() - started).toBeLessThan(400)
+    expect(existsSync(lockPath)).toBe(false)
   })
 
   it('prunes old released sessions so repeated create/release stays usable', async () => {

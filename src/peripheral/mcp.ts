@@ -33,6 +33,23 @@ function writeFrame(frame: unknown): void {
   process.stdout.write(JSON.stringify(frame) + '\n')
 }
 
+/** MCP tools/call 的 arguments 可省略；省略等价于空对象，显式 null/数组/标量仍属非法参数。 */
+export function normalizeToolCallArguments(raw: unknown): Record<string, unknown> | undefined {
+  const value = raw === undefined ? {} : raw
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+/** 同一时刻只允许一个在途任务；并发调用复用同一个 Promise，结束后释放。 */
+export function singleFlight<T>(run: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | undefined
+  return () => {
+    if (inFlight !== undefined) return inFlight
+    inFlight = run().finally(() => { inFlight = undefined })
+    return inFlight
+  }
+}
+
 function responseText(response: GatewayInvokeResponse, mcp: boolean): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = []
   const isError = !response.ok
@@ -82,6 +99,7 @@ export async function runMcp(): Promise<void> {
   let refreshTimer: ReturnType<typeof setInterval> | undefined
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined
   let shuttingDown = false
+  let ensureSessionInFlight: Promise<ActiveSession | undefined> | undefined
   const pending = new Map<string | number, AbortController>()
 
   const currentCatalog = (): GatewayCatalogView => onlineCatalog ?? STATIC_CATALOG
@@ -99,7 +117,7 @@ export async function runMcp(): Promise<void> {
     if (timer !== undefined) clearInterval(timer)
   }
 
-  const refreshOnline = async (): Promise<void> => {
+  const refreshOnline = singleFlight(async (): Promise<void> => {
     if (shuttingDown) return
     try {
       const next = await GatewayClient.connect({ ...(targetInstance === undefined ? {} : { instance: targetInstance }), env })
@@ -125,27 +143,38 @@ export async function runMcp(): Promise<void> {
       }
       if (session !== undefined && !online) clearSession()
     }
-  }
+  })
 
   const ensureSession = async (activeClient: GatewayClient): Promise<ActiveSession | undefined> => {
     if (session !== undefined && session.bootId === activeClient.file.bootId) return session
-    try {
-      const info = await activeClient.createSession({ clientType: 'mcp', displayName: clientName })
-      session = {
-        token: info.token,
-        sessionId: info.sessionId,
-        bootId: info.bootId,
-        expiresAt: info.expiresAt,
-      }
-      if (heartbeatTimer === undefined) {
-        heartbeatTimer = setInterval(() => { void heartbeat() }, HEARTBEAT_MS)
-        heartbeatTimer.unref?.()
-      }
-      return session
-    } catch {
-      clearSession()
-      return undefined
+    if (ensureSessionInFlight !== undefined) {
+      await ensureSessionInFlight
+      if (session !== undefined && session.bootId === activeClient.file.bootId) return session
+      return ensureSession(activeClient)
     }
+    const pendingSession = (async (): Promise<ActiveSession | undefined> => {
+      try {
+        const info = await activeClient.createSession({ clientType: 'mcp', displayName: clientName })
+        session = {
+          token: info.token,
+          sessionId: info.sessionId,
+          bootId: info.bootId,
+          expiresAt: info.expiresAt,
+        }
+        if (heartbeatTimer === undefined) {
+          heartbeatTimer = setInterval(() => { void heartbeat() }, HEARTBEAT_MS)
+          heartbeatTimer.unref?.()
+        }
+        return session
+      } catch {
+        clearSession()
+        return undefined
+      } finally {
+        ensureSessionInFlight = undefined
+      }
+    })()
+    ensureSessionInFlight = pendingSession
+    return pendingSession
   }
 
   const heartbeat = async (): Promise<void> => {
@@ -184,8 +213,8 @@ export async function runMcp(): Promise<void> {
 
   const handleCall = async (id: string | number | null | undefined, params: Record<string, unknown>): Promise<void> => {
     const name = params['name']
-    const rawArgs = params['arguments']
-    if (typeof name !== 'string' || rawArgs === null || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    const rawArgs = normalizeToolCallArguments(params['arguments'])
+    if (typeof name !== 'string' || rawArgs === undefined) {
       writeFrame({ jsonrpc: '2.0', id, error: { code: -32602, message: 'tools/call 参数无效' } })
       return
     }
@@ -207,7 +236,7 @@ export async function runMcp(): Promise<void> {
         token: active.token,
         requestId: randomBytes(12).toString('hex'),
         tool: name,
-        args: rawArgs as Record<string, unknown>,
+        args: rawArgs,
         screenshotPolicy: 'image',
         signal: controller.signal,
       })

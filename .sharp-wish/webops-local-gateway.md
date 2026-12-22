@@ -1,7 +1,7 @@
 <!-- sharp-wish: verifying -->
 # WebOps 本机网关方案
 
-**状态**　已实现并通过本轮完整候选包 R3 门禁；在固定实例完成主要 CLI/MCP、桌面外调页、接管/交还、内部↔外部双向移交、三页并发、真实双实例/崩溃恢复、长任务续期、在途释放与取消/未知结果实测。本轮补齐真实打包态浏览器宿主的 GUI 断线/恢复重连、旧发现令牌与旧会话令牌 401、重复释放幂等及外调页高频渲染合并（505 次推送实测 2173ms→605ms）。仅 R1「内部对话中单独触发截图并目检附件图」保留为人工目检项，任务保持 verifying。基线为 `dsh-webops-plugin` 的 `main@450724b`。本文取代原稿中的接口和验收设计，原稿保留。
+**状态**　已实现并通过本轮完整候选包 R3 门禁；在固定实例完成主要 CLI/MCP、桌面外调页、接管/交还、内部↔外部双向移交、三页并发、真实双实例/崩溃恢复、长任务续期、在途释放与取消/未知结果实测。本轮补齐真实打包态浏览器宿主的 GUI 断线/恢复重连、旧发现令牌与旧会话令牌 401、重复释放幂等及外调页高频渲染合并（505 次推送实测 2173ms→605ms）。并完成 6 条外部审查意见的最小修复与回归测试。仅 R1「内部对话中单独触发截图并目检附件图」保留为人工目检项，任务保持 verifying。基线为 `dsh-webops-plugin` 的 `main@450724b`。本文取代原稿中的接口和验收设计，原稿保留。
 
 ## 1. 用户路径与范围
 
@@ -210,6 +210,17 @@ webops --instance portable-test --session qa1 release
 - 性能遗留修复：`src/browser-electron/gateway-panel.html` 的 `applyView` 不再逐事件全量 `render()`，新增 `scheduleRender()` 以 16ms 定时器合并 DOM 重建（展开/筛选/刷新保持即时可见语义，初始与终态最终一致）。同一真实打包态宿主 + CDP 实测：连续推送 505 个完整状态（每次 `events.slice(-500)`），旧逐事件版（`verify2` lib）从开始推送到 DOM 出现 500 行/「共 500 条」/末行 `webpage_perf_505` 用时 `2173ms`（发送 43ms）；合并版用时 `605ms`（发送 50ms），约 3.6 倍改善且无积压丢失。相关单测：`pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test` 通过（91 passed / 2 skipped 文件，1883 passed / 17 skipped 用例；`fake-llm` 10 项、`gateway-host` 3 项、`gateway` 19 项），`pnpm check:tab-lease` 通过。
 - R1 真实内部对话视觉：最终 lib 的临时候选开发副本中 fake-llm 触发 11 次内部网页工具调用，DOM 检查 11 张 `data-dsh-browser-row` 卡片全部 `state=ok`，截图显示聊天、内部「网页操作 11 次调用完成」Dock 及展开面板（`verify-card-clean.png`、`verify-card-dock-open.png`）；外部 CLI/MCP 记录仍不写入聊天/Dock。未在内部对话中单独调用 `webpage_screenshot` 并目检其附件图（截图落盘可读/过期单测见 AC5、AC15 记录）。
 - 清理：临时 dev 副本 `D:\dsh-build\webops-card-stage-20261222`、旧候选/旧 lib/旧 stage/临时 fixture/状态脚本/日志/独立宿主数据目录、为 dev 尝试临时建的 4 个 harness node_modules junction 均已按绝对路径核对删除；未触碰固定实例以外的用户数据。固定实例最终部署：将最终 lib（排除 dev-only `fake-llm`）复制到固定插件 lib，核对 `gateway-panel.html` 哈希一致后以正常环境重启，最终在线。同步对 `D:\app\dsh\home\profiles\desktop` 的一次误写已立即从 dev-desktop 自动备份完整恢复并核对哈希。
+
+**审查意见修复（2026-12-22 下午二轮）**
+
+- 已核实 6 条审查意见均成立并修复：
+  1. `src/gateway/server.ts`：`/invoke` 在 `await readBody()` 后重新检查网关 `disposed/closing`（503 `GATEWAY_CLOSING`）与会话状态（已释放 410、回收中 409），防止读体期间释放/过期后派发僵尸操作并泄漏新租约；新增“请求体只发一半时释放会话，最终 410 且未执行 execute”回归测试。
+  2. `src/peripheral/mcp.ts`：`refreshOnline()` 用通用 `singleFlight` 单飞，`ensureSession()` 用独立在途 Promise 单飞并在 bootId 不匹配时复用/重试，避免初始化与重连并发创建孤儿会话和归属分裂；新增 `singleFlight` 并发回归测试。
+  3. `src/peripheral/mcp.ts`：`tools/call` 的 `arguments` 省略时归一为 `{}`，仅对 null/数组/标量返回 -32602；新增可测试 helper `normalizeToolCallArguments` 与回归测试（`src/peripheral/mcp.test.ts`）。
+  4. `src/gateway/session-store.ts`、`src/gateway/discovery.ts`：锁文件改为单次 `writeFileSync(lockPath, payload, { flag: 'wx', mode: 0o600 })` 带内容创建；对不可读锁文件若 mtime 在 500ms 宽限期内只等待/拒绝而不删除抢占，超过宽限期才按残留锁恢复；`publishDiscovery` 异常清理只在锁 `bootId` 匹配本代时删除。新增新鲜空锁等待宽限后再恢复、旧残留锁立即恢复、发现锁新鲜空锁拒绝覆盖的回归测试。
+  5. `src/gateway/artifact-store.ts`、`src/gateway/server.ts`、`src/gateway/tool-adapter.ts`：截图目录按 `dataRoot/shots/<instanceId>` 隔离（构造器新增可选 `instanceId`，保持旧单测默认 `root/shots` 兼容）；清理适配器无用的 `savedArtifacts`/`onImageSaved`/`attachSavedImage` 死路径，并从真实落盘产物同步响应 image 块的 `mimeType` 与 `artifactPath`；新增 JPEG 截图真实 MIME/实例路径测试与跨实例容量清理隔离测试。
+  6. `tsdown.config.ts`：删除重复的 `src/fake-llm/index.ts` 入口声明。
+- 校验：`pnpm exec tsc --noEmit`、`pnpm build`、`pnpm test`（92 passed / 2 skipped 文件，1890 passed / 17 skipped 用例）与 `pnpm check:tab-lease` 全部通过。固定实例重新部署本次构建并正常重启，最终在线代次 `196a60ff8e77f9492732d4a1c561ec9b`（pid 39040，port 53835，`webops health` 正常）。
 
 **未完成 / 下一步（截至 2026-12-22 续做后）**
 
