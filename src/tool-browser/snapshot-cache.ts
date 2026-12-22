@@ -9,6 +9,7 @@ interface SnapshotCacheEntry {
   epoch?: number
   observationId: number
   region?: string
+  contentView?: boolean
   outline: string
   refs: { ref: string; role: string; name: string }[]
   fullTexts?: readonly BrowserTextRead[]

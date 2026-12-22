@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "c9ddc0c1010812ef51618156bf18b736a048c77b3fe7af26c4d19a8b4e1d4e11",
+  "schemaHash": "0f38b31085d5433ab5cdd2c7545a219b8a2a64eae5c079ba7c3699a4faf12899",
   "warnings": [],
   "tools": [
     {
@@ -230,7 +230,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_find",
-      "description": "Search cached outline/text without CDP (snapshot first): full_text returns original text, read continues; heading anchor=true read-only (use region_ref); no cache: BROWSER_SNAPSHOT_REQUIRED.",
+      "description": "Search cached outline/text (snapshot or view=\"content\" first): full_text returns original text, read continues; heading anchor=true read-only (use region_ref); no cache: BROWSER_SNAPSHOT_REQUIRED.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -466,7 +466,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_navigate",
-      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. Read-only view=\"content\" (no find cache; use observe=true or webpage_snapshot before webpage_find). Multi-URL/pagination batch: check webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
+      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. view=\"content\" fills read-only find cache (no refs). observe=true previews long pages; full observation cached for webpage_find. Batch: webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
       "parameters": {
         "type": "object",
         "properties": {

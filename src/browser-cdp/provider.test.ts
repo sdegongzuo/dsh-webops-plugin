@@ -34,6 +34,7 @@ class FakeChrome {
   newTabError: BrowserError | undefined
   versionError: BrowserError | undefined
   navigateErrorText: string | undefined
+  navigateErrorTexts: string[] = []
   axeNodes: AxNode[] = []
   page = { url: 'https://example.com/', title: 'Example' }
   href = 'about:blank'
@@ -372,9 +373,12 @@ class FakeChrome {
         }
       case 'Network.getResponseBody':
         return { body: this.responseBody, base64Encoded: false }
-      case 'Page.navigate':
+      case 'Page.navigate': {
         this.href = String(params['url'])
-        return this.navigateErrorText === undefined ? { loaderId: this.navigationLoader } : { errorText: this.navigateErrorText }
+        const queued = this.navigateErrorTexts.shift()
+        const failure = queued ?? this.navigateErrorText
+        return failure === undefined ? { loaderId: this.navigationLoader } : { errorText: failure }
+      }
       case 'Page.getNavigationHistory':
         return { currentIndex: this.history.currentIndex, entries: this.history.entries }
       case 'Page.navigateToHistoryEntry': {
@@ -1236,6 +1240,25 @@ describe('CdpBrowserProvider', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_NAVIGATION_FAILED' }))
   })
 
+  it('retries Page.navigate once after transient ERR_NETWORK_CHANGED', async () => {
+    const session = await provider.open({})
+    chrome.page = { url: 'https://example.com/retry', title: 'Retry' }
+    chrome.navigateErrorTexts = ['net::ERR_NETWORK_CHANGED']
+
+    const navigated = await provider.navigate({ sessionId: session.id, url: 'https://example.com/retry' })
+    expect(navigated.url).toContain('/retry')
+    expect(chrome.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(2)
+  })
+
+  it('bounds transient navigation retries and returns retryable guidance', async () => {
+    const session = await provider.open({})
+    chrome.navigateErrorTexts = ['net::ERR_NETWORK_CHANGED', 'net::ERR_NETWORK_CHANGED']
+
+    await expect(provider.navigate({ sessionId: session.id, url: 'https://example.com/retry' }))
+      .rejects.toMatchObject({ code: 'BROWSER_NAVIGATION_FAILED', actionSent: 'false', retry: 'retry', dispatchState: 'not_dispatched' })
+    expect(chrome.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(2)
+  })
+
   it('reports an unknown session id rather than guessing', async () => {
     await expect(provider.observe({ kind: 'snapshot', sessionId: 'nope' }))
       .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_TARGET_NOT_FOUND' }))
@@ -1540,6 +1563,8 @@ describe('CdpBrowserProvider.mutate (P1)', () => {
       expect(message).toContain('dialog')
       expect(message).toContain('#login-modal')
       expect(message).toContain('NOT dispatched')
+      expect(message).toContain('Target link: https://example.com/go')
+      expect(message).toContain('webpage_navigate(url="https://example.com/go"')
     }
   })
 

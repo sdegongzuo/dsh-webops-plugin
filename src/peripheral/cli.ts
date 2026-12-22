@@ -114,13 +114,15 @@ function printHelp(out: (line: string) => void): void {
   out('  execute [<code>|-] [--file 路径] [--mode page|script] [--timeout-ms N] [--max-ops N] [--result-id id] [--offset N] [--export-as fmt] [--intent 意图]')
   out('  tabs [--action list|claim|release|handoff|activate|close|records] [--scope held|available] [--tab id] [--lod 0|1|2] [--query 词] [--limit N] [--result-id id] [--offset N] [--artifact-id id]')
   out('  events [--since <cursor>] [--wait <name>] [--timeout <ms>]')
-  out('  call <工具名> [JSON|-] [--args JSON|--file 路径]')
+  out('  call <工具名> [JSON|-] [--args JSON|--file 路径] [--tab id]')
+  out('                     省略 session_id 时默认沿用本会话最近标签（webpage_navigate/webpage_tabs 除外）')
   out('  release            释放当前 CLI 会话持有的标签')
   out('')
-  out('编排范式（免引号转义 & 本地过滤控上下文）：')
-  out('  多步/跨 URL：@\' ... \'@ | webops --instance <id> --session <s> execute - --mode script')
-  out('  脚本文件：   webops --instance <id> --session <s> execute --file task.js --mode script')
-  out('  本地过滤：   webops ... open <url> --view content | Select-String "关键词"')
+  out('编排范式（优先文件/结构化输出，避免 here-string 与二次回读）：')
+  out('  脚本文件：   webops --instance <id> --session <s> execute --file task.js --mode script --timeout-ms 60000')
+  out('  结构化过滤：webops --instance <id> --session <s> call <工具> --file args.json --json | ConvertFrom-Json')
+  out('  本地过滤：   webops ... open <url> --view content --json | Select-String "关键词"')
+  out('  短脚本 stdin 仅作备选：用单引号 here-string 或文件重定向传给 execute - --mode script')
   out('')
   out(GATEWAY_GUIDANCE)
   out(GATEWAY_UNTRUSTED_NOTICE)
@@ -175,6 +177,20 @@ function isTaskHandle(value: GatewayInvokeResponse | GatewayTaskHandle): value i
 }
 
 const MUTATING_OR_ANY_TOOL_HELP = '未知工具：使用 webops tools 查看当前实例允许的目录。'
+
+function toolParameterNames(tool: string): readonly string[] {
+  const parameters = STATIC_CATALOG.tools.find(item => item.name === tool)?.parameters as
+    | { readonly properties?: Record<string, unknown> }
+    | undefined
+  return parameters?.properties === undefined ? [] : Object.keys(parameters.properties)
+}
+
+function toolRequiresSessionId(tool: string): boolean {
+  const parameters = STATIC_CATALOG.tools.find(item => item.name === tool)?.parameters as
+    | { readonly required?: readonly unknown[] }
+    | undefined
+  return Array.isArray(parameters?.required) && parameters.required.includes('session_id')
+}
 
 export async function main(argv: readonly string[]): Promise<number> {
   let parsed: Parsed
@@ -529,6 +545,16 @@ export async function main(argv: readonly string[]): Promise<number> {
           err('工具参数不是合法 JSON')
           return 1
         }
+      }
+      if (toolArgs['session_id'] === undefined
+        && tool !== 'webpage_navigate' && tool !== 'webpage_tabs' && tool !== 'webpage_tools'
+        && toolParameterNames(tool).includes('session_id')) {
+        const sessionId = flagString(parsed, 'tab') ?? lastTab
+        if (sessionId !== undefined) toolArgs = { ...toolArgs, session_id: sessionId }
+      }
+      if (toolRequiresSessionId(tool) && typeof toolArgs['session_id'] !== 'string') {
+        err(`工具 ${tool} 需要 session_id：请先在当前会话 open 打开标签，或在参数 / --tab 中显式传入。`)
+        return 1
       }
       return await callTool(tool, toolArgs, tool === 'webpage_navigate')
     }

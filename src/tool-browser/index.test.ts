@@ -3496,7 +3496,7 @@ describe('AC-28 view=content 契约与输出', () => {
     sectionMatched: true,
   }
 
-  it('webpage_navigate 传 view="content" 或 section 时自动启用首屏内容观察且不写 SnapshotCache', async () => {
+  it('webpage_navigate 传 view="content" 或 section 时自动启用首屏内容观察并写入只读查找缓存', async () => {
     const harness = mount()
     harness.snapshotResponse = CONTENT_SNAPSHOT
     const navValue = await tool(harness, 'webpage_navigate').execute(
@@ -3521,8 +3521,34 @@ describe('AC-28 view=content 契约与输出', () => {
     expect(rendered).not.toContain('NO actionable elements')
     expect(rendered).not.toContain('0 actionable controls')
 
-    await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: '运行' }, exec()))
-      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED' })
+    const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'pnpm dev' }, exec())
+    expect(found).toMatchObject({ scope: 'content:运行', content_view: true, matches: [expect.objectContaining({ ref: '', line: 'pnpm dev' })] })
+    const full = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'pnpm dev', full_text: true }, exec())
+    expect(full).toMatchObject({ full_text: true, content_view: true, matches: [expect.objectContaining({ text: 'pnpm dev', line_index: 5 })] })
+  })
+
+  it('webpage_navigate(observe=true) 长页面返回首屏预览，完整大纲仍可立即 webpage_find', async () => {
+    const harness = mount()
+    const longOutline = Array.from({ length: 300 }, (_, index) => `- button "Control ${String(index)} ${'x'.repeat(20)}" [ref=e${String(index + 1)}]`).join('\n')
+    harness.snapshotResponse = {
+      ...SNAPSHOT,
+      outline: longOutline,
+      refs: Array.from({ length: 300 }, (_, index) => ({ ref: `e${String(index + 1)}`, role: 'button', name: `Control ${String(index)}` })),
+      outlineLines: 300,
+      truncated: false,
+    }
+    const args = { url: 'https://example.com/long', observe: true }
+    const value = await tool(harness, 'webpage_navigate').execute(args, exec())
+    const snapshot = (value as { snapshot?: { preview?: { shown_lines: number; total_lines: number }; refs: unknown[] } }).snapshot
+    expect(snapshot?.preview).toMatchObject({ kind: 'outline', total_lines: 300 })
+    expect(snapshot?.preview?.shown_lines).toBeLessThan(300)
+    expect(snapshot?.refs.length).toBe(snapshot?.preview?.shown_lines)
+    const rendered = renderText(harness, 'webpage_navigate', args, value)
+    expect(rendered).toContain('First-screen preview: showing')
+    expect(rendered).toContain('full observation is cached')
+    expect(rendered.length).toBeLessThan(12_000)
+    const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'Control 299' }, exec())
+    expect(found).toMatchObject({ matches: [expect.objectContaining({ ref: 'e300' })] })
   })
 
   it('webpage_snapshot(view="content") 不覆盖既有 SnapshotCache，截断时给出 section 提示', async () => {

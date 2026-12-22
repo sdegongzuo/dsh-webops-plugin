@@ -732,8 +732,8 @@ export async function runMcp(): Promise<void> {
       const sessionId = (finalValue.data as Record<string, unknown>)['session_id']
       if (typeof sessionId === 'string') activeSession.lastTab = sessionId
     }
+    // 宿主可能缓存了旧工具 schema：不一致期间每次成功/错误回执都提醒，直到重新加载 MCP 或对齐目录。
     const extraNotice = mismatchNoticePending
-    mismatchNoticePending = undefined
     const { content, isError } = responseText(finalValue, true, extraNotice)
     writeFrame({ jsonrpc: '2.0', id, result: { content, isError } })
   }

@@ -444,6 +444,18 @@ describe('CLI events 命令', () => {
       const callFromFile = runCli(['--instance', 'inst', '--session', alias, '--json', 'call', 'webpage_execute', '--file', argsFile])
       expect(await callFromFile.done).toBe(0)
       expect(received.at(-1)).toEqual({ session_id: 'tab-1', code: 'return 2' })
+
+      const mouseAlias = 'cli-mouse-alias'
+      const opened = runCli(['--instance', 'inst', '--session', mouseAlias, 'open', 'https://example.com/'])
+      expect(await opened.done).toBe(0)
+      const mouse = runCli(['--instance', 'inst', '--session', mouseAlias, '--json', 'call', 'webpage_mouse', JSON.stringify({ action: 'click', ref: 'e1' })])
+      expect(await mouse.done).toBe(0)
+      expect(ctx.state.mouseCalls).toBe(1)
+      expect(mouse.stdoutText()).toContain('tab-1')
+
+      const missing = runCli(['--instance', 'inst', '--session', 'cli-no-tab', 'call', 'webpage_mouse', JSON.stringify({ action: 'click', ref: 'e1' })])
+      expect(await missing.done).toBe(1)
+      expect(missing.stderrText()).toContain('需要 session_id')
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()

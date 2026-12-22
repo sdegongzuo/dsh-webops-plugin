@@ -1181,12 +1181,19 @@ export class CdpBrowserProvider implements BrowserProvider {
         node.name.length > 0 ? `name="${node.name}"` : '',
         node.hint.length > 0 ? `hint=${node.hint}` : '',
       ].filter(part => part.length > 0).join(' ') || 'another element'
+    const href = typeof hit.href === 'string' && /^https?:\/\//i.test(hit.href) && hit.href.length <= 500
+      ? hit.href
+      : undefined
+    const linkHint = href === undefined
+      ? ''
+      : ` Target link: ${href} — if you only need its destination, navigate there directly with webpage_navigate(url="${href}", session_id=...) instead of clicking.`
     return `the click was NOT dispatched: the target's centre is covered by ${who}. The mouse event would `
       + 'have gone to that element instead of your target, and dispatching it anyway would change the '
       + 'page without clicking what you asked for. Close the overlay or act on the element on top first '
       + '(it is usually not in the ref table, so take a webpage_snapshot to find it), then re-snapshot '
       + 'and click the target again. No mouse click was dispatched by this call (a scrollIntoView before '
       + 'the occlusion check may have scrolled the page — that is the only possible side effect).'
+      + linkHint
   }
 
   private assertInteractive(target: RefTarget, action: string): void {

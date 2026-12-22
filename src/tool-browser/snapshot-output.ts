@@ -39,6 +39,14 @@ export interface SnapshotOutput extends SessionOutput {
   dropped_lines?: number
   dropped_refs?: string[]
   geometry?: { ref: string; x: number; y: number; width: number; height: number }[]
+  preview?: {
+    kind: 'outline' | 'content'
+    shown_lines: number
+    total_lines: number
+    shown_chars: number
+    total_chars: number
+    source_truncated?: boolean
+  }
 }
 
 export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapshotAttached = false): string {
@@ -66,7 +74,13 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       'Read-only content view (view="content"): existing refs were NOT modified or invalidated. Use default view="outline" when you need [ref=eN] controls to click or fill.',
       UNTRUSTED_PAGE_CONTENT_NOTICE,
     ]
-    if (snapshot.truncated) {
+    if (snapshot.preview !== undefined) {
+      notes.unshift(
+        `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars `
+        + 'to keep this receipt small. The full content view is cached for webpage_find; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.',
+      )
+    }
+    if (snapshot.truncated && snapshot.preview === undefined) {
       notes.unshift(
         `Content was truncated (showing ${String(snapshot.outline.length)} of ${String(totalChars)} chars). `
         + 'Pass section="<heading>" to read a specific section without truncation.',
@@ -109,16 +123,26 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     refRule,
     UNTRUSTED_PAGE_CONTENT_NOTICE,
   ]
-  if (snapshot.truncated) {
-    const lines = snapshot.outline_lines === undefined ? '' : ` after ${String(snapshot.outline_lines)} lines`
-    const dropped = snapshot.dropped_elements === undefined
-      ? ''
-      : ` ${String(snapshot.dropped_elements)} further element(s) were not emitted`
+  if (snapshot.preview !== undefined) {
     notes.unshift(
-      `The outline was truncated${lines};${dropped === '' ? '' : dropped} — the refs above cover only the emitted part. `
-      + `Re-run webpage_snapshot with a larger max_lines (up to ${String(MAX_SNAPSHOT_LINES)}) if you need the rest, `
-      + 'or use webpage_find to search the part that was emitted.',
+      `First-screen preview: showing ${String(snapshot.preview.shown_lines)} of ${String(snapshot.preview.total_lines)} outline lines `
+      + `(${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars) to keep this receipt small. `
+      + 'The full observation is cached: use webpage_find to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
+      + (snapshot.preview.source_truncated === true ? ' The underlying snapshot also reached its outline limit.' : ''),
     )
+  }
+  if (snapshot.truncated) {
+    if (snapshot.preview === undefined) {
+      const lines = snapshot.outline_lines === undefined ? '' : ` after ${String(snapshot.outline_lines)} lines`
+      const dropped = snapshot.dropped_elements === undefined
+        ? ''
+        : ` ${String(snapshot.dropped_elements)} further element(s) were not emitted`
+      notes.unshift(
+        `The outline was truncated${lines};${dropped === '' ? '' : dropped} — the refs above cover only the emitted part. `
+        + `Re-run webpage_snapshot with a larger max_lines (up to ${String(MAX_SNAPSHOT_LINES)}) if you need the rest, `
+        + 'or use webpage_find to search the part that was emitted.',
+      )
+    }
   }
   if (snapshot.outside_region !== undefined) {
     notes.unshift(
@@ -253,6 +277,7 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
         },
       },
     },
+    preview: { type: 'object', additionalProperties: true },
   },
 } as const
 
@@ -307,4 +332,79 @@ export function rememberBrowserSnapshot(cache: SnapshotCache, observation: Brows
   }
   const cached = rememberSnapshot(cache, cacheRefs, observation.fullOutline ?? observation.outline, scope === 'full' ? undefined : scope, observation.fullTexts, observation.textBlocks)
   return { ...output, observation_id: cached.observationId, scope }
+}
+
+/**
+ * 只读正文视图不产生 ref，但可写入只读文本查找缓存，避免 content 后 find 再补一次 snapshot。
+ * 已有大纲缓存属于同一页面时保持其当前作用域不变（不覆盖既有 ref/查找缓存）。
+ */
+export function rememberContentSnapshot(cache: SnapshotCache, observation: BrowserSnapshot): SnapshotOutput {
+  if (observation.view !== 'content') return rememberBrowserSnapshot(cache, observation)
+  const output = toSnapshotOutput(observation)
+  const existing = cache.get(observation.sessionId)
+  if (existing !== undefined && existing.contentView !== true) return output
+  const lines = observation.outline.length === 0 ? [] : observation.outline.split('\n')
+  const fullTexts = lines.map((text, line) => ({ line, text }))
+  const cached = rememberSnapshot(cache, {
+    session_id: observation.sessionId,
+    epoch: observation.epoch,
+    refs: [],
+    truncated: observation.truncated,
+  }, observation.outline, observation.scope ?? 'content', fullTexts)
+  cached.contentView = true
+  return { ...output, observation_id: cached.observationId, scope: cached.region ?? 'content' }
+}
+
+export function previewSnapshotOutput(
+  snapshot: SnapshotOutput,
+  options: { readonly maxLines?: number; readonly maxChars: number },
+): SnapshotOutput {
+  if (snapshot.view === 'content') {
+    if (snapshot.outline.length <= options.maxChars) return snapshot
+    const shown = snapshot.outline.slice(0, options.maxChars)
+    return {
+      ...snapshot,
+      outline: shown,
+      truncated: true,
+      preview: {
+        kind: 'content',
+        shown_lines: shown.length === 0 ? 0 : shown.split('\n').length,
+        total_lines: snapshot.outline.length === 0 ? 0 : snapshot.outline.split('\n').length,
+        shown_chars: shown.length,
+        total_chars: snapshot.outline.length,
+        ...snapshot.truncated ? { source_truncated: true } : {},
+      },
+    }
+  }
+  const lines = snapshot.outline.length === 0 ? [] : snapshot.outline.split('\n')
+  const shown: string[] = []
+  let chars = 0
+  const maxLines = options.maxLines ?? lines.length
+  for (const line of lines) {
+    if (shown.length >= maxLines || (shown.length > 0 && chars + line.length + 1 > options.maxChars)) break
+    shown.push(line)
+    chars += line.length + (shown.length > 1 ? 1 : 0)
+    if (chars >= options.maxChars) break
+  }
+  if (shown.length === lines.length) return snapshot
+  const outline = shown.join('\n')
+  const refIds = new Set<string>()
+  for (const line of shown) {
+    for (const match of line.matchAll(/\[(?:ref|anchor)=(e\d+)\]/gu)) refIds.add(match[1]!)
+  }
+  return {
+    ...snapshot,
+    outline,
+    refs: snapshot.refs.filter(entry => refIds.has(entry.ref)),
+    truncated: true,
+    outline_lines: shown.length,
+    preview: {
+      kind: 'outline',
+      shown_lines: shown.length,
+      total_lines: lines.length,
+      shown_chars: outline.length,
+      total_chars: snapshot.outline.length,
+      ...snapshot.truncated ? { source_truncated: true } : {},
+    },
+  }
 }

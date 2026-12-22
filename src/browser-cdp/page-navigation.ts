@@ -140,11 +140,17 @@ export class PageNavigation {
     signal?: AbortSignal,
   ): Promise<boolean> {
     if (url !== 'about:blank') {
-      const result = await connection.send<NavigateResult>(
+      const navigate = (): Promise<NavigateResult> => connection.send<NavigateResult>(
         'Page.navigate',
         { url },
         { signal, timeoutMs: this.config.commandTimeoutMs },
       )
+      const transientNetwork = (errorText: string): boolean => /ERR_(?:NETWORK_CHANGED|INTERNET_DISCONNECTED)/i.test(errorText)
+      let result = await navigate()
+      if (result.errorText !== undefined && result.errorText.length > 0 && transientNetwork(result.errorText)) {
+        signal?.throwIfAborted()
+        result = await navigate()
+      }
       if (result.errorText !== undefined && result.errorText.length > 0) {
         const deterministicUnreachable = /ERR_(?:CONNECTION_REFUSED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|CONNECTION_RESET)/i.test(result.errorText)
         if (deterministicUnreachable) {
@@ -152,6 +158,13 @@ export class PageNavigation {
             `navigation to ${url} failed: ${result.errorText} (host refused or unreachable; do not loop retrying this URL)`,
             'BROWSER_NAVIGATION_FAILED',
             { actionSent: 'false', retry: 'never' },
+          )
+        }
+        if (transientNetwork(result.errorText)) {
+          throw new BrowserError(
+            `navigation to ${url} still failed after one automatic retry: ${result.errorText} (transient network change; you may retry this navigation once later)`,
+            'BROWSER_NAVIGATION_FAILED',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry' },
           )
         }
         throw new BrowserError(`navigation to ${url} failed: ${result.errorText}`, 'BROWSER_NAVIGATION_FAILED')

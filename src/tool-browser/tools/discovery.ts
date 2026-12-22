@@ -26,6 +26,7 @@ interface FindOutput {
   full_text?: boolean
   full_cache_available?: boolean
   used_retained_full?: boolean
+  content_view?: boolean
 }
 
 interface LocateOutput {
@@ -42,9 +43,12 @@ interface LocateOutput {
 
 function formatFindOutput(value: FindOutput): string {
   const rows = value.matches.length === 0
-    ? [value.outline_truncated === true
-      ? '(no cached text matches) — the cached outline was TRUNCATED; this does not prove absence. '
-        + 'Read a known relevant region_ref, or increase max_lines if the required area was omitted.'
+      ? [value.outline_truncated === true
+      ? value.content_view === true
+        ? '(no cached content matches) — the cached content view was TRUNCATED; this does not prove absence. '
+          + 'Use section="<heading>" when navigating/snapshotting that page to narrow the content view.'
+        : '(no cached text matches) — the cached outline was TRUNCATED; this does not prove absence. '
+          + 'Read a known relevant region_ref, or increase max_lines if the required area was omitted.'
       : '(no cached text matches)']
     : value.matches.map((match) => {
       const tag = match.ref.length > 0 ? `[${match.ref}] ${match.role} "${match.name}" — ` : ''
@@ -149,7 +153,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
   ctx.tools.register(defineTool({
     name: 'webpage_find',
     description:
-      'Search cached outline/text without CDP (snapshot first): full_text returns original text, read continues; heading anchor=true read-only (use region_ref); no cache: BROWSER_SNAPSHOT_REQUIRED.',
+      'Search cached outline/text (snapshot or view="content" first): full_text returns original text, read continues; heading anchor=true read-only (use region_ref); no cache: BROWSER_SNAPSHOT_REQUIRED.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       query: { type: 'string', required: true, description: '子串或正则。' },
@@ -179,8 +183,8 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
       if (cached === undefined) {
         throw new BrowserError(
           `no snapshot is cached for session "${args.session_id}"; run webpage_snapshot first `
-          + '(read-only view="content" does not populate the find cache), '
-          + 'then webpage_find searches its cached text. The cache is dropped by navigation or release; '
+          + 'or webpage_navigate(view="content"), then webpage_find searches its cached text. '
+          + 'The cache is dropped by navigation or release; '
           + 'a successful snapshot establishes a new cache, and a regional snapshot replaces its search scope',
           'BROWSER_SNAPSHOT_REQUIRED',
         )
@@ -191,7 +195,9 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
         : cached
       if (target === undefined) {
         throw new BrowserError(
-          `no full-page snapshot is cached for session "${args.session_id}"; run a full webpage_snapshot first, or omit scope to search the current cached region`,
+          cached.contentView === true
+            ? `the cached observation for session "${args.session_id}" is a read-only content view without refs; omit scope to search it, or take a full webpage_snapshot for a full-page outline`
+            : `no full-page snapshot is cached for session "${args.session_id}"; run a full webpage_snapshot first, or omit scope to search the current cached region`,
           'BROWSER_SNAPSHOT_REQUIRED',
         )
       }
@@ -247,6 +253,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
         ...fullText ? { full_text: true } : {},
         ...(target.region !== undefined && cached.fullSnapshot !== undefined) ? { full_cache_available: true } : {},
         ...(requestedScope === 'full' && cached.region !== undefined && target === cached.fullSnapshot) ? { used_retained_full: true } : {},
+        ...target.contentView === true ? { content_view: true } : {},
       } as never
     },
     presentCall: args => observeCall(`Find "${args.query}" in ${args.session_id}`, 'read', args.query),

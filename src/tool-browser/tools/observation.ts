@@ -18,10 +18,21 @@ import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
-import { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, rememberBrowserSnapshot, toSnapshotOutput } from '../snapshot-output.ts'
+import {
+  formatSnapshotOutput,
+  SNAPSHOT_BRIEF_SCHEMA,
+  SNAPSHOT_OUTPUT_SCHEMA,
+  previewSnapshotOutput,
+  rememberBrowserSnapshot,
+  rememberContentSnapshot,
+  toSnapshotOutput,
+} from '../snapshot-output.ts'
 export { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
+const NAVIGATE_PREVIEW_OUTLINE_LINES = 160
+const NAVIGATE_PREVIEW_OUTLINE_CHARS = 8_000
+const NAVIGATE_PREVIEW_CONTENT_CHARS = 6_000
 const NAVIGATION_NETWORK_LIMIT = 20
 const ACTION_NETWORK_LIMIT = 50
 const MAX_NETWORK_SUMMARY_ITEMS = 5
@@ -446,8 +457,11 @@ async function observeFirstScreen(
       throw new BrowserError('webpage_navigate observe finished without a snapshot', 'BROWSER_PROTOCOL_ERROR')
     }
     const snapshot = observeView === 'content'
-      ? toSnapshotOutput(waited.snapshot)
+      ? rememberContentSnapshot(cache, waited.snapshot)
       : rememberBrowserSnapshot(cache, waited.snapshot)
+    const preview = previewSnapshotOutput(snapshot, observeView === 'content'
+      ? { maxChars: NAVIGATE_PREVIEW_CONTENT_CHARS }
+      : { maxLines: NAVIGATE_PREVIEW_OUTLINE_LINES, maxChars: NAVIGATE_PREVIEW_OUTLINE_CHARS })
     let networkRequests: NavigateObservation['network_requests']
     let failedRequests: NavigateObservation['failed_requests']
     if (networkSummary) {
@@ -469,7 +483,7 @@ async function observeFirstScreen(
       }
     }
     return {
-      snapshot,
+      snapshot: preview,
       ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
       ...pageErrors !== undefined ? { page_errors: pageErrors } : {},
       ...failedRequests !== undefined ? { failed_requests: failedRequests } : {},
@@ -578,8 +592,9 @@ export function registerNavigate(
     name: 'webpage_navigate',
     description:
       'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. '
-      + 'BROWSER_NAVIGATION_FAILED if unavailable. Read-only view="content" (no find cache; use observe=true or webpage_snapshot before webpage_find). '
-      + 'Multi-URL/pagination batch: check webpage_execute(help="script") + mode="script" (ops.navigate).',
+      + 'BROWSER_NAVIGATION_FAILED if unavailable. view="content" fills read-only find cache (no refs). '
+      + 'observe=true previews long pages; full observation cached for webpage_find. '
+      + 'Batch: webpage_execute(help="script") + mode="script" (ops.navigate).',
     parameters: {
       session_id: {
         type: 'string',
@@ -754,7 +769,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
         if (observation.kind !== 'snapshot') {
           throw new Error(`webpage_snapshot received a "${observation.kind}" observation`)
         }
-        return toSnapshotOutput(observation) as never
+        return rememberContentSnapshot(cache, observation) as never
       }
       const region = snapshotRegionFromArgs(args)
       const observation = await ctx.browser.observe({
