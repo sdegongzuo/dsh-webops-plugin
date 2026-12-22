@@ -1413,9 +1413,9 @@ export class GatewayServer {
   private normalizeElicitationAction(kind: GatewayElicitationKind, raw: unknown): GatewayElicitationAction | undefined {
     if (typeof raw !== 'string') return undefined
     if (kind === 'tool_approval') {
-      if (raw === 'allow_once' || raw === 'allow_session' || raw === 'deny') return raw
+      if (raw === 'allow_once' || raw === 'allow_session' || raw === 'deny' || raw === 'cancel') return raw
       if (raw === 'accept') return 'allow_once'
-      if (raw === 'decline' || raw === 'cancel') return 'deny'
+      if (raw === 'decline') return 'deny'
       return undefined
     }
     if (raw === 'accept' || raw === 'released' || raw === 'decline' || raw === 'cancel') return raw

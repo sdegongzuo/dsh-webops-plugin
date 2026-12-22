@@ -229,7 +229,6 @@ export async function runMcp(): Promise<void> {
   let client: GatewayClient | undefined
   let session: ActiveSession | undefined
   let online = false
-  let onlineCatalog: (GatewayCatalogView & { protocolVersion: number; bootId: string }) | undefined
   let initialized = false
   let clientName = 'MCP'
   let refreshTimer: ReturnType<typeof setInterval> | undefined
@@ -250,7 +249,8 @@ export async function runMcp(): Promise<void> {
   const tasks = new Map<string, TaskEntry>()
   const notifiedTasks = new Set<string>()
 
-  const currentCatalog = (): GatewayCatalogView => onlineCatalog ?? STATIC_CATALOG
+  // AC2.1：webops-mcp 整个生命周期对外保持静态 15 工具目录恒定，避免离线/在线切换导致 schemaHash 抖动。
+  const currentCatalog = (): GatewayCatalogView => STATIC_CATALOG
 
   const clearSession = (): void => {
     session = undefined
@@ -277,10 +277,9 @@ export async function runMcp(): Promise<void> {
     if (shuttingDown) return
     try {
       const next = await GatewayClient.connect({ ...(targetInstance === undefined ? {} : { instance: targetInstance }), env })
-      const catalog = await next.tools()
+      await next.tools()
       client = next
       online = true
-      onlineCatalog = catalog
       if (lastBootId !== undefined && lastBootId !== next.file.bootId) {
         lastCursor = undefined
       }
