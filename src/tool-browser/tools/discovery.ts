@@ -150,7 +150,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
   ctx.tools.register(defineTool({
     name: 'webpage_find',
     description:
-      '搜最近快照缓存（先snapshot，不发页面命令）。full_text返原文，超长按read续读；heading anchor=true只读（用region_ref）。无缓存：BROWSER_SNAPSHOT_REQUIRED。',
+      'Search cached outline/text without CDP (snapshot first): full_text returns original text, read continues; heading anchor=true read-only (use region_ref); no cache: BROWSER_SNAPSHOT_REQUIRED.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       query: { type: 'string', required: true, description: '子串或正则。' },
@@ -257,7 +257,7 @@ export function registerElement(ctx: Context, cache: SnapshotCache, noticeTracke
   ctx.tools.register(defineTool({
     name: 'webpage_element',
     description:
-      'Inspect one ref live: viewport x/y/width/height & in_viewport. scroll=false keeps viewport; scroll=true centres (±16px). highlight draws/clears local outline. Stale refs need fresh snapshot.',
+      'Locate a ref live: viewport x/y/width/height & in_viewport; scroll=false keeps viewport, scroll=true centres (±16px); highlight local outline; stale refs need fresh snapshot.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: { type: 'string', required: true, description: 'Element ref.' },

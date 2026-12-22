@@ -105,6 +105,19 @@ export type ControlHolder = 'agent' | 'human'
 
 export type ControlListener = (tabId: string, holder: ControlHolder) => void
 
+export interface GatewayElicitationPrompt {
+  readonly id: string
+  readonly tabId?: string
+  readonly kind: 'human_takeover' | 'tool_approval'
+  readonly message: string
+  readonly label?: string
+}
+
+export interface GatewayElicitationAction {
+  readonly id: string
+  readonly action: string
+}
+
 export interface InputTicket {
   readonly ticketId: string
   readonly requestId: string
@@ -172,6 +185,10 @@ export interface TabHostChannel {
   onTabWoken?: (listener: (tabId: string) => void) => () => void
   onClose: (listener: () => void) => () => void
   pushGatewayState?: (state: unknown) => void
+  showElicitation?: (prompt: GatewayElicitationPrompt) => Promise<void>
+  clearElicitation?: (id: string) => Promise<void>
+  onElicitationAction?: (listener: (action: GatewayElicitationAction) => void) => () => void
+  onTabGone?: (listener: (tabId: string, reason: 'crashed' | 'closed') => void) => () => void
 }
 
 export class ElectronWindowBridge implements TabHostChannel {
@@ -187,6 +204,8 @@ export class ElectronWindowBridge implements TabHostChannel {
   private readonly tabCreatedListeners = new Set<TabCreatedListener>()
   private readonly waitingInputs = new Map<string, (waiting: boolean) => void>()
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
+  private readonly elicitationActionListeners = new Set<(action: GatewayElicitationAction) => void>()
+  private readonly tabGoneListeners = new Set<(tabId: string, reason: 'crashed' | 'closed') => void>()
   private readonly closeListeners = new Set<() => void>()
   private readonly windowSize: { readonly width: number; readonly height: number } | undefined
   private readonly keepAlive: boolean
@@ -299,6 +318,31 @@ export class ElectronWindowBridge implements TabHostChannel {
       this.socket.write(`${JSON.stringify({ type: 'gateway-state', state })}\n`)
     } catch {
     }
+  }
+
+  async showElicitation(prompt: GatewayElicitationPrompt): Promise<void> {
+    await this.request({
+      op: 'elicitation-show',
+      id: prompt.id,
+      ...(prompt.tabId === undefined ? {} : { tabId: prompt.tabId }),
+      kind: prompt.kind,
+      message: prompt.message,
+      ...(prompt.label === undefined ? {} : { label: prompt.label }),
+    })
+  }
+
+  async clearElicitation(id: string): Promise<void> {
+    await this.request({ op: 'elicitation-clear', id })
+  }
+
+  onElicitationAction(listener: (action: GatewayElicitationAction) => void): () => void {
+    this.elicitationActionListeners.add(listener)
+    return () => { this.elicitationActionListeners.delete(listener) }
+  }
+
+  onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): () => void {
+    this.tabGoneListeners.add(listener)
+    return () => { this.tabGoneListeners.delete(listener) }
   }
 
   onClose(listener: () => void): () => void {
@@ -615,6 +659,21 @@ export class ElectronWindowBridge implements TabHostChannel {
       return
     }
 
+    if (type === 'elicitation-action') {
+      const elicitationId = typeof message['id'] === 'string' ? message['id'] : ''
+      const action = typeof message['action'] === 'string' ? message['action'] : ''
+      if (elicitationId.length > 0 && action.length > 0) {
+        for (const listener of [...this.elicitationActionListeners]) listener({ id: elicitationId, action })
+      }
+      return
+    }
+
+    if (type === 'tab-crashed') {
+      const tabId = String(message['tabId'])
+      for (const listener of [...this.tabGoneListeners]) listener(tabId, 'crashed')
+      return
+    }
+
     if (type === 'input-deferred') {
       this.waitingInputs.get(String(message['requestId']))?.(true)
       return
@@ -656,6 +715,7 @@ export class ElectronWindowBridge implements TabHostChannel {
 
     if (type === 'closed' && typeof id !== 'number') {
       const tabId = String(message['tabId'])
+      for (const listener of [...this.tabGoneListeners]) listener(tabId, 'closed')
       for (const listener of [...this.listeners.get(tabId) ?? []]) {
         listener('Inspector.detached', { reason: 'tab closed by the user' })
       }
@@ -719,6 +779,8 @@ export class ElectronWindowBridge implements TabHostChannel {
     this.tabWokenListeners.clear()
     this.tabOpenedListeners.clear()
     this.inputRevokedListeners.clear()
+    this.elicitationActionListeners.clear()
+    this.tabGoneListeners.clear()
     try {
       this.socket.destroy()
     } catch {

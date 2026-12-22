@@ -9,7 +9,7 @@ import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
 import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
-import { setGatewayWindowChannel } from './gateway-channel.ts'
+import { dispatchGatewayElicitationAction, setGatewayWindowChannel } from './gateway-channel.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
 export { APP_HOST_ENV, BridgeError, ElectronWindowBridge } from './bridge.ts'
@@ -64,7 +64,20 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...settings.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: settings.commandTimeoutMs },
     ...settings.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: settings.handshakeTimeoutMs },
   })
-  if (settings.enabled) setGatewayWindowChannel({ pushState: state => transport.pushGatewayState(state) })
+  if (settings.enabled) {
+    setGatewayWindowChannel({
+      pushState: state => transport.pushGatewayState(state),
+      showElicitation: prompt => transport.showElicitation({
+        id: prompt.id,
+        ...(prompt.tabId === undefined ? {} : { tabId: prompt.tabId }),
+        kind: prompt.kind,
+        message: prompt.message,
+        ...(prompt.label === undefined ? {} : { label: prompt.label }),
+      }),
+      clearElicitation: id => transport.clearElicitation(id),
+    })
+    void transport.onElicitationAction(action => dispatchGatewayElicitationAction(action))
+  }
   const provider = new ElectronBrowserProvider(
     {
       ...settings.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: settings.commandTimeoutMs },

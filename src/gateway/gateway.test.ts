@@ -41,13 +41,14 @@ afterEach(() => {
 })
 
 describe('gateway catalog', () => {
-  it('defaults to builtins only and keeps sensitive/internal tools out', () => {
+  it('exposes the static 15-tool catalog and warns for sensitive tools without static authorization', () => {
     const defs = allBusinessDefinitions()
     const view = buildCatalogView(defs, new Set())
-    expect(view.tools.map(t => t.name)).not.toContain('webpage_execute')
+    expect(view.tools.map(t => t.name)).toContain('webpage_execute')
     expect(view.tools.map(t => t.name)).not.toContain('webpage_tools')
-    expect(view.tools).toHaveLength(11)
+    expect(view.tools).toHaveLength(15)
     expect(view.warnings).toHaveLength(4)
+    expect(view.warnings).toContain('webpage_upload 未获得外部静态授权，调用时需要宿主审批或会被拒绝。')
     expect(isExternallyAllowed('webpage_tools', defs, new Set(['all']))).toBe(false)
   })
 
@@ -56,8 +57,8 @@ describe('gateway catalog', () => {
     const allow = allowedExternalAuthorization({ DSH_WEBOPS_EXTERNAL_ALLOW: 'execute, webpage_upload,debug' })
     expect([...allow].sort()).toEqual(['debug', 'execute', 'webpage_upload'])
     const view = buildCatalogView(defs, allow)
-    expect(view.tools).toHaveLength(14)
-    expect(view.warnings).toEqual(['webpage_download 未获得外部授权，未包含在目录中。'])
+    expect(view.tools).toHaveLength(15)
+    expect(view.warnings).toEqual(['webpage_download 未获得外部静态授权，调用时需要宿主审批或会被拒绝。'])
     expect(view.tools.find(t => t.name === 'webpage_execute')?.safety).toBeDefined()
   })
 
@@ -342,9 +343,10 @@ describe('gateway server protocol', () => {
       const tools = await httpCall(ctx.port, 'GET', '/tools', { token: ctx.token })
       const names = (tools.body['tools'] as { name: string }[]).map(t => t.name)
       expect(names).toContain('webpage_execute')
-      expect(names).not.toContain('webpage_upload')
+      expect(names).toContain('webpage_upload')
       expect(names).not.toContain('webpage_tools')
-      expect(tools.body['warnings']).toContain('webpage_upload 未获得外部授权，未包含在目录中。')
+      expect(names).toHaveLength(15)
+      expect(tools.body['warnings']).toContain('webpage_upload 未获得外部静态授权，调用时需要宿主审批或会被拒绝。')
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()
@@ -688,7 +690,8 @@ describe('gateway server protocol', () => {
       expect(denied.status).toBe(403)
       expect(ctx.calls.filter(c => c === 'execute')).toHaveLength(0)
       const after = await httpCall(ctx.port, 'GET', '/tools', { token: ctx.token })
-      expect((after.body['tools'] as { name: string }[]).map(t => t.name)).not.toContain('webpage_execute')
+      expect((after.body['tools'] as { name: string }[]).map(t => t.name)).toContain('webpage_execute')
+      expect(after.body['warnings']).toContain('webpage_execute 未获得外部静态授权，调用时需要宿主审批或会被拒绝。')
       const toolsTool = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'denied-2', tool: 'webpage_tools', args: {} } })
       expect(toolsTool.status).toBe(403)
     } finally {
@@ -739,8 +742,8 @@ describe('gateway server protocol', () => {
       const sessionB = await clientB.createSession({ clientType: 'cli', displayName: 'CLI-B' })
       const invokeA = await clientA.invoke({ token: sessionA.token, requestId: 'a-1', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/a' } })
       const invokeB = await clientB.invoke({ token: sessionB.token, requestId: 'b-1', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/b' } })
-      expect(invokeA.ok).toBe(true)
-      expect(invokeB.ok).toBe(true)
+      expect('ok' in invokeA && invokeA.ok).toBe(true)
+      expect('ok' in invokeB && invokeB.ok).toBe(true)
       expect(a.browser.owned.get('t1')).toBe(`ext:${sessionA.sessionId}`)
       expect(b.browser.owned.get('t1')).toBe(`ext:${sessionB.sessionId}`)
       await a.server.dispose()
@@ -749,7 +752,7 @@ describe('gateway server protocol', () => {
       const stillB = await clientB.health()
       expect(stillB.instanceId).toBe('inst-b')
       const stillInvoke = await clientB.invoke({ token: sessionB.token, requestId: 'b-2', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/b2' } })
-      expect(stillInvoke.ok).toBe(true)
+      expect('ok' in stillInvoke && stillInvoke.ok).toBe(true)
     } finally {
       await a.server.dispose()
       await b.server.dispose()

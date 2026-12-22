@@ -20,6 +20,8 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
   private takeoverChannel: Promise<void> | undefined
   private tabOpenedChannel: Promise<void> | undefined
   private controlChannel: Promise<void> | undefined
+  private tabGoneChannel: Promise<void> | undefined
+  private readonly tabGoneListeners = new Set<(tabId: string, reason: 'crashed' | 'closed') => void>()
 
   constructor(config: CdpProviderConfig, transport: CdpTransport, enabled: boolean) {
     super(config, transport)
@@ -31,6 +33,7 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
       this.tabCreatedChannel = undefined
       this.tabWokenChannel = undefined
       this.controlChannel = undefined
+      this.tabGoneChannel = undefined
     })
   }
 
@@ -96,6 +99,10 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
   private ensureTabOpenedChannel(): void {
     const transport = this.windowTransport
     if (transport === undefined) return
+    this.tabGoneChannel ??= transport.onTabGone((tabId, reason) => {
+      if (reason === 'closed' || reason === 'crashed') this.invalidateSession?.(tabId)
+      for (const listener of [...this.tabGoneListeners]) listener(tabId, reason)
+    }).then(() => undefined, () => undefined)
     this.tabCreatedChannel ??= transport.onTabCreated((tabId, openerTabId) => this.registerCreatedSession(tabId, openerTabId)).then(() => undefined)
     this.tabWokenChannel ??= transport.onTabWoken((tabId) => this.invalidateSession(tabId)).then(() => undefined, () => undefined)
     this.tabOpenedChannel ??= transport.onTabOpened((tabId, url, title, openerTabId) => {
@@ -127,6 +134,11 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     this.controlChannel ??= transport.onControl((tabId, holder) => {
       this.setHolder(tabId, holder)
     }).then(() => undefined, () => undefined)
+  }
+
+  onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): () => void {
+    this.tabGoneListeners.add(listener)
+    return () => { this.tabGoneListeners.delete(listener) }
   }
 
   async activate(sessionId: string): Promise<void> {

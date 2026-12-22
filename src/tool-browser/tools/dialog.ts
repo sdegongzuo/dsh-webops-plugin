@@ -49,7 +49,7 @@ function formatDialog(value: DialogOutput): string {
 export function registerDialog(ctx: Context, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_dialog',
-    description: 'Read or close the page JavaScript dialog.',
+    description: 'Read status or accept/dismiss page JavaScript alert/confirm/prompt dialogs.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['status', 'accept', 'dismiss'] },

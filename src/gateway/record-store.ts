@@ -1,0 +1,621 @@
+import { createHash, randomBytes } from 'node:crypto'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import type {
+  GatewayArtifactRef,
+  GatewayDispatchState,
+  GatewayInvokeResponse,
+} from './types.ts'
+import { sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
+
+export const RECORD_HEAD_VERSION = 1
+export const RECORD_LEDGER_MAX_BYTES = 5 * 1024 * 1024
+export const RECORD_LEDGER_MAX_LINES = 2000
+export const RECORD_LEDGER_KEEP = 2
+export const RECORD_INTENT_LIMIT = 120
+export const RECORD_MEMORY_ENTRIES = 1000
+export const RECORD_TAB_LIMIT = 64
+
+export interface RecordLastAction {
+  readonly time: number
+  readonly requestId?: string
+  readonly tool: string
+  readonly summary: string
+  readonly status: string
+  readonly errorCode?: string
+}
+
+export interface RecordTabHead {
+  readonly tab: string
+  readonly origin?: string
+  readonly title?: string
+  readonly leaseOwner?: string
+  readonly humanTakeover: boolean
+  readonly intent?: string
+  readonly lastActions: readonly RecordLastAction[]
+  readonly updatedAt: number
+}
+
+export interface RecordArtifact {
+  readonly artifactId: string
+  readonly name: string
+  readonly mime: string
+  readonly bytes: number
+  readonly sha256: string
+  readonly path?: string
+}
+
+export interface RecordLedgerEntry {
+  readonly eventId: string
+  readonly time: number
+  readonly requestId?: string
+  readonly tab: string
+  readonly sessionShort: string
+  readonly source: string
+  readonly tool: string
+  readonly summary: string
+  readonly status: string
+  readonly dispatchState?: GatewayDispatchState
+  readonly durationMs?: number
+  readonly errorCode?: string
+  readonly resultId?: string
+  readonly intent?: string
+  readonly origin?: string
+  readonly title?: string
+  readonly artifactIds: readonly string[]
+}
+
+export interface RecordHeadFile {
+  readonly version: 1
+  readonly instanceId: string
+  readonly updatedAt: number
+  readonly tabs: Readonly<Record<string, RecordTabHead>>
+}
+
+export interface RecordLod0 {
+  readonly action: 'records'
+  readonly lod: 0
+  readonly instanceId: string
+  readonly updatedAt: number
+  readonly tabs: readonly RecordTabHead[]
+}
+
+export interface RecordLod1 {
+  readonly action: 'records'
+  readonly lod: 1
+  readonly instanceId: string
+  readonly updatedAt: number
+  readonly total: number
+  readonly entries: readonly RecordLedgerEntry[]
+  readonly artifacts: readonly Omit<RecordArtifact, 'path'>[]
+}
+
+export interface RecordLod2 {
+  readonly action: 'records'
+  readonly lod: 2
+  readonly instanceId: string
+  readonly updatedAt: number
+  readonly artifact?: RecordArtifact & { readonly exists: boolean }
+  readonly result_id?: string
+  readonly offset?: number
+  readonly total_chars?: number
+  readonly chunk?: string
+  readonly next_offset?: number
+  readonly unavailable?: boolean
+  readonly error?: { readonly code: string; readonly message: string }
+}
+
+function clipCodePoints(text: string, limit: number): string {
+  const chars = Array.from(text)
+  return chars.length <= limit ? text : chars.slice(0, limit).join('')
+}
+
+function cleanText(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/gu, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim()
+}
+
+/** 意图是人工/Agent 提交的 Why，最多 120 字符；写入前统一清掉控制字符、凭据样式片段与 URL 查询串。 */
+export function sanitizeIntent(input: unknown): string | undefined {
+  if (typeof input !== 'string') return undefined
+  let text = cleanText(input)
+  text = text.replace(/(\bhttps?:\/\/[^\s?#]+)\?[^\s]*/giu, '$1?[redacted]')
+  text = text.replace(/\b(password|passwd|pwd|secret|token|api[_-]?key|cookie|authorization)\s*[=:]\s*\S+/giu, '$1=[redacted]')
+  text = text.replace(/\bBearer\s+\S+/giu, 'Bearer [redacted]')
+  text = text.replace(/\b(set-cookie|cookie)\s*:\s*[^;]+/giu, '$1=[redacted]')
+  text = clipCodePoints(text.trim(), RECORD_INTENT_LIMIT).trim()
+  return text.length === 0 ? undefined : text
+}
+
+/** 去掉 query、fragment 与凭据，只保留 origin + pathname。 */
+export function sanitizeRecordUrl(input: unknown): string | undefined {
+  if (typeof input !== 'string' || input.trim() === '') return undefined
+  try {
+    const url = new URL(input)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:' && url.protocol !== 'file:' && url.protocol !== 'about:') return undefined
+    if (url.protocol === 'about:') return clipCodePoints(`${url.protocol}${url.pathname}`, 200)
+    const value = `${url.origin}${url.pathname}`
+    return clipCodePoints(value, 200)
+  } catch {
+    return undefined
+  }
+}
+
+export function sanitizeRecordTitle(input: unknown): string | undefined {
+  return sanitizeIntent(input)
+}
+
+export function artifactIdOf(artifact: { name: string; mime: string; sha256: string }): string {
+  const seed = artifact.sha256.length > 0
+    ? artifact.sha256
+    : createHash('sha256').update(`${artifact.name}:${artifact.mime}`).digest('hex')
+  return `art_${seed.slice(0, 16)}`
+}
+
+export function toRecordArtifact(ref: GatewayArtifactRef): RecordArtifact {
+  const name = clipCodePoints(cleanText(ref.name), 120) || 'artifact'
+  const mime = /^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/u.test(ref.mime) ? ref.mime : 'application/octet-stream'
+  const sha256 = /^[a-f0-9]{64}$/iu.test(ref.sha256) ? ref.sha256.toLowerCase() : createHash('sha256').update(ref.sha256).digest('hex')
+  return {
+    artifactId: artifactIdOf({ name, mime, sha256 }),
+    name,
+    mime,
+    bytes: Number.isFinite(ref.bytes) && ref.bytes >= 0 ? Math.floor(ref.bytes) : 0,
+    sha256,
+    path: ref.path,
+  }
+}
+
+export interface GatewayResultReader {
+  read(resultId: string, offset: number, limit: number): Record<string, unknown>
+}
+
+let activeRecordStore: GatewayRecordStore | undefined
+let activeResultReader: GatewayResultReader | undefined
+
+export function setActiveRecordStore(store: GatewayRecordStore | undefined): void {
+  activeRecordStore = store
+}
+
+export function getActiveRecordStore(): GatewayRecordStore | undefined {
+  return activeRecordStore
+}
+
+export function setGatewayResultReader(reader: GatewayResultReader | undefined): void {
+  activeResultReader = reader
+}
+
+export function getGatewayResultReader(): GatewayResultReader | undefined {
+  return activeResultReader
+}
+
+function isTabHead(value: unknown): value is RecordTabHead {
+  if (value === null || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return typeof record['tab'] === 'string' && typeof record['updatedAt'] === 'number'
+    && Array.isArray(record['lastActions'])
+}
+
+/** LOD0/1/2 持久化 Record System：head.json 原子替换，ledger.jsonl 追加并在超限时轮转保留最近 2 份。 */
+export class GatewayRecordStore {
+  readonly root: string
+  private readonly headPath: string
+  private readonly ledgerPath: string
+  private head: RecordHeadFile
+  private ledger: RecordLedgerEntry[] = []
+  private ledgerLines = 0
+  private ledgerBytes = 0
+  private sequence = 0
+  private readonly artifacts = new Map<string, RecordArtifact>()
+  private readonly now: () => number
+
+  constructor(options: {
+    readonly dataRoot: string
+    readonly instanceId: string
+    readonly now?: () => number
+  }) {
+    this.now = options.now ?? (() => Date.now())
+    this.root = join(options.dataRoot, 'records', options.instanceId)
+    mkdirSync(this.root, { recursive: true, mode: 0o700 })
+    this.headPath = join(this.root, 'head.json')
+    this.ledgerPath = join(this.root, 'ledger.jsonl')
+    this.head = this.loadHead(options.instanceId)
+    this.loadLedger()
+  }
+
+  private loadHead(instanceId: string): RecordHeadFile {
+    try {
+      const parsed = JSON.parse(readFileSync(this.headPath, 'utf8')) as Record<string, unknown>
+      if (parsed['version'] === RECORD_HEAD_VERSION && parsed['tabs'] !== null && typeof parsed['tabs'] === 'object') {
+        const tabs: Record<string, RecordTabHead> = {}
+        for (const [key, value] of Object.entries(parsed['tabs'] as Record<string, unknown>)) {
+          if (!isTabHead(value)) continue
+          tabs[key] = {
+            tab: value.tab,
+            ...(typeof value.origin === 'string' ? { origin: value.origin } : {}),
+            ...(typeof value.title === 'string' ? { title: value.title } : {}),
+            ...(typeof value.leaseOwner === 'string' ? { leaseOwner: value.leaseOwner } : {}),
+            humanTakeover: value.humanTakeover === true,
+            ...(typeof value.intent === 'string' ? { intent: value.intent } : {}),
+            lastActions: value.lastActions.filter((item): item is RecordLastAction => item !== null && typeof item === 'object'),
+            updatedAt: value.updatedAt,
+          }
+        }
+        return {
+          version: RECORD_HEAD_VERSION,
+          instanceId,
+          updatedAt: typeof parsed['updatedAt'] === 'number' ? parsed['updatedAt'] : this.now(),
+          tabs,
+        }
+      }
+    } catch { }
+    return { version: RECORD_HEAD_VERSION, instanceId, updatedAt: this.now(), tabs: {} }
+  }
+
+  private loadLedger(): void {
+    let content = ''
+    try {
+      content = readFileSync(this.ledgerPath, 'utf8')
+      this.ledgerBytes = statSync(this.ledgerPath).size
+    } catch {
+      return
+    }
+    for (const line of content.split(/\r?\n/u)) {
+      if (line.trim() === '') continue
+      this.ledgerLines += 1
+      try {
+        const parsed = JSON.parse(line) as RecordLedgerEntry
+        if (typeof parsed.eventId !== 'string' || typeof parsed.time !== 'number' || typeof parsed.tool !== 'string') continue
+        this.ledger.push(parsed)
+        this.indexArtifactsFromEntry(parsed)
+      } catch { }
+    }
+    if (this.ledger.length > RECORD_MEMORY_ENTRIES) {
+      this.ledger.splice(0, this.ledger.length - RECORD_MEMORY_ENTRIES)
+    }
+  }
+
+  private indexArtifactsFromEntry(entry: RecordLedgerEntry): void {
+    const raw = entry as unknown as Record<string, unknown>
+    if (!Array.isArray(raw['artifacts'])) return
+    for (const candidate of raw['artifacts']) {
+      if (candidate === null || typeof candidate !== 'object') continue
+      const item = candidate as RecordArtifact
+      if (typeof item.artifactId === 'string') this.artifacts.set(item.artifactId, item)
+    }
+  }
+
+  private saveHead(): void {
+    this.head = { ...this.head, updatedAt: this.now() }
+    const temp = `${this.headPath}.${randomBytes(5).toString('hex')}.tmp`
+    writeFileSync(temp, JSON.stringify(this.head), { mode: 0o600 })
+    try {
+      renameSync(temp, this.headPath)
+    } catch {
+      try { unlinkSync(this.headPath) } catch { }
+      renameSync(temp, this.headPath)
+    }
+  }
+
+  private appendLedger(entry: RecordLedgerEntry, artifacts: readonly RecordArtifact[]): void {
+    const line = JSON.stringify({ ...entry, artifacts }) + '\n'
+    appendFileSync(this.ledgerPath, line, { mode: 0o600 })
+    this.ledgerLines += 1
+    this.ledgerBytes += Buffer.byteLength(line)
+    this.ledger.push(entry)
+    if (this.ledger.length > RECORD_MEMORY_ENTRIES) {
+      this.ledger.splice(0, this.ledger.length - RECORD_MEMORY_ENTRIES)
+    }
+    for (const artifact of artifacts) this.artifacts.set(artifact.artifactId, artifact)
+    if (this.ledgerLines > RECORD_LEDGER_MAX_LINES || this.ledgerBytes > RECORD_LEDGER_MAX_BYTES) this.rotateLedger()
+  }
+
+  private rotateLedger(): void {
+    for (let index = RECORD_LEDGER_KEEP; index >= 1; index--) {
+      const target = `${this.ledgerPath}.${String(index)}`
+      const source = index === 1 ? this.ledgerPath : `${this.ledgerPath}.${String(index - 1)}`
+      try {
+        if (index === RECORD_LEDGER_KEEP) {
+          try { unlinkSync(target) } catch { }
+        }
+        if (existsSync(source)) renameSync(source, target)
+      } catch { }
+    }
+    try { unlinkSync(this.ledgerPath) } catch { }
+    this.ledgerLines = 0
+    this.ledgerBytes = 0
+  }
+
+  private normalizeTab(tabId: unknown): string {
+    return sanitizeTabId(tabId)
+  }
+
+  private touchTab(tabId: unknown, patch: {
+    origin?: string | undefined
+    title?: string | undefined
+    leaseOwner?: string | undefined
+    humanTakeover?: boolean
+    intent?: string
+  }): RecordTabHead | undefined {
+    const tab = this.normalizeTab(tabId)
+    if (tab === '-') return undefined
+    const existing = this.head.tabs[tab]
+    const now = this.now()
+    const next: RecordTabHead = {
+      tab,
+      ...(patch.origin !== undefined ? { origin: patch.origin } : existing?.origin === undefined ? {} : { origin: existing.origin }),
+      ...(patch.title !== undefined ? { title: patch.title } : existing?.title === undefined ? {} : { title: existing.title }),
+      ...(patch.leaseOwner !== undefined ? { leaseOwner: patch.leaseOwner } : existing?.leaseOwner === undefined ? {} : { leaseOwner: existing.leaseOwner }),
+      humanTakeover: patch.humanTakeover ?? existing?.humanTakeover ?? false,
+      ...(patch.intent !== undefined ? { intent: patch.intent } : existing?.intent === undefined ? {} : { intent: existing.intent }),
+      lastActions: existing?.lastActions ?? [],
+      updatedAt: now,
+    }
+    const tabs: Record<string, RecordTabHead> = { ...this.head.tabs, [tab]: next }
+    const keys = Object.keys(tabs)
+    if (keys.length > RECORD_TAB_LIMIT) {
+      const oldest = keys
+        .map(key => ({ key, updatedAt: tabs[key]!.updatedAt }))
+        .sort((a, b) => a.updatedAt - b.updatedAt)
+        .slice(0, keys.length - RECORD_TAB_LIMIT)
+      for (const item of oldest) delete tabs[item.key]
+    }
+    this.head = { ...this.head, tabs }
+    this.saveHead()
+    return next
+  }
+
+  setIntent(tabId: unknown, intent: unknown, meta?: { leaseOwner?: string }): void {
+    const clean = sanitizeIntent(intent)
+    if (clean === undefined) return
+    this.touchTab(tabId, { intent: clean, ...(meta?.leaseOwner === undefined ? {} : { leaseOwner: meta.leaseOwner }) })
+  }
+
+  setTabState(input: {
+    tabId: unknown
+    humanTakeover?: boolean
+    origin?: unknown
+    title?: unknown
+    leaseOwner?: string
+  }): void {
+    const origin = input.origin === undefined ? undefined : sanitizeRecordUrl(input.origin)
+    const title = input.title === undefined ? undefined : sanitizeRecordTitle(input.title)
+    this.touchTab(input.tabId, {
+      ...(input.humanTakeover === undefined ? {} : { humanTakeover: input.humanTakeover }),
+      ...(origin === undefined ? {} : { origin }),
+      ...(title === undefined ? {} : { title }),
+      ...(input.leaseOwner === undefined ? {} : { leaseOwner: input.leaseOwner }),
+    })
+  }
+
+  recordAction(input: {
+    readonly tool: string
+    readonly args?: Readonly<Record<string, unknown>>
+    readonly summary?: string
+    readonly tabId?: unknown
+    readonly requestId?: string
+    readonly sessionShort?: string
+    readonly source?: string
+    readonly status: string
+    readonly dispatchState?: GatewayDispatchState
+    readonly time?: number
+    readonly durationMs?: number
+    readonly errorCode?: string
+    readonly resultId?: string
+    readonly intent?: string
+    readonly origin?: string
+    readonly title?: string
+    readonly leaseOwner?: string
+    readonly artifacts?: readonly RecordArtifact[]
+  }): RecordLedgerEntry {
+    const time = input.time ?? this.now()
+    const tab = this.normalizeTab(input.tabId)
+    const tool = input.tool.replace(/[^A-Za-z0-9_]/gu, '').slice(0, 48) || 'unknown'
+    const summary = clipCodePoints(cleanText(input.summary ?? (input.args === undefined ? tool : sanitizeSummary(tool, input.args))), 160)
+    const cleanIntent = sanitizeIntent(input.intent)
+    const origin = input.origin === undefined ? undefined : sanitizeRecordUrl(input.origin)
+    const title = input.title === undefined ? undefined : sanitizeRecordTitle(input.title)
+    const artifacts = input.artifacts ?? []
+    const eventId = `rec_${time.toString(36)}_${(++this.sequence).toString(36)}_${randomBytes(3).toString('hex')}`
+    const entry: RecordLedgerEntry = {
+      eventId,
+      time,
+      ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+      tab,
+      sessionShort: (input.sessionShort ?? shortSessionId(tool)).slice(0, 8),
+      source: clipCodePoints(cleanText(input.source ?? 'DSH'), 32),
+      tool,
+      summary,
+      status: input.status,
+      ...(input.dispatchState === undefined ? {} : { dispatchState: input.dispatchState }),
+      ...(input.durationMs === undefined ? {} : { durationMs: Math.max(0, Math.round(input.durationMs)) }),
+      ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
+      ...(input.resultId === undefined ? {} : { resultId: input.resultId }),
+      ...(cleanIntent === undefined ? {} : { intent: cleanIntent }),
+      ...(origin === undefined ? {} : { origin }),
+      ...(title === undefined ? {} : { title }),
+      artifactIds: artifacts.map(artifact => artifact.artifactId),
+    }
+    this.appendLedger(entry, artifacts)
+    if (tab !== '-') {
+      const existing = this.head.tabs[tab]
+      const action: RecordLastAction = {
+        time,
+        ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+        tool,
+        summary,
+        status: input.status,
+        ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
+      }
+      const updated = this.touchTab(tab, {
+        ...(cleanIntent === undefined ? {} : { intent: cleanIntent }),
+        ...(origin === undefined ? {} : { origin }),
+        ...(title === undefined ? {} : { title }),
+        ...(input.leaseOwner === undefined ? {} : { leaseOwner: input.leaseOwner }),
+      })
+      if (updated !== undefined) {
+        const next: RecordTabHead = { ...updated, lastActions: [action, ...(existing?.lastActions ?? [])].slice(0, 3) }
+        this.head = { ...this.head, tabs: { ...this.head.tabs, [tab]: next } }
+        this.saveHead()
+      }
+    }
+    return entry
+  }
+
+  recordInvocation(input: {
+    readonly tool: string
+    readonly args: Readonly<Record<string, unknown>>
+    readonly response: GatewayInvokeResponse
+    readonly requestId: string
+    readonly sessionShort: string
+    readonly source: string
+    readonly tabId?: string
+    readonly leaseOwner?: string
+    readonly durationMs?: number
+    readonly time?: number
+  }): RecordLedgerEntry {
+    const response = input.response
+    const data = response.data !== null && typeof response.data === 'object'
+      ? response.data as Record<string, unknown>
+      : undefined
+    const tabId = input.tabId
+      ?? (typeof input.args['session_id'] === 'string' ? input.args['session_id'] : undefined)
+      ?? (data !== undefined && typeof data['session_id'] === 'string' ? data['session_id'] : undefined)
+    const resultId = data !== undefined && typeof data['result_id'] === 'string' ? data['result_id'] : undefined
+    const url = typeof input.args['url'] === 'string' ? input.args['url'] : data !== undefined && typeof data['url'] === 'string' ? data['url'] : undefined
+    const title = data !== undefined && typeof data['title'] === 'string' ? data['title'] : undefined
+    const intent = sanitizeIntent(input.args['intent'])
+    const artifacts = (response.artifacts ?? []).map(toRecordArtifact)
+    const outcomeUnknown = response.dispatchState === 'unknown'
+      || response.error?.execute_state === 'unknown'
+      || response.error?.action_sent === 'unknown'
+    const status = response.ok ? 'success'
+      : response.error?.code === 'BROWSER_HUMAN_HOLDING' ? 'human_takeover'
+        : outcomeUnknown ? 'unknown' : 'error'
+    return this.recordAction({
+      tool: input.tool,
+      args: input.args,
+      tabId,
+      requestId: input.requestId,
+      sessionShort: input.sessionShort,
+      source: input.source,
+      status,
+      dispatchState: response.dispatchState,
+      ...(input.durationMs === undefined ? {} : { durationMs: input.durationMs }),
+      ...(input.time === undefined ? {} : { time: input.time }),
+      ...(response.error === undefined ? {} : { errorCode: response.error.code }),
+      ...(resultId === undefined ? {} : { resultId }),
+      ...(intent === undefined ? {} : { intent }),
+      ...(url === undefined ? {} : { origin: url }),
+      ...(title === undefined ? {} : { title }),
+      ...(input.leaseOwner === undefined ? {} : { leaseOwner: input.leaseOwner }),
+      artifacts,
+    })
+  }
+
+  readLod0(options: { readonly tab?: string; readonly limit?: number } = {}): RecordLod0 {
+    let tabs = Object.values(this.head.tabs).slice()
+    if (options.tab !== undefined) {
+      const key = this.normalizeTab(options.tab)
+      tabs = tabs.filter(tab => tab.tab === key)
+    }
+    tabs.sort((a, b) => b.updatedAt - a.updatedAt)
+    if (options.limit !== undefined) tabs = tabs.slice(0, Math.max(0, Math.floor(options.limit)))
+    return {
+      action: 'records',
+      lod: 0,
+      instanceId: this.head.instanceId,
+      updatedAt: this.head.updatedAt,
+      tabs,
+    }
+  }
+
+  readLod1(options: {
+    readonly tab?: string
+    readonly sessionShort?: string
+    readonly status?: string
+    readonly tool?: string
+    readonly since?: number
+    readonly limit?: number
+  } = {}): RecordLod1 {
+    const tab = options.tab === undefined ? undefined : this.normalizeTab(options.tab)
+    const filtered = this.ledger.filter(entry => {
+      if (tab !== undefined && entry.tab !== tab) return false
+      if (options.sessionShort !== undefined && entry.sessionShort !== options.sessionShort) return false
+      if (options.status !== undefined && entry.status !== options.status) return false
+      if (options.tool !== undefined && entry.tool !== options.tool) return false
+      if (options.since !== undefined && entry.time < options.since) return false
+      return true
+    })
+    const limitRaw = options.limit ?? 50
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.floor(limitRaw))) : 50
+    const entries = filtered.slice(-limit).reverse()
+    const artifacts = [...this.artifacts.values()].map(({ path: _path, ...index }) => index)
+    return {
+      action: 'records',
+      lod: 1,
+      instanceId: this.head.instanceId,
+      updatedAt: this.head.updatedAt,
+      total: filtered.length,
+      entries,
+      artifacts,
+    }
+  }
+
+  readLod2(options: {
+    readonly artifactId?: string
+    readonly result_id?: string
+    readonly offset?: number
+    readonly limit?: number
+  }): RecordLod2 {
+    const base = { action: 'records' as const, lod: 2 as const, instanceId: this.head.instanceId, updatedAt: this.now() }
+    if (options.artifactId !== undefined) {
+      const artifact = this.artifacts.get(options.artifactId)
+      if (artifact === undefined) {
+        return { ...base, error: { code: 'GATEWAY_RECORD_ARTIFACT_NOT_FOUND', message: '未找到该产物索引，可能已过期或被轮转清理。' } }
+      }
+      return { ...base, artifact: { ...artifact, exists: artifact.path === undefined ? false : existsSync(artifact.path) } }
+    }
+    if (options.result_id !== undefined) {
+      const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset ?? 0)) : 0
+      const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(32768, Math.floor(options.limit ?? 12000))) : 12000
+      const reader = activeResultReader
+      if (reader === undefined) {
+        return { ...base, result_id: options.result_id, unavailable: true, error: { code: 'GATEWAY_RECORD_RESULT_UNAVAILABLE', message: '当前进程没有可用的 execute 结果缓存。' } }
+      }
+      try {
+        const page = reader.read(options.result_id, offset, limit)
+        return { ...base, ...page } as RecordLod2
+      } catch (error) {
+        return {
+          ...base,
+          result_id: options.result_id,
+          error: {
+            code: 'GATEWAY_RECORD_RESULT_UNAVAILABLE',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        }
+      }
+    }
+    return { ...base, error: { code: 'GATEWAY_RECORD_INVALID_QUERY', message: 'LOD 2 需要 result_id 加 offset，或提供 artifactId。' } }
+  }
+
+  artifact(artifactId: string): RecordArtifact | undefined {
+    return this.artifacts.get(artifactId)
+  }
+
+  headSnapshot(): RecordHeadFile {
+    return this.head
+  }
+}

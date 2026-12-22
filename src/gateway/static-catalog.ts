@@ -2,12 +2,12 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "62dc187da8c3bfea34b06db725689aab7254366c85e12395f787d6ef2a17fff7",
+  "schemaHash": "940ffdad0897a6fc1320d156a0b57040a18a9d440156792f5a52269b89a08044",
   "warnings": [],
   "tools": [
     {
       "name": "webpage_debug",
-      "description": "console 合并 JS/浏览器日志（1000 条，replay_truncated 表示回放丢失）。network_list 按新到旧含 mime_type；network_body 按 request_id；network_mark/network_wait 看标记后请求，HTTP 状态不代表任务成功。断连丢事件。",
+      "description": "Inspect console logs and network requests/bodies: console（1000 条，replay_truncated 丢失）；network_list 新到旧含 mime_type；network_body 按 request_id；network_mark/wait；HTTP 状态非成功；断连丢事件。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -71,7 +71,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_dialog",
-      "description": "Read or close the page JavaScript dialog.",
+      "description": "Read status or accept/dismiss page JavaScript alert/confirm/prompt dialogs.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -102,7 +102,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_download",
-      "description": "Arm, query, cancel or save a download. No click. No task_id means this tab's latest.",
+      "description": "Page downloads: listen/status/cancel/reveal/save_link. No click; no task_id = latest.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -136,7 +136,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_element",
-      "description": "Inspect one ref live: viewport x/y/width/height & in_viewport. scroll=false keeps viewport; scroll=true centres (±16px). highlight draws/clears local outline. Stale refs need fresh snapshot.",
+      "description": "Locate a ref live: viewport x/y/width/height & in_viewport; scroll=false keeps viewport, scroll=true centres (±16px); highlight local outline; stale refs need fresh snapshot.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -165,7 +165,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_execute",
-      "description": "async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。mode=page 批量DOM（大结果用result_id+code）；mode=script 页内原子循环/续传（help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。",
+      "description": "Run multi-step async JS / batch DOM actions in page: async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。mode=page 批量DOM（大结果用result_id+code）；mode=script 页内原子循环/续传（help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -208,6 +208,9 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           "result_id": {
             "type": "string"
           },
+          "intent": {
+            "type": "string"
+          },
           "offset": {
             "type": "integer"
           },
@@ -227,7 +230,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_find",
-      "description": "搜最近快照缓存（先snapshot，不发页面命令）。full_text返原文，超长按read续读；heading anchor=true只读（用region_ref）。无缓存：BROWSER_SNAPSHOT_REQUIRED。",
+      "description": "Search cached outline/text without CDP (snapshot first): full_text returns original text, read continues; heading anchor=true read-only (use region_ref); no cache: BROWSER_SNAPSHOT_REQUIRED.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -289,7 +292,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_input",
-      "description": "fill/select/compose/press (action required). fill replaces (\"\" clears, contenteditable); compose types non-empty via IME (compositionend is isTrusted=false; steps[] progressive candidates <=32 total, cancel:true keeps text, value optional with steps); press named key/ASCII. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
+      "description": "Type/fill/select/press page forms (action required): fill/select/compose/press. fill replaces (\"\" clears, contenteditable); compose uses IME (isTrusted=false; steps[]<=32, cancel:true keeps text); press named key/ASCII. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -368,7 +371,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_mouse",
-      "description": "click/hover/drag/hold/scroll (action required; no observe on scroll). hold presses primary button for duration_ms (default 500); always released on failure. opened_tabs lists new tabs. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
+      "description": "Click/hover/drag/hold/scroll trusted mouse input (action required; no observe on scroll); hold duration_ms default 500, released on failure; opened_tabs lists new tabs. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -463,7 +466,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_navigate",
-      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id + url|history. BROWSER_NAVIGATION_FAILED if unavailable. Read-only (no click): view=\"content\". Need click/expand/fill: observe=true (outline+refs).",
+      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. Read-only view=\"content\"; observe=true gives outline+refs.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -503,6 +506,9 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           "section": {
             "type": "string",
             "description": "Heading filter."
+          },
+          "intent": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -510,7 +516,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_screenshot",
-      "description": "PNG of the viewport, full_page, one ref, or marks; times out after 10s (fall back to webpage_snapshot or retry later). Stale refs fail BROWSER_STALE_REF.",
+      "description": "Capture PNG of viewport, full_page, one ref or marks; 10s timeout (fallback snapshot/retry); stale refs fail BROWSER_STALE_REF.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -538,7 +544,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_snapshot",
-      "description": "Full resets refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find; truncated=true raise max_lines. view=\"content\" reads text. geometry=true adds viewport CSS-px boxes for up to 32 actionable refs (read-only).",
+      "description": "Full resets refs; regional does NOT invalidate other refs. Read known region_ref; region_viewport reads only the visible fragment. Use webpage_find; truncated=true raise max_lines; view=\"content\" text; geometry=true boxes (read-only).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -619,7 +625,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_tabs",
-      "description": "Manage controlled tabs (owned per conversation): list (scope held/available), claim (kills every ref — re-snapshot), release, handoff (one-time code, ends your access), activate, close.",
+      "description": "Controlled tabs: list, claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -631,7 +637,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
               "release",
               "handoff",
               "activate",
-              "close"
+              "close",
+              "records"
             ]
           },
           "session_id": {
@@ -656,6 +663,47 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           "handoff_code": {
             "type": "string",
             "description": "For handed-over claim."
+          },
+          "lod": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2
+            ]
+          },
+          "tab": {
+            "type": "string"
+          },
+          "session_short": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "since": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "artifactId": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
           }
         },
         "required": [
@@ -666,7 +714,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_touch",
-      "description": "Trusted touch via CDP Input.dispatchTouchEvent (isTrusted=true, pointerType=touch): tap, long_press (default 650ms), swipe (to_ref or delta_x/y; default 200ms). Synthetic events are not trusted. opened_tabs lists new tabs. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
+      "description": "Trusted CDP touch (tap, long_press default 650ms, swipe to_ref or delta_x/y default 200ms; pointerType=touch); synthetic events untrusted; opened_tabs lists new tabs. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -690,32 +738,25 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             "description": "long_press 默认650；swipe 默认200。"
           },
           "to_ref": {
-            "type": "string",
-            "description": "swipe 目标。"
+            "type": "string"
           },
           "delta_x": {
-            "type": "number",
-            "description": "swipe px。"
+            "type": "number"
           },
           "delta_y": {
-            "type": "number",
-            "description": "swipe px。"
+            "type": "number"
           },
           "from_x": {
-            "type": "number",
-            "description": "swipe 起点比例。"
+            "type": "number"
           },
           "from_y": {
-            "type": "number",
-            "description": "swipe 起点比例。"
+            "type": "number"
           },
           "to_x": {
-            "type": "number",
-            "description": "swipe 终点比例。"
+            "type": "number"
           },
           "to_y": {
-            "type": "number",
-            "description": "swipe 终点比例。"
+            "type": "number"
           },
           "observe": {
             "type": "boolean",
@@ -744,7 +785,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_upload",
-      "description": "Absolute local paths. Prefer trigger_text (exact visible file picker label, e.g. 上传视频; add region_ref to scope duplicate labels) for custom uploaders. Otherwise ref of a known file input. Never target submit or publish.",
+      "description": "Attach local files by absolute paths to a page file input: prefer trigger_text (visible picker label, e.g. 上传视频; region_ref scopes duplicates) for custom uploaders, else ref of a file input. Never target submit/publish.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -777,7 +818,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_wait",
-      "description": "等恰好一种条件：time_ms/text(本轮独有完成文本,一次等待可同时确认提交)/ref/url/until=\"stable\"；timeout_ms默认10s上限30s,超时satisfied=false。附观察。BROWSER_STALE_REF: attached fresh snapshot first, else full.",
+      "description": "Wait for 恰好一种条件 (time_ms/text/ref/url/until=\"stable\"): text=本轮独有完成文本,一次等待可同时确认提交; timeout_ms默认10s上限30s, 超时satisfied=false. 附观察. BROWSER_STALE_REF: attached fresh snapshot first, else full.",
       "parameters": {
         "type": "object",
         "properties": {

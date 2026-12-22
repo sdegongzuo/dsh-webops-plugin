@@ -91,6 +91,19 @@ export class ExecuteResultStore<T> {
     return this.slicePage(resultId, entry, offset, limit)
   }
 
+  /** Record LOD2 跨 Agent 续读入口：仅按 result_id 读取未过期的缓存分页，不执行页面代码。 */
+  readUnscoped(resultId: string, offset: number, limit: number): T & ExecuteResultPage {
+    this.purge()
+    const entry = this.entries.get(resultId)
+    if (entry === undefined) {
+      throw new BrowserError(
+        'execute_state=not_started. This result_id is unavailable (expired or evicted). No page code was dispatched.',
+        'BROWSER_EXECUTE_RESULT_EXPIRED',
+      )
+    }
+    return this.slicePage(resultId, entry, offset, limit)
+  }
+
   lookup(scope: ExecuteResultScope, resultId: string): Readonly<Entry<T>> {
     this.purge()
     const entry = this.entries.get(resultId)

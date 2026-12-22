@@ -77,6 +77,12 @@ contextBridge.exposeInMainWorld('dshTabBar', {
   gatewayOpen: () => { ipcRenderer.send('dsh-gateway-open') },
   gatewayBack: () => { ipcRenderer.send('dsh-gateway-back') },
   gatewayRead: () => ipcRenderer.invoke('dsh-gateway-read'),
+  onElicitation: (listener) => {
+    const handler = (_event, prompt) => { listener(prompt ?? null) }
+    ipcRenderer.on('dsh-elicitation-state', handler)
+    return () => { ipcRenderer.removeListener('dsh-elicitation-state', handler) }
+  },
+  elicitationAction: (id, action) => { ipcRenderer.send('dsh-elicitation-action', { id, action }) },
   onGatewayState: (listener) => {
     const handler = (_event, state) => {
       latestGatewayState = state

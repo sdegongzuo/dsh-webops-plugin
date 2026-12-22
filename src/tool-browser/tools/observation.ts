@@ -577,8 +577,8 @@ export function registerNavigate(
   ctx.tools.register(defineTool({
     name: 'webpage_navigate',
     description:
-      'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id + url|history. '
-      + 'BROWSER_NAVIGATION_FAILED if unavailable. Read-only (no click): view="content". Need click/expand/fill: observe=true (outline+refs).',
+      'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. '
+      + 'BROWSER_NAVIGATION_FAILED if unavailable. Read-only view="content"; observe=true gives outline+refs.',
     parameters: {
       session_id: {
         type: 'string',
@@ -606,6 +606,9 @@ export function registerNavigate(
       section: {
         type: 'string',
         description: 'Heading filter.',
+      },
+      intent: {
+        type: 'string',
       },
     },
     output: {
@@ -687,7 +690,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'Full resets refs; regional does NOT invalidate other refs. known region_ref. region_viewport reads only the visible fragment. webpage_find; truncated=true raise max_lines. view="content" reads text. geometry=true adds viewport CSS-px boxes for up to 32 actionable refs (read-only).',
+      'Full resets refs; regional does NOT invalidate other refs. Read known region_ref; region_viewport reads only the visible fragment. Use webpage_find; truncated=true raise max_lines; view="content" text; geometry=true boxes (read-only).',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {
@@ -780,7 +783,7 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
   ctx.tools.register(defineTool({
     name: 'webpage_screenshot',
     description:
-      'PNG of the viewport, full_page, one ref, or marks; times out after 10s (fall back to webpage_snapshot or retry later). Stale refs fail BROWSER_STALE_REF.',
+      'Capture PNG of viewport, full_page, one ref or marks; 10s timeout (fallback snapshot/retry); stale refs fail BROWSER_STALE_REF.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: {

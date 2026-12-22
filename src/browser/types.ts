@@ -68,6 +68,7 @@ export type BrowserErrorCode =
   | 'BROWSER_WINDOW_INPUT_TIMEOUT'
   | 'BROWSER_WINDOW_INPUT_REVOKED'
   | 'BROWSER_JAVASCRIPT_DIALOG'
+  | 'BROWSER_RECORDS_UNAVAILABLE'
 
 export type BrowserStaleRefReason =
   | 'obsolete_epoch'
@@ -880,6 +881,8 @@ export interface BrowserProvider {
   onSessionAdopted?(listener: (targetId: string, openerTargetId: string | undefined) => void): () => void
   onSessionCreated?(listener: (targetId: string, openerTargetId: string) => boolean): () => void
   onControlChanged?(listener: (targetId: string, holder: 'agent' | 'human') => void): () => void
+  controlMeta?(targetId: string): { readonly url?: string; readonly title?: string; readonly epoch?: number } | undefined
+  onTabGone?(listener: (targetId: string, reason: 'crashed' | 'closed') => void): () => void
   invalidateSession?(sessionId: string): void
   needsReobserve?(sessionId: string): boolean
   hasFullObservation?(sessionId: string): boolean

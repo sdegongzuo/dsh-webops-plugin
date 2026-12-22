@@ -1,14 +1,16 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { type NoticeTracker, type TabOutput, TAB_ITEM_SCHEMA, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
+import { type NoticeTracker, type TabOutput, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { SNAPSHOT_BRIEF_SCHEMA, type SnapshotOutput, formatSnapshotOutput, rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { BrowserTabsRequest } from '../../browser/index.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
+import { getActiveRecordStore } from '../../gateway/record-store.ts'
+import { BrowserError } from '../../browser/index.ts'
 
 interface TabsOutput {
-  action: 'list' | 'activate' | 'close' | 'claim' | 'release' | 'handoff'
+  action: 'list' | 'activate' | 'close' | 'claim' | 'release' | 'handoff' | 'records'
   session_id?: string
   closed_session_ids?: string[]
   close_errors?: string[]
@@ -21,6 +23,8 @@ interface TabsOutput {
   observation_error?: { code: string; message: string }
   write_ready?: boolean
   reobserve_pending_session_ids?: string[]
+  lod?: 0 | 1 | 2
+  records?: unknown
 }
 
 function formatTabRow(tab: TabOutput): string {
@@ -42,6 +46,9 @@ function formatLeaseRemaining(remainingMs: number): string {
 }
 
 function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): string {
+  if (value.action === 'records') {
+    return JSON.stringify(value.records ?? value, null, 2)
+  }
   if (scope === 'available') {
     const rows = value.tabs.length === 0
       ? ['(none — every controlled tab is held right now)']
@@ -139,7 +146,7 @@ const TABS_OUTPUT_SCHEMA = {
   properties: {
     action: { type: 'string', required: true },
     session_id: { type: 'string' },
-    tabs: { type: 'array', required: true, items: TAB_ITEM_SCHEMA },
+    tabs: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
     handoff_code: { type: 'string' },
     snapshot: SNAPSHOT_BRIEF_SCHEMA,
   },
@@ -149,17 +156,29 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
   ctx.tools.register(defineTool({
     name: 'webpage_tabs',
     description:
-      'Manage controlled tabs (owned per conversation): list (scope held/available), claim (kills every ref — re-snapshot), release, handoff (one-time code, ends your access), activate, close.',
+      'Controlled tabs: list, claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.',
     parameters: {
       action: {
         type: 'string',
         required: true,
-        enum: ['list', 'claim', 'release', 'handoff', 'activate', 'close'],
+        enum: ['list', 'claim', 'release', 'handoff', 'activate', 'close', 'records'],
       },
       session_id: { type: 'string', description: 'Omit for list or batch close.' },
       session_ids: { type: 'array', items: { type: 'string' }, description: 'Batch close ids (action=close).' },
       scope: { type: 'string', enum: ['held', 'available'], description: 'list only (default held).' },
       handoff_code: { type: 'string', description: 'For handed-over claim.' },
+      lod: { type: 'integer', enum: [0, 1, 2] },
+      tab: { type: 'string' },
+      session_short: { type: 'string' },
+      status: { type: 'string' },
+      tool: { type: 'string' },
+      since: { type: 'integer' },
+      limit: { type: 'integer' },
+      result_id: { type: 'string' },
+      offset: { type: 'integer' },
+      artifact_id: { type: 'string' },
+      artifactId: { type: 'string' },
+      intent: { type: 'string' },
     },
     output: {
       schema: TABS_OUTPUT_SCHEMA,
@@ -171,6 +190,37 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
       const action = String(args.action)
+      if (action === 'records') {
+        const store = (exec as unknown as { webopsRecordStore?: ReturnType<typeof getActiveRecordStore> }).webopsRecordStore
+          ?? getActiveRecordStore()
+        if (store === undefined) {
+          throw new BrowserError('跨 Agent 记录服务未启用（网关未运行），未执行任何页面操作。', 'BROWSER_RECORDS_UNAVAILABLE', {
+            actionSent: 'false', dispatchState: 'not_dispatched', retry: 'never',
+          })
+        }
+        const rawLod = args.lod === undefined ? 0 : Number(args.lod)
+        const lod: 0 | 1 | 2 = rawLod === 1 ? 1 : rawLod === 2 ? 2 : 0
+        const asNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
+        const asString = (value: unknown): string | undefined => typeof value === 'string' && value.length > 0 ? value : undefined
+        const result = lod === 0
+          ? store.readLod0({ ...(asString(args.tab) === undefined ? {} : { tab: asString(args.tab)! }), ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }) })
+          : lod === 1
+            ? store.readLod1({
+              ...(asString(args.tab) === undefined ? {} : { tab: asString(args.tab)! }),
+              ...(asString(args.session_short) === undefined ? {} : { sessionShort: asString(args.session_short)! }),
+              ...(asString(args.status) === undefined ? {} : { status: asString(args.status)! }),
+              ...(asString(args.tool) === undefined ? {} : { tool: asString(args.tool)! }),
+              ...(asNumber(args.since) === undefined ? {} : { since: asNumber(args.since)! }),
+              ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }),
+            })
+            : store.readLod2({
+              ...(asString(args.artifact_id) ?? asString(args.artifactId)) === undefined ? {} : { artifactId: (asString(args.artifact_id) ?? asString(args.artifactId))! },
+              ...(asString(args.result_id) === undefined ? {} : { result_id: asString(args.result_id)! }),
+              ...(asNumber(args.offset) === undefined ? {} : { offset: asNumber(args.offset)! }),
+              ...(asNumber(args.limit) === undefined ? {} : { limit: asNumber(args.limit)! }),
+            })
+        return { ...result, records: result, tabs: lod === 0 && 'tabs' in result ? result.tabs : [] } as never
+      }
       if (action === 'close' && Array.isArray(args.session_ids)) {
         const ids = [...new Set(args.session_ids.map(id => String(id)))]
         const closedIds: string[] = []

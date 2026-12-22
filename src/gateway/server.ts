@@ -1,14 +1,20 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
-import type { BrowserRuntime } from '../browser/index.ts'
+import type { BrowserControlChange, BrowserRuntime, BrowserTabGone } from '../browser/index.ts'
 import {
   GATEWAY_PROTOCOL_VERSION,
   type GatewayArtifactRef,
   type GatewayCatalogView,
+  type GatewayClientCapabilities,
   type GatewayClientType,
+  type GatewayEdgeEvent,
+  type GatewayElicitationAction,
+  type GatewayElicitationKind,
+  type GatewayElicitationRequest,
+  type GatewayTaskHandle,
   type GatewayEventView,
   type GatewayHealth,
   type GatewayInvokeResponse,
@@ -16,6 +22,15 @@ import {
 } from './types.ts'
 import { buildCatalogView, catalogDigestOf, isExternallyAllowed, type SharedToolCatalog } from './catalog.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
+import { GatewayEdgeEvents } from './edge-events.ts'
+import { HintEngine } from './hint-engine.ts'
+import { GatewayRecordStore, getActiveRecordStore, sanitizeIntent, setActiveRecordStore } from './record-store.ts'
+import { GATEWAY_TASK_FAST_WINDOW_MS, GatewayTaskStore } from './task-store.ts'
+import {
+  clearGatewayElicitation,
+  onGatewayElicitationAction,
+  pushGatewayElicitation,
+} from '../browser-electron/gateway-channel.ts'
 import {
   bootId as makeBootId,
   gatewayToken,
@@ -45,6 +60,10 @@ const RECENT_REQUEST_LIMIT = 256
 const RELEASED_SESSION_RETENTION = 64
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u
 const ALIAS_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
+const ELICITATION_TTL_MS = 5 * 60 * 1000
+const ELICITATION_RETENTION_MS = 10 * 60 * 1000
+const ELICITATION_LIMIT = 128
+const SESSION_EXPIRY_WARNING_MS = 60_000
 
 type BodyError = { error: { status: number; code: string; message: string } }
 
@@ -55,6 +74,62 @@ function isBodyError(body: Record<string, unknown> | BodyError): body is BodyErr
     && typeof (error as { status?: unknown }).status === 'number'
     && typeof (error as { code?: unknown }).code === 'string'
     && typeof (error as { message?: unknown }).message === 'string'
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+export function parseClientCapabilities(raw: unknown): GatewayClientCapabilities {
+  const record = asRecord(raw)
+  if (record === undefined) return {}
+  const extensions = asRecord(record['extensions'])
+  const experimental = asRecord(record['experimental'])
+  const hasExt = (name: string): boolean =>
+    extensions?.[name] !== undefined || experimental?.[name] !== undefined
+  const tasks = typeof record['tasks'] === 'boolean'
+    ? record['tasks']
+    : record['tasks'] !== undefined || hasExt('io.modelcontextprotocol/tasks')
+  const events = typeof record['events'] === 'boolean'
+    ? record['events']
+    : record['events'] !== undefined || hasExt('io.modelcontextprotocol/events')
+  let elicitation = false
+  let modes: { url?: boolean; form?: boolean } | undefined
+  const rawElicitation = record['elicitation']
+  if (typeof rawElicitation === 'boolean') {
+    elicitation = rawElicitation
+  } else if (rawElicitation !== undefined && rawElicitation !== null) {
+    elicitation = true
+    const elicitationRecord = asRecord(rawElicitation)
+    if (elicitationRecord !== undefined) {
+      const hasUrl = Object.hasOwn(elicitationRecord, 'url')
+      const hasForm = Object.hasOwn(elicitationRecord, 'form')
+      modes = { url: hasUrl, form: hasForm || !hasUrl }
+    }
+  }
+  const explicitModes = asRecord(record['elicitationModes'])
+  if (explicitModes !== undefined) {
+    modes = { url: explicitModes['url'] === true, form: explicitModes['form'] === true }
+  }
+  return {
+    tasks: tasks === true,
+    elicitation,
+    ...(modes === undefined ? {} : { elicitationModes: modes }),
+    events: events === true,
+  }
+}
+
+function mergeClientCapabilities(base: GatewayClientCapabilities, extra: GatewayClientCapabilities): GatewayClientCapabilities {
+  const tasks = extra.tasks ?? base.tasks
+  const elicitation = extra.elicitation ?? base.elicitation
+  const elicitationModes = extra.elicitationModes ?? base.elicitationModes
+  const events = extra.events ?? base.events
+  return {
+    ...(tasks === undefined ? {} : { tasks }),
+    ...(elicitation === undefined ? {} : { elicitation }),
+    ...(elicitationModes === undefined ? {} : { elicitationModes }),
+    ...(events === undefined ? {} : { events }),
+  }
 }
 
 interface SessionState {
@@ -69,12 +144,51 @@ interface SessionState {
   readonly heartbeatIntervalMs: number
   releasedAt?: number
   readonly inflight: Map<string, AbortController>
-  readonly recent: Map<string, Promise<GatewayInvokeResponse>>
+  readonly recent: Map<string, Promise<GatewayInvokeResponse | GatewayTaskHandle>>
+  readonly clientCapabilities: GatewayClientCapabilities
+  readonly approvals: Set<string>
+  readonly hints: HintEngine
+  expiringWarned: boolean
   releaseResult?: {
     readonly released: string[]
     readonly pending: { sessionId: string; reason: string }[]
     readonly failed: { sessionId: string; reason: string }[]
   }
+}
+
+interface PendingElicitation {
+  readonly id: string
+  readonly sessionId: string
+  readonly requestId: string
+  readonly tool: string
+  readonly args: Record<string, unknown>
+  readonly screenshotPolicy: 'path' | 'image' | 'both'
+  readonly caps: GatewayClientCapabilities
+  readonly asyncMode: 'auto' | 'sync'
+  readonly kind: GatewayElicitationKind
+  readonly tabId?: string
+  readonly message: string
+  readonly impact?: string
+  readonly requestedSchema?: unknown
+  readonly modes: readonly ('url' | 'form')[]
+  readonly url?: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  readonly originalResponse?: GatewayInvokeResponse
+  status: 'pending' | 'completed' | 'failed' | 'declined' | 'expired'
+  resolving: boolean
+  finalResponse?: GatewayInvokeResponse | GatewayTaskHandle
+  errorCode?: string
+  errorMessage?: string
+}
+
+interface EventStreamState {
+  readonly res: ServerResponse
+  readonly sessionId: string
+  readonly names: ReadonlySet<string> | undefined
+  readonly timer: ReturnType<typeof setInterval>
+  readonly unsubscribe: () => void
+  close: () => void
 }
 
 export interface GatewayServerOptions {
@@ -87,6 +201,7 @@ export interface GatewayServerOptions {
   readonly cliIdleMs?: number
   readonly onState?: (view: GatewayEventView) => void
   readonly log?: (line: string) => void
+  readonly taskFastWindowMs?: number
 }
 
 export class GatewayServer {
@@ -95,6 +210,16 @@ export class GatewayServer {
   private readonly discoveryToken = gatewayToken()
   private readonly events = new GatewayEventStore(this.bootId)
   private readonly artifacts: GatewayArtifactStore
+  private readonly records: GatewayRecordStore
+  private readonly tasks: GatewayTaskStore
+  private readonly edge: GatewayEdgeEvents
+  private readonly elicitations = new Map<string, PendingElicitation>()
+  private readonly eventStreams = new Set<EventStreamState>()
+  private readonly lastHolders = new Map<string, 'agent' | 'human'>()
+  private readonly targetSessions = new Map<string, string>()
+  private stopControlListener: (() => void) | undefined
+  private stopTabGoneListener: (() => void) | undefined
+  private stopElicitationAction: (() => void) | undefined
   private readonly sessions = new Map<string, SessionState>()
   private readonly sessionByToken = new Map<string, SessionState>()
   private readonly servers: Server[] = []
@@ -113,7 +238,112 @@ export class GatewayServer {
     this.log = options.log ?? (() => undefined)
     this.currentCatalog = buildCatalogView(options.definitions)
     this.artifacts = new GatewayArtifactStore({ root: options.identity.dataRoot, instanceId: options.identity.instanceId })
+    this.records = new GatewayRecordStore({ dataRoot: options.identity.dataRoot, instanceId: options.identity.instanceId })
+    this.edge = new GatewayEdgeEvents(this.bootId)
+    this.tasks = new GatewayTaskStore({
+      onTerminal: info => {
+        const task = info.task
+        const name = task.status === 'completed' ? 'task.completed' : 'task.failed'
+        this.edge.emit({
+          name,
+          sessionId: info.sessionId,
+          data: {
+            taskId: task.taskId,
+            status: task.status,
+            tool: task.tool,
+            summary: task.summary,
+            ...(task.result_id === undefined ? {} : { result_id: task.result_id }),
+            ...(task.dispatchState === undefined ? {} : { dispatchState: task.dispatchState }),
+            ...(task.errorCode === undefined ? {} : { errorCode: task.errorCode }),
+          },
+        })
+      },
+    })
+    setActiveRecordStore(this.records)
+    this.installBrowserSubscriptions()
     this.catalogAt = Date.now()
+  }
+
+  private installBrowserSubscriptions(): void {
+    const browser = this.options.browser
+    if (typeof browser.onControlChanged === 'function') {
+      this.stopControlListener = browser.onControlChanged(event => { this.handleControlChanged(event) })
+    }
+    if (typeof browser.onTabGone === 'function') {
+      this.stopTabGoneListener = browser.onTabGone(event => { this.handleTabGone(event) })
+    }
+    this.stopElicitationAction = onGatewayElicitationAction(action => {
+      void this.handleElicitationChannelAction(action)
+    })
+  }
+
+  private handleControlChanged(event: BrowserControlChange): void {
+    const previous = this.lastHolders.get(event.targetId)
+    this.lastHolders.set(event.targetId, event.holder)
+    const ownerSession = this.sessionForTarget(event.targetId)
+    try {
+      this.records.setTabState({
+        tabId: event.targetId,
+        humanTakeover: event.holder === 'human',
+        ...(event.url === undefined ? {} : { origin: event.url }),
+        ...(event.title === undefined ? {} : { title: event.title }),
+        ...(ownerSession === undefined ? {} : { leaseOwner: ownerSession.sessionShort }),
+      })
+    } catch { }
+    if (previous === 'human' && event.holder === 'agent') {
+      this.emitTakeoverReleased(event.targetId, event.url, event.title, event.epoch)
+    }
+    if (event.holder === 'agent') {
+      for (const pending of [...this.elicitations.values()]) {
+        if (pending.kind !== 'human_takeover' || pending.status !== 'pending') continue
+        if (pending.tabId !== event.targetId) continue
+        void this.resolveElicitation(pending.id, 'released')
+      }
+    }
+  }
+
+  private handleTabGone(event: BrowserTabGone): void {
+    const sessionId = this.targetSessions.get(event.targetId)
+    this.edge.emit({
+      name: 'tab.crashed',
+      ...(sessionId === undefined ? {} : { sessionId }),
+      tab: sanitizeTabId(event.targetId),
+      data: { tab: sanitizeTabId(event.targetId), reason: event.reason, providerId: event.providerId },
+    })
+  }
+
+  private emitTakeoverReleased(tabId: string, url?: string, title?: string, epoch?: number): void {
+    const session = this.sessionForTarget(tabId)
+    const head = this.records.headSnapshot().tabs[sanitizeTabId(tabId)]
+    this.edge.emit({
+      name: 'human.takeover_released',
+      ...(session === undefined ? {} : { sessionId: session.sessionId }),
+      tab: sanitizeTabId(tabId),
+      data: {
+        tab: sanitizeTabId(tabId),
+        ...(head?.origin === undefined && url === undefined ? {} : { url: head?.origin ?? url }),
+        ...(head?.title === undefined && title === undefined ? {} : { title: head?.title ?? title }),
+        ...(epoch === undefined ? {} : { refEpoch: epoch }),
+        sessionShort: session?.sessionShort ?? shortSessionId(tabId),
+      },
+    })
+  }
+
+  private sessionForTarget(targetId: string): SessionState | undefined {
+    const cached = this.targetSessions.get(targetId)
+    if (cached !== undefined) {
+      const session = this.sessions.get(cached)
+      if (session !== undefined && session.state !== 'released') return session
+    }
+    try {
+      for (const item of this.options.browser.ownershipSnapshot()) {
+        if (item.targetId !== targetId) continue
+        if (!item.ownerId.startsWith('ext:')) return undefined
+        const session = this.sessions.get(item.ownerId.slice(4))
+        if (session !== undefined && session.state !== 'released') return session
+      }
+    } catch { }
+    return undefined
   }
 
   get info(): { readonly bootId: string; readonly port: number; readonly instanceId: string; readonly schemaHash: string } {
@@ -179,6 +409,15 @@ export class GatewayServer {
     if (this.disposed) return
     this.disposed = true
     this.closing = true
+    this.stopControlListener?.()
+    this.stopTabGoneListener?.()
+    this.stopElicitationAction?.()
+    this.tasks.dispose()
+    for (const stream of [...this.eventStreams]) stream.close()
+    for (const pending of this.elicitations.values()) {
+      if (pending.status === 'pending') clearGatewayElicitation(pending.id)
+    }
+    if (getActiveRecordStore() === this.records) setActiveRecordStore(undefined)
     for (const timer of this.timers) clearInterval(timer)
     this.timers = []
     for (const session of [...this.sessions.values()]) {
@@ -217,6 +456,20 @@ export class GatewayServer {
     if (this.disposed) return
     const now = Date.now()
     for (const session of [...this.sessions.values()]) {
+      if (session.state === 'active' && !session.expiringWarned
+        && session.expiresAt - now > 0 && session.expiresAt - now <= SESSION_EXPIRY_WARNING_MS) {
+        session.expiringWarned = true
+        this.edge.emit({
+          name: 'session.expiring',
+          sessionId: session.sessionId,
+          data: {
+            sessionShort: session.sessionShort,
+            source: session.source,
+            expiresAt: session.expiresAt,
+            remainingMs: Math.max(0, session.expiresAt - now),
+          },
+        })
+      }
       if (session.state === 'active' && now > session.expiresAt) {
         session.state = 'releasing'
         for (const controller of session.inflight.values()) controller.abort(new Error('session expired'))
@@ -225,6 +478,7 @@ export class GatewayServer {
         if (session.inflight.size === 0) this.tryRelease(session)
       }
     }
+    this.expireElicitations(now)
     if (now - this.catalogAt > 2000) {
       this.catalogAt = now
       this.currentCatalog = buildCatalogView(this.options.definitions)
@@ -233,6 +487,38 @@ export class GatewayServer {
       this.pushState()
     }
     if (now % 60000 < 1000) this.artifacts.sweep(now)
+  }
+
+  private expireElicitations(now: number): void {
+    for (const [id, pending] of this.elicitations) {
+      if (pending.status === 'pending' && now > pending.expiresAt) {
+        pending.status = 'expired'
+        pending.errorCode = 'GATEWAY_ELICITATION_EXPIRED'
+        pending.errorMessage = '原位交互已超时，操作未派发。'
+        pending.finalResponse = pending.originalResponse ?? {
+          ok: false,
+          requestId: pending.requestId,
+          dispatchState: 'not_dispatched',
+          content: [{ type: 'text', text: '原位交互已超时，操作未派发。' }],
+          error: {
+            code: 'GATEWAY_ELICITATION_EXPIRED',
+            message: '原位交互已超时，操作未派发。',
+            dispatchState: 'not_dispatched',
+          },
+        }
+        clearGatewayElicitation(id)
+      }
+      if (pending.status !== 'pending' && now - pending.expiresAt > ELICITATION_RETENTION_MS) {
+        this.elicitations.delete(id)
+      }
+    }
+    while (this.elicitations.size > ELICITATION_LIMIT) {
+      const first = this.elicitations.keys().next().value
+      if (first === undefined) break
+      const pending = this.elicitations.get(first)
+      if (pending?.status === 'pending') break
+      this.elicitations.delete(first)
+    }
   }
 
   private refreshCatalog(): GatewayCatalogView {
@@ -255,6 +541,8 @@ export class GatewayServer {
       session.releasedAt = Date.now()
       // 已释放会话只保留幂等回执；结果引用和请求缓存不再占用。
       session.recent.clear()
+      this.closeEventStreamsForSession(session.sessionId)
+      this.cancelSessionElicitations(session.sessionId)
       this.pruneReleasedSessions()
       this.pushState()
     } else {
@@ -276,8 +564,30 @@ export class GatewayServer {
     }
   }
 
+  private closeEventStreamsForSession(sessionId: string): void {
+    for (const stream of [...this.eventStreams]) {
+      if (stream.sessionId === sessionId) stream.close()
+    }
+  }
+
+  private cancelSessionElicitations(sessionId: string): void {
+    for (const pending of [...this.elicitations.values()]) {
+      if (pending.sessionId !== sessionId || pending.status !== 'pending') continue
+      pending.status = 'failed'
+      pending.errorCode = 'GATEWAY_SESSION_RELEASED'
+      pending.errorMessage = '会话已释放，原位交互无法继续。'
+      pending.finalResponse = {
+        ok: false,
+        requestId: pending.requestId,
+        dispatchState: 'not_dispatched',
+        content: [{ type: 'text', text: '会话已释放，原位交互无法继续。' }],
+        error: { code: 'GATEWAY_SESSION_RELEASED', message: '会话已释放，原位交互无法继续。', dispatchState: 'not_dispatched' },
+      }
+      clearGatewayElicitation(pending.id)
+    }
+  }
+
   private pushState(): void {
-    if (this.options.onState === undefined) return
     const attribution = new Map<string, { source: string; sessionShort: string }>()
     try {
       for (const item of this.options.browser.ownershipSnapshot()) {
@@ -286,10 +596,12 @@ export class GatewayServer {
         attribution.set(item.targetId, ext === undefined
           ? { source: 'DSH', sessionShort: shortSessionId(item.ownerId) }
           : { source: ext.source, sessionShort: ext.sessionShort })
+        if (ext !== undefined && ext.state !== 'released') this.targetSessions.set(item.targetId, ext.sessionId)
       }
     } catch {
     }
     this.events.setAttribution(attribution)
+    if (this.options.onState === undefined) return
     const enabled = !this.disposed
     const view = this.events.view(enabled, enabled && !this.closing)
     this.options.onState(view)
@@ -470,7 +782,8 @@ export class GatewayServer {
       }
       const displayName = sanitizeSourceName(body['displayName'] ?? (clientType === 'cli' ? 'CLI' : 'MCP'))
       if (this.sessions.size >= SESSION_TOKEN_LIMIT) return this.sendError(res, 503, 'GATEWAY_BUSY', '会话数量达到上限')
-      const info = this.createSession(clientType, displayName, alias)
+      const capabilities = parseClientCapabilities(body['clientCapabilities'])
+      const info = this.createSession(clientType, displayName, alias, capabilities)
       this.pushState()
       return this.sendJson(res, 200, info)
     }
@@ -505,6 +818,7 @@ export class GatewayServer {
         ? this.clampIdle(this.options.mcpIdleMs, 60_000)
         : this.clampIdle(this.options.cliIdleMs, 30 * 60 * 1000)
       session.expiresAt = now + idle
+      if (session.expiresAt - now > SESSION_EXPIRY_WARNING_MS) session.expiringWarned = false
       return this.sendJson(res, 200, {
         sessionId: session.sessionId,
         bootId: this.bootId,
@@ -514,7 +828,48 @@ export class GatewayServer {
       })
     }
 
-    if (path === '/invoke' && method === 'POST') {
+    if (path === '/v1/events/stream' && method === 'GET') {
+      return this.handleEventStream(req, res)
+    }
+
+    const taskMatch = /^\/v1\/tasks\/([A-Za-z0-9_-]+)(\/cancel)?$/u.exec(path)
+    if (taskMatch !== null) {
+      const taskId = taskMatch[1]!
+      const cancel = taskMatch[2] !== undefined
+      if ((cancel && method !== 'POST') || (!cancel && method !== 'GET')) return this.sendError(res, 405, 'GATEWAY_METHOD_NOT_ALLOWED', '不支持的请求方法')
+      const session = this.findSessionByToken(req)
+      if (session === undefined) return this.sendError(res, 401, 'GATEWAY_UNAUTHORIZED', '会话凭据缺失或错误')
+      if (session.state === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
+      const view = cancel ? await this.tasks.cancel(taskId) : this.tasks.get(taskId)
+      if (view === undefined) return this.sendError(res, 404, 'GATEWAY_TASK_NOT_FOUND', '任务不存在或已过期')
+      if (this.tasks.sessionOf(taskId) !== session.sessionId) return this.sendError(res, 404, 'GATEWAY_TASK_NOT_FOUND', '任务不存在或已过期')
+      return this.sendJson(res, 200, view)
+    }
+
+    const elicitationMatch = /^\/v1\/elicitations\/([A-Za-z0-9_-]+)(\/respond)?$/u.exec(path)
+    if (elicitationMatch !== null) {
+      const elicitationId = elicitationMatch[1]!
+      const respond = elicitationMatch[2] !== undefined
+      if ((respond && method !== 'POST') || (!respond && method !== 'GET')) return this.sendError(res, 405, 'GATEWAY_METHOD_NOT_ALLOWED', '不支持的请求方法')
+      const session = this.findSessionByToken(req)
+      if (session === undefined) return this.sendError(res, 401, 'GATEWAY_UNAUTHORIZED', '会话凭据缺失或错误')
+      if (session.state === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
+      this.expireElicitations(Date.now())
+      const pending = this.elicitations.get(elicitationId)
+      if (pending === undefined || pending.sessionId !== session.sessionId) {
+        return this.sendError(res, 404, 'GATEWAY_ELICITATION_NOT_FOUND', '原位交互不存在或已过期')
+      }
+      if (!respond) return this.sendJson(res, 200, this.elicitationStatusView(pending))
+      const body = await this.readBody(req)
+      if (isBodyError(body)) return this.sendError(res, body.error.status, body.error.code, body.error.message)
+      const rawAction = body['action'] ?? body['decision']
+      const action = this.normalizeElicitationAction(pending.kind, rawAction)
+      if (action === undefined) return this.sendError(res, 400, 'GATEWAY_INVALID_ELICITATION_ACTION', 'action 无效')
+      await this.resolveElicitation(elicitationId, action)
+      return this.sendJson(res, 200, this.elicitationStatusView(pending))
+    }
+
+    if ((path === '/invoke' || path === '/v1/invoke') && method === 'POST') {
       const session = this.findSessionByToken(req)
       if (session === undefined) return this.sendError(res, 401, 'GATEWAY_UNAUTHORIZED', '会话凭据缺失或错误')
       if (session.state === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
@@ -536,14 +891,19 @@ export class GatewayServer {
       if (args === null || typeof args !== 'object' || Array.isArray(args)) {
         return this.sendError(res, 400, 'GATEWAY_INVALID_ARGS', 'args 必须是 JSON 对象')
       }
+      const asyncModeRaw = body['asyncMode']
+      if (asyncModeRaw !== undefined && asyncModeRaw !== 'auto' && asyncModeRaw !== 'sync') {
+        return this.sendError(res, 400, 'GATEWAY_INVALID_ASYNC_MODE', 'asyncMode 必须是 auto 或 sync')
+      }
+      const asyncMode: 'auto' | 'sync' = asyncModeRaw === 'auto' ? 'auto' : 'sync'
+      const effectiveCaps = mergeClientCapabilities(
+        session.clientCapabilities,
+        parseClientCapabilities(body['clientCapabilities'] ?? body['capabilities']),
+      )
       const catalog = this.catalogViewCached()
       const definition = this.options.definitions.get(tool)
       if (definition === undefined) {
         return this.sendError(res, 404, 'GATEWAY_TOOL_NOT_FOUND', `工具不存在或宿主未启用：${tool}`)
-      }
-      if (!isExternallyAllowed(tool, this.options.definitions)) {
-        const warning = catalog.warnings.find(line => line.startsWith(tool + ' '))
-        return this.sendError(res, 403, 'GATEWAY_TOOL_FORBIDDEN', warning ?? '该工具未获得外部授权')
       }
       const screenshotPolicy = body['screenshotPolicy']
       if (screenshotPolicy !== undefined && screenshotPolicy !== 'path' && screenshotPolicy !== 'image' && screenshotPolicy !== 'both') {
@@ -554,18 +914,68 @@ export class GatewayServer {
         const response = await prior
         return this.sendJson(res, 200, response)
       }
+      const argsRecord = args as Record<string, unknown>
+      if (!isExternallyAllowed(tool, this.options.definitions) && !session.approvals.has(tool)) {
+        if (effectiveCaps.elicitation === true) {
+          const pending = this.createElicitation({
+            session,
+            requestId,
+            tool,
+            args: argsRecord,
+            screenshotPolicy: screenshotPolicy ?? 'both',
+            caps: effectiveCaps,
+            asyncMode,
+            kind: 'tool_approval',
+            ...(typeof argsRecord['session_id'] === 'string' ? { tabId: argsRecord['session_id'] } : {}),
+          })
+          const response = this.elicitationRequiredResponse(pending)
+          session.recent.set(requestId, Promise.resolve(response))
+          this.pruneRecent(session)
+          return this.sendJson(res, 200, response)
+        }
+        const warning = catalog.warnings.find(line => line.startsWith(tool + ' '))
+        return this.sendError(res, 403, 'GATEWAY_TOOL_FORBIDDEN', warning ?? '该工具未获得外部授权')
+      }
       const controller = new AbortController()
+      let promoted = false
       req.on('aborted', () => { controller.abort(new Error('client disconnected')) })
       res.on('close', () => {
-        if (!res.writableEnded) controller.abort(new Error('client disconnected'))
+        if (!res.writableEnded && !promoted) controller.abort(new Error('client disconnected'))
       })
-      const promise = this.invoke(session, requestId, tool, args as Record<string, unknown>, controller, screenshotPolicy ?? 'both')
-      session.recent.set(requestId, promise)
-      while (session.recent.size > RECENT_REQUEST_LIMIT) {
-        const first = session.recent.keys().next().value
-        if (first === undefined) break
-        session.recent.delete(first)
+      const startedAt = Date.now()
+      let promise: Promise<GatewayInvokeResponse | GatewayTaskHandle>
+      if (asyncMode === 'auto') {
+        const corePromise = this.invokeCore(session, requestId, tool, argsRecord, controller, screenshotPolicy ?? 'both', effectiveCaps)
+        promise = (async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const fastWindowMs = this.options.taskFastWindowMs ?? GATEWAY_TASK_FAST_WINDOW_MS
+          const timeout = new Promise<'timeout'>(resolve => {
+            timer = setTimeout(() => resolve('timeout'), fastWindowMs)
+            timer.unref?.()
+          })
+          const outcome = await Promise.race([
+            corePromise.then(response => ({ kind: 'done' as const, response })),
+            timeout.then(() => ({ kind: 'timeout' as const })),
+          ])
+          if (timer !== undefined) clearTimeout(timer)
+          if (outcome.kind === 'done') return outcome.response
+          promoted = true
+          const adopted = this.tasks.adopt({
+            sessionId: session.sessionId,
+            requestId,
+            tool,
+            summary: sanitizeSummary(tool, argsRecord),
+            controller,
+            pending: corePromise,
+            startedAt,
+          })
+          return adopted.handle
+        })()
+      } else {
+        promise = this.invokeCore(session, requestId, tool, argsRecord, controller, screenshotPolicy ?? 'both', effectiveCaps)
       }
+      session.recent.set(requestId, promise)
+      this.pruneRecent(session)
       const response = await promise
       this.sendJson(res, 200, response)
       return
@@ -600,7 +1010,15 @@ export class GatewayServer {
     return this.sendError(res, 404, 'GATEWAY_NOT_FOUND', '接口不存在')
   }
 
-  private createSession(clientType: GatewayClientType, displayName: string, alias?: unknown): GatewaySessionInfo {
+  private pruneRecent(session: SessionState): void {
+    while (session.recent.size > RECENT_REQUEST_LIMIT) {
+      const first = session.recent.keys().next().value
+      if (first === undefined) break
+      session.recent.delete(first)
+    }
+  }
+
+  private createSession(clientType: GatewayClientType, displayName: string, alias?: unknown, clientCapabilities: GatewayClientCapabilities = {}): GatewaySessionInfo {
     const sessionId = randomBytes(12).toString('base64url')
     const token = gatewayToken()
     const idle = clientType === 'mcp'
@@ -618,6 +1036,10 @@ export class GatewayServer {
       heartbeatIntervalMs: clientType === 'mcp' ? 15_000 : Math.max(1000, Math.round(idle / 2)),
       inflight: new Map(),
       recent: new Map(),
+      clientCapabilities,
+      approvals: new Set(),
+      hints: new HintEngine(),
+      expiringWarned: false,
     }
     this.sessions.set(sessionId, session)
     this.sessionByToken.set(token, session)
@@ -632,13 +1054,14 @@ export class GatewayServer {
     }
   }
 
-  private async invoke(
+  private async invokeCore(
     session: SessionState,
     requestId: string,
     tool: string,
     args: Record<string, unknown>,
     controller: AbortController,
     screenshotPolicy: 'path' | 'image' | 'both',
+    caps: GatewayClientCapabilities,
   ): Promise<GatewayInvokeResponse> {
     const definition = this.options.definitions.get(tool)
     if (definition === undefined) {
@@ -650,6 +1073,7 @@ export class GatewayServer {
       }
     }
     const startedAt = Date.now()
+    session.hints.nextStep()
     this.events.start({
       requestId,
       source: session.source,
@@ -670,6 +1094,7 @@ export class GatewayServer {
         ownerId: session.ownerId,
         signal: controller.signal,
         imagePolicy: screenshotPolicy,
+        recordStore: this.records,
         ...(tool === 'webpage_screenshot' ? {
           saveImage: async (image: { data: Uint8Array; mediaType: string; name?: string }) => {
             const artifact = this.artifacts.saveImage(image.data, image.mediaType)
@@ -683,9 +1108,13 @@ export class GatewayServer {
         } : {}),
       })
       const artifacts = [...saved, ...result.artifacts.filter(item => !saved.some(existing => existing.path === item.path))]
-      const content = result.content.map(block => block.type === 'image' && block.artifactPath === undefined && artifacts[0] !== undefined
-        ? { ...block, artifactPath: artifacts[0].path, mimeType: artifacts[0].mime }
-        : block)
+      const imageArtifacts = artifacts.filter(item => item.mime.startsWith('image/'))
+      let imageIndex = 0
+      const content = result.content.map(block => {
+        if (block.type !== 'image' || block.artifactPath !== undefined) return block
+        const image = imageArtifacts[imageIndex++]
+        return image === undefined ? block : { ...block, artifactPath: image.path, mimeType: image.mime }
+      })
       response = {
         ok: result.ok,
         requestId,
@@ -736,11 +1165,429 @@ export class GatewayServer {
         errorCode: aborted ? 'GATEWAY_ABORTED' : 'GATEWAY_INTERNAL_ERROR',
         errorMessage: message,
       })
-    } finally {
-      session.inflight.delete(requestId)
-      if (session.state === 'releasing' && session.inflight.size === 0) this.tryRelease(session)
+    }
+    session.inflight.delete(requestId)
+    if (session.state === 'releasing' && session.inflight.size === 0) this.tryRelease(session)
+
+    const hints = session.hints.collect({
+      tool,
+      args,
+      response,
+      expiresAt: session.expiresAt,
+    })
+    if (hints.length > 0) response = { ...response, hints }
+
+    if (!(tool === 'webpage_tabs' && args['action'] === 'records')) {
+      try {
+        this.records.recordInvocation({
+          tool,
+          args,
+          response,
+          requestId,
+          sessionShort: session.sessionShort,
+          source: session.source,
+          leaseOwner: session.sessionShort,
+          durationMs: Date.now() - startedAt,
+          time: startedAt,
+        })
+      } catch { }
+    }
+    this.emitDownloadEvent(tool, args, response, session)
+
+    if (!response.ok && response.error?.code === 'BROWSER_HUMAN_HOLDING' && caps.elicitation === true) {
+      const tabId = typeof args['session_id'] === 'string' ? args['session_id'] : undefined
+      const pending = this.createElicitation({
+        session,
+        requestId,
+        tool,
+        args,
+        screenshotPolicy,
+        caps,
+        asyncMode: 'sync',
+        kind: 'human_takeover',
+        ...(tabId === undefined ? {} : { tabId }),
+        originalResponse: response,
+      })
+      if (pending.tabId !== undefined) {
+        pushGatewayElicitation({
+          id: pending.id,
+          tabId: pending.tabId,
+          kind: pending.kind,
+          message: pending.message,
+          label: '完成后点击交还 Agent',
+        })
+      }
+      this.pushState()
+      return this.elicitationRequiredResponse(pending)
     }
     this.pushState()
     return response
+  }
+
+  private emitDownloadEvent(
+    tool: string,
+    args: Record<string, unknown>,
+    response: GatewayInvokeResponse,
+    session: SessionState,
+  ): void {
+    if (tool !== 'webpage_download' || !response.ok) return
+    const data = asRecord(response.data)
+    if (data === undefined) return
+    const phase = typeof data['phase'] === 'string' ? data['phase'] : ''
+    if (phase === '') return
+    const tab = sanitizeTabId(args['session_id'])
+    const action = typeof data['action'] === 'string' ? data['action'] : typeof args['action'] === 'string' ? args['action'] : 'unknown'
+    const taskId = typeof data['task_id'] === 'string' ? data['task_id'] : undefined
+    if (phase === 'complete') {
+      const path = typeof data['path'] === 'string' ? data['path'] : undefined
+      let sha256: string | undefined
+      if (path !== undefined) {
+        try { sha256 = createHash('sha256').update(readFileSync(path)).digest('hex') } catch { }
+      }
+      this.edge.emit({
+        name: 'download.completed',
+        sessionId: session.sessionId,
+        tab,
+        data: {
+          tab,
+          action,
+          ...(typeof data['name'] === 'string' ? { name: data['name'] } : {}),
+          ...(typeof data['size'] === 'number' ? { bytes: data['size'] } : {}),
+          ...(path === undefined ? {} : { path }),
+          ...(sha256 === undefined ? {} : { sha256 }),
+          ...(taskId === undefined ? {} : { task_id: taskId }),
+        },
+      })
+      return
+    }
+    if (['failed', 'partial', 'unknown', 'interrupted', 'cancelled', 'rejected'].includes(phase)) {
+      this.edge.emit({
+        name: 'download.failed',
+        sessionId: session.sessionId,
+        tab,
+        data: {
+          tab,
+          action,
+          phase,
+          errorCode: `DOWNLOAD_${phase.toUpperCase()}`,
+          ...(typeof data['name'] === 'string' ? { name: data['name'] } : {}),
+          ...(typeof data['reason'] === 'string' ? { reason: data['reason'] } : {}),
+          ...(taskId === undefined ? {} : { task_id: taskId }),
+        },
+      })
+    }
+  }
+
+  private describeToolImpact(tool: string): string {
+    switch (tool) {
+      case 'webpage_upload': return '读取本机指定文件并提交给页面文件输入框'
+      case 'webpage_download': return '保存下载文件到本机磁盘'
+      case 'webpage_debug': return '读取页面控制台日志、网络请求与响应内容'
+      case 'webpage_execute': return '在页面内执行脚本，可读写页面 DOM 与触发页面动作'
+      default: return '访问页面内容与执行页面操作'
+    }
+  }
+
+  private createElicitation(input: {
+    readonly session: SessionState
+    readonly requestId: string
+    readonly tool: string
+    readonly args: Record<string, unknown>
+    readonly screenshotPolicy: 'path' | 'image' | 'both'
+    readonly caps: GatewayClientCapabilities
+    readonly asyncMode: 'auto' | 'sync'
+    readonly kind: GatewayElicitationKind
+    readonly tabId?: string
+    readonly originalResponse?: GatewayInvokeResponse
+  }): PendingElicitation {
+    const now = Date.now()
+    const id = `elc_${randomBytes(9).toString('base64url')}`
+    const tabDisplay = input.tabId === undefined ? undefined : sanitizeTabId(input.tabId)
+    const head = input.tabId === undefined ? undefined : this.records.headSnapshot().tabs[sanitizeTabId(input.tabId)]
+    const title = head?.title
+    const impact = input.kind === 'tool_approval' ? this.describeToolImpact(input.tool) : undefined
+    const target = tabDisplay === undefined ? '' : `目标标签 ${tabDisplay}${title === undefined ? '' : `（${title}）`}；`
+    const message = input.kind === 'tool_approval'
+      ? `敏感工具 ${input.tool} 未在静态白名单中。${target}工具名：${input.tool}；影响范围：${impact}。请选择 allow_once、allow_session 或 deny。`
+      : `${target || '目标标签'}正由人工操作。请在 Electron 窗口完成操作后点击“完成后点击交还 Agent”，网关会自动续跑本次调用。`
+    const requestedSchema = input.kind === 'tool_approval'
+      ? {
+        type: 'object',
+        properties: {
+          decision: {
+            type: 'string',
+            title: '审批决定',
+            enum: ['allow_once', 'allow_session', 'deny'],
+            description: 'allow_once 仅本次放行；allow_session 本会话同类工具免重复审批；deny 拒绝。',
+          },
+        },
+        required: ['decision'],
+      }
+      : { type: 'object', properties: {} }
+    const modesRaw = input.caps.elicitationModes
+    const modes: ('url' | 'form')[] = []
+    if (modesRaw?.url === true) modes.push('url')
+    if (modesRaw?.form === true || modes.length === 0) modes.push('form')
+    const pending: PendingElicitation = {
+      id,
+      sessionId: input.session.sessionId,
+      requestId: input.requestId,
+      tool: input.tool,
+      args: input.args,
+      screenshotPolicy: input.screenshotPolicy,
+      caps: input.caps,
+      asyncMode: input.asyncMode,
+      kind: input.kind,
+      ...(input.tabId === undefined ? {} : { tabId: input.tabId }),
+      message,
+      ...(impact === undefined ? {} : { impact }),
+      requestedSchema,
+      modes,
+      ...(modes.includes('url') ? { url: `dsh://webops/elicitation/${id}` } : {}),
+      createdAt: now,
+      expiresAt: now + ELICITATION_TTL_MS,
+      ...(input.originalResponse === undefined ? {} : { originalResponse: input.originalResponse }),
+      status: 'pending',
+      resolving: false,
+    }
+    this.elicitations.set(id, pending)
+    while (this.elicitations.size > ELICITATION_LIMIT) {
+      const first = this.elicitations.keys().next().value
+      if (first === undefined || first === id) break
+      const candidate = this.elicitations.get(first)
+      if (candidate?.status === 'pending') break
+      this.elicitations.delete(first)
+    }
+    return pending
+  }
+
+  private elicitationRequestView(pending: PendingElicitation): GatewayElicitationRequest {
+    return {
+      id: pending.id,
+      kind: pending.kind,
+      tool: pending.tool,
+      ...(pending.tabId === undefined ? {} : { tab: sanitizeTabId(pending.tabId) }),
+      ...(pending.impact === undefined ? {} : { impact: pending.impact }),
+      message: pending.message,
+      ...(pending.requestedSchema === undefined ? {} : { requestedSchema: pending.requestedSchema }),
+      modes: pending.modes,
+      ...(pending.url === undefined ? {} : { url: pending.url }),
+      createdAt: pending.createdAt,
+      expiresAt: pending.expiresAt,
+    }
+  }
+
+  private elicitationRequiredResponse(pending: PendingElicitation): GatewayInvokeResponse {
+    return {
+      ok: false,
+      requestId: pending.requestId,
+      dispatchState: 'not_dispatched',
+      status: 'elicitation_required',
+      elicitation: this.elicitationRequestView(pending),
+      content: [{ type: 'text', text: pending.message }],
+      error: {
+        code: 'GATEWAY_ELICITATION_REQUIRED',
+        message: pending.message,
+        dispatchState: 'not_dispatched',
+      },
+      ...(pending.originalResponse?.hints === undefined ? {} : { hints: pending.originalResponse.hints }),
+    }
+  }
+
+  private elicitationStatusView(pending: PendingElicitation): Record<string, unknown> {
+    return {
+      id: pending.id,
+      status: pending.status,
+      ...(pending.status === 'pending' ? { elicitation: this.elicitationRequestView(pending) } : {}),
+      ...(pending.finalResponse === undefined ? {} : { request: pending.finalResponse }),
+      ...(pending.errorCode === undefined ? {} : { errorCode: pending.errorCode }),
+      ...(pending.errorMessage === undefined ? {} : { errorMessage: pending.errorMessage }),
+      createdAt: pending.createdAt,
+      expiresAt: pending.expiresAt,
+    }
+  }
+
+  private normalizeElicitationAction(kind: GatewayElicitationKind, raw: unknown): GatewayElicitationAction | undefined {
+    if (typeof raw !== 'string') return undefined
+    if (kind === 'tool_approval') {
+      if (raw === 'allow_once' || raw === 'allow_session' || raw === 'deny') return raw
+      if (raw === 'accept') return 'allow_once'
+      if (raw === 'decline' || raw === 'cancel') return 'deny'
+      return undefined
+    }
+    if (raw === 'accept' || raw === 'released' || raw === 'decline' || raw === 'cancel') return raw
+    if (raw === 'allow_once' || raw === 'allow_session') return 'accept'
+    if (raw === 'deny') return 'decline'
+    return undefined
+  }
+
+  private async handleElicitationChannelAction(action: { id: string; action: string }): Promise<void> {
+    const pending = this.elicitations.get(action.id)
+    if (pending === undefined || pending.status !== 'pending') return
+    const normalized = this.normalizeElicitationAction(pending.kind, action.action)
+    if (normalized === undefined) return
+    await this.resolveElicitation(action.id, normalized)
+  }
+
+  private async resolveElicitation(id: string, rawAction: GatewayElicitationAction): Promise<void> {
+    const pending = this.elicitations.get(id)
+    if (pending === undefined || pending.status !== 'pending' || pending.resolving) return
+    pending.resolving = true
+    clearGatewayElicitation(id)
+    try {
+      const session = this.sessions.get(pending.sessionId)
+      const denied = (code: string, message: string): GatewayInvokeResponse => ({
+        ok: false,
+        requestId: pending.requestId,
+        dispatchState: 'not_dispatched',
+        content: [{ type: 'text', text: message }],
+        error: { code, message, dispatchState: 'not_dispatched' },
+      })
+      if (session === undefined || session.state !== 'active') {
+        pending.status = 'failed'
+        pending.errorCode = 'GATEWAY_SESSION_RELEASED'
+        pending.errorMessage = '会话已释放，原位交互无法继续。'
+        pending.finalResponse = denied('GATEWAY_SESSION_RELEASED', '会话已释放，原位交互无法继续。')
+        return
+      }
+      if (pending.kind === 'tool_approval') {
+        const allowed = rawAction === 'allow_once' || rawAction === 'allow_session'
+        if (!allowed) {
+          pending.status = 'declined'
+          pending.errorCode = 'GATEWAY_TOOL_DENIED'
+          pending.errorMessage = '用户拒绝了敏感工具调用。'
+          pending.finalResponse = denied('GATEWAY_TOOL_DENIED', '用户拒绝了敏感工具调用，未派发任何页面操作。')
+          session.recent.set(pending.requestId, Promise.resolve(pending.finalResponse))
+          try {
+            this.records.recordAction({
+              tool: pending.tool,
+              args: pending.args,
+              tabId: typeof pending.args['session_id'] === 'string' ? pending.args['session_id'] : undefined,
+              requestId: pending.requestId,
+              sessionShort: session.sessionShort,
+              source: session.source,
+              status: 'error',
+              dispatchState: 'not_dispatched',
+              errorCode: 'GATEWAY_TOOL_DENIED',
+              leaseOwner: session.sessionShort,
+              ...(typeof pending.args['intent'] === 'string' ? { intent: pending.args['intent'] } : {}),
+            })
+          } catch { }
+          return
+        }
+        if (rawAction === 'allow_session') session.approvals.add(pending.tool)
+        const controller = new AbortController()
+        const response = await this.invokeCore(session, pending.requestId, pending.tool, pending.args, controller, pending.screenshotPolicy, pending.caps)
+        pending.finalResponse = response
+        session.recent.set(pending.requestId, Promise.resolve(response))
+        pending.status = response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
+        if (response.error !== undefined) {
+          pending.errorCode = response.error.code
+          pending.errorMessage = response.error.message
+        }
+        return
+      }
+      const accepted = rawAction === 'accept' || rawAction === 'released'
+      if (!accepted) {
+        pending.status = 'declined'
+        pending.errorCode = 'BROWSER_HUMAN_HOLDING'
+        pending.errorMessage = '用户未交还控制权。'
+        pending.finalResponse = pending.originalResponse ?? denied('BROWSER_HUMAN_HOLDING', '页面仍由人工控制，操作未派发。')
+        session.recent.set(pending.requestId, Promise.resolve(pending.finalResponse))
+        return
+      }
+      if (pending.tabId !== undefined && this.lastHolders.get(pending.tabId) !== 'agent') {
+        this.lastHolders.set(pending.tabId, 'agent')
+        this.emitTakeoverReleased(pending.tabId)
+      }
+      const controller = new AbortController()
+      let response = await this.invokeCore(session, pending.requestId, pending.tool, pending.args, controller, pending.screenshotPolicy, pending.caps)
+      if (response.ok && pending.tabId !== undefined) {
+        const head = this.records.headSnapshot().tabs[sanitizeTabId(pending.tabId)]
+        if (head?.origin !== undefined) {
+          const summary = head.title === undefined ? head.origin : `${head.origin}（${head.title}）`
+          response = { ...response, content: [...(response.content ?? []), { type: 'text', text: `页面已交还：${summary}` }] }
+        }
+      }
+      pending.finalResponse = response
+      session.recent.set(pending.requestId, Promise.resolve(response))
+      pending.status = response.ok || response.status === 'elicitation_required' ? 'completed' : 'failed'
+      if (response.error !== undefined) {
+        pending.errorCode = response.error.code
+        pending.errorMessage = response.error.message
+      }
+    } finally {
+      pending.resolving = false
+    }
+  }
+
+  private async handleEventStream(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const session = this.findSessionByToken(req)
+    if (session === undefined) return this.sendError(res, 401, 'GATEWAY_UNAUTHORIZED', '会话凭据缺失或错误')
+    if (session.state === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${String(this.port)}`)
+    const requestedSession = url.searchParams.get('sessionId')
+    if (requestedSession !== null && requestedSession !== session.sessionId) {
+      return this.sendError(res, 403, 'GATEWAY_EVENTS_SESSION_MISMATCH', '事件流只能订阅当前会话')
+    }
+    const namesRaw = url.searchParams.get('names') ?? url.searchParams.get('name')
+    const names = namesRaw === null || namesRaw.trim() === ''
+      ? undefined
+      : new Set(namesRaw.split(',').map(name => name.trim()).filter(name => name.length > 0))
+    const lastEventHeader = req.headers['last-event-id']
+    const sinceRaw = url.searchParams.get('since') ?? (typeof lastEventHeader === 'string' ? lastEventHeader : undefined)
+    let lastCursor = 0
+    if (sinceRaw !== null && sinceRaw !== undefined && sinceRaw !== '') {
+      const numeric = Number(sinceRaw)
+      if (Number.isFinite(numeric) && numeric > 0) {
+        lastCursor = Math.floor(numeric)
+      } else {
+        const matched = this.edge.since(0).find(event => event.eventId === sinceRaw)
+        if (matched !== undefined) lastCursor = matched.cursor
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    res.flushHeaders?.()
+    let closed = false
+    const writeEvent = (event: GatewayEdgeEvent): boolean => {
+      if (closed || res.writableEnded || res.destroyed) return false
+      if (event.sessionId !== session.sessionId) return false
+      if (event.cursor <= lastCursor) return false
+      if (names !== undefined && !names.has(event.name)) return false
+      lastCursor = event.cursor
+      res.write(`id: ${String(event.cursor)}\nevent: ${event.name}\ndata: ${JSON.stringify(event)}\n\n`)
+      return true
+    }
+    const unsubscribe = this.edge.subscribe(event => { writeEvent(event) })
+    const timer = setInterval(() => {
+      if (!closed && !res.writableEnded && !res.destroyed) res.write(': ping\n\n')
+    }, 15_000)
+    timer.unref?.()
+    const state: EventStreamState = {
+      res,
+      sessionId: session.sessionId,
+      names,
+      timer,
+      unsubscribe,
+      close: () => {
+        if (closed) return
+        closed = true
+        clearInterval(timer)
+        unsubscribe()
+        this.eventStreams.delete(state)
+        if (!res.writableEnded && !res.destroyed) res.end()
+      },
+    }
+    this.eventStreams.add(state)
+    res.on('close', () => { state.close() })
+    req.on('aborted', () => { state.close() })
+    // 连接建立后注册监听，再顺序回放缓冲，避免回放与实时事件交错或漏发。
+    for (const event of this.edge.since(lastCursor)) writeEvent(event)
   }
 }

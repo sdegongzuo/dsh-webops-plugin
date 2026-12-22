@@ -91,16 +91,17 @@ async function withAliasLock<T>(instanceId: string, alias: string, env: NodeJS.P
   const dir = sessionDir(instanceId, env)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const lockPath = join(dir, `${alias}.lock`)
+  const owner = randomBytes(8).toString('hex')
   const deadline = Date.now() + 4000
   for (;;) {
     try {
       // 单次带内容创建，避免出现“文件已存在但 JSON 尚未写入”的 0 字节窗口。
-      writeFileSync(lockPath, JSON.stringify({ pid: process.pid }), { flag: 'wx', mode: 0o600 })
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, owner }), { flag: 'wx', mode: 0o600 })
       break
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       try {
-        const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown }
+        const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown; owner?: unknown }
         if (typeof lock.pid === 'number' && !isProcessAlive(lock.pid)) {
           unlinkSync(lockPath)
           continue
@@ -121,7 +122,11 @@ async function withAliasLock<T>(instanceId: string, alias: string, env: NodeJS.P
   try {
     return await action()
   } finally {
-    try { unlinkSync(lockPath) } catch { }
+    // 只有锁仍由本进程本次持有时才释放，避免卡顿后误删他进程刚建立的新锁。
+    try {
+      const current = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown; owner?: unknown }
+      if (current.pid === process.pid && current.owner === owner) unlinkSync(lockPath)
+    } catch { }
   }
 }
 

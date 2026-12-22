@@ -186,6 +186,21 @@ export interface PopupTrigger {
   dispatched?: boolean
 }
 
+export interface BrowserControlChange {
+  readonly providerId: string
+  readonly targetId: string
+  readonly holder: 'agent' | 'human'
+  readonly url?: string
+  readonly title?: string
+  readonly epoch?: number
+}
+
+export interface BrowserTabGone {
+  readonly providerId: string
+  readonly targetId: string
+  readonly reason: 'crashed' | 'closed'
+}
+
 export class BrowserRuntime extends Service {
   static Config: z<BrowserRuntimeConfig> = z.object({
     provider: z.string(),
@@ -199,6 +214,8 @@ export class BrowserRuntime extends Service {
   private readonly providers = new Map<string, BrowserProvider>()
   private readonly tabCalls = new TabCallQueue()
   private readonly popupInputs = new Map<string, PopupTrigger>()
+  private readonly controlChangeListeners = new Set<(event: BrowserControlChange) => void>()
+  private readonly tabGoneListeners = new Set<(event: BrowserTabGone) => void>()
 
   private checkPopupInput(provider: BrowserProvider, sessionId: string, trigger?: PopupTrigger) {
     const key = `${provider.id}:${sessionId}`
@@ -244,6 +261,8 @@ export class BrowserRuntime extends Service {
       )
     }
     const lease = this.lease
+    const controlChangeListeners = this.controlChangeListeners
+    const tabGoneListeners = this.tabGoneListeners
     const dispose = this.ctx.effect(function* () {
       store.set(provider.id, provider)
       const stopAdopt = provider.onSessionAdopted?.((targetId, openerTargetId) => {
@@ -256,13 +275,27 @@ export class BrowserRuntime extends Service {
         return lease.adoptChild(provider.id, targetId, openerTargetId)
       })
       const stopControl = provider.onControlChanged?.((targetId, holder) => {
-        if (holder !== 'agent') return
-        lease.registerAvailable(provider.id, targetId, { discloseMetadata: true })
+        if (holder === 'agent') lease.registerAvailable(provider.id, targetId, { discloseMetadata: true })
+        const meta = provider.controlMeta?.(targetId)
+        for (const listener of [...controlChangeListeners]) {
+          listener({
+            providerId: provider.id,
+            targetId,
+            holder,
+            ...(meta?.url === undefined ? {} : { url: meta.url }),
+            ...(meta?.title === undefined ? {} : { title: meta.title }),
+            ...(meta?.epoch === undefined ? {} : { epoch: meta.epoch }),
+          })
+        }
+      })
+      const stopGone = provider.onTabGone?.((targetId, reason) => {
+        for (const listener of [...tabGoneListeners]) listener({ providerId: provider.id, targetId, reason })
       })
       yield () => {
         stopAdopt?.()
         stopCreated?.()
         stopControl?.()
+        stopGone?.()
         store.delete(provider.id)
       }
     }, 'browser.registerProvider()')
@@ -275,6 +308,16 @@ export class BrowserRuntime extends Service {
 
   onLeaseRelease(listener: TabLeaseReleaseListener): () => void {
     return this.lease.onRelease(listener)
+  }
+
+  onControlChanged(listener: (event: BrowserControlChange) => void): () => void {
+    this.controlChangeListeners.add(listener)
+    return () => { this.controlChangeListeners.delete(listener) }
+  }
+
+  onTabGone(listener: (event: BrowserTabGone) => void): () => void {
+    this.tabGoneListeners.add(listener)
+    return () => { this.tabGoneListeners.delete(listener) }
   }
 
   async scriptDownload(sessionId: string, caller: BrowserCaller, trigger: PopupTrigger, signal: AbortSignal) {

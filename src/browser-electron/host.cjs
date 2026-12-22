@@ -1001,6 +1001,38 @@ const inputQueue = new WindowInputQueue({
 })
 
 let keepAlive = process.env['DSH_BROWSER_WINDOW_KEEP_ALIVE'] === '1'
+let activeElicitation = null
+
+function sendElicitationState() {
+  if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
+  tabBar.webContents.send('dsh-elicitation-state', activeElicitation)
+}
+
+function showElicitation(command) {
+  const prompt = {
+    id: String(command.id ?? ''),
+    ...(typeof command.tabId === 'string' && command.tabId.length > 0 ? { tabId: command.tabId } : {}),
+    kind: command.kind === 'tool_approval' ? 'tool_approval' : 'human_takeover',
+    message: String(command.message ?? ''),
+    label: typeof command.label === 'string' && command.label.length > 0 ? command.label : '完成后点击交还 Agent',
+  }
+  if (typeof command.tabId === 'string' && tabs.has(command.tabId)) activateTab(command.tabId)
+  const window = ensureShell()
+  if (window.isMinimized?.()) window.restore()
+  if (typeof window.show === 'function') window.show()
+  window.focus?.()
+  activeElicitation = prompt
+  sendElicitationState()
+  send({ type: 'elicitation-shown', id: command.id, ok: true })
+}
+
+function clearElicitation(command) {
+  if (activeElicitation !== null && (typeof command.id !== 'string' || activeElicitation.id === command.id)) {
+    activeElicitation = null
+    sendElicitationState()
+  }
+  send({ type: 'elicitation-cleared', id: command.id, ok: true })
+}
 
 function send(message) {
   if (connection === undefined || connection.destroyed) return
@@ -1233,6 +1265,7 @@ function ensureShell(size) {
     sendVideoDownloadState()
     historyController?.sendHistoryState()
     gatewayHost?.broadcastTabBar()
+    sendElicitationState()
   })
   void tabBar.webContents.loadFile(TAB_BAR_FILE)
   shell.on('resize', () => {
@@ -1374,6 +1407,7 @@ function attachTabView(entry, window) {
     view.webContents.once('render-process-gone', (_event, details) => {
       lastSymptom = 'renderer gone'
       send({ type: 'error', tabId: id, message: `renderer gone: ${JSON.stringify(details)}` })
+      send({ type: 'tab-crashed', tabId: id, reason: String(details?.reason ?? 'crashed') })
     })
   })
   view.webContents.once('destroyed', () => {
@@ -2069,6 +2103,16 @@ async function handle(command) {
       send({ type: 'control-ack', id: command.id, tabId, holder })
       return
     }
+    case 'elicitation-show': {
+      idleController.noteActivity()
+      showElicitation(command)
+      return
+    }
+    case 'elicitation-clear': {
+      idleController.noteActivity()
+      clearElicitation(command)
+      return
+    }
     case 'close': {
       idleController.noteActivity()
       if (tabs.get(command.tabId)?.holder === 'human') {
@@ -2170,6 +2214,20 @@ app.whenReady().then(() => {
     const { action, tabId } = payload ?? {}
     if (typeof tabId !== 'string' || !tabs.has(tabId) || (action !== 'take' && action !== 'hand')) return
     setHolder(tabId, action === 'take' ? 'human' : 'agent')
+  })
+  ipcMain.on('dsh-elicitation-action', (_event, payload) => {
+    idleController.noteActivity()
+    const id = typeof payload?.id === 'string' ? payload.id : ''
+    const action = typeof payload?.action === 'string' && payload.action.length > 0 ? payload.action : 'released'
+    if (id === '' || activeElicitation === null || activeElicitation.id !== id) return
+    const prompt = activeElicitation
+    const tabId = prompt.tabId
+    activeElicitation = null
+    sendElicitationState()
+    if (prompt.kind === 'human_takeover' && typeof tabId === 'string' && tabs.has(tabId)) {
+      void setHolder(tabId, 'agent')
+    }
+    send({ type: 'elicitation-action', id, action: prompt.kind === 'human_takeover' ? 'released' : action, ...(typeof tabId === 'string' ? { tabId } : {}) })
   })
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([

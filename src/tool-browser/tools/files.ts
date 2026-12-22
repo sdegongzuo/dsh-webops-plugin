@@ -68,7 +68,7 @@ function formatDownload(value: { session_id: string; action: string; phase: stri
 export function registerFiles(ctx: Context, enabled: { upload: boolean; download: boolean }): void {
   if (enabled.upload) ctx.tools.register(defineTool({
     name: 'webpage_upload',
-    description: 'Absolute local paths. Prefer trigger_text (exact visible file picker label, e.g. 上传视频; add region_ref to scope duplicate labels) for custom uploaders. Otherwise ref of a known file input. Never target submit or publish.',
+    description: 'Attach local files by absolute paths to a page file input: prefer trigger_text (visible picker label, e.g. 上传视频; region_ref scopes duplicates) for custom uploaders, else ref of a file input. Never target submit/publish.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       ref: { type: 'string' },
@@ -106,7 +106,7 @@ export function registerFiles(ctx: Context, enabled: { upload: boolean; download
   if (!enabled.download) return
   ctx.tools.register(defineTool({
     name: 'webpage_download',
-    description: 'Arm, query, cancel or save a download. No click. No task_id means this tab\'s latest.',
+    description: 'Page downloads: listen/status/cancel/reveal/save_link. No click; no task_id = latest.',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['listen', 'status', 'cancel', 'reveal', 'save_link'] },

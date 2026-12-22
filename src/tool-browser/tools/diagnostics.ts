@@ -542,7 +542,7 @@ export function registerDebug(
   ctx.tools.register(defineTool({
     name: 'webpage_debug',
     description:
-      'console 合并 JS/浏览器日志（1000 条，replay_truncated 表示回放丢失）。network_list 按新到旧含 mime_type；network_body 按 request_id；network_mark/network_wait 看标记后请求，HTTP 状态不代表任务成功。断连丢事件。',
+      'Inspect console logs and network requests/bodies: console（1000 条，replay_truncated 丢失）；network_list 新到旧含 mime_type；network_body 按 request_id；network_mark/wait；HTTP 状态非成功；断连丢事件。',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: {
@@ -817,7 +817,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。mode=page 批量DOM（大结果用result_id+code）；mode=script 页内原子循环/续传（help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
+      'Run multi-step async JS / batch DOM actions in page: async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。mode=page 批量DOM（大结果用result_id+code）；mode=script 页内原子循环/续传（help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
@@ -827,6 +827,9 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       code: { type: 'string' },
       export_as: { type: 'string', enum: ['json', 'csv', 'text', 'binary'] },
       result_id: { type: 'string' },
+      intent: {
+        type: 'string',
+      },
       offset: { type: 'integer' },
       limit: { type: 'integer' },
       ref: { type: 'string' },

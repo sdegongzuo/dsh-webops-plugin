@@ -1,5 +1,5 @@
 import { CdpConnection, type CdpTarget, type CdpTransport, type CdpVersion, type CdpWindowInputCapability, type CdpWindowTicket } from '../browser-cdp/protocol.ts'
-import { ElectronWindowBridge, type BridgeControl, type BridgeDevTools, type BridgeOptions, type BridgeTabBar, type TabHostChannel, type TabCreatedListener } from './bridge.ts'
+import { ElectronWindowBridge, type BridgeControl, type BridgeDevTools, type BridgeOptions, type BridgeTabBar, type TabHostChannel, type TabCreatedListener, type GatewayElicitationAction, type GatewayElicitationPrompt } from './bridge.ts'
 import type { ControlHolder, ControlListener, TakeoverListener, TabOpenedListener } from './bridge.ts'
 import { DEFAULT_BRIDGE_COMMAND_TIMEOUT_MS } from './bridge.ts'
 import { WindowCdpSocket } from './socket.ts'
@@ -24,6 +24,7 @@ export class ElectronWindowTransport implements CdpTransport {
   private bridge: Promise<TabHostChannel> | undefined
   private lastGatewayState: unknown
   private readonly bridgeCloseListeners = new Set<() => void>()
+  private readonly elicitationActionListeners = new Set<(action: GatewayElicitationAction) => void>()
   private readonly commandTimeoutMs: number
   private readonly keepAlive: boolean
   private readonly startBridge: () => Promise<TabHostChannel>
@@ -173,6 +174,31 @@ export class ElectronWindowTransport implements CdpTransport {
     return bridge.onControl(listener)
   }
 
+  async onElicitationAction(listener: (action: GatewayElicitationAction) => void): Promise<() => void> {
+    this.elicitationActionListeners.add(listener)
+    const pending = this.bridge
+    if (pending !== undefined) {
+      const bridge = await pending.catch(() => undefined)
+      if (bridge !== undefined && !bridge.isClosed) bridge.onElicitationAction?.(listener)
+    }
+    return () => { this.elicitationActionListeners.delete(listener) }
+  }
+
+  async showElicitation(prompt: GatewayElicitationPrompt): Promise<void> {
+    const bridge = await this.requireBridge()
+    await bridge.showElicitation?.(prompt)
+  }
+
+  async clearElicitation(id: string): Promise<void> {
+    const bridge = await this.requireBridge()
+    await bridge.clearElicitation?.(id)
+  }
+
+  async onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): Promise<() => void> {
+    const bridge = await this.requireBridge()
+    return bridge.onTabGone?.(listener) ?? (() => {})
+  }
+
   async onTabOpened(listener: TabOpenedListener): Promise<() => void> {
     const bridge = await this.requireBridge()
     return bridge.onTabOpened(listener)
@@ -236,6 +262,7 @@ export class ElectronWindowTransport implements CdpTransport {
     }
     const started = this.startBridge().then((bridge) => {
       if (this.lastGatewayState !== undefined) bridge.pushGatewayState?.(this.lastGatewayState)
+      for (const listener of [...this.elicitationActionListeners]) bridge.onElicitationAction?.(listener)
       bridge.onClose(() => {
         if (this.bridge === started) {
           this.bridge = undefined

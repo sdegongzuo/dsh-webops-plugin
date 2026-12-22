@@ -1,0 +1,377 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { BrowserRuntime } from '../browser/index.ts'
+import { BrowserError } from '../browser/types.ts'
+import { discoveryFilePath, readDiscoveryFile, type InstanceIdentity } from '../gateway/discovery.ts'
+import { GatewayServer } from '../gateway/server.ts'
+
+function makeDefinition(name: string, execute?: (args: Record<string, unknown>, exec: unknown) => unknown): ToolDefinition {
+  return {
+    name,
+    description: `tool ${name}`,
+    parameters: { type: 'object' },
+    execute: execute ?? (async () => ({ tool: name })),
+    output: { render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value ?? null) }] },
+  } as unknown as ToolDefinition
+}
+
+function allBusinessDefinitions(overrides: Record<string, ToolDefinition> = {}): Map<string, ToolDefinition> {
+  const names = ['webpage_debug', 'webpage_dialog', 'webpage_download', 'webpage_element', 'webpage_execute', 'webpage_find', 'webpage_input', 'webpage_mouse', 'webpage_navigate', 'webpage_screenshot', 'webpage_snapshot', 'webpage_tabs', 'webpage_touch', 'webpage_upload', 'webpage_wait', 'webpage_tools']
+  return new Map(names.map(name => [name, overrides[name] ?? makeDefinition(name)]))
+}
+
+class FakeBrowser {
+  readonly owned = new Map<string, string>()
+  releaseCallerDetailed(caller: { ownerId?: string }): { released: string[]; pending: never[]; failed: never[] } {
+    const released: string[] = []
+    for (const [targetId, ownerId] of [...this.owned]) {
+      if (ownerId !== caller.ownerId) continue
+      this.owned.delete(targetId)
+      released.push(targetId)
+    }
+    return { released, pending: [], failed: [] }
+  }
+  ownershipSnapshot(): { providerId: string; targetId: string; ownerId: string; state: string }[] {
+    return [...this.owned].map(([targetId, ownerId]) => ({ providerId: 'fake', targetId, ownerId, state: 'held' }))
+  }
+}
+
+interface Harness {
+  server: GatewayServer
+  identity: InstanceIdentity
+  state: { humanHolding: boolean; uploadCalls: number; mouseCalls: number; slowAborts: number }
+  env: NodeJS.ProcessEnv
+  restoreEnv: () => void
+}
+
+const dirs: string[] = []
+const children: ChildProcessWithoutNullStreams[] = []
+afterEach(() => {
+  for (const child of children.splice(0)) {
+    try { child.kill() } catch { }
+  }
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+async function startServer(allow: string): Promise<Harness> {
+  const root = mkdtempSync(join(tmpdir(), 'webops-v2-clients-'))
+  dirs.push(root)
+  const identity: InstanceIdentity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
+  const browser = new FakeBrowser()
+  const state = { humanHolding: false, uploadCalls: 0, mouseCalls: 0, slowAborts: 0 }
+  const downloadPath = join(root, 'download.txt')
+  writeFileSync(downloadPath, 'abc')
+  const prev = process.env['DSH_WEBOPS_EXTERNAL_ALLOW']
+  process.env['DSH_WEBOPS_EXTERNAL_ALLOW'] = allow
+  const definitions = allBusinessDefinitions({
+    webpage_navigate: makeDefinition('webpage_navigate', async (args, exec) => {
+      const agent = (exec as { agent: { id: string } }).agent.id
+      const sessionId = String(args['session_id'] ?? 'tab-1')
+      browser.owned.set(sessionId, agent)
+      return { ok: true, session_id: sessionId, url: String(args['url'] ?? 'https://example.com/'), title: 'Example' }
+    }),
+    webpage_wait: makeDefinition('webpage_wait', async (_args, exec) => {
+      const signal = (exec as { signal?: AbortSignal }).signal
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 280)
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          state.slowAborts += 1
+          reject(new Error('aborted'))
+        }, { once: true })
+      })
+      return { ok: true, session_id: 'tab-1', done: true }
+    }),
+    webpage_mouse: makeDefinition('webpage_mouse', async (args) => {
+      if (state.humanHolding) throw new BrowserError('用户已接管页面', 'BROWSER_HUMAN_HOLDING', { dispatchState: 'not_dispatched' })
+      state.mouseCalls += 1
+      return { ok: true, session_id: args['session_id'], action: args['action'] }
+    }),
+    webpage_upload: makeDefinition('webpage_upload', async () => {
+      state.uploadCalls += 1
+      return { ok: true, uploaded: 1 }
+    }),
+    webpage_download: makeDefinition('webpage_download', async () => ({
+      ok: true, phase: 'complete', action: 'listen', name: 'download.txt', size: 3, path: downloadPath,
+    })),
+  })
+  const server = new GatewayServer({
+    identity,
+    pluginVersion: '0.2.36',
+    provider: 'electron',
+    definitions,
+    browser: browser as unknown as BrowserRuntime,
+    taskFastWindowMs: 60,
+  })
+  await server.start()
+  const restoreEnv = (): void => {
+    if (prev === undefined) delete process.env['DSH_WEBOPS_EXTERNAL_ALLOW']
+    else process.env['DSH_WEBOPS_EXTERNAL_ALLOW'] = prev
+  }
+  const disc = readDiscoveryFile(discoveryFilePath(identity))
+  if (disc === undefined) throw new Error('missing discovery')
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DSH_WEBOPS_GATEWAY_DIR: identity.discoveryRoot,
+    DSH_WEBOPS_SESSION_DIR: identity.sessionRoot,
+    DSH_WEBOPS_DATA_DIR: identity.dataRoot,
+    WEBOPS_INSTANCE: 'inst',
+  }
+  return { server, identity, state, env, restoreEnv }
+}
+
+interface RpcMessage {
+  readonly jsonrpc?: string
+  readonly id?: string | number
+  readonly method?: string
+  readonly params?: Record<string, unknown>
+  readonly result?: Record<string, unknown>
+  readonly error?: unknown
+}
+
+class McpProc {
+  readonly child: ChildProcessWithoutNullStreams
+  readonly messages: RpcMessage[] = []
+  stderr = ''
+  private buffer = ''
+  private seq = 0
+  constructor(env: NodeJS.ProcessEnv) {
+    this.child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "import('./src/peripheral/mcp.ts').then(m => m.runMcp())"], {
+      cwd: process.cwd(), env, stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    children.push(this.child)
+    this.child.stdout.setEncoding('utf8')
+    this.child.stdout.on('data', (chunk: string) => {
+      this.buffer += chunk
+      for (;;) {
+        const nl = this.buffer.indexOf('\n')
+        if (nl === -1) break
+        const line = this.buffer.slice(0, nl).trim()
+        this.buffer = this.buffer.slice(nl + 1)
+        if (line === '') continue
+        try { this.messages.push(JSON.parse(line) as RpcMessage) } catch { }
+      }
+    })
+    this.child.stderr.setEncoding('utf8')
+    this.child.stderr.on('data', (chunk: string) => { this.stderr += chunk })
+  }
+  send(message: Record<string, unknown>): void {
+    this.child.stdin.write(JSON.stringify(message) + '\n')
+  }
+  async waitFor(predicate: (message: RpcMessage) => boolean, timeoutMs = 8000): Promise<RpcMessage> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const found = this.messages.find(predicate)
+      if (found !== undefined) return found
+      if (Date.now() > deadline) throw new Error(`MCP 等待超时；stderr=${this.stderr}；messages=${JSON.stringify(this.messages).slice(-1200)}`)
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  async request(method: string, params: Record<string, unknown> = {}): Promise<RpcMessage> {
+    this.seq += 1
+    const id = this.seq
+    this.send({ jsonrpc: '2.0', id, method, params })
+    return await this.waitFor(message => message.id === id && (message.result !== undefined || message.error !== undefined))
+  }
+  respond(id: string | number, result: Record<string, unknown>): void {
+    this.send({ jsonrpc: '2.0', id, result })
+  }
+}
+
+function textOf(result: Record<string, unknown> | undefined): string {
+  const content = result?.['content']
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((block: unknown) => block !== null && typeof block === 'object' ? String((block as Record<string, unknown>)['text'] ?? '') : '')
+    .join('\n')
+}
+
+describe('MCP 外围 v2 协议', () => {
+  it('能力协商、静态 15 工具无 list_changed、Tasks 通知/查询/取消、原位审批与人工接管', async () => {
+    const ctx = await startServer('')
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18',
+        clientInfo: { name: 'test-client', version: '1.0' },
+        capabilities: { tasks: {}, elicitation: { form: {} } },
+      })
+      expect(init.error).toBeUndefined()
+      const capabilities = init.result?.['capabilities'] as Record<string, unknown>
+      expect(capabilities['tools']).toEqual({})
+      expect(capabilities['tasks']).toEqual({ list: {}, cancel: {} })
+      expect(JSON.stringify(capabilities)).not.toMatch(/list_changed|listChanged/iu)
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const list1 = await proc.request('tools/list', {})
+      const tools1 = list1.result?.['tools'] as { name: string }[]
+      expect(tools1).toHaveLength(15)
+      expect(tools1.map(t => t.name)).toContain('webpage_execute')
+      expect(tools1.map(t => t.name)).not.toContain('webpage_tools')
+      const list2 = await proc.request('tools/list', {})
+      expect(JSON.stringify(list2.result)).toBe(JSON.stringify(list1.result))
+
+      // 慢调用返回任务句柄，完成推 notifications/tasks，可 tasks/get 与 tasks/result
+      const call1 = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const taskId = String(call1.result?.['taskId'] ?? '')
+      expect(taskId, JSON.stringify(call1)).not.toBe('')
+      expect(call1.result?.['status']).toBe('working')
+      expect((call1.result?.['task'] as Record<string, unknown>)['taskId']).toBe(taskId)
+      expect(textOf(call1.result)).toContain(taskId)
+      const done = await proc.waitFor(m => m.method === 'notifications/tasks' && m.params?.['taskId'] === taskId)
+      expect(done.params?.['name']).toBe('task.completed')
+      expect(done.params?.['status']).toBe('completed')
+      const getTask = await proc.request('tasks/get', { taskId })
+      expect(getTask.result?.['status']).toBe('completed')
+      expect((getTask.result?.['result'] as Record<string, unknown>)['ok']).toBe(true)
+      const taskResult = await proc.request('tasks/result', { taskId })
+      expect(taskResult.result?.['status']).toBe('completed')
+      expect(textOf(taskResult.result)).toContain('"done":true')
+
+      // 取消任务并推 task.failed
+      const call2 = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const cancelId = String(call2.result?.['taskId'] ?? '')
+      const cancelled = await proc.request('tasks/cancel', { taskId: cancelId })
+      expect(cancelled.result?.['status']).toBe('cancelled')
+      expect(['dispatched', 'unknown', 'not_dispatched']).toContain(cancelled.result?.['dispatchState'])
+      const failed = await proc.waitFor(m => m.method === 'notifications/tasks' && m.params?.['taskId'] === cancelId)
+      expect(failed.params?.['name']).toBe('task.failed')
+      expect(failed.params?.['status']).toBe('cancelled')
+      expect(ctx.state.slowAborts).toBe(1)
+
+      // 敏感工具原位审批：allow_once 生效
+      const uploadPromise = proc.request('tools/call', { name: 'webpage_upload', arguments: {} })
+      const elic = await proc.waitFor(m => m.method === 'elicitation/create')
+      const elicParams = elic.params as Record<string, unknown>
+      expect(elicParams['mode']).toBe('form')
+      expect(String(elicParams['message'])).toContain('webpage_upload')
+      expect(String(JSON.stringify(elicParams['requestedSchema']))).toContain('allow_once')
+      proc.respond(elic.id!, { action: 'accept', content: { decision: 'allow_once' } })
+      const uploadResponse = await uploadPromise
+      expect(uploadResponse.result?.['isError']).toBe(false)
+      expect(textOf(uploadResponse.result)).toContain('"uploaded":1')
+      expect(ctx.state.uploadCalls).toBe(1)
+
+      // 拒绝不派发
+      const deniedPromise = proc.request('tools/call', { name: 'webpage_upload', arguments: {} })
+      const elic2 = await proc.waitFor(m => m.method === 'elicitation/create' && m.id !== elic.id)
+      proc.respond(elic2.id!, { action: 'accept', content: { decision: 'deny' } })
+      const deniedResponse = await deniedPromise
+      expect(deniedResponse.result?.['isError']).toBe(true)
+      expect(textOf(deniedResponse.result)).toContain('拒绝')
+      expect(ctx.state.uploadCalls).toBe(1)
+
+      // 人工接管原位挂起，accept 后继续执行
+      ctx.state.humanHolding = true
+      const mousePromise = proc.request('tools/call', { name: 'webpage_mouse', arguments: { session_id: 'tab-1', action: 'click', ref: 'e1' } })
+      const elic3 = await proc.waitFor(m => m.method === 'elicitation/create' && m.id !== elic.id && m.id !== elic2.id)
+      ctx.state.humanHolding = false
+      proc.respond(elic3.id!, { action: 'accept' })
+      const mouseResponse = await mousePromise
+      expect(mouseResponse.result?.['isError']).toBe(false)
+      expect(ctx.state.mouseCalls).toBe(1)
+      expect(proc.messages.some(m => m.method === 'notifications/tools/list_changed')).toBe(false)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('events 能力走 SSE 并推送 notifications/events，task.completed 后仍可 tasks/result', async () => {
+    const ctx = await startServer('all')
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18',
+        clientInfo: { name: 'events-client', version: '1.0' },
+        capabilities: { tasks: {}, extensions: { 'io.modelcontextprotocol/events': {} } },
+      })
+      expect(init.error).toBeUndefined()
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const nav = await proc.request('tools/call', { name: 'webpage_navigate', arguments: { session_id: 'tab-1', url: 'https://example.com/' } })
+      expect(nav.result?.['isError']).toBe(false)
+      const call = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const taskId = String(call.result?.['taskId'] ?? '')
+      expect(taskId).not.toBe('')
+      const event = await proc.waitFor(m => m.method === 'notifications/events' && (m.params?.['name'] === 'task.completed') && ((m.params?.['data'] as Record<string, unknown> | undefined)?.['taskId'] === taskId))
+      expect(typeof event.params?.['sessionId']).toBe('string')
+      expect(event.params?.['cursor']).toBeTypeOf('number')
+      expect(proc.messages.some(m => m.method === 'notifications/tasks')).toBe(false)
+      const result = await proc.request('tasks/result', { taskId })
+      expect(textOf(result.result)).toContain('"done":true')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('未声明 tasks 的客户端同步拿完整结果，不返回任务句柄', async () => {
+    const ctx = await startServer('all')
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18',
+        clientInfo: { name: 'plain-client', version: '1.0' },
+        capabilities: {},
+      })
+      expect(init.error).toBeUndefined()
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const call = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      expect(call.result?.['taskId']).toBeUndefined()
+      expect(call.result?.['isError']).toBe(false)
+      expect(textOf(call.result)).toContain('"done":true')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+})
+
+describe('CLI events 命令', () => {
+  it('支持 --since/--wait 命中事件返回 0，--timeout 超时返回 1', async () => {
+    const ctx = await startServer('all')
+    try {
+      const runCli = (args: string[]): ChildProcessWithoutNullStreams & { stdoutText: () => string; stderrText: () => string; done: Promise<number | null> } => {
+        const child = spawn(process.execPath, [
+          '--import', 'tsx', '--input-type=module', '-e',
+          "import('./src/peripheral/cli.ts').then(async m => { process.exitCode = await m.main(process.argv.slice(1)) })",
+          '--', ...args,
+        ], { cwd: process.cwd(), env: ctx.env, stdio: ['pipe', 'pipe', 'pipe'] })
+        children.push(child)
+        let stdoutText = ''
+        let stderrText = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', (chunk: string) => { stdoutText += chunk })
+        child.stderr.on('data', (chunk: string) => { stderrText += chunk })
+        const done = new Promise<number | null>(resolve => { child.on('exit', code => resolve(code)) })
+        return Object.assign(child, { stdoutText: () => stdoutText, stderrText: () => stderrText, done })
+      }
+      const alias = 'cli-events-alias'
+      const sessionFile = join(ctx.identity.sessionRoot, 'inst', `${alias}.json`)
+      const listener = runCli(['--instance', 'inst', '--session', alias, 'events', '--since', '0', '--wait', 'download.completed', '--timeout', '4000'])
+      const deadline = Date.now() + 3000
+      while (!existsSync(sessionFile) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30))
+      expect(existsSync(sessionFile)).toBe(true)
+      await new Promise(resolve => setTimeout(resolve, 250))
+      const trigger = runCli(['--instance', 'inst', '--session', alias, '--json', 'call', 'webpage_download', JSON.stringify({ session_id: 'tab-1', action: 'listen' })])
+      expect(await trigger.done).toBe(0)
+      expect(await listener.done).toBe(0)
+      const lines = listener.stdoutText().trim().split(/\r?\n/u).filter(line => line.trim() !== '')
+      const event = JSON.parse(lines.at(-1)!) as Record<string, unknown>
+      expect(event['name']).toBe('download.completed')
+      expect(event['sessionId']).toBeTypeOf('string')
+      expect(event['data']).toMatchObject({ tab: '#ab-1', name: 'download.txt', bytes: 3 })
+
+      const timedOut = runCli(['--instance', 'inst', '--session', alias, 'events', '--since', '0', '--wait', 'tab.crashed', '--timeout', '150'])
+      expect(await timedOut.done).toBe(1)
+      expect(timedOut.stderrText()).toContain('超时')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+})

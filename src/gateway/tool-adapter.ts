@@ -83,6 +83,7 @@ export async function executeSharedTool(input: {
     height?: number
   }>
   readonly imagePolicy?: 'path' | 'image' | 'both'
+  readonly recordStore?: unknown
 }): Promise<AdapterResult> {
   const { definition, args, ownerId, signal } = input
   const token = Symbol('webops-gateway-exec')
@@ -92,6 +93,8 @@ export async function executeSharedTool(input: {
     parent: { token },
     signal,
     token,
+    gatewayManaged: true,
+    ...(input.recordStore === undefined ? {} : { webopsRecordStore: input.recordStore }),
     ...(saveImage === undefined ? {} : { saveImage }),
   } as unknown as ToolRunContext
 
@@ -187,9 +190,12 @@ function mergeImageArtifactInfo(
   policy: 'path' | 'image' | 'both',
 ): GatewayContentBlock[] {
   if (policy === 'path') return content.filter(block => block.type !== 'image')
-  const image = artifacts.find(artifact => artifact.mime.startsWith('image/'))
-  if (image === undefined) return content
-  return content.map(block => block.type === 'image'
-    ? { type: 'image', mimeType: image.mime, artifactPath: image.path }
-    : block)
+  const images = artifacts.filter(artifact => artifact.mime.startsWith('image/'))
+  if (images.length === 0) return content
+  let imageIndex = 0
+  return content.map(block => {
+    if (block.type !== 'image') return block
+    const image = images[imageIndex++]
+    return image === undefined ? block : { type: 'image', mimeType: image.mime, artifactPath: image.path }
+  })
 }

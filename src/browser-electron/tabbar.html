@@ -141,6 +141,14 @@
     background: var(--accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center;
   }
   #navbar #gateway-toggle .badge[hidden] { display: none; }
+  #elicitation-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
+    display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px;
+    background: var(--bg-active); border-top: 1px solid var(--accent); color: var(--fg);
+  }
+  #elicitation-bar[hidden] { display: none; }
+  #elicitation-message { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  #elicitation-action { flex: 0 0 auto; height: 26px; padding: 0 12px; border: 0; border-radius: 6px; cursor: pointer; background: var(--accent); color: #fff; font: inherit; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -168,6 +176,10 @@
         <path d="M10 6.5V10l2.4 1.6" />
       </svg>
     </button>
+  </div>
+  <div id="elicitation-bar" hidden>
+    <span id="elicitation-message"></span>
+    <button id="elicitation-action" type="button">完成后点击交还 Agent</button>
   </div>
 <script>
   const bar = document.getElementById('bar')
@@ -300,6 +312,27 @@
     gatewayToggle.setAttribute('aria-expanded', String(Boolean(state?.open)))
   })
   gatewayToggle.addEventListener('click', () => { window.dshTabBar?.gatewayOpen() })
+
+  const elicitationBar = document.getElementById('elicitation-bar')
+  const elicitationMessage = document.getElementById('elicitation-message')
+  const elicitationAction = document.getElementById('elicitation-action')
+  let currentElicitation = null
+  window.dshTabBar?.onElicitation((prompt) => {
+    currentElicitation = prompt ?? null
+    if (currentElicitation === null) {
+      elicitationBar.hidden = true
+      elicitationMessage.textContent = ''
+      return
+    }
+    elicitationBar.hidden = false
+    elicitationMessage.textContent = currentElicitation.message ?? ''
+    elicitationMessage.title = currentElicitation.message ?? ''
+    elicitationAction.textContent = currentElicitation.label ?? '完成后点击交还 Agent'
+  })
+  elicitationAction.addEventListener('click', () => {
+    if (currentElicitation === null) return
+    window.dshTabBar?.elicitationAction(currentElicitation.id, currentElicitation.kind === 'human_takeover' ? 'released' : 'accept')
+  })
 
   controlButton.addEventListener('click', () => {
     if (control.tabId === '') return

@@ -72,10 +72,13 @@ export function buildCatalogView(
   const tools: GatewayToolDescriptor[] = []
   const warnings: string[] = []
   for (const [name, definition] of [...definitions.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    if (isExternallyAllowed(name, definitions, allow)) {
+    if (name === 'webpage_tools') continue
+    // 外部 MCP 静态暴露完整 webpage_* 业务工具族；敏感工具不再从目录隐藏，调用时再走静态白名单或原位审批。
+    if (name.startsWith('webpage_') || isExternallyAllowed(name, definitions, allow)) {
       tools.push(toolDescriptor(name, definition))
-    } else if (SENSITIVE.has(name)) {
-      warnings.push(`${name} 未获得外部授权，未包含在目录中。`)
+    }
+    if (SENSITIVE.has(name) && !isExternallyAllowed(name, definitions, allow)) {
+      warnings.push(`${name} 未获得外部静态授权，调用时需要宿主审批或会被拒绝。`)
     }
   }
   return {

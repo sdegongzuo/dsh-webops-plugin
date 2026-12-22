@@ -6,10 +6,17 @@ import { readDiscoveryFile, isValidTokenFormat } from './discovery.ts'
 import {
   GATEWAY_PROTOCOL_VERSION,
   type GatewayCatalogView,
+  type GatewayClientCapabilities,
   type GatewayDiscoveryFile,
+  type GatewayEdgeEvent,
+  type GatewayElicitationAction,
+  type GatewayElicitationRequest,
+  type GatewayElicitationStatus,
   type GatewayHealth,
   type GatewayInvokeResponse,
   type GatewaySessionInfo,
+  type GatewayTaskHandle,
+  type GatewayTaskView,
 } from './types.ts'
 
 const INSTANCE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
@@ -243,6 +250,39 @@ export interface SessionCallResult {
   readonly body: unknown
 }
 
+export type ElicitationStatusResponse = GatewayElicitationStatus & {
+  readonly elicitation?: GatewayElicitationRequest
+  readonly createdAt?: number
+  readonly expiresAt?: number
+}
+
+function validateTaskView(raw: unknown): GatewayTaskView {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new GatewayClientError('任务响应格式错误。', 'GATEWAY_PROTOCOL_ERROR')
+  }
+  const view = raw as Record<string, unknown>
+  const status = view['status']
+  if (typeof view['taskId'] !== 'string' || typeof view['startedAt'] !== 'number'
+    || typeof view['tool'] !== 'string' || typeof view['summary'] !== 'string'
+    || (status !== 'working' && status !== 'completed' && status !== 'failed' && status !== 'cancelled')) {
+    throw new GatewayClientError('任务响应字段无效。', 'GATEWAY_PROTOCOL_ERROR')
+  }
+  return view as unknown as GatewayTaskView
+}
+
+function validateElicitationStatus(raw: unknown): ElicitationStatusResponse {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new GatewayClientError('原位交互响应格式错误。', 'GATEWAY_PROTOCOL_ERROR')
+  }
+  const view = raw as Record<string, unknown>
+  const status = view['status']
+  if (typeof view['id'] !== 'string'
+    || (status !== 'pending' && status !== 'completed' && status !== 'failed' && status !== 'declined' && status !== 'expired')) {
+    throw new GatewayClientError('原位交互响应字段无效。', 'GATEWAY_PROTOCOL_ERROR')
+  }
+  return view as unknown as ElicitationStatusResponse
+}
+
 export class GatewayClient {
   readonly discovered: DiscoveredGateway
 
@@ -296,6 +336,7 @@ export class GatewayClient {
     clientType: 'mcp' | 'cli'
     displayName: string
     alias?: string
+    clientCapabilities?: GatewayClientCapabilities
     signal?: AbortSignal
   }): Promise<GatewaySessionInfo> {
     const raw = await httpJson<unknown>({
@@ -307,6 +348,7 @@ export class GatewayClient {
         clientType: input.clientType,
         displayName: input.displayName,
         ...(input.alias === undefined ? {} : { alias: input.alias }),
+        ...(input.clientCapabilities === undefined ? {} : { clientCapabilities: input.clientCapabilities }),
       },
       timeoutMs: CONTROL_TIMEOUT_MS,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -344,18 +386,20 @@ export class GatewayClient {
     tool: string
     args: Record<string, unknown>
     screenshotPolicy?: 'path' | 'image' | 'both'
+    asyncMode?: 'auto' | 'sync'
     signal?: AbortSignal
-  }): Promise<GatewayInvokeResponse> {
+  }): Promise<GatewayInvokeResponse | GatewayTaskHandle> {
     const raw = await httpJson<unknown>({
       file: this.file,
       method: 'POST',
-      path: '/invoke',
+      path: '/v1/invoke',
       token: input.token,
       body: {
         requestId: input.requestId,
         tool: input.tool,
         args: input.args,
         ...(input.screenshotPolicy === undefined ? {} : { screenshotPolicy: input.screenshotPolicy }),
+        ...(input.asyncMode === undefined ? {} : { asyncMode: input.asyncMode }),
       },
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
@@ -363,6 +407,14 @@ export class GatewayClient {
       throw new GatewayClientError('调用回执格式错误。', 'GATEWAY_PROTOCOL_ERROR')
     }
     const response = raw as Partial<GatewayInvokeResponse> & Record<string, unknown>
+    const rawStatus = (response as Record<string, unknown>)['status']
+    if (typeof response['taskId'] === 'string' && response.ok === undefined && rawStatus === 'working') {
+      if (typeof response['startedAt'] !== 'number'
+        || typeof response['tool'] !== 'string' || typeof response['summary'] !== 'string') {
+        throw new GatewayClientError('任务句柄缺少必需字段。', 'GATEWAY_PROTOCOL_ERROR')
+      }
+      return response as unknown as GatewayTaskHandle
+    }
     if (typeof response.ok !== 'boolean' || typeof response.requestId !== 'string'
       || (response.dispatchState !== 'not_dispatched' && response.dispatchState !== 'dispatched' && response.dispatchState !== 'unknown')) {
       throw new GatewayClientError('调用回执缺少必需字段。', 'GATEWAY_PROTOCOL_ERROR')
@@ -371,6 +423,185 @@ export class GatewayClient {
       throw new GatewayClientError('调用回执请求编号不匹配。', 'GATEWAY_PROTOCOL_ERROR')
     }
     return response as GatewayInvokeResponse
+  }
+
+  async getTask(token: string, taskId: string, signal?: AbortSignal): Promise<GatewayTaskView> {
+    const raw = await httpJson<unknown>({
+      file: this.file,
+      method: 'GET',
+      path: `/v1/tasks/${encodeURIComponent(taskId)}`,
+      token,
+      timeoutMs: CONTROL_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return validateTaskView(raw)
+  }
+
+  async cancelTask(token: string, taskId: string, signal?: AbortSignal): Promise<GatewayTaskView> {
+    const raw = await httpJson<unknown>({
+      file: this.file,
+      method: 'POST',
+      path: `/v1/tasks/${encodeURIComponent(taskId)}/cancel`,
+      token,
+      body: {},
+      timeoutMs: 10_000,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return validateTaskView(raw)
+  }
+
+  async getElicitation(token: string, id: string, signal?: AbortSignal): Promise<ElicitationStatusResponse> {
+    const raw = await httpJson<unknown>({
+      file: this.file,
+      method: 'GET',
+      path: `/v1/elicitations/${encodeURIComponent(id)}`,
+      token,
+      timeoutMs: CONTROL_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return validateElicitationStatus(raw)
+  }
+
+  async respondElicitation(
+    token: string,
+    id: string,
+    body: { action: GatewayElicitationAction; content?: Record<string, unknown> },
+    signal?: AbortSignal,
+  ): Promise<ElicitationStatusResponse> {
+    const raw = await httpJson<unknown>({
+      file: this.file,
+      method: 'POST',
+      path: `/v1/elicitations/${encodeURIComponent(id)}/respond`,
+      token,
+      body: { action: body.action, ...(body.content === undefined ? {} : { content: body.content }) },
+      timeoutMs: 120_000,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return validateElicitationStatus(raw)
+  }
+
+  async streamEvents(options: {
+    readonly token: string
+    readonly since?: number
+    readonly sessionId?: string
+    readonly names?: readonly string[]
+    readonly lastEventId?: string
+    readonly signal?: AbortSignal
+    readonly onOpen?: () => void
+    readonly onEvent: (event: GatewayEdgeEvent) => void
+  }): Promise<void> {
+    const params = new URLSearchParams()
+    if (options.since !== undefined) params.set('since', String(options.since))
+    if (options.sessionId !== undefined) params.set('sessionId', options.sessionId)
+    if (options.names !== undefined && options.names.length > 0) params.set('names', options.names.join(','))
+    const query = params.toString()
+    const path = `/v1/events/stream${query === '' ? '' : `?${query}`}`
+    const requestPath = path
+    const signal = options.signal
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted === true) {
+        resolve()
+        return
+      }
+      let settled = false
+      let buffer = ''
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = (): void => {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const finish = (error?: GatewayClientError): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (error === undefined) resolve()
+        else reject(error)
+      }
+      const dispatchFrame = (frame: string): void => {
+        const dataLines: string[] = []
+        for (const line of frame.split(/\r?\n/u)) {
+          if (line.startsWith(':')) continue
+          if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+        }
+        if (dataLines.length === 0) return
+        let parsed: unknown
+        try { parsed = JSON.parse(dataLines.join('\n')) } catch { return }
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return
+        const event = parsed as Partial<GatewayEdgeEvent>
+        if (typeof event.eventId !== 'string' || typeof event.cursor !== 'number' || typeof event.name !== 'string') return
+        try { options.onEvent(event as GatewayEdgeEvent) } catch { }
+      }
+      const req = request({
+        host: '127.0.0.1',
+        port: this.file.port,
+        path: requestPath,
+        method: 'GET',
+        agent: false,
+        headers: {
+          Host: `127.0.0.1:${String(this.file.port)}`,
+          Authorization: `Bearer ${options.token}`,
+          Accept: 'text/event-stream',
+          ...(options.lastEventId === undefined ? {} : { 'Last-Event-ID': options.lastEventId }),
+        },
+      }, response => {
+        const status = response.statusCode ?? 0
+        if (status < 200 || status >= 300) {
+          const chunks: Buffer[] = []
+          response.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+          response.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8')
+            let code = `GATEWAY_HTTP_${String(status)}`
+            let message = `事件流请求失败（HTTP ${String(status)}）`
+            try {
+              const parsed = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } }
+              if (typeof parsed.error?.code === 'string') code = parsed.error.code
+              if (typeof parsed.error?.message === 'string') message = parsed.error.message
+            } catch { }
+            finish(new GatewayClientError(message, code, { status }))
+          })
+          response.on('error', () => { finish(new GatewayClientError('读取事件流错误响应失败。', 'GATEWAY_OFFLINE')) })
+          return
+        }
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+        if (settled) { response.resume(); return }
+        try { options.onOpen?.() } catch { }
+        response.setEncoding('utf8')
+        response.on('data', (chunk: string) => {
+          buffer += chunk
+          for (;;) {
+            const match = /\r?\n\r?\n/u.exec(buffer)
+            if (match === null) break
+            const frame = buffer.slice(0, match.index)
+            buffer = buffer.slice(match.index + match[0].length)
+            dispatchFrame(frame)
+          }
+          if (buffer.length > 2 * 1024 * 1024) buffer = ''
+        })
+        response.on('end', () => { finish() })
+        response.on('error', () => {
+          if (signal?.aborted === true) finish()
+          else finish(new GatewayClientError('事件流连接中断。', 'GATEWAY_OFFLINE'))
+        })
+      })
+      const onAbort = (): void => {
+        req.destroy()
+        finish()
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      timer = setTimeout(() => {
+        req.destroy()
+        finish(new GatewayClientError('连接事件流超时。', 'GATEWAY_TIMEOUT'))
+      }, CONTROL_TIMEOUT_MS)
+      timer.unref?.()
+      req.on('error', (error: NodeJS.ErrnoException) => {
+        if (signal?.aborted === true || settled) { finish(); return }
+        const code = error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET' || error.code === 'EPIPE'
+          ? 'GATEWAY_OFFLINE'
+          : 'GATEWAY_TRANSPORT_ERROR'
+        finish(new GatewayClientError(code === 'GATEWAY_OFFLINE' ? '事件流连接不可达。' : `事件流传输失败：${error.message}`, code))
+      })
+      req.end()
+    })
   }
 
   async releaseSession(token: string, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {

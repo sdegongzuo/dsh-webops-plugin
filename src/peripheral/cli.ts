@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { GatewayClient, GatewayClientError, listInstances, resolveInstanceId } from '../gateway/client.ts'
+import { formatGatewayHintBlock } from '../gateway/hint-engine.ts'
 import {
   ensureCliSession,
   loadStoredSession,
@@ -11,11 +12,13 @@ import {
 } from '../gateway/session-store.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 import { GATEWAY_GUIDANCE, GATEWAY_UNTRUSTED_NOTICE, type GatewayInvokeResponse } from '../gateway/types.ts'
+import type { GatewayTaskHandle } from '../gateway/types.ts'
 
 const VALUE_FLAGS = new Set([
   'instance', 'session', 'source', 'screenshot', 'view', 'section', 'max-lines', 'ref',
   'region-ref', 'action', 'scope', 'handoff-code', 'tab', 'args', 'code', 'result-id', 'offset',
   'mode', 'export-as', 'max-ops',
+  'since', 'wait', 'timeout',
 ])
 const BOOLEAN_FLAGS = new Set([
   'json', 'help', 'version', 'new-tab', 'observe', 'full-page', 'full', 'incremental',
@@ -95,6 +98,7 @@ function printHelp(out: (line: string) => void): void {
   out('  screenshot [--ref <ref>] [--full-page]')
   out('  execute <code> [--mode ...] [--result-id ...] [--offset N]')
   out('  tabs [--scope held|available]')
+  out('  events [--since <cursor>] [--wait <name>] [--timeout <ms>]')
   out('  call <工具名> [JSON 参数 | --args JSON | 从 stdin 读取 JSON]')
   out('  release            释放当前 CLI 会话持有的标签')
   out('')
@@ -130,6 +134,8 @@ function printInvokeResponse(response: GatewayInvokeResponse, policy: string, js
     for (const text of texts) out(text)
     const saved = (response.artifacts ?? []).find(artifact => artifact.mime.startsWith('image/'))
     if (saved !== undefined) formatArtifact(saved, policy, out)
+    const hintBlock = formatGatewayHintBlock(response.hints ?? [])
+    if (hintBlock !== undefined) out(hintBlock)
     return 0
   }
   if (texts.length > 0) {
@@ -140,7 +146,12 @@ function printInvokeResponse(response: GatewayInvokeResponse, policy: string, js
   if (response.error?.recovery !== undefined) err(`恢复建议：${response.error.recovery}`)
   if (response.dispatchState === 'unknown') err('派发状态：unknown — 结果未知，请先查看页面，不要自动重放。')
   else err(`派发状态：${response.dispatchState}`)
+  const hintBlock = formatGatewayHintBlock(response.hints ?? [])
+  if (hintBlock !== undefined) err(hintBlock)
   return 1
+}
+function isTaskHandle(value: GatewayInvokeResponse | GatewayTaskHandle): value is GatewayTaskHandle {
+  return 'taskId' in value && !('ok' in value)
 }
 
 const MUTATING_OR_ANY_TOOL_HELP = '未知工具：使用 webops tools 查看当前实例允许的目录。'
@@ -249,6 +260,11 @@ export async function main(argv: readonly string[]): Promise<number> {
           screenshotPolicy,
           signal: controller.signal,
         })
+        if (isTaskHandle(response)) {
+          if (json) out(JSON.stringify(response, null, 2))
+          else out(`后台任务 ${response.taskId}：${response.tool}（${response.status}）`)
+          return 0
+        }
         if (updateTab && response.ok && response.data !== null && typeof response.data === 'object') {
           const sessionId = (response.data as Record<string, unknown>)['session_id']
           if (typeof sessionId === 'string' && sessionId.length > 0) updateStoredLastTab(instance, alias, sessionId, env)
@@ -259,6 +275,73 @@ export async function main(argv: readonly string[]): Promise<number> {
       }
     }
 
+    if (command === 'events') {
+        const sinceRaw = flagString(parsed, 'since')
+        let sinceValue: number | undefined
+        if (sinceRaw !== undefined) {
+          const parsedSince = Number(sinceRaw)
+          if (!Number.isInteger(parsedSince) || parsedSince < 0) {
+            err('--since 必须是非负整数游标')
+            return 1
+          }
+          sinceValue = parsedSince
+        }
+        const waitName = flagString(parsed, 'wait')
+        const timeoutRaw = flagString(parsed, 'timeout')
+        let timeoutMs = 30000
+        if (timeoutRaw !== undefined) {
+          const parsedTimeout = Number(timeoutRaw)
+          if (!Number.isFinite(parsedTimeout) || parsedTimeout <= 0) {
+            err('--timeout 必须是正数毫秒')
+            return 1
+          }
+          timeoutMs = Math.floor(parsedTimeout)
+        }
+        const eventAbort = new AbortController()
+        const onMainAbort = (): void => { eventAbort.abort() }
+        controller.signal.addEventListener('abort', onMainAbort, { once: true })
+        let timedOut = false
+        let matched = false
+        let streamEnded = false
+        const timer = setTimeout(() => {
+          timedOut = true
+          eventAbort.abort()
+        }, timeoutMs)
+        timer.unref?.()
+        const heartbeatInterval = Math.max(250, Math.min(15000, stored.heartbeatIntervalMs ?? 5000))
+        const heartbeatTimer = setInterval(() => {
+          void client.heartbeat(stored.token).catch(() => undefined)
+        }, heartbeatInterval)
+        heartbeatTimer.unref?.()
+        try {
+          await client.streamEvents({
+            token: stored.token,
+            ...(sinceValue === undefined ? {} : { since: sinceValue }),
+            ...(waitName === undefined ? {} : { names: [waitName] }),
+            signal: eventAbort.signal,
+            onEvent: (event) => {
+              out(JSON.stringify(event))
+              if (waitName !== undefined) {
+                matched = true
+                eventAbort.abort()
+              }
+            },
+          })
+          streamEnded = true
+        } finally {
+          controller.signal.removeEventListener('abort', onMainAbort)
+          clearTimeout(timer)
+          clearInterval(heartbeatTimer)
+        }
+        if (waitName !== undefined && !matched) {
+          err(timedOut
+            ? `等待事件 ${waitName} 超时（${String(timeoutMs)}ms）`
+            : `事件流已结束，未收到事件 ${waitName}`)
+          return 1
+        }
+        if (waitName === undefined && !timedOut && streamEnded && !interrupted) return 0
+        return interrupted ? 130 : 0
+    }
     if (command === 'open') {
       const url = args[0]
       if (url === undefined) {

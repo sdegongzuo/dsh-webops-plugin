@@ -2,23 +2,37 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { GatewayClient, GatewayClientError, listInstances } from '../gateway/client.ts'
+import { formatGatewayHintBlock } from '../gateway/hint-engine.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 import {
   GATEWAY_UNTRUSTED_NOTICE,
   type GatewayCatalogView,
+  type GatewayClientCapabilities,
+  type GatewayEdgeEvent,
+  type GatewayElicitationAction,
+  type GatewayElicitationKind,
+  type GatewayElicitationRequest,
   type GatewayInvokeResponse,
+  type GatewayTaskHandle,
+  type GatewayTaskView,
 } from '../gateway/types.ts'
 import { toolInputSchema, toolMcpDescription } from './schema.ts'
 
 const RETRY_OFFLINE_MS = 5000
 const HEARTBEAT_MS = 15000
 const RELEASE_TIMEOUT_MS = 2500
+const EVENT_RECONNECT_MS = 1000
+const TASK_POLL_MS = 250
+const ELICITATION_POLL_MS = 250
+const ELICITATION_WAIT_TIMEOUT_MS = 120_000
 
 interface RpcRequest {
   readonly jsonrpc?: string
   readonly id?: string | number | null
   readonly method?: string
   readonly params?: Record<string, unknown>
+  readonly result?: unknown
+  readonly error?: unknown
 }
 
 interface ActiveSession {
@@ -27,6 +41,31 @@ interface ActiveSession {
   readonly bootId: string
   expiresAt: number
   lastTab?: string
+}
+
+interface NormalizedClientCapabilities extends GatewayClientCapabilities {
+  readonly tasks: boolean
+  readonly elicitation: boolean
+  readonly elicitationModes: { readonly url: boolean; readonly form: boolean }
+  readonly events: boolean
+}
+
+interface OutgoingRequest {
+  readonly resolve: (result: unknown) => void
+  readonly reject: (error: Error) => void
+}
+
+interface PendingCall {
+  readonly controller: AbortController
+  taskId?: string
+}
+
+interface TaskEntry {
+  readonly handle: GatewayTaskHandle
+  readonly callId?: string | number
+  view?: GatewayTaskView | undefined
+  watcher?: ReturnType<typeof setInterval> | undefined
+  polling: boolean
 }
 
 function writeFrame(frame: unknown): void {
@@ -50,6 +89,50 @@ export function singleFlight<T>(run: () => Promise<T>): () => Promise<T> {
   }
 }
 
+export function parseClientCapabilities(raw: unknown): NormalizedClientCapabilities {
+  const caps = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+  const extensions = caps['extensions'] !== null && typeof caps['extensions'] === 'object'
+    ? caps['extensions'] as Record<string, unknown> : {}
+  const experimental = caps['experimental'] !== null && typeof caps['experimental'] === 'object'
+    ? caps['experimental'] as Record<string, unknown> : {}
+  const hasTaskExtension = extensions['io.modelcontextprotocol/tasks'] !== undefined
+    || experimental['io.modelcontextprotocol/tasks'] !== undefined
+  const hasEventExtension = extensions['io.modelcontextprotocol/events'] !== undefined
+    || extensions['io.modelcontextprotocol/edge'] !== undefined
+    || experimental['io.modelcontextprotocol/events'] !== undefined
+    || experimental['io.modelcontextprotocol/edge'] !== undefined
+  const tasks = typeof caps['tasks'] === 'boolean' ? caps['tasks'] : caps['tasks'] !== undefined || hasTaskExtension
+  const events = typeof caps['events'] === 'boolean' ? caps['events'] : caps['events'] !== undefined || hasEventExtension
+  const rawElicitation = caps['elicitation']
+  let elicitation = false
+  let url = false
+  let form = true
+  if (typeof rawElicitation === 'boolean') {
+    elicitation = rawElicitation
+    if (!elicitation) form = false
+  } else if (rawElicitation !== undefined && rawElicitation !== null) {
+    elicitation = true
+    if (typeof rawElicitation === 'object' && !Array.isArray(rawElicitation)) {
+      const modes = rawElicitation as Record<string, unknown>
+      const hasUrl = Object.hasOwn(modes, 'url')
+      const hasForm = Object.hasOwn(modes, 'form')
+      url = hasUrl
+      form = hasForm || !hasUrl
+    }
+  }
+  return { tasks, elicitation, elicitationModes: { url, form }, events }
+}
+
+function capabilitySignature(caps: NormalizedClientCapabilities): string {
+  return JSON.stringify([caps.tasks, caps.elicitation, caps.elicitationModes.url, caps.elicitationModes.form, caps.events])
+}
+
+function isTaskHandle(value: unknown): value is GatewayTaskHandle {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return record['ok'] === undefined && typeof record['taskId'] === 'string' && record['status'] === 'working'
+}
+
 function responseText(response: GatewayInvokeResponse, mcp: boolean): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = []
   const isError = !response.ok
@@ -61,9 +144,6 @@ function responseText(response: GatewayInvokeResponse, mcp: boolean): { content:
     for (const block of texts) content.push({ type: 'text', text: block.text })
   } else if (response.error !== undefined) {
     content.push({ type: 'text', text: `错误 [${response.error.code}]: ${response.error.message}` })
-  }
-  if (!response.ok && response.error?.recovery !== undefined) {
-    content.push({ type: 'text', text: `恢复建议：${response.error.recovery}` })
   }
   if (!response.ok && response.error !== undefined && response.error.action_sent !== undefined) {
     content.push({ type: 'text', text: `action_sent=${response.error.action_sent}` })
@@ -83,7 +163,63 @@ function responseText(response: GatewayInvokeResponse, mcp: boolean): { content:
       content.push({ type: 'text', text: `artifact: ${artifact.path} (${artifact.mime}, ${String(artifact.bytes)} bytes)` })
     }
   }
+  if (response.hints !== undefined && response.hints.length > 0) {
+    const hintBlock = formatGatewayHintBlock(response.hints)
+    if (hintBlock !== undefined) content.push({ type: 'text', text: hintBlock })
+  }
   return { content, isError }
+}
+
+function taskHandleResult(handle: GatewayTaskHandle): Record<string, unknown> {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(handle) }],
+    isError: false,
+    taskId: handle.taskId,
+    status: handle.status,
+    startedAt: handle.startedAt,
+    tool: handle.tool,
+    summary: handle.summary,
+    task: { ...handle },
+  }
+}
+
+function mapClientElicitationAction(
+  result: unknown,
+  kind: GatewayElicitationKind,
+  isErrorResponse: boolean,
+): { action: GatewayElicitationAction; content?: Record<string, unknown> } {
+  if (isErrorResponse) return { action: 'cancel' }
+  const record = result !== null && typeof result === 'object' && !Array.isArray(result)
+    ? result as Record<string, unknown> : {}
+  const content = record['content'] !== null && typeof record['content'] === 'object' && !Array.isArray(record['content'])
+    ? record['content'] as Record<string, unknown> : undefined
+  const actionRaw = typeof record['action'] === 'string'
+    ? record['action']
+    : typeof content?.['action'] === 'string' ? content['action'] : undefined
+  const decisionRaw = typeof record['decision'] === 'string'
+    ? record['decision']
+    : typeof content?.['decision'] === 'string' ? content['decision'] : undefined
+  const base = { ...(content === undefined ? {} : { content }) }
+  if (kind === 'tool_approval') {
+    if (decisionRaw === 'allow_once' || decisionRaw === 'allow_session' || decisionRaw === 'deny') {
+      return { action: decisionRaw, ...base }
+    }
+    if (actionRaw === 'allow_once' || actionRaw === 'allow_session' || actionRaw === 'deny') {
+      return { action: actionRaw, ...base }
+    }
+    if (actionRaw === 'accept' || actionRaw === 'allow') return { action: 'allow_once', ...base }
+    if (actionRaw === 'decline') return { action: 'decline', ...base }
+    if (actionRaw === 'cancel') return { action: 'cancel', ...base }
+    return { action: 'deny', ...base }
+  }
+  if (actionRaw === 'accept' || actionRaw === 'released' || actionRaw === 'allow_once' || actionRaw === 'allow_session') {
+    return { action: 'accept', ...base }
+  }
+  if (actionRaw === 'decline' || actionRaw === 'deny') return { action: 'decline', ...base }
+  if (actionRaw === 'cancel') return { action: 'cancel', ...base }
+  if (decisionRaw === 'allow_once' || decisionRaw === 'allow_session') return { action: 'accept', ...base }
+  if (decisionRaw === 'deny') return { action: 'decline', ...base }
+  return { action: 'decline', ...base }
 }
 
 export async function runMcp(): Promise<void> {
@@ -93,28 +229,47 @@ export async function runMcp(): Promise<void> {
   let session: ActiveSession | undefined
   let online = false
   let onlineCatalog: (GatewayCatalogView & { protocolVersion: number; bootId: string }) | undefined
-  let advertisedHash = ''
   let initialized = false
   let clientName = 'MCP'
   let refreshTimer: ReturnType<typeof setInterval> | undefined
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined
   let shuttingDown = false
-  let ensureSessionInFlight: Promise<ActiveSession | undefined> | undefined
-  const pending = new Map<string | number, AbortController>()
+  let ensureSessionInFlight: { bootId: string; promise: Promise<ActiveSession | undefined> } | undefined
+  let negotiatedCapabilities: NormalizedClientCapabilities = {
+    tasks: false, elicitation: false, elicitationModes: { url: false, form: true }, events: false,
+  }
+  let negotiatedSignature = capabilitySignature(negotiatedCapabilities)
+  let lastCursor: number | undefined
+  let lastBootId: string | undefined
+  let eventAbort: AbortController | undefined
+  let eventReconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let clientRequestSeq = 0
+  const pending = new Map<string | number, PendingCall>()
+  const outgoing = new Map<string | number, OutgoingRequest>()
+  const tasks = new Map<string, TaskEntry>()
+  const notifiedTasks = new Set<string>()
 
   const currentCatalog = (): GatewayCatalogView => onlineCatalog ?? STATIC_CATALOG
 
-  const sendListChanged = (): void => {
-    if (!initialized) return
-    writeFrame({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
-  }
-
   const clearSession = (): void => {
     session = undefined
+    eventAbort?.abort()
+    eventAbort = undefined
+    if (eventReconnectTimer !== undefined) {
+      clearTimeout(eventReconnectTimer)
+      eventReconnectTimer = undefined
+    }
   }
 
   const stopTimer = (timer: ReturnType<typeof setInterval> | undefined): void => {
     if (timer !== undefined) clearInterval(timer)
+  }
+
+  const stopTaskWatcher = (entry: TaskEntry): void => {
+    if (entry.watcher !== undefined) {
+      clearInterval(entry.watcher)
+      entry.watcher = undefined
+    }
   }
 
   const refreshOnline = singleFlight(async (): Promise<void> => {
@@ -124,11 +279,11 @@ export async function runMcp(): Promise<void> {
       const catalog = await next.tools()
       client = next
       online = true
-      const hash = `${catalog.bootId}:${catalog.schemaHash}`
-      if (advertisedHash !== '' && advertisedHash !== hash) sendListChanged()
-      advertisedHash = hash
       onlineCatalog = catalog
-      // 重启或代次变化后旧会话不能复用。
+      if (lastBootId !== undefined && lastBootId !== next.file.bootId) {
+        lastCursor = undefined
+      }
+      lastBootId = next.file.bootId
       if (session !== undefined && session.bootId !== next.file.bootId) clearSession()
       await ensureSession(next)
       if (refreshTimer !== undefined) {
@@ -141,20 +296,39 @@ export async function runMcp(): Promise<void> {
         online = false
         client = undefined
       }
-      if (session !== undefined && !online) clearSession()
+      if (session !== undefined) clearSession()
     }
   })
 
   const ensureSession = async (activeClient: GatewayClient): Promise<ActiveSession | undefined> => {
     if (session !== undefined && session.bootId === activeClient.file.bootId) return session
-    if (ensureSessionInFlight !== undefined) {
-      await ensureSessionInFlight
-      if (session !== undefined && session.bootId === activeClient.file.bootId) return session
-      return ensureSession(activeClient)
+    const bootId = activeClient.file.bootId
+    if (ensureSessionInFlight !== undefined && ensureSessionInFlight.bootId === bootId) {
+      await ensureSessionInFlight.promise
+      if (session !== undefined && session.bootId === bootId) return session
+      return undefined
     }
-    const pendingSession = (async (): Promise<ActiveSession | undefined> => {
+    const flight: { bootId: string; promise: Promise<ActiveSession | undefined> } = {
+      bootId,
+      promise: Promise.resolve(undefined),
+    }
+    const promise = (async (): Promise<ActiveSession | undefined> => {
       try {
-        const info = await activeClient.createSession({ clientType: 'mcp', displayName: clientName })
+        let info: { token: string; sessionId: string; bootId: string; expiresAt: number } | undefined
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const signatureAtStart = negotiatedSignature
+          const created = await activeClient.createSession({
+            clientType: 'mcp',
+            displayName: clientName,
+            clientCapabilities: negotiatedCapabilities,
+          })
+          if (negotiatedSignature === signatureAtStart) {
+            info = created
+            break
+          }
+          try { await activeClient.releaseSession(created.token, AbortSignal.timeout(1000)) } catch { }
+        }
+        if (info === undefined) return undefined
         session = {
           token: info.token,
           sessionId: info.sessionId,
@@ -165,16 +339,18 @@ export async function runMcp(): Promise<void> {
           heartbeatTimer = setInterval(() => { void heartbeat() }, HEARTBEAT_MS)
           heartbeatTimer.unref?.()
         }
+        startEventStreamIfNeeded(activeClient, session)
         return session
       } catch {
         clearSession()
         return undefined
       } finally {
-        ensureSessionInFlight = undefined
+        if (ensureSessionInFlight === flight) ensureSessionInFlight = undefined
       }
     })()
-    ensureSessionInFlight = pendingSession
-    return pendingSession
+    flight.promise = promise
+    ensureSessionInFlight = flight
+    return promise
   }
 
   const heartbeat = async (): Promise<void> => {
@@ -211,6 +387,306 @@ export async function runMcp(): Promise<void> {
     }],
   })
 
+  const handleEdgeEvent = (event: GatewayEdgeEvent): void => {
+    try {
+      writeFrame({ jsonrpc: '2.0', method: 'notifications/events', params: event })
+    } catch { }
+    if (event.name === 'task.completed' || event.name === 'task.failed') {
+      const taskId = event.data['taskId']
+      if (typeof taskId === 'string') {
+        notifiedTasks.add(taskId)
+        const task = tasks.get(taskId)
+        if (task !== undefined) {
+          const status = typeof event.data['status'] === 'string'
+            ? event.data['status'] as GatewayTaskView['status']
+            : (event.name === 'task.completed' ? 'completed' : 'failed')
+          const view: GatewayTaskView = {
+            taskId,
+            status,
+            startedAt: task.handle.startedAt,
+            tool: task.handle.tool,
+            summary: task.handle.summary,
+            ...(typeof event.data['dispatchState'] === 'string' ? { dispatchState: event.data['dispatchState'] as GatewayInvokeResponse['dispatchState'] } : {}),
+            ...(typeof event.data['result_id'] === 'string' ? { result_id: event.data['result_id'] } : {}),
+            ...(typeof event.data['errorCode'] === 'string' ? { errorCode: event.data['errorCode'] } : {}),
+          }
+          task.view = view
+          stopTaskWatcher(task)
+          if (task.callId !== undefined) pending.delete(task.callId)
+        }
+      }
+    }
+  }
+
+  const startEventStreamIfNeeded = (activeClient: GatewayClient, activeSession: ActiveSession): void => {
+    if (!negotiatedCapabilities.events || shuttingDown || client === undefined) return
+    eventAbort?.abort()
+    const controller = new AbortController()
+    eventAbort = controller
+    const scheduleReconnect = (): void => {
+      if (shuttingDown || controller.signal.aborted || !negotiatedCapabilities.events) return
+      if (session === undefined || session.sessionId !== activeSession.sessionId) return
+      if (eventReconnectTimer !== undefined) return
+      eventReconnectTimer = setTimeout(() => {
+        eventReconnectTimer = undefined
+        if (!shuttingDown && online && client !== undefined && session !== undefined) {
+          startEventStreamIfNeeded(client, session)
+        }
+      }, EVENT_RECONNECT_MS)
+      eventReconnectTimer.unref?.()
+    }
+    void activeClient.streamEvents({
+      token: activeSession.token,
+      ...(lastCursor === undefined ? {} : { since: lastCursor }),
+      sessionId: activeSession.sessionId,
+      signal: controller.signal,
+      onEvent: (event) => {
+        if (event.cursor > (lastCursor ?? 0)) lastCursor = event.cursor
+        handleEdgeEvent(event)
+      },
+    }).then(() => { scheduleReconnect() }, (error) => {
+      if (error instanceof GatewayClientError && (error.code === 'GATEWAY_OFFLINE' || error.code === 'GATEWAY_TRANSPORT_ERROR')) {
+        online = false
+        client = undefined
+      }
+      scheduleReconnect()
+    })
+  }
+
+  const emitTaskNotification = (view: GatewayTaskView): void => {
+    const taskId = view.taskId
+    if (notifiedTasks.has(taskId)) return
+    notifiedTasks.add(taskId)
+    if (negotiatedCapabilities.events) return
+    writeFrame({
+      jsonrpc: '2.0',
+      method: 'notifications/tasks',
+      params: {
+        name: view.status === 'completed' ? 'task.completed' : 'task.failed',
+        taskId,
+        status: view.status,
+        summary: view.summary,
+        tool: view.tool,
+        ...(view.result_id === undefined ? {} : { result_id: view.result_id }),
+        ...(view.errorCode === undefined ? {} : { errorCode: view.errorCode }),
+        ...(view.errorMessage === undefined ? {} : { errorMessage: view.errorMessage }),
+      },
+    })
+  }
+
+  const startTaskWatcher = (activeClient: GatewayClient, activeSession: ActiveSession, taskId: string): void => {
+    const entry = tasks.get(taskId)
+    if (entry === undefined) return
+    stopTaskWatcher(entry)
+    entry.watcher = setInterval(() => {
+      if (entry.polling || shuttingDown) return
+      entry.polling = true
+      void (async () => {
+        try {
+          if (client === undefined || session === undefined) return
+          const view = await activeClient.getTask(activeSession.token, taskId, AbortSignal.timeout(4000))
+          entry.view = view
+          if (view.status !== 'working') {
+            stopTaskWatcher(entry)
+            emitTaskNotification(view)
+            if (entry.callId !== undefined) pending.delete(entry.callId)
+          }
+        } catch (error) {
+          if (error instanceof GatewayClientError && (error.code === 'GATEWAY_TASK_NOT_FOUND' || error.code === 'GATEWAY_SESSION_RELEASED')) {
+            stopTaskWatcher(entry)
+          }
+        } finally {
+          entry.polling = false
+        }
+      })()
+    }, TASK_POLL_MS)
+    entry.watcher.unref?.()
+  }
+
+  const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(new GatewayClientError('请求已取消', 'GATEWAY_ABORTED')); return }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
+    timer.unref?.()
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      reject(new GatewayClientError('请求已取消', 'GATEWAY_ABORTED'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+
+  const requestElicitation = (params: Record<string, unknown>, signal: AbortSignal): {
+    promise: Promise<{ result?: unknown; error?: unknown }>
+    cancel: (reason: string) => void
+    id: string
+  } => {
+    const requestId = `elc-${String(++clientRequestSeq)}-${randomBytes(4).toString('hex')}`
+    let settle!: (value: { result?: unknown; error?: unknown }) => void
+    const promise = new Promise<{ result?: unknown; error?: unknown }>(resolve => { settle = resolve })
+    const entry: OutgoingRequest = {
+      resolve: value => { settle({ result: value }) },
+      reject: error => { settle({ error: { code: -32000, message: error.message } }) },
+    }
+    outgoing.set(requestId, entry)
+    const onAbort = (): void => {
+      const current = outgoing.get(requestId)
+      if (current === undefined) return
+      outgoing.delete(requestId)
+      try {
+        writeFrame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'request cancelled' } })
+      } catch { }
+      current.reject(new Error('请求已取消'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.finally(() => { signal.removeEventListener('abort', onAbort) }).catch(() => undefined)
+    writeFrame({ jsonrpc: '2.0', id: requestId, method: 'elicitation/create', params })
+    return {
+      promise,
+      id: requestId,
+      cancel: (reason: string) => {
+        const current = outgoing.get(requestId)
+        if (current === undefined) return
+        outgoing.delete(requestId)
+        try {
+          writeFrame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason } })
+        } catch { }
+        current.resolve({ cancelled: true })
+      },
+    }
+  }
+
+  const waitGatewayElicitation = async (
+    activeClient: GatewayClient,
+    token: string,
+    elicitationId: string,
+    signal: AbortSignal,
+  ): Promise<GatewayInvokeResponse | GatewayTaskHandle> => {
+    const deadline = Date.now() + ELICITATION_WAIT_TIMEOUT_MS
+    for (;;) {
+      if (signal.aborted) throw new GatewayClientError('请求已取消', 'GATEWAY_ABORTED')
+      const status = await activeClient.getElicitation(token, elicitationId, signal)
+      if (status.status !== 'pending') {
+        if (status.request !== undefined) return status.request
+        const errorCode = status.errorCode ?? 'GATEWAY_ELICITATION_FAILED'
+        const errorMessage = status.errorMessage ?? '原位交互未返回结果。'
+        return {
+          ok: false,
+          requestId: '',
+          dispatchState: 'not_dispatched',
+          content: [{ type: 'text', text: errorMessage }],
+          error: { code: errorCode, message: errorMessage, dispatchState: 'not_dispatched' },
+        }
+      }
+      if (Date.now() > deadline) {
+        throw new GatewayClientError('等待原位交互结果超时。', 'GATEWAY_ELICITATION_TIMEOUT')
+      }
+      await sleep(ELICITATION_POLL_MS, signal)
+    }
+  }
+
+  const resolveElicitation = async (
+    request: GatewayElicitationRequest,
+    activeClient: GatewayClient,
+    activeSession: ActiveSession,
+    signal: AbortSignal,
+  ): Promise<GatewayInvokeResponse | GatewayTaskHandle> => {
+    if (!negotiatedCapabilities.elicitation) {
+      const status = await activeClient.respondElicitation(activeSession.token, request.id, { action: 'deny' }, signal)
+      if (status.request !== undefined) return status.request
+      return waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
+    }
+    const modes = negotiatedCapabilities.elicitationModes
+    const gatewayModes = request.modes
+    const useUrl = modes.url && (gatewayModes === undefined || gatewayModes.includes('url'))
+    const params: Record<string, unknown> = useUrl
+      ? {
+        mode: 'url',
+        message: request.message,
+        url: request.url ?? `dsh://webops/elicitation/${request.id}`,
+        elicitationId: request.id,
+      }
+      : {
+        mode: 'form',
+        message: request.message,
+        requestedSchema: request.requestedSchema ?? { type: 'object', properties: {} },
+        elicitationId: request.id,
+      }
+    const outgoingRequest = requestElicitation(params, signal)
+    const clientTask = outgoingRequest.promise.then(response => ({ kind: 'client' as const, response }))
+    const gatewayTask = waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
+      .then(response => ({ kind: 'gateway' as const, response }))
+    let winner: { kind: 'client'; response: { result?: unknown; error?: unknown } } | { kind: 'gateway'; response: GatewayInvokeResponse | GatewayTaskHandle }
+    try {
+      winner = await Promise.race([clientTask, gatewayTask])
+    } catch (error) {
+      outgoingRequest.cancel('gateway request failed')
+      throw error
+    }
+    if (winner.kind === 'gateway') {
+      outgoingRequest.cancel('gateway already resolved')
+      return winner.response
+    }
+    if (winner.response.error !== undefined) {
+      const status = await activeClient.respondElicitation(activeSession.token, request.id, { action: 'cancel' }, signal)
+      if (status.request !== undefined) return status.request
+      return waitGatewayElicitation(activeClient, activeSession.token, request.id, signal)
+    }
+    const mapped = mapClientElicitationAction(winner.response.result, request.kind, false)
+    let status = await activeClient.respondElicitation(
+      activeSession.token,
+      request.id,
+      { action: mapped.action, ...(mapped.content === undefined ? {} : { content: mapped.content }) },
+      signal,
+    )
+    while (status.status === 'pending') {
+      await sleep(ELICITATION_POLL_MS, signal)
+      status = await activeClient.getElicitation(activeSession.token, request.id, signal)
+    }
+    if (status.request !== undefined) return status.request
+    const errorCode = status.errorCode ?? 'GATEWAY_ELICITATION_FAILED'
+    const errorMessage = status.errorMessage ?? '原位交互未返回结果。'
+    return {
+      ok: false,
+      requestId: '',
+      dispatchState: 'not_dispatched',
+      content: [{ type: 'text', text: errorMessage }],
+      error: { code: errorCode, message: errorMessage, dispatchState: 'not_dispatched' },
+    }
+  }
+
+  const writeInvokeResult = async (
+    id: string | number | null | undefined,
+    value: GatewayInvokeResponse | GatewayTaskHandle,
+    activeClient: GatewayClient,
+    activeSession: ActiveSession,
+    signal: AbortSignal,
+    callId?: string | number,
+  ): Promise<void> => {
+    let finalValue = value
+    let guard = 0
+    while (!isTaskHandle(finalValue) && finalValue.status === 'elicitation_required' && finalValue.elicitation !== undefined && guard < 8) {
+      guard += 1
+      finalValue = await resolveElicitation(finalValue.elicitation, activeClient, activeSession, signal)
+    }
+    if (isTaskHandle(finalValue)) {
+      const entry: TaskEntry = { handle: finalValue, ...(callId === undefined ? {} : { callId }), polling: false }
+      tasks.set(finalValue.taskId, entry)
+      startTaskWatcher(activeClient, activeSession, finalValue.taskId)
+      if (callId !== undefined) {
+        const pendingCall = pending.get(callId)
+        if (pendingCall !== undefined) pendingCall.taskId = finalValue.taskId
+      }
+      writeFrame({ jsonrpc: '2.0', id, result: taskHandleResult(finalValue) })
+      return
+    }
+    if (finalValue.ok && finalValue.data !== null && typeof finalValue.data === 'object') {
+      const sessionId = (finalValue.data as Record<string, unknown>)['session_id']
+      if (typeof sessionId === 'string') activeSession.lastTab = sessionId
+    }
+    const { content, isError } = responseText(finalValue, true)
+    writeFrame({ jsonrpc: '2.0', id, result: { content, isError } })
+  }
+
   const handleCall = async (id: string | number | null | undefined, params: Record<string, unknown>): Promise<void> => {
     const name = params['name']
     const rawArgs = normalizeToolCallArguments(params['arguments'])
@@ -229,23 +705,30 @@ export async function runMcp(): Promise<void> {
       return
     }
     const controller = new AbortController()
-    const key = id ?? randomBytes(6).toString('hex')
-    if (id !== null && id !== undefined) pending.set(id, controller)
+    const callId = id ?? undefined
+    if (callId !== undefined) pending.set(callId, { controller })
     try {
-      const response = await client.invoke({
+      const rawResponse = await client.invoke({
         token: active.token,
         requestId: randomBytes(12).toString('hex'),
         tool: name,
         args: rawArgs,
         screenshotPolicy: 'image',
+        asyncMode: negotiatedCapabilities.tasks ? 'auto' : 'sync',
         signal: controller.signal,
       })
-      if (response.ok && response.data !== null && typeof response.data === 'object') {
-        const sessionId = (response.data as Record<string, unknown>)['session_id']
-        if (typeof sessionId === 'string') active.lastTab = sessionId
+      if (isTaskHandle(rawResponse)) {
+        const entry: TaskEntry = { handle: rawResponse, ...(callId === undefined ? {} : { callId }), polling: false }
+        tasks.set(rawResponse.taskId, entry)
+        startTaskWatcher(client, active, rawResponse.taskId)
+        if (callId !== undefined) {
+          const pendingCall = pending.get(callId)
+          if (pendingCall !== undefined) pendingCall.taskId = rawResponse.taskId
+        }
+        writeFrame({ jsonrpc: '2.0', id, result: taskHandleResult(rawResponse) })
+        return
       }
-      const { content, isError } = responseText(response, true)
-      writeFrame({ jsonrpc: '2.0', id, result: { content, isError } })
+      await writeInvokeResult(id, rawResponse, client, active, controller.signal, callId)
     } catch (error) {
       if (error instanceof GatewayClientError && error.code === 'GATEWAY_ABORTED') {
         writeFrame({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: '调用已取消；若操作已派发，结果可能未知，请先查看页面和调用记录。' }] } })
@@ -260,7 +743,105 @@ export async function runMcp(): Promise<void> {
       }
       writeFrame({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `调用失败：${error instanceof Error ? error.message : String(error)}` }] } })
     } finally {
-      if (id !== null && id !== undefined) pending.delete(id)
+      if (callId !== undefined) {
+        const entry = pending.get(callId)
+        if (entry !== undefined && entry.taskId === undefined) pending.delete(callId)
+      }
+    }
+  }
+
+  const resolveTaskId = (params: Record<string, unknown>): string | undefined => {
+    const direct = params['taskId']
+    if (typeof direct === 'string' && direct.length > 0) return direct
+    const task = params['task']
+    if (task !== null && typeof task === 'object' && !Array.isArray(task)) {
+      const nested = (task as Record<string, unknown>)['taskId']
+      if (typeof nested === 'string' && nested.length > 0) return nested
+    }
+    return undefined
+  }
+
+  const handleTaskMethod = async (id: string | number | undefined, method: string, params: Record<string, unknown>): Promise<void> => {
+    const taskId = resolveTaskId(params)
+    if (taskId === undefined) {
+      writeFrame({ jsonrpc: '2.0', id, error: { code: -32602, message: 'taskId 参数无效' } })
+      return
+    }
+    if (!online || client === undefined) await refreshOnline()
+    if (!online || client === undefined) {
+      writeFrame({ jsonrpc: '2.0', id, error: { code: -32603, message: '网关离线' } })
+      return
+    }
+    const active = await ensureSession(client)
+    if (active === undefined) {
+      writeFrame({ jsonrpc: '2.0', id, error: { code: -32603, message: '无法建立网关会话' } })
+      return
+    }
+    try {
+      if (method === 'tasks/get') {
+        const view = await client.getTask(active.token, taskId)
+        const entry = tasks.get(taskId)
+        if (entry !== undefined) {
+          entry.view = view
+          if (view.status !== 'working') stopTaskWatcher(entry)
+        }
+        writeFrame({ jsonrpc: '2.0', id, result: view })
+        return
+      }
+      if (method === 'tasks/cancel') {
+        const view = await client.cancelTask(active.token, taskId)
+        const entry = tasks.get(taskId)
+        if (entry !== undefined) {
+          entry.view = view
+          stopTaskWatcher(entry)
+        }
+        if (view.status !== 'working') emitTaskNotification(view)
+        writeFrame({ jsonrpc: '2.0', id, result: view })
+        return
+      }
+      // tasks/result
+      let view = tasks.get(taskId)?.view
+      if (view === undefined || (view.status !== 'working' && view.result === undefined)) {
+        view = await client.getTask(active.token, taskId)
+        const entry = tasks.get(taskId)
+        if (entry !== undefined) entry.view = view
+      }
+      if (view.status === 'working') {
+        writeFrame({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ taskId: view.taskId, status: view.status, error: '任务尚未完成' }) }],
+            isError: false,
+            taskId: view.taskId,
+            status: view.status,
+          },
+        })
+        return
+      }
+      const result = view.result
+      if (result !== undefined && result.ok !== undefined) {
+        const { content, isError } = responseText(result, true)
+        writeFrame({ jsonrpc: '2.0', id, result: { content, isError, taskId: view.taskId, status: view.status } })
+        return
+      }
+      const message = view.errorMessage ?? view.errorCode ?? (view.status === 'cancelled' ? '任务已取消' : `任务状态：${view.status}`)
+      writeFrame({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: message }],
+          isError: view.status !== 'completed',
+          taskId: view.taskId,
+          status: view.status,
+        },
+      })
+    } catch (error) {
+      writeFrame({
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+      })
     }
   }
 
@@ -277,7 +858,16 @@ export async function runMcp(): Promise<void> {
     }
     const id = message.id
     const method = message.method
-    if (method === undefined) return
+    if (method === undefined) {
+      if (id !== undefined && id !== null && outgoing.has(id)) {
+        const entry = outgoing.get(id)
+        outgoing.delete(id)
+        if (entry === undefined) return
+        if (message.error !== undefined) entry.reject(new Error(typeof message.error === 'string' ? message.error : JSON.stringify(message.error)))
+        else entry.resolve(message.result ?? null)
+      }
+      return
+    }
     if (method === 'notifications/initialized') {
       initialized = true
       void refreshOnline()
@@ -286,8 +876,15 @@ export async function runMcp(): Promise<void> {
     if (method === 'notifications/cancelled') {
       const requestId = message.params?.['requestId']
       if (typeof requestId === 'string' || typeof requestId === 'number') {
-        pending.get(requestId)?.abort()
-        pending.delete(requestId)
+        const entry = pending.get(requestId)
+        if (entry !== undefined) {
+          if (entry.taskId !== undefined && client !== undefined && session !== undefined) {
+            void client.cancelTask(session.token, entry.taskId).catch(() => undefined)
+          } else {
+            entry.controller.abort()
+          }
+          pending.delete(requestId)
+        }
       }
       return
     }
@@ -296,6 +893,17 @@ export async function runMcp(): Promise<void> {
       if (info !== null && typeof info === 'object' && typeof (info as { name?: unknown }).name === 'string') {
         clientName = (info as { name: string }).name.slice(0, 32) || 'MCP'
       }
+      const nextCaps = parseClientCapabilities(message.params?.['capabilities'] ?? message.params?.['clientCapabilities'])
+      const nextSignature = capabilitySignature(nextCaps)
+      if (nextSignature !== negotiatedSignature) {
+        const previous = session
+        if (previous !== undefined) {
+          clearSession()
+          if (client !== undefined) void client.releaseSession(previous.token, AbortSignal.timeout(1000)).catch(() => undefined)
+        }
+      }
+      negotiatedCapabilities = nextCaps
+      negotiatedSignature = nextSignature
       const requested = message.params?.['protocolVersion']
       const protocolVersion = typeof requested === 'string' ? requested : '2024-11-05'
       writeFrame({
@@ -303,7 +911,11 @@ export async function runMcp(): Promise<void> {
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: { listChanged: true } },
+          capabilities: {
+            tools: {},
+            tasks: { list: {}, cancel: {} },
+            extensions: { 'io.modelcontextprotocol/tasks': {} },
+          },
           serverInfo: { name: 'webops-mcp', version: '0.1.0' },
           instructions: [currentCatalog().untrustedNotice, currentCatalog().guidance].join('\n'),
         },
@@ -336,6 +948,11 @@ export async function runMcp(): Promise<void> {
       void handleCall(id, params)
       return
     }
+    if (method === 'tasks/get' || method === 'tasks/result' || method === 'tasks/cancel') {
+      const params = message.params !== null && typeof message.params === 'object' ? message.params : {}
+      void handleTaskMethod(typeof id === 'string' || typeof id === 'number' ? id : undefined, method, params)
+      return
+    }
     if (id !== undefined) {
       writeFrame({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } })
     }
@@ -355,7 +972,17 @@ export async function runMcp(): Promise<void> {
     shuttingDown = true
     stopTimer(refreshTimer)
     stopTimer(heartbeatTimer)
-    for (const controller of pending.values()) controller.abort()
+    if (eventReconnectTimer !== undefined) clearTimeout(eventReconnectTimer)
+    eventAbort?.abort()
+    for (const entry of tasks.values()) stopTaskWatcher(entry)
+    for (const [requestId, entry] of outgoing) {
+      outgoing.delete(requestId)
+      try {
+        writeFrame({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId, reason: 'server shutting down' } })
+      } catch { }
+      entry.reject(new Error('server shutting down'))
+    }
+    for (const entry of pending.values()) entry.controller.abort()
     pending.clear()
     const activeClient = client
     const activeSession = session

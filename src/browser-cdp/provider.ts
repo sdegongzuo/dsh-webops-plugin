@@ -364,6 +364,12 @@ export class CdpBrowserProvider implements BrowserProvider {
     return () => { this.controlListeners.delete(listener) }
   }
 
+  controlMeta(targetId: string): { readonly url?: string; readonly title?: string; readonly epoch?: number } | undefined {
+    const session = this.sessions.get(targetId)
+    if (session === undefined) return undefined
+    return { url: session.url, title: session.title, epoch: session.refs.currentEpoch }
+  }
+
   protected registerCreatedSession(targetId: string, openerTargetId: string): boolean {
     if (!this.sessions.has(openerTargetId)) return false
     return [...this.createdListeners].some(listener => listener(targetId, openerTargetId))

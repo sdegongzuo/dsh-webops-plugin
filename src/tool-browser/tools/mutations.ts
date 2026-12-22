@@ -360,7 +360,7 @@ export function registerMutations(
     networkSummary: enabled.networkSummary === true,
     consoleSummary: enabled.consoleSummary === true,
     description:
-      'click/hover/drag/hold/scroll (action required; no observe on scroll). hold presses primary button for duration_ms (default 500); always released on failure. opened_tabs lists new tabs. '
+      'Click/hover/drag/hold/scroll trusted mouse input (action required; no observe on scroll); hold duration_ms default 500, released on failure; opened_tabs lists new tabs. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -449,20 +449,20 @@ export function registerMutations(
     networkSummary: enabled.networkSummary === true,
     consoleSummary: enabled.consoleSummary === true,
     description:
-      'Trusted touch via CDP Input.dispatchTouchEvent (isTrusted=true, pointerType=touch): tap, long_press (default 650ms), swipe (to_ref or delta_x/y; default 200ms). Synthetic events are not trusted. opened_tabs lists new tabs. '
+      'Trusted CDP touch (tap, long_press default 650ms, swipe to_ref or delta_x/y default 200ms; pointerType=touch); synthetic events untrusted; opened_tabs lists new tabs. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['tap', 'long_press', 'swipe'] },
       ref: { type: 'string', required: true, description: 'Touch target ref.' },
       duration_ms: { type: 'integer', description: 'long_press 默认650；swipe 默认200。' },
-      to_ref: { type: 'string', description: 'swipe 目标。' },
-      delta_x: { type: 'number', description: 'swipe px。' },
-      delta_y: { type: 'number', description: 'swipe px。' },
-      from_x: { type: 'number', description: 'swipe 起点比例。' },
-      from_y: { type: 'number', description: 'swipe 起点比例。' },
-      to_x: { type: 'number', description: 'swipe 终点比例。' },
-      to_y: { type: 'number', description: 'swipe 终点比例。' },
+      to_ref: { type: 'string' },
+      delta_x: { type: 'number' },
+      delta_y: { type: 'number' },
+      from_x: { type: 'number' },
+      from_y: { type: 'number' },
+      to_x: { type: 'number' },
+      to_y: { type: 'number' },
       ...POST_ACTION_PARAMETERS,
     },
     timeoutMs: BROWSER_WAIT_TIMEOUT_MS,
@@ -508,7 +508,7 @@ export function registerMutations(
     networkSummary: enabled.networkSummary === true,
     consoleSummary: enabled.consoleSummary === true,
     description:
-      'fill/select/compose/press (action required). fill replaces ("" clears, contenteditable); compose types non-empty via IME (compositionend is isTrusted=false; steps[] progressive candidates <=32 total, cancel:true keeps text, value optional with steps); press named key/ASCII. '
+      'Type/fill/select/press page forms (action required): fill/select/compose/press. fill replaces ("" clears, contenteditable); compose uses IME (isTrusted=false; steps[]<=32, cancel:true keeps text); press named key/ASCII. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,
@@ -588,7 +588,7 @@ export function registerMutations(
     name: 'webpage_wait',
     action: 'wait',
     description:
-      '等恰好一种条件：time_ms/text(本轮独有完成文本,一次等待可同时确认提交)/ref/url/until="stable"；timeout_ms默认10s上限30s,超时satisfied=false。附观察。'
+      'Wait for 恰好一种条件 (time_ms/text/ref/url/until="stable"): text=本轮独有完成文本,一次等待可同时确认提交; timeout_ms默认10s上限30s, 超时satisfied=false. 附观察. '
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,

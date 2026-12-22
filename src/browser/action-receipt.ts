@@ -65,6 +65,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_WINDOW_INPUT_TIMEOUT: { actionSent: 'false', retry: 'retry' },
   BROWSER_WINDOW_INPUT_REVOKED: { actionSent: 'unknown', retry: 'reobserve' },
   BROWSER_JAVASCRIPT_DIALOG: { actionSent: 'unknown', retry: 'never' },
+  BROWSER_RECORDS_UNAVAILABLE: { actionSent: 'false', retry: 'never' },
 }
 
 export function receiptFor(

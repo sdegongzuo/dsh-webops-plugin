@@ -58,9 +58,7 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
   ctx.tools.register(defineTool({
     name: WEBPAGE_LOADER_TOOL,
     description:
-      'Load extra webpage tools by name (stay available in this conversation): '
-      + 'webpage_find (search cache/full text); webpage_element (ref box/centre/highlight); '
-      + 'webpage_screenshot; webpage_debug (console/network); webpage_dialog; webpage_upload (local files by path, incl. custom pickers); webpage_download. Load only needed.',
+      'Load extra webpage tools by name: webpage_find, webpage_element, webpage_screenshot, webpage_debug, webpage_dialog, webpage_upload, webpage_download.',
     parameters: {
       tools: {
         type: 'array',

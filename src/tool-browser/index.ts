@@ -20,6 +20,8 @@ import { createNoticeTracker } from './common-output.ts'
 import { noteLoaded } from '../debug.ts'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { startGatewayFromPlugin } from '../gateway/runtime.ts'
+import { wrapToolExecuteForRecords } from '../gateway/record-hooks.ts'
+import { setGatewayResultReader } from '../gateway/record-store.ts'
 
 export {
   TOOL_BROWSER_SECTION_ORDER,
@@ -66,8 +68,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     get(target, property, receiver) {
       if (property === 'register') {
         return (definition: ToolDefinition) => {
-          sharedDefinitions.set(definition.name, definition)
-          return (target as { register: (def: ToolDefinition) => unknown }).register(definition)
+          const wrapped = wrapToolExecuteForRecords(definition)
+          sharedDefinitions.set(wrapped.name, wrapped)
+          return (target as { register: (def: ToolDefinition) => unknown }).register(wrapped)
         }
       }
       return Reflect.get(target, property, receiver)
@@ -144,6 +147,11 @@ export function apply(ctx: Context, config: Config = {}): void {
   const sharedResults = enabled.network && enabled.execute
     ? new ExecuteResultStore<ExecuteOutput>()
     : undefined
+  if (sharedResults !== undefined) {
+    setGatewayResultReader({
+      read: (resultId, offset, limit) => sharedResults.readUnscoped(resultId, offset, limit) as unknown as Record<string, unknown>,
+    })
+  }
   if (enabled.console || enabled.network) {
     registerDebug(toolCtx, { console: enabled.console, network: enabled.network }, sharedResults, noticeTracker)
   }
