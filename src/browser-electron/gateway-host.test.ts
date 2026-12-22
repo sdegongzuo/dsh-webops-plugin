@@ -22,10 +22,11 @@ function harness() {
   const gatewayWc = { isDestroyed: () => false, send: (ch: string, payload: Record<string, unknown>) => sent.push({ ch, payload }) }
   let gatewayOpen = false
   let returns = 0
+  const selectedTabs: string[] = []
   const host = createGatewayHost({
     ipcMain: {
       handle: (ch: string, fn: (event: Record<string, unknown>) => unknown) => handlers.set(ch, fn),
-      on: (ch: string, fn: (event: Record<string, unknown>) => void) => listeners.set(ch, fn),
+      on: (ch: string, fn: (...args: any[]) => void) => listeners.set(ch, fn as (event: Record<string, unknown>) => void),
     },
     getTabBar: () => ({ webContents: tabBarWc }),
     getActiveTab: () => ({ isGatewayTab: gatewayOpen }),
@@ -33,9 +34,10 @@ function harness() {
     openGatewayTab: () => { gatewayOpen = true },
     closeGatewayTab: () => { gatewayOpen = false },
     returnFromGatewayTab: () => { returns += 1 },
+    selectTab: (tabId: string) => { selectedTabs.push(tabId) },
     controlState: () => ({ holder: 'agent' }),
   })
-  return { host, handlers, listeners, sent, tabBarWc, gatewayWc, isGatewayOpen: () => gatewayOpen, returns: () => returns, setGatewayOpen: (value: boolean) => { gatewayOpen = value } }
+  return { host, handlers, listeners, sent, tabBarWc, gatewayWc, isGatewayOpen: () => gatewayOpen, returns: () => returns, selectedTabs, setGatewayOpen: (value: boolean) => { gatewayOpen = value } }
 }
 
 const sample = (overrides: Record<string, unknown> = {}) => ({
@@ -115,6 +117,13 @@ describe('gateway host bridge', () => {
     expect(h.returns()).toBe(0)
     back({ sender: h.gatewayWc, senderFrame: trustedFrame })
     expect(h.returns()).toBe(1)
+    // 只有可信内部页且 tabId 符合 /^t[0-9]+$/ 才能跳转标签。
+    const select = h.listeners.get('dsh-gateway-select-tab') as (event: Record<string, unknown>, tabId: unknown) => void
+    select({ sender: h.gatewayWc, senderFrame: { url: 'https://example.com/' } }, 't3')
+    select({ sender: h.gatewayWc, senderFrame: trustedFrame }, '../bad')
+    select({ sender: h.gatewayWc, senderFrame: trustedFrame }, 't-1')
+    select({ sender: h.gatewayWc, senderFrame: trustedFrame }, 't3')
+    expect(h.selectedTabs).toEqual(['t3'])
   })
 
   it('normalizes malformed raw state without throwing', () => {

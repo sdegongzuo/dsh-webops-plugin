@@ -82,7 +82,7 @@ describe('记录系统脱敏与持久化', () => {
       title: '<b>登录</b>',
       intent: expect.stringContaining('password=[redacted]'),
     })
-    expect(lod0.tabs[0]!.lastActions).toHaveLength(2)
+    expect(lod0.tabs[0]!.lastActions).toHaveLength(1)
     expect(lod0.tabs[0]!.lastActions[0]!.tool).toBe('webpage_input')
     const lod1 = restarted.readLod1()
     expect(lod1.total).toBe(2)

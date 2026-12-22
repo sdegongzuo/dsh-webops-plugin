@@ -4,6 +4,8 @@ import { createInterface } from 'node:readline'
 import { GatewayClient, GatewayClientError, listInstances } from '../gateway/client.ts'
 import { formatGatewayHintBlock, neutralizeGatewayHintTags } from '../gateway/hint-engine.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
+import { SHORT_UNTRUSTED_NOTICE } from '../tool-browser/common-output.ts'
+import { UNTRUSTED_PAGE_CONTENT_NOTICE } from '../tool-browser/config.ts'
 import {
   GATEWAY_UNTRUSTED_NOTICE,
   type GatewayCatalogView,
@@ -133,7 +135,46 @@ function isTaskHandle(value: unknown): value is GatewayTaskHandle {
   return record['ok'] === undefined && typeof record['taskId'] === 'string' && record['status'] === 'working'
 }
 
-function responseText(response: GatewayInvokeResponse, mcp: boolean): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
+const LOCAL_PLUGIN_VERSION = (() => {
+  try {
+    const parsed = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: unknown }
+    return typeof parsed.version === 'string' ? parsed.version : undefined
+  } catch {
+    return undefined
+  }
+})()
+
+/** MCP 已在 initialize.instructions 全局下发 untrustedNotice，工具回执内不再重复附带长/短英文套话。 */
+export function stripRedundantUntrustedNotice(text: string): string {
+  return text
+    .replaceAll(`\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`, '')
+    .replaceAll(`\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`, '')
+    .replaceAll(UNTRUSTED_PAGE_CONTENT_NOTICE, '')
+    .replaceAll(`\n\n${SHORT_UNTRUSTED_NOTICE}`, '')
+    .replaceAll(`\n${SHORT_UNTRUSTED_NOTICE}`, '')
+    .replaceAll(SHORT_UNTRUSTED_NOTICE, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trimEnd()
+}
+
+export function detectGatewayMismatch(input: {
+  readonly localSchemaHash: string
+  readonly remoteSchemaHash?: string
+  readonly localVersion?: string
+  readonly remoteVersion?: string
+}): string | undefined {
+  const diffs: string[] = []
+  if (input.localVersion !== undefined && input.remoteVersion !== undefined && input.localVersion !== input.remoteVersion) {
+    diffs.push(`版本不一致（MCP=${input.localVersion}，网关=${input.remoteVersion}）`)
+  }
+  if (input.remoteSchemaHash !== undefined && input.remoteSchemaHash !== input.localSchemaHash) {
+    diffs.push(`schemaHash 不一致（MCP=${input.localSchemaHash.slice(0, 8)}，网关=${input.remoteSchemaHash.slice(0, 8)}）`)
+  }
+  if (diffs.length === 0) return undefined
+  return `检测到 WebOps MCP 与目标网关存在${diffs.join('，')}；如刚部署更新，请重启 MCP 宿主或目标实例后重试。`
+}
+
+function responseText(response: GatewayInvokeResponse, mcp: boolean, extraNotice?: string): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = []
   const isError = !response.ok
   if (response.dispatchState === 'unknown') {
@@ -142,7 +183,10 @@ function responseText(response: GatewayInvokeResponse, mcp: boolean): { content:
   const texts = (response.content ?? []).filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
   if (texts.length > 0) {
     // 网页内容属不可信数据；中性化其中的伪造 <gateway_hint> 标签，避免宿主拼接文本块后与可信提示轨混淆。
-    for (const block of texts) content.push({ type: 'text', text: neutralizeGatewayHintTags(block.text) })
+    for (const block of texts) {
+      const cleaned = mcp ? stripRedundantUntrustedNotice(neutralizeGatewayHintTags(block.text)) : neutralizeGatewayHintTags(block.text)
+      if (cleaned.length > 0) content.push({ type: 'text', text: cleaned })
+    }
   } else if (response.error !== undefined) {
     content.push({ type: 'text', text: `错误 [${response.error.code}]: ${response.error.message}` })
   }
@@ -164,8 +208,12 @@ function responseText(response: GatewayInvokeResponse, mcp: boolean): { content:
       content.push({ type: 'text', text: `artifact: ${artifact.path} (${artifact.mime}, ${String(artifact.bytes)} bytes)` })
     }
   }
-  if (response.hints !== undefined && response.hints.length > 0) {
-    const hintBlock = formatGatewayHintBlock(response.hints)
+  const mergedHints = [
+    ...(response.hints ?? []),
+    ...(extraNotice === undefined ? [] : [extraNotice]),
+  ]
+  if (mergedHints.length > 0) {
+    const hintBlock = formatGatewayHintBlock(mergedHints)
     if (hintBlock !== undefined) content.push({ type: 'text', text: hintBlock })
   }
   return { content, isError }
@@ -241,6 +289,8 @@ export async function runMcp(): Promise<void> {
   let negotiatedSignature = capabilitySignature(negotiatedCapabilities)
   let lastCursor: number | undefined
   let lastBootId: string | undefined
+  let mismatchNoticePending: string | undefined
+  const warnedMismatchBoots = new Set<string>()
   let eventAbort: AbortController | undefined
   let eventReconnectTimer: ReturnType<typeof setTimeout> | undefined
   let clientRequestSeq = 0
@@ -277,7 +327,20 @@ export async function runMcp(): Promise<void> {
     if (shuttingDown) return
     try {
       const next = await GatewayClient.connect({ ...(targetInstance === undefined ? {} : { instance: targetInstance }), env })
-      await next.tools()
+      const remoteCatalog = await next.tools()
+      const mismatch = detectGatewayMismatch({
+        localSchemaHash: STATIC_CATALOG.schemaHash,
+        remoteSchemaHash: remoteCatalog.schemaHash ?? next.file.schemaHash,
+        ...(LOCAL_PLUGIN_VERSION === undefined ? {} : { localVersion: LOCAL_PLUGIN_VERSION }),
+        remoteVersion: next.file.pluginVersion,
+      })
+      if (mismatch !== undefined && !warnedMismatchBoots.has(next.file.bootId)) {
+        warnedMismatchBoots.add(next.file.bootId)
+        mismatchNoticePending = mismatch
+        try { process.stderr.write(`[webops-mcp] ${mismatch}\n`) } catch { }
+      } else if (mismatch === undefined) {
+        mismatchNoticePending = undefined
+      }
       client = next
       online = true
       if (lastBootId !== undefined && lastBootId !== next.file.bootId) {
@@ -690,7 +753,9 @@ export async function runMcp(): Promise<void> {
       const sessionId = (finalValue.data as Record<string, unknown>)['session_id']
       if (typeof sessionId === 'string') activeSession.lastTab = sessionId
     }
-    const { content, isError } = responseText(finalValue, true)
+    const extraNotice = mismatchNoticePending
+    mismatchNoticePending = undefined
+    const { content, isError } = responseText(finalValue, true, extraNotice)
     writeFrame({ jsonrpc: '2.0', id, result: { content, isError } })
   }
 

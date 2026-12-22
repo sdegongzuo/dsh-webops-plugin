@@ -441,9 +441,9 @@ function inputParameterErrors(
     return errors
   }
   const observeOn = OBSERVE_FIELDS.some(field => args[field] !== undefined)
-  if (action === 'press' || action === 'select' || action === 'compose') errors.push(...observeParameterErrors(args, nonEmpty, range))
+  if (action === 'fill' || action === 'press' || action === 'select' || action === 'compose') errors.push(...observeParameterErrors(args, nonEmpty, range))
   else if (observeOn) {
-    errors.push('action=fill 不接受观察或等待参数。请改用 action=press / action=compose / action=select（observe=true 或 wait_text，结果区用 region_ref），或 webpage_wait(text=本轮独有完成原文, region_tail=true)，或 webpage_snapshot 的 region_tail。本次未派发任何浏览器操作。')
+    errors.push('action 不接受观察或等待参数。本次未派发任何浏览器操作。')
   }
   if (action !== 'compose') {
     if (args.steps !== undefined) errors.push('steps 仅在 action=compose 时允许')

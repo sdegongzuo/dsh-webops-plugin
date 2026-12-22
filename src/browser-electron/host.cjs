@@ -191,6 +191,7 @@ const ELEVATED_STANDBY_EXIT_MS = 2 * 60 * 1000
 const STANDBY_ABSOLUTE_HIGH_MB = 700
 const STANDBY_DELTA_HIGH_MB = 250
 const TAB_SLEEP_SWEEP_MS = 30 * 1000
+const UNOWNED_TAB_SLEEP_MS = 2 * 60 * 1000
 const STANDBY_SETTLE_CHECK_MS = 2 * 1000
 
 function stopBackgroundTimers() {
@@ -253,11 +254,16 @@ function sleepTab(entry) {
 function sweepSleepingTabs() {
   if (shell === undefined || shell.isDestroyed()) return 0
   const pressure = evaluateMemoryPressure()
+  const gatewayLive = gatewayHost?.isEnabled() === true && gatewayHost.getState().connected === true
   const candidates = selectTabsToSleep(tabs.values(), {
     activeTabId,
     now: Date.now(),
     sleepAfterMs: pressure.tabSleepMs,
     isBusy: isTabBusy,
+    ...(gatewayLive ? {
+      unownedSleepAfterMs: UNOWNED_TAB_SLEEP_MS,
+      isOwned: tabId => Boolean(gatewayHost?.getAttribution(tabId)),
+    } : {}),
   })
   let slept = 0
   for (const tabId of candidates) {
@@ -2183,6 +2189,24 @@ app.whenReady().then(() => {
     openGatewayTab,
     closeGatewayTab,
     returnFromGatewayTab,
+    selectTab: (tabId) => {
+      const target = tabs.get(tabId)
+      if (!target || isInternalTab(target)) return
+      idleController.noteActivity()
+      inputQueue.noteHumanSelect()
+      selectTarget = tabId
+      if (selectWriteActive) return
+      selectWriteActive = true
+      void inputQueue.enqueueWindowWrite(() => {
+        selectWriteActive = false
+        const chosen = selectTarget
+        selectTarget = undefined
+        if (chosen !== undefined) {
+          const entry = tabs.get(chosen)
+          if (entry && !isInternalTab(entry)) activateTab(chosen)
+        }
+      }, { kind: WRITE_HUMAN })
+    },
     controlState: () => controlStatePayload(),
   })
   ipcMain.on('dsh-video-download', (...args) => { idleController.noteActivity(); handleVideoDownload(...args) })

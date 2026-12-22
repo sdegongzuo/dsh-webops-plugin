@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeToolCallArguments, singleFlight } from './mcp.ts'
+import { detectGatewayMismatch, normalizeToolCallArguments, singleFlight, stripRedundantUntrustedNotice } from './mcp.ts'
 import { toolMcpDescription } from './schema.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
+import { SHORT_UNTRUSTED_NOTICE } from '../tool-browser/common-output.ts'
+import { UNTRUSTED_PAGE_CONTENT_NOTICE } from '../tool-browser/config.ts'
 
 describe('webops-mcp review regressions', () => {
   it('treats omitted tools/call arguments as an empty object', () => {
@@ -34,5 +36,20 @@ describe('webops-mcp review regressions', () => {
     expect(desc).toContain(execTool.description)
     expect(desc).toContain('安全说明：')
     expect(desc).not.toContain(STATIC_CATALOG.untrustedNotice)
+  })
+
+  it('stripRedundantUntrustedNotice 去掉长/短英文套话且保留正文', () => {
+    const longSample = `https://example.com/\ntitle: Example\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
+    expect(stripRedundantUntrustedNotice(longSample)).toBe('https://example.com/\ntitle: Example')
+    const shortSample = `fill done.\n${SHORT_UNTRUSTED_NOTICE}`
+    expect(stripRedundantUntrustedNotice(shortSample)).toBe('fill done.')
+  })
+
+  it('detectGatewayMismatch 识别版本与 schemaHash 偏差', () => {
+    expect(detectGatewayMismatch({ localSchemaHash: 'aaa', remoteSchemaHash: 'aaa', localVersion: '0.2.36', remoteVersion: '0.2.36' })).toBeUndefined()
+    expect(detectGatewayMismatch({ localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222', localVersion: '0.2.36', remoteVersion: '0.2.37' }))
+      .toContain('版本不一致')
+    expect(detectGatewayMismatch({ localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222' }))
+      .toContain('schemaHash 不一致')
   })
 })

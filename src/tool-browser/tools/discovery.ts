@@ -93,10 +93,9 @@ function formatLocateOutput(value: LocateOutput): string {
   const scrollFact = value.scroll_requested
     ? value.centered
       ? 'scroll=true was requested and the fresh measurement confirms the element is now centred in the viewport.'
-      : 'scroll=true was requested, but the fresh measurement does NOT show the element centred — it may still '
-        + 'be outside the viewport, or visible but off-centre (the centring did NOT take effect; a window that is '
-        + 'minimized reports a zero viewport and nothing can be centred). Do not treat the scroll as done; '
-        + 'restore/scroll explicitly or re-check.'
+      : value.in_viewport === true
+        ? 'scroll=true was requested; the element is inside the viewport, though not centred (likely bounded by the top/bottom of a short page or scroll container). No further scroll retry is needed if it is already usable.'
+        : 'scroll=true was requested, but the fresh measurement does NOT show the element in the viewport (the scroll did NOT take effect; a minimized window reports a zero viewport and nothing can be scrolled). Do not treat the scroll as done; restore/scroll explicitly or re-check.'
     : 'The box was measured fresh at call time, WITHOUT scrolling the viewport (pass scroll=true to centre it first).'
   return [
     `ref=${value.ref} is at x=${value.x} y=${value.y}, ${value.width}x${value.height} px in viewport `

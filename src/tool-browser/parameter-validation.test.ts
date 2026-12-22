@@ -186,15 +186,14 @@ describe('region_tail 参数契约（会话 07e69431）', () => {
     expect(h.dispatched).toHaveLength(1)
   })
 
-  it('fill 误传 observe 给出准确纠正路径，且明确未派发任何浏览器操作', async () => {
+  it('fill 支持 observe 参数，无效 timeout_ms 组合仍被拒绝且不派发', async () => {
     const h = mount()
-    const args = { session_id: 's1', action: 'fill', ref: 'e1', value: '你好', observe: true }
-    await expect(h.execute('webpage_input', args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
-    await expect(h.execute('webpage_input', args)).rejects.toThrow(/action=press.*webpage_wait.*region_tail/s)
-    await expect(h.execute('webpage_input', args)).rejects.toThrow('本次未派发任何浏览器操作')
-    const message = await h.execute('webpage_input', args).catch((error: unknown) => (error as Error).message)
-    expect(message).toContain('不接受观察或等待参数')
-    expect(h.dispatched).toEqual([])
+    await expect(h.execute('webpage_input', { session_id: 's1', action: 'fill', ref: 'e1', value: '你好', observe: true }))
+      .rejects.toBe(h.sentinel)
+    expect(h.dispatched).toHaveLength(1)
+    await expect(h.execute('webpage_input', { session_id: 's1', action: 'fill', ref: 'e1', value: '你好', timeout_ms: 5000 }))
+      .rejects.toThrow('BROWSER_INVALID_PARAMS')
+    expect(h.dispatched).toHaveLength(1)
   })
 
   it('webpage_wait 未知字段或仅传 timeout_ms 时给出合法示例与延时提示', async () => {

@@ -132,6 +132,8 @@
     font-size: 11.5px; white-space: nowrap;
   }
   .attr-chip code { font-family: var(--mono); color: var(--accent); font-size: 11.5px; }
+  .attr-chip-btn { font: inherit; cursor: pointer; }
+  .attr-chip-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
 
   /* 筛选栏（严格单行对齐） */
   .toolbar {
@@ -183,6 +185,21 @@
     padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--surface-sub); white-space: nowrap;
   }
   th.duration, td.duration { text-align: right; }
+  th.sortable { padding: 0; }
+  .sort-btn {
+    width: 100%; height: 100%; padding: 9px 12px; border: none; background: transparent;
+    color: inherit; font: inherit; font-weight: inherit; display: inline-flex; align-items: center; gap: 4px;
+    cursor: pointer; white-space: nowrap;
+  }
+  th.duration .sort-btn { justify-content: flex-end; }
+  .sort-btn:hover { color: var(--fg); background: var(--hover); }
+  .sort-btn[data-active="1"] { color: var(--accent); }
+  .slow-toggle {
+    height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--surface); color: var(--fg-soft); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  .slow-toggle:hover { background: var(--hover); }
+  .slow-toggle[aria-pressed="true"] { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); font-weight: 600; }
   td {
     padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: middle;
     overflow: hidden;
@@ -209,8 +226,11 @@
   .tab-chip {
     display: inline-block; font-family: var(--mono); font-size: 11.5px; padding: 1px 6px;
     border-radius: 5px; background: var(--chip); color: var(--fg-soft);
+    border: 1px solid transparent; line-height: 1.4;
   }
   .tab-chip.muted { background: transparent; color: var(--muted); padding: 0; }
+  button.tab-chip { cursor: pointer; }
+  button.tab-chip:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 
   .op-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .op-main { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -325,6 +345,7 @@
         <button class="stat-pill" type="button" data-status="error" data-tone="error">失败 <strong id="st-error">0</strong></button>
         <button class="stat-pill" type="button" data-status="human_takeover" data-tone="warn">接管 <strong id="st-takeover">0</strong></button>
         <button class="stat-pill" type="button" data-status="unknown" data-tone="warn">未知 <strong id="st-unknown">0</strong></button>
+        <button id="f-slow" class="slow-toggle" type="button" aria-pressed="false" title="仅显示耗时 ≥ 1 秒的调用">慢调用 ≥1s</button>
       </div>
       <div id="attr-bar" class="attr-bar" hidden></div>
     </div>
@@ -336,6 +357,7 @@
       <label class="filter-item">标签 <select id="f-tab"><option value="">全部</option></select></label>
       <div class="toolbar-right">
         <button id="clear-filters" type="button" hidden>清除筛选</button>
+        <button id="copy-summary" class="ghost-btn" type="button" title="复制当前筛选结果的脱敏 JSON 摘要">复制摘要</button>
         <span id="count"></span>
       </div>
     </div>
@@ -354,12 +376,12 @@
             </colgroup>
             <thead>
               <tr>
-                <th>时间</th>
+                <th id="th-time" class="sortable" aria-sort="descending"><button id="sort-time" class="sort-btn" type="button" data-active="1">时间 ▼</button></th>
                 <th>来源 · 会话</th>
                 <th>标签</th>
                 <th>操作与诊断</th>
                 <th>状态</th>
-                <th class="duration">耗时</th>
+                <th id="th-duration" class="duration sortable" aria-sort="none"><button id="sort-duration" class="sort-btn" type="button" data-active="0">耗时</button></th>
               </tr>
             </thead>
             <tbody id="rows"></tbody>
@@ -367,7 +389,7 @@
         </div>
       </section>
 
-      <p id="empty" hidden>暂无外部调用记录</p>
+      <p id="empty" hidden>本次启动尚无外部调用（重启会清空实时列表，历史记录请查 webpage_tabs(action="records")）</p>
 
       <aside id="inspector" class="inspector" hidden aria-label="调用详情">
         <div class="inspector-head">
@@ -393,7 +415,7 @@ const STATUS_OPTIONS = ['running', 'success', 'error', 'human_takeover', 'unknow
 const DISPATCH_LABEL = { not_dispatched: '未派发', dispatched: '已派发', unknown: '结果未知' }
 const EXECUTE_LABEL = { not_started: '未开始', started: '已开始', completed: '已完成', failed: '失败', unknown: '结果未知' }
 
-const state = { view: null, bootId: '', selectedId: '' }
+const state = { view: null, bootId: '', selectedId: '', slowOnly: false, sortBy: 'time', sortDir: 'desc', lastFiltered: [] }
 const rowsBox = document.getElementById('rows')
 const recordsBox = document.getElementById('records')
 const emptyBox = document.getElementById('empty')
@@ -413,7 +435,57 @@ const sourceFilter = document.getElementById('f-source')
 const statusFilter = document.getElementById('f-status')
 const tabFilter = document.getElementById('f-tab')
 const clearBtn = document.getElementById('clear-filters')
+const slowBtn = document.getElementById('f-slow')
+const copySummaryBtn = document.getElementById('copy-summary')
+const sortTimeBtn = document.getElementById('sort-time')
+const sortDurationBtn = document.getElementById('sort-duration')
+const thTime = document.getElementById('th-time')
+const thDuration = document.getElementById('th-duration')
 const statPills = [...document.querySelectorAll('#stat-pills .stat-pill')]
+
+function tabIdToRaw(tab) {
+  if (typeof tab !== 'string') return ''
+  const trimmed = tab.trim()
+  const match = /^(?:t|#)?([0-9]+)$/u.exec(trimmed)
+  return match ? 't' + match[1] : ''
+}
+function eventDurationMs(event, view) {
+  if (event.status === 'running') return Math.max(0, (Number(view?.updatedAt) || Date.now()) - (Number(event.time) || Date.now()))
+  return Number.isFinite(event.durationMs) ? event.durationMs : -1
+}
+function makeTabJumpButton(tabLabel, rawTabId, cls, title) {
+  const btn = document.createElement('button')
+  btn.type = 'button'
+  btn.className = cls
+  btn.textContent = tabLabel
+  btn.title = title || ('跳转到标签 ' + tabLabel)
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    window.dshTabBar?.gatewaySelectTab?.(rawTabId)
+  })
+  return btn
+}
+function sanitizedSummaryPayload(list) {
+  return list.map(e => {
+    const item = {
+      time: fmtTime(e.time, true),
+      source: e.source,
+      sessionShort: e.sessionShort,
+      tab: e.tab || '-',
+      tool: e.tool,
+      status: e.status,
+    }
+    if (e.summary) item.summary = e.summary
+    if (e.url) item.url = e.url
+    if (Number.isFinite(e.durationMs)) item.durationMs = e.durationMs
+    if (e.dispatchState) item.dispatchState = e.dispatchState
+    if (e.executeState) item.executeState = e.executeState
+    if (e.errorCode) item.errorCode = e.errorCode
+    if (e.errorMessage) item.errorMessage = e.errorMessage
+    if (e.requestId) item.requestId = e.requestId
+    return item
+  })
+}
 
 function fmtTime(ts, withMs) {
   if (!Number.isFinite(ts) || ts <= 0) return '-'
@@ -473,10 +545,17 @@ function renderAttribution(attribution) {
   label.textContent = '当前归属'
   frag.appendChild(label)
   for (const [tabId, info] of entries.slice(0, 6)) {
-    const chip = document.createElement('span')
-    chip.className = 'attr-chip'
+    const rawTabId = tabIdToRaw(tabId)
+    const tabLabel = tabId.startsWith('t') ? '#' + tabId.slice(1) : '#' + tabId
+    const chip = document.createElement(rawTabId ? 'button' : 'span')
+    if (rawTabId) {
+      chip.type = 'button'
+      chip.title = '跳转到标签 ' + tabLabel
+      chip.addEventListener('click', () => { window.dshTabBar?.gatewaySelectTab?.(rawTabId) })
+    }
+    chip.className = 'attr-chip' + (rawTabId ? ' attr-chip-btn' : '')
     const tabCode = document.createElement('code')
-    tabCode.textContent = tabId.startsWith('t') ? '#' + tabId.slice(1) : '#' + tabId
+    tabCode.textContent = tabLabel
     const owner = document.createElement('span')
     owner.textContent = (info?.source || 'client') + (info?.sessionShort ? ' · ' + info.sessionShort : '')
     chip.append(tabCode, owner)
@@ -549,7 +628,15 @@ function renderInspector(event, view) {
   }
   add('时间', fmtTime(event.time, true), 'mono')
   add('来源', event.source + (event.sessionShort ? ' · ' + event.sessionShort : ''))
-  add('标签', event.tab || '-', 'mono')
+  const insRawTab = tabIdToRaw(event.tab)
+  if (insRawTab) {
+    const dt = document.createElement('dt'); dt.textContent = '标签'
+    const dd = document.createElement('dd')
+    dd.appendChild(makeTabJumpButton(event.tab, insRawTab, 'tab-chip', '跳转到标签 ' + event.tab))
+    dl.append(dt, dd)
+  } else {
+    add('标签', event.tab || '-', 'mono')
+  }
   add('页面 URL', event.url, 'mono')
   add('操作摘要', event.summary)
   add('派发状态', DISPATCH_LABEL[event.dispatchState] || event.dispatchState)
@@ -629,15 +716,33 @@ function render() {
     if (sourceFilter.value && e.source !== sourceFilter.value) return false
     if (statusFilter.value && e.status !== statusFilter.value) return false
     if (tabFilter.value && e.tab !== tabFilter.value) return false
+    if (state.slowOnly && eventDurationMs(e, view) < 1000) return false
     if (query) {
       const hay = [e.tool, e.summary, e.url, e.source, e.sessionShort, e.tab, e.errorCode, e.errorMessage, e.requestId].filter(Boolean).join(' ').toLowerCase()
       if (!hay.includes(query)) return false
     }
     return true
   })
+  const dir = state.sortDir === 'asc' ? 1 : -1
+  filtered.sort((a, b) => {
+    if (state.sortBy === 'duration') {
+      const diff = (eventDurationMs(a, view) - eventDurationMs(b, view)) * dir
+      if (diff !== 0) return diff
+    }
+    return ((Number(a.time) || 0) - (Number(b.time) || 0)) * dir || ((Number(a.seq) || 0) - (Number(b.seq) || 0)) * dir
+  })
+  state.lastFiltered = filtered
+  sortTimeBtn.dataset.active = state.sortBy === 'time' ? '1' : '0'
+  sortTimeBtn.textContent = '时间' + (state.sortBy === 'time' ? (state.sortDir === 'asc' ? ' ▲' : ' ▼') : '')
+  thTime.setAttribute('aria-sort', state.sortBy === 'time' ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none')
+  sortDurationBtn.dataset.active = state.sortBy === 'duration' ? '1' : '0'
+  sortDurationBtn.textContent = '耗时' + (state.sortBy === 'duration' ? (state.sortDir === 'asc' ? ' ▲' : ' ▼') : '')
+  thDuration.setAttribute('aria-sort', state.sortBy === 'duration' ? (state.sortDir === 'asc' ? 'ascending' : 'descending') : 'none')
+  slowBtn.setAttribute('aria-pressed', state.slowOnly ? 'true' : 'false')
 
-  const hasFilter = Boolean(query || sourceFilter.value || statusFilter.value || tabFilter.value)
+  const hasFilter = Boolean(query || sourceFilter.value || statusFilter.value || tabFilter.value || state.slowOnly)
   clearBtn.hidden = !hasFilter
+  copySummaryBtn.disabled = filtered.length === 0
   countEl.textContent = events.length === 0 ? '' : (filtered.length === events.length ? '共 ' + String(events.length) + ' 条' : String(filtered.length) + ' / ' + String(events.length) + ' 条')
 
   const selectedEvent = state.selectedId ? filtered.find(e => e.requestId === state.selectedId) : undefined
@@ -677,11 +782,16 @@ function render() {
 
     // 标签
     const tabTd = document.createElement('td')
-    const tabChip = document.createElement('span')
     const hasTab = Boolean(event.tab && event.tab !== '-')
-    tabChip.className = 'tab-chip' + (hasTab ? '' : ' muted')
-    tabChip.textContent = hasTab ? event.tab : '—'
-    tabTd.appendChild(tabChip)
+    const rawTabId = hasTab ? tabIdToRaw(event.tab) : ''
+    if (rawTabId) {
+      tabTd.appendChild(makeTabJumpButton(event.tab, rawTabId, 'tab-chip', '跳转到标签 ' + event.tab))
+    } else {
+      const tabChip = document.createElement('span')
+      tabChip.className = 'tab-chip' + (hasTab ? '' : ' muted')
+      tabChip.textContent = hasTab ? event.tab : '—'
+      tabTd.appendChild(tabChip)
+    }
     tr.appendChild(tabTd)
 
     // 操作与诊断（主信息列）
@@ -748,7 +858,7 @@ function render() {
   rowsBox.replaceChildren(fragment)
   recordsBox.hidden = filtered.length === 0
   emptyBox.hidden = filtered.length > 0
-  if (filtered.length === 0) emptyBox.textContent = events.length === 0 ? '暂无外部调用记录' : '当前筛选条件下没有匹配记录'
+  if (filtered.length === 0) emptyBox.textContent = events.length === 0 ? '本次启动尚无外部调用（重启会清空实时列表，历史记录请查 webpage_tabs(action="records")）' : '当前筛选条件下没有匹配记录'
   else emptyBox.textContent = ''
   renderInspector(selectedEvent, view)
 }
@@ -766,7 +876,27 @@ clearBtn.addEventListener('click', () => {
   sourceFilter.value = ''
   statusFilter.value = ''
   tabFilter.value = ''
+  state.slowOnly = false
   render()
+})
+slowBtn.addEventListener('click', () => {
+  state.slowOnly = !state.slowOnly
+  render()
+})
+for (const [btn, key] of [[sortTimeBtn, 'time'], [sortDurationBtn, 'duration']]) {
+  btn.addEventListener('click', () => {
+    if (state.sortBy === key) state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc'
+    else { state.sortBy = key; state.sortDir = 'desc' }
+    render()
+  })
+}
+copySummaryBtn.addEventListener('click', () => {
+  if (state.lastFiltered.length === 0) return
+  const payload = JSON.stringify(sanitizedSummaryPayload(state.lastFiltered), null, 2)
+  navigator.clipboard?.writeText(payload).then(() => {
+    copySummaryBtn.textContent = '已复制 ' + String(state.lastFiltered.length) + ' 条'
+    setTimeout(() => { copySummaryBtn.textContent = '复制摘要' }, 1400)
+  }).catch(() => undefined)
 })
 document.getElementById('ins-close').addEventListener('click', () => {
   state.selectedId = ''

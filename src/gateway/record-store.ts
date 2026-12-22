@@ -542,7 +542,10 @@ export class GatewayRecordStore {
     const total = tabs.length
     const limitRaw = options.limit ?? RECORD_LOD0_DEFAULT_LIMIT
     const limit = Number.isFinite(limitRaw) ? Math.max(0, Math.min(RECORD_TAB_LIMIT, Math.floor(limitRaw))) : RECORD_LOD0_DEFAULT_LIMIT
-    tabs = tabs.slice(0, limit)
+    tabs = tabs.slice(0, limit).map(tab => ({
+      ...tab,
+      lastActions: tab.lastActions.slice(0, 1),
+    }))
     return {
       action: 'records',
       lod: 0,

@@ -564,10 +564,7 @@ export function registerMutations(
           ...postActionOptions(args),
         }
       }
-      if (action === 'select') {
-        return { kind: 'fill', sessionId, ref: args['ref'] as string, value: args['value'] as string, ...postActionOptions(args) }
-      }
-      return { kind: 'fill', sessionId, ref: args['ref'] as string, value: args['value'] as string }
+      return { kind: 'fill', sessionId, ref: args['ref'] as string, value: args['value'] as string, ...postActionOptions(args) }
     },
     presentTitle: args => {
       const action = args['action']

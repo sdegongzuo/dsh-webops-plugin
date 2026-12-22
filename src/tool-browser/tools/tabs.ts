@@ -47,7 +47,7 @@ function formatLeaseRemaining(remainingMs: number): string {
 
 function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): string {
   if (value.action === 'records') {
-    return JSON.stringify(value.records ?? value, null, 2)
+    return JSON.stringify(value.records ?? value)
   }
   if (scope === 'available') {
     const rows = value.tabs.length === 0

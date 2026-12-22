@@ -81,7 +81,7 @@ function sanitizeState(raw) {
 }
 
 function createGatewayHost(deps) {
-  const { ipcMain, getTabBar, getActiveTab, getGatewayTab, openGatewayTab, closeGatewayTab, returnFromGatewayTab, controlState } = deps
+  const { ipcMain, getTabBar, getActiveTab, getGatewayTab, openGatewayTab, closeGatewayTab, returnFromGatewayTab, selectTab, controlState } = deps
   let state = emptyState()
   let disconnectTimer
 
@@ -157,6 +157,11 @@ function createGatewayHost(deps) {
   ipcMain.on('dsh-gateway-back', (event) => {
     if (!senderIsGatewayTab(event) || !trusted(event, GATEWAY_PANEL_FILE)) return
     returnFromGatewayTab()
+  })
+  ipcMain.on('dsh-gateway-select-tab', (event, rawTabId) => {
+    if (!senderIsGatewayTab(event) || !trusted(event, GATEWAY_PANEL_FILE)) return
+    if (typeof rawTabId !== 'string' || !/^t[0-9]+$/u.test(rawTabId)) return
+    selectTab?.(rawTabId)
   })
 
   return {
