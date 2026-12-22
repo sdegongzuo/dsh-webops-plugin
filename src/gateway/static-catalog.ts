@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "3a4da6f18f34b61da06acc78e5d0df7ef176369ed8cc7998f3c60a0808ef550f",
+  "schemaHash": "bebdba90859dc6ad581fbe5162b7c904cfb8d42863e52c04ed6357114a775463",
   "warnings": [],
   "tools": [
     {
@@ -67,7 +67,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         ],
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，须宿主显式授权后才对外提供。"
+      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
     },
     {
       "name": "webpage_dialog",
@@ -132,7 +132,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         ],
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，须宿主显式授权后才对外提供。"
+      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
     },
     {
       "name": "webpage_element",
@@ -226,7 +226,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         },
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，须宿主显式授权后才对外提供。"
+      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
     },
     {
       "name": "webpage_find",
@@ -814,7 +814,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
         ],
         "additionalProperties": false
       },
-      "safety": "该能力会读取本机文件、下载或执行页面脚本，须宿主显式授权后才对外提供。"
+      "safety": "该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。"
     },
     {
       "name": "webpage_wait",

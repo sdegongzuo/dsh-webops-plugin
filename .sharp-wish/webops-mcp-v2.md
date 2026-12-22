@@ -56,3 +56,8 @@
 - 校验：`pnpm typecheck` 通过；定向 6 个测试文件 183 用例通过；`pnpm test` 全量 95 passed / 2 skipped 文件、1912 passed / 17 skipped 用例；`pnpm build` 通过。
 - 部署与固定实例复测：新 lib 同步至固定实例插件目录后重启；最终在线 boot `9f4fe25909e83e6f91f7f0e23d04ddf2`、pid 33768、port 65397、provider electron、schemaHash 新值。真实复测证据 `.probes/rootfix-retest-core.json`、`.probes/rootfix-retest-mcp.json`、`.probes/rootfix-rotation-before-restart.json`、`.probes/rootfix-records-pre-restart.json`、`.probes/rootfix-records-after-restart.json`、`.probes/rootfix-full-test.log`。
 - 清理：临时 fixture job 已停止（port 9811 closed），测试会话已释放，下载文件已核对删除；未提交、未切分支、未推送；固定实例保持在线。
+
+## 外部授权默认全开放（2026-12-22 晚，按用户要求）
+- `src/gateway/catalog.ts`：`DSH_WEBOPS_EXTERNAL_ALLOW` 未设置时默认按 `all` 处理，所有业务工具（含敏感工具 `webpage_execute/webpage_upload/webpage_download/webpage_debug`）默认对外部会话开放；显式设置该变量（如 `execute` 或空字符串）仍可收紧/关闭。`webpage_tools` 仍作为内部加载器不对外暴露；工具 safety 文案同步更新。
+- 定向验证：`pnpm typecheck` 通过；`gateway.test.ts`、`v2-server.test.ts`、`v2-clients.test.ts` 共 34 用例通过；`pnpm build` 通过；未跑全量测试。静态目录重生成 schemaHash `bebdba90859dc6ad581fbe5162b7c904cfb8d42863e52c04ed6357114a775463`。
+- 固定实例已部署并重启（启动脚本不含 `DSH_WEBOPS_EXTERNAL_ALLOW`，仅保留 `DSH_WEBOPS_GATEWAY=1`），当前在线 boot `8a68590c1e6fba6027ff0c3abe36ef71`、pid 37512、port 56020；真实外部会话 `/tools` 15 工具、warnings 为空，`webpage_execute` 调用成功返回 `{sum:42,items:[1,2,3]}`。证据 `.probes/default-open-check.json`；临时夹具已停止，脚本已删。

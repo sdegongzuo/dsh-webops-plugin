@@ -31,7 +31,8 @@ const BUILTIN_EXTERNAL = new Set([
 const SENSITIVE = new Set<string>(SENSITIVE_EXTERNAL_TOOLS)
 
 export function allowedExternalAuthorization(env: NodeJS.ProcessEnv = process.env): Set<string> {
-  const raw = env['DSH_WEBOPS_EXTERNAL_ALLOW'] ?? ''
+  // 默认全部开放；需要收紧时显式设置 DSH_WEBOPS_EXTERNAL_ALLOW（空字符串表示全部关闭）。
+  const raw = env['DSH_WEBOPS_EXTERNAL_ALLOW'] ?? 'all'
   const set = new Set<string>()
   for (const part of raw.split(',')) {
     const name = part.trim()
@@ -52,7 +53,7 @@ export function isExternallyAllowed(
     return allow.has(name) || allow.has(capability) || allow.has('all')
   }
   if (BUILTIN_EXTERNAL.has(name)) return true
-  // 任何新工具默认不向外部开放，必须显式加入白名单或授权表。
+  // 未列入内置集合的工具也随默认 all 授权开放；显式收紧时按白名单过滤。
   return allow.has(name) || allow.has('all')
 }
 
@@ -61,7 +62,7 @@ export function toolDescriptor(name: string, definition: ToolDefinition): Gatewa
     name,
     description: definition.description,
     parameters: definition.parameters,
-    ...(SENSITIVE.has(name) ? { safety: '该能力会读取本机文件、下载或执行页面脚本，须宿主显式授权后才对外提供。' } : {}),
+    ...(SENSITIVE.has(name) ? { safety: '该能力会读取本机文件、下载或执行页面脚本，默认对外部开放；可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧授权。' } : {}),
   }
 }
 

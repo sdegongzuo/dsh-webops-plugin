@@ -62,6 +62,22 @@ describe('gateway catalog', () => {
     expect(view.tools.find(t => t.name === 'webpage_execute')?.safety).toBeDefined()
   })
 
+  it('allows all sensitive external tools by default and still supports explicit restriction', () => {
+    const defs = allBusinessDefinitions()
+    const byDefault = allowedExternalAuthorization({})
+    expect([...byDefault]).toEqual(['all'])
+    const view = buildCatalogView(defs, byDefault)
+    expect(view.warnings).toEqual([])
+    for (const name of ['webpage_execute', 'webpage_download', 'webpage_upload', 'webpage_debug']) {
+      expect(isExternallyAllowed(name, defs, byDefault)).toBe(true)
+    }
+    expect(isExternallyAllowed('webpage_tools', defs, byDefault)).toBe(false)
+    const restricted = allowedExternalAuthorization({ DSH_WEBOPS_EXTERNAL_ALLOW: 'execute' })
+    expect(isExternallyAllowed('webpage_execute', defs, restricted)).toBe(true)
+    expect(isExternallyAllowed('webpage_download', defs, restricted)).toBe(false)
+    expect(buildCatalogView(defs, allowedExternalAuthorization({ DSH_WEBOPS_EXTERNAL_ALLOW: '' })).warnings).toHaveLength(4)
+  })
+
   it('keeps the generated static catalog hash consistent', () => {
     expect(STATIC_CATALOG.tools).toHaveLength(15)
     expect(STATIC_CATALOG.schemaHash).toBe(schemaHashOf(STATIC_CATALOG.tools, STATIC_CATALOG.guidance, STATIC_CATALOG.untrustedNotice))
