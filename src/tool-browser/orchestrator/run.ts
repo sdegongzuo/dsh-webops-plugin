@@ -151,18 +151,22 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       options.assertHeld()
       if (input) lastWrite = Date.now()
       const polling = op === 'network.waitForResponse' || op === 'popup.await' || op === 'download.await'
+      const isNav = op === 'navigate'
       const opts = polling ? args[1] : op === 'query' ? args[2] : args[0]
       if (opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
         && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0))
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
-      const rawTimeout = Number(opts?.timeoutMs ?? (op === 'download.await' ? 15000 : opts?.ms ? Number(opts.ms) + 1000 : 10000))
+      const defaultTimeout = op === 'download.await' ? 15000 : isNav ? 30000 : opts?.ms ? Number(opts.ms) + 1000 : 10000
+      const rawTimeout = Number(opts?.timeoutMs ?? defaultTimeout)
       const holdBudget = ['hold','longPress','swipe','tap'].includes(op)
         ? Math.max(0, Number(opts?.durationMs ?? 650)) + 5000
         : 0
       const timeout = polling || op === 'wait' || op === 'query'
         ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000))
-        : input ? Math.max(inputTimeout, holdBudget) : 10000
+        : isNav
+          ? Math.min(60000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 30000))
+          : input ? Math.max(inputTimeout, holdBudget) : 10000
       const timer = setTimeout(() => fail(budget('Step timeout: ' + op)), timeout)
       let value: unknown
       try {

@@ -16,8 +16,8 @@ import type { GatewayTaskHandle } from '../gateway/types.ts'
 
 const VALUE_FLAGS = new Set([
   'instance', 'session', 'source', 'screenshot', 'view', 'section', 'max-lines', 'ref',
-  'region-ref', 'action', 'scope', 'handoff-code', 'tab', 'args', 'code', 'result-id', 'offset',
-  'mode', 'export-as', 'max-ops', 'lod', 'query', 'limit', 'intent',
+  'region-ref', 'action', 'scope', 'handoff-code', 'tab', 'args', 'code', 'file', 'result-id', 'offset',
+  'mode', 'export-as', 'max-ops', 'timeout-ms', 'lod', 'query', 'limit', 'intent',
   'artifact-id', 'status', 'tool', 'session-short',
   'since', 'wait', 'timeout',
 ])
@@ -70,6 +70,10 @@ function parseArgs(argv: readonly string[]): Parsed {
   return { flags, positionals }
 }
 
+function stripBom(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text
+}
+
 function flagString(parsed: Parsed, name: string): string | undefined {
   const value = parsed.flags.get(name)
   return typeof value === 'string' ? value : undefined
@@ -107,18 +111,23 @@ function printHelp(out: (line: string) => void): void {
   out('  open <url> [--new-tab] [--observe] [--view outline|content] [--intent 意图]')
   out('  snapshot [--view content] [--section 标题] [--max-lines N] [--full] [--incremental] [--geometry]')
   out('  screenshot [--ref <ref>] [--full-page]')
-  out('  execute [<code>] [--mode ...] [--result-id ...] [--offset N] [--export-as fmt] [--intent 意图]')
+  out('  execute [<code>|-] [--file 路径] [--mode page|script] [--timeout-ms N] [--max-ops N] [--result-id id] [--offset N] [--export-as fmt] [--intent 意图]')
   out('  tabs [--action list|claim|release|handoff|activate|close|records] [--scope held|available] [--tab id] [--lod 0|1|2] [--query 词] [--limit N] [--result-id id] [--offset N] [--artifact-id id]')
   out('  events [--since <cursor>] [--wait <name>] [--timeout <ms>]')
-  out('  call <工具名> [JSON 参数 | --args JSON | 从 stdin 读取 JSON]')
+  out('  call <工具名> [JSON|-] [--args JSON|--file 路径]')
   out('  release            释放当前 CLI 会话持有的标签')
+  out('')
+  out('编排范式（免引号转义 & 本地过滤控上下文）：')
+  out('  多步/跨 URL：@\' ... \'@ | webops --instance <id> --session <s> execute - --mode script')
+  out('  脚本文件：   webops --instance <id> --session <s> execute --file task.js --mode script')
+  out('  本地过滤：   webops ... open <url> --view content | Select-String "关键词"')
   out('')
   out(GATEWAY_GUIDANCE)
   out(GATEWAY_UNTRUSTED_NOTICE)
   out('')
   out('可用业务工具（宿主可能按配置/授权过滤）：')
   for (const tool of STATIC_CATALOG.tools) {
-    out(`  ${tool.name}${tool.safety ? '（需外部授权）' : ''} — ${tool.description.split('\n')[0]}`)
+    out(`  ${tool.name}${tool.safety ? '（高敏，按策略授权）' : ''} — ${tool.description.split('\n')[0]}`)
   }
 }
 
@@ -213,7 +222,11 @@ export async function main(argv: readonly string[]): Promise<number> {
       if (json) out(JSON.stringify(catalog, null, 2))
       else {
         out(`工具目录（${String(catalog.tools.length)} 项，摘要 ${catalog.schemaHash.slice(0, 12)}）：`)
-        for (const tool of catalog.tools) out(`  ${tool.name}${tool.safety ? '（需外部授权）' : ''} — ${tool.description.split('\n')[0]}`)
+        const warned = new Set(catalog.warnings.map(line => line.split(/\s+/u)[0]))
+        for (const tool of catalog.tools) {
+          const label = tool.safety ? (warned.has(tool.name) ? '（未静态授权）' : '（高敏·已放行）') : ''
+          out(`  ${tool.name}${label} — ${tool.description.split('\n')[0]}`)
+        }
         for (const warning of catalog.warnings) out(`提示：${warning}`)
         out(catalog.guidance)
         out(catalog.untrustedNotice)
@@ -407,15 +420,23 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
     if (command === 'execute') {
       const sessionId = flagString(parsed, 'tab') ?? lastTab
-      let code = flagString(parsed, 'code') ?? args[0]
-      if (code === '-') code = readFileSync(0, 'utf8')
+      const file = flagString(parsed, 'file')
+      const inlineCode = flagString(parsed, 'code') ?? args[0]
+      if (file !== undefined && inlineCode !== undefined) {
+        err('--file 与 --code/位置参数互斥，请只传其一。')
+        return 1
+      }
+      let code: string | undefined
+      if (file !== undefined) code = stripBom(readFileSync(file, 'utf8'))
+      else if (inlineCode === '-') code = stripBom(readFileSync(0, 'utf8'))
+      else code = inlineCode
       const resultId = flagString(parsed, 'result-id')
       if (sessionId === undefined) {
         err('当前会话还没有标签；请先 open 或通过 --tab 指定标签 session_id。')
         return 1
       }
       if (code === undefined && resultId === undefined) {
-        err('用法：webops ... execute <code>（传 - 从 stdin 读取脚本，或配合 --result-id --offset 续读）')
+        err('用法：webops ... execute [<code>|-] [--file 路径] [--mode page|script]（或配合 --result-id --offset 续读）')
         return 1
       }
       const toolArgs: Record<string, unknown> = {
@@ -432,6 +453,9 @@ export async function main(argv: readonly string[]): Promise<number> {
       const maxOps = parseIntFlag(parsed, 'max-ops', 1)
       if (!maxOps.ok) { err(maxOps.error); return 1 }
       if (maxOps.value !== undefined) toolArgs['max_ops'] = maxOps.value
+      const timeoutMs = parseIntFlag(parsed, 'timeout-ms', 1)
+      if (!timeoutMs.ok) { err(timeoutMs.error); return 1 }
+      if (timeoutMs.value !== undefined) toolArgs['timeout_ms'] = timeoutMs.value
       return await callTool('webpage_execute', toolArgs)
     }
     if (command === 'tabs') {
@@ -479,11 +503,19 @@ export async function main(argv: readonly string[]): Promise<number> {
     if (command === 'call') {
       const tool = args[0]
       if (tool === undefined) {
-        err('用法：webops ... call <工具名> [JSON 参数]')
+        err('用法：webops ... call <工具名> [JSON|-] [--args JSON|--file 路径]')
         return 1
       }
-      let rawArgs = flagString(parsed, 'args') ?? args[1]
-      if (rawArgs === '-') rawArgs = readFileSync(0, 'utf8')
+      const file = flagString(parsed, 'file')
+      const inlineArgs = flagString(parsed, 'args') ?? args[1]
+      if (file !== undefined && inlineArgs !== undefined) {
+        err('--file 与 --args/位置参数互斥，请只传其一。')
+        return 1
+      }
+      let rawArgs: string | undefined
+      if (file !== undefined) rawArgs = stripBom(readFileSync(file, 'utf8'))
+      else if (inlineArgs === '-') rawArgs = stripBom(readFileSync(0, 'utf8'))
+      else rawArgs = inlineArgs
       let toolArgs: Record<string, unknown> = {}
       if (rawArgs !== undefined) {
         try {

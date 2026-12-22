@@ -22,6 +22,7 @@ const bootstrap = String.raw`
     })
     return new Proxy(Object.freeze({
       query: (fn,arg,opts) => rpc('query',Function.prototype.toString.call(fn),arg,opts),
+      navigate: (...args) => rpc('navigate',...args),
       click: (...args) => rpc('click',...args),
       hover: (...args) => rpc('hover',...args),
       drag: (...args) => rpc('drag',...args),
@@ -70,7 +71,7 @@ const bootstrap = String.raw`
       }
     }), { get(target,key) {
       if (Object.hasOwn(target,key)) return target[key]
-      throw Error('Unknown ops.'+String(key)+' (SDK v2.3). Available: '+Object.keys(target).join(', '))
+      throw Error('Unknown ops.'+String(key)+' (SDK v2.4). Available: '+Object.keys(target).join(', '))
     }})
   }
   const ops = makeOps()

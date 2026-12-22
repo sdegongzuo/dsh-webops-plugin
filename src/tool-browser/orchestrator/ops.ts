@@ -697,9 +697,37 @@ export class ScriptSessions {
         }
         const configKey = op === 'hover' ? 'hover' : op === 'drag' ? 'drag' : op === 'hold' ? 'hold'
           : op === 'compose' ? 'compose' : ['tap','longPress','swipe'].includes(op) ? 'touch' : op
-        if (['snapshot','click','fill','press','scroll','wait','hover','drag','hold','compose','tap','longPress','swipe'].includes(op)
+        if (['navigate','snapshot','click','fill','press','scroll','wait','hover','drag','hold','compose','tap','longPress','swipe'].includes(op)
           && this.config[configKey as keyof Config] === false)
           throw new BrowserError(configKey + ' disabled by configuration', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+        if (op === 'navigate') {
+          const req = typeof a === 'string' ? { url: a } : record(a)
+          const rawUrl = req['url']
+          const rawHistory = req['history']
+          const hasUrl = rawUrl !== undefined
+          const hasHistory = rawHistory !== undefined
+          if (hasUrl === hasHistory)
+            return invalid('ops.navigate requires exactly one of url or history')
+          let navReq: import('../../browser/types.ts').BrowserNavigateRequest
+          if (hasUrl) {
+            const url = string(rawUrl).trim()
+            try { validateTargetUrl(url) } catch {
+              throw new BrowserError('Navigation destination blocked by URL policy', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+            }
+            if (/\/(login|signin|captcha)([/?#]|$)/i.test(url))
+              throw new BrowserError('captcha_or_login_wall_detected: ' + url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
+            navReq = { sessionId, url }
+          } else {
+            const history = string(rawHistory)
+            if (history !== 'back' && history !== 'forward' && history !== 'reload')
+              return invalid('ops.navigate history must be back, forward or reload')
+            navReq = { sessionId, history }
+          }
+          const session = await browser.navigate(navReq, caller, stepSignal)
+          assertHeld()
+          update({ epoch: session.epoch, url: session.url, title: session.title, navigated: true })
+          return { epoch: session.epoch, url: session.url, title: session.title, navigated: true }
+        }
         if (op === 'state.get') return state.get(string(a))
         if (op === 'state.delete') return state.delete(string(a))
         if (op === 'state.set') {

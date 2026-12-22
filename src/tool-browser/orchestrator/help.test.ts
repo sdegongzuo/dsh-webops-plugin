@@ -10,8 +10,8 @@ it('首次速查优先复用导航回执并避免重放，脚本示例按需提�
 })
 
 it('help.script 列出新增原子交互与快照几何能力',()=>{
-  expect(SDK_VERSION).toBe('2.3')
-  for (const name of ['hover(', 'drag(', 'hold(', 'tap(', 'longPress(', 'swipe(', 'compose(', 'geometry']) {
+  expect(SDK_VERSION).toBe('2.4')
+  for (const name of ['navigate(', 'hover(', 'drag(', 'hold(', 'tap(', 'longPress(', 'swipe(', 'compose(', 'geometry']) {
     expect(help.script).toContain(name)
   }
 })
@@ -24,10 +24,12 @@ it('help.script 首行要求多页与弹窗循环在单次脚本调用内完成'
 })
 
 it('帮助示例依次采集、保存和关闭子标签',async()=>{
-  const [,network,popup]=help.script.split(/\n\n|\n(?=\/\/ Next)/)
+  const [,network,popup,multiUrl]=help.script.split(/\n\n|\n(?=\/\/ Next)/)
   const refs=['Next',...Array(5).fill('Detail')].map((name,ref)=>({name,ref}))
   const clicks:number[]=[], saved:unknown[]=[], closed:number[]=[]
   const ops={
+    navigate:async(url:string)=>clicks.push(url.length),
+    query:async()=>({url:'https://example.com',title:'T'}),
     snapshot:()=>({refs}),click:(ref:number)=>clicks.push(ref),
     network:{waitForResponse:()=>({requestId:clicks.length}),getBody:(id:number)=>({json:[id]})},
     saveArtifact:(path:string,rows:unknown)=>{saved.push(rows);return {path}},
@@ -43,4 +45,5 @@ it('帮助示例依次采集、保存和关闭子标签',async()=>{
   expect(saved).toEqual([[0,1,2]])
   expect(await run(popup!)).toEqual([1,2,3,4,5])
   expect(closed).toEqual([1,2,3,4,5])
+  expect(await run(multiUrl!)).toEqual([{url:'https://example.com',title:'T'},{url:'https://example.com',title:'T'}])
 })

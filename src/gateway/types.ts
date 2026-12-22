@@ -6,6 +6,7 @@ export const GATEWAY_UNTRUSTED_NOTICE =
 export const GATEWAY_GUIDANCE =
   'WebOps 外部工具操作的是本机 DSH 桌面实例中的 Electron 网页窗口。'
   + '首次打开页面使用 webpage_navigate 并省略 session_id；需要保留原页时传 new_tab: true。'
+  + '多步交互、翻页或跨多个 URL 批量采集时，优先调用 webpage_execute(help="script") 查看 SDK，并在单次 mode="script"（支持 ops.navigate、ops.query、ops.snapshot、ops.click、ops.withTab 等）内完成循环并仅返回精简 JSON。'
   + '旧会话、旧标签句柄和旧 ref 不会映射到重启后的新进程。'
 
 export const SENSITIVE_EXTERNAL_TOOLS = [

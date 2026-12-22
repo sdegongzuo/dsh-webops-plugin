@@ -406,3 +406,87 @@ describe('脚本原子交互 ops 与快照几何', () => {
   })
 })
 
+describe('ops.navigate 跨 URL 批量导航', () => {
+  it('支持字符串 URL 与 history，刷新 page 并清理旧快照缓存', async () => {
+    const navCalls: unknown[] = []
+    let epoch = 1
+    const cache = new Map([['s1', fakeSnapshot('旧缓存')]]) as unknown as import('../snapshot-cache.ts').SnapshotCache
+    const browser = {
+      assertHeld: () => 7,
+      navigate: async (req: { sessionId: string; url?: string; history?: string }) => {
+        navCalls.push(req)
+        epoch += 1
+        return {
+          id: req.sessionId,
+          url: req.url ?? 'https://example.com/back',
+          title: 'Page ' + epoch,
+          epoch,
+        }
+      },
+      observe: async () => fakeSnapshot('普通正文'),
+      execute: async () => executeResult('ok'),
+      mutate: async () => mutationResult(),
+    }
+    const files = new ExecuteArtifacts()
+    const sessions = new ScriptSessions({ browser } as unknown as Context, cache, files, {})
+    const res = await sessions.run(
+      's1',
+      CALLER,
+      `const a = await ops.navigate('https://example.com/a');
+       const b = await ops.navigate({ history: 'back' });
+       return { a, b }`,
+      5000,
+      20,
+      new ExecuteAudit(),
+    ).finally(() => files.release('s1'))
+    expect(navCalls).toEqual([
+      { sessionId: 's1', url: 'https://example.com/a' },
+      { sessionId: 's1', history: 'back' },
+    ])
+    expect(cache.size).toBe(0)
+    expect(JSON.parse(res.text!)).toEqual({
+      a: { epoch: 2, url: 'https://example.com/a', title: 'Page 2', navigated: true },
+      b: { epoch: 3, url: 'https://example.com/back', title: 'Page 3', navigated: true },
+    })
+    expect(res).toMatchObject({ epoch: 3, url: 'https://example.com/back', navigated: true })
+  })
+
+  it('拦截非法协议、登录页直达、登录页重定向与关闭 navigate 配置', async () => {
+    const called: string[] = []
+    const browser = {
+      assertHeld: () => 7,
+      navigate: async (req: { sessionId: string; url?: string }) => {
+        called.push(String(req.url))
+        return {
+          id: req.sessionId,
+          url: req.url === 'https://example.com/redirect' ? 'https://example.com/login' : String(req.url),
+          title: 'T',
+          epoch: 2,
+        }
+      },
+      observe: async () => fakeSnapshot('普通正文'),
+      execute: async () => executeResult('ok'),
+      mutate: async () => mutationResult(),
+    }
+    const files = new ExecuteArtifacts()
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), files, {})
+    try {
+      await expect(sessions.run('s1', CALLER, "await ops.navigate('file:///C:/secret')", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+      await expect(sessions.run('s1', CALLER, "await ops.navigate('https://example.com/login')", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+      await expectBlocked(sessions.run('s1', CALLER, "await ops.navigate('https://example.com/redirect')", 5000, 20, new ExecuteAudit()))
+      expect(called).toEqual(['https://example.com/redirect'])
+      await expect(sessions.run('s1', CALLER, "await ops.navigate({ url: 'https://example.com/a', history: 'back' })", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+      await expect(sessions.run('s1', CALLER, "await ops.navigate({ history: 'sideways' })", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+      const disabled = new ScriptSessions({ browser } as unknown as Context, new Map(), files, { navigate: false })
+      await expect(disabled.run('s1', CALLER, "await ops.navigate('https://example.com/a')", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+    } finally {
+      files.release('s1')
+    }
+  })
+})
+

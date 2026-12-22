@@ -57,7 +57,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-async function startServer(allow: string): Promise<Harness> {
+async function startServer(allow: string, overrides: Record<string, ToolDefinition> = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'webops-v2-clients-'))
   dirs.push(root)
   const identity: InstanceIdentity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
@@ -98,6 +98,7 @@ async function startServer(allow: string): Promise<Harness> {
     webpage_download: makeDefinition('webpage_download', async () => ({
       ok: true, phase: 'complete', action: 'listen', name: 'download.txt', size: 3, path: downloadPath,
     })),
+    ...overrides,
   })
   const server = new GatewayServer({
     identity,
@@ -370,6 +371,79 @@ describe('CLI events 命令', () => {
       const timedOut = runCli(['--instance', 'inst', '--session', alias, 'events', '--since', '0', '--wait', 'tab.crashed', '--timeout', '150'])
       expect(await timedOut.done).toBe(1)
       expect(timedOut.stderrText()).toContain('超时')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('execute 与 call 支持 --file/stdin（剥离 UTF-8 BOM）、--timeout-ms 及编排范式帮助', async () => {
+    const received: Record<string, unknown>[] = []
+    const ctx = await startServer('all', {
+      webpage_execute: makeDefinition('webpage_execute', async (args) => {
+        received.push(args)
+        return { ok: true, got: args }
+      }),
+    })
+    try {
+      const root = ctx.identity.dataRoot
+      const scriptFile = join(root, 'batch.js')
+      const argsFile = join(root, 'args.json')
+      writeFileSync(scriptFile, '\uFEFFawait ops.navigate("https://example.com"); return 1')
+      writeFileSync(argsFile, '\uFEFF{"session_id":"tab-1","code":"return 2"}')
+      const runCli = (args: string[], stdinText?: string) => {
+        const child = spawn(process.execPath, [
+          '--import', 'tsx', '--input-type=module', '-e',
+          "import('./src/peripheral/cli.ts').then(async m => { process.exitCode = await m.main(process.argv.slice(1)) })",
+          '--', ...args,
+        ], { cwd: process.cwd(), env: ctx.env, stdio: ['pipe', 'pipe', 'pipe'] })
+        children.push(child)
+        let stdoutText = ''
+        let stderrText = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', (chunk: string) => { stdoutText += chunk })
+        child.stderr.on('data', (chunk: string) => { stderrText += chunk })
+        if (stdinText !== undefined) {
+          child.stdin.write(stdinText)
+          child.stdin.end()
+        }
+        const done = new Promise<number | null>(resolve => { child.on('exit', code => resolve(code)) })
+        return { stdoutText: () => stdoutText, stderrText: () => stderrText, done }
+      }
+
+      const help = runCli(['--help'])
+      expect(await help.done).toBe(0)
+      expect(help.stdoutText()).toContain('编排范式')
+      expect(help.stdoutText()).toContain('--file')
+      expect(help.stdoutText()).toContain('高敏，按策略授权')
+
+      const tools = runCli(['--instance', 'inst', 'tools'])
+      expect(await tools.done).toBe(0)
+      expect(tools.stdoutText()).toContain('webpage_execute（高敏·已放行）')
+      expect(tools.stdoutText()).not.toContain('需外部授权')
+
+      const alias = 'cli-file-alias'
+      const fromFile = runCli(['--instance', 'inst', '--session', alias, '--tab', 'tab-1', '--json', 'execute', '--file', scriptFile, '--mode', 'script', '--timeout-ms', '45000'])
+      expect(await fromFile.done).toBe(0)
+      expect(received.at(-1)).toEqual({
+        session_id: 'tab-1',
+        code: 'await ops.navigate("https://example.com"); return 1',
+        mode: 'script',
+        timeout_ms: 45000,
+      })
+
+      const fromStdin = runCli(['--instance', 'inst', '--session', alias, '--tab', 'tab-1', '--json', 'execute', '-', '--mode', 'script'], '\uFEFFreturn 3')
+      expect(await fromStdin.done).toBe(0)
+      expect(received.at(-1)).toEqual({ session_id: 'tab-1', code: 'return 3', mode: 'script' })
+
+      const conflict = runCli(['--instance', 'inst', '--session', alias, '--tab', 'tab-1', 'execute', '--file', scriptFile, 'return 1'])
+      expect(await conflict.done).toBe(1)
+      expect(conflict.stderrText()).toContain('互斥')
+
+      const callFromFile = runCli(['--instance', 'inst', '--session', alias, '--json', 'call', 'webpage_execute', '--file', argsFile])
+      expect(await callFromFile.done).toBe(0)
+      expect(received.at(-1)).toEqual({ session_id: 'tab-1', code: 'return 2' })
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()

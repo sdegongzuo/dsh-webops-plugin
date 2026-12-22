@@ -817,7 +817,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'Run multi-step async JS / batch DOM actions in page: async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。mode=page 批量DOM（大结果用result_id+code）；mode=script 页内原子循环/续传（help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
+      'Run multi-step async JS / batch DOM & multi-URL actions: async 函数体，return 精简 JSON。timeout_ms 超时副作用不回滚。mode=page 单页批量DOM（大结果用result_id+code）；mode=script 跨动作/跨URL（ops.navigate）/弹窗循环与续传（先看 help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
