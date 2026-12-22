@@ -138,6 +138,18 @@ function createGatewayHost(deps) {
 
   let lastSignature = stateSignature(state)
 
+  function armDisconnectTimer() {
+    if (disconnectTimer !== undefined) clearTimeout(disconnectTimer)
+    disconnectTimer = undefined
+    if (!state.enabled) return
+    disconnectTimer = setTimeout(() => {
+      disconnectTimer = undefined
+      state.connected = false
+      sendGatewayState()
+    }, DISCONNECT_AFTER_MS)
+    disconnectTimer.unref?.()
+  }
+
   function setState(raw) {
     const wasConnected = state.connected
     const next = sanitizeState(raw)
@@ -150,20 +162,20 @@ function createGatewayHost(deps) {
       state.connected = true
       state.lastPushAt = next.lastPushAt
     }
-    if (disconnectTimer !== undefined) clearTimeout(disconnectTimer)
-    disconnectTimer = undefined
-    if (state.enabled) {
-      disconnectTimer = setTimeout(() => {
-        disconnectTimer = undefined
-        state.connected = false
-        sendGatewayState()
-      }, DISCONNECT_AFTER_MS)
-      disconnectTimer.unref?.()
-    }
+    armDisconnectTimer()
     if (!changed) return
     if (!state.enabled) closeGatewayTab()
     broadcastTabBar()
     sendGatewayState()
+  }
+
+  function heartbeat() {
+    if (!state.enabled) return
+    const wasConnected = state.connected
+    state.connected = true
+    state.lastPushAt = Date.now()
+    armDisconnectTimer()
+    if (!wasConnected) sendGatewayState()
   }
 
   function trusted(event, file) {
@@ -200,6 +212,7 @@ function createGatewayHost(deps) {
 
   return {
     setState,
+    heartbeat,
     sendGatewayState,
     broadcastTabBar,
     getState: currentView,

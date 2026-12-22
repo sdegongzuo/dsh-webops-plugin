@@ -7,12 +7,15 @@ import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 import { SHORT_UNTRUSTED_NOTICE } from '../tool-browser/common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE } from '../tool-browser/config.ts'
 import {
-  GATEWAY_UNTRUSTED_NOTICE,
+  capabilitySignature,
+  isTaskHandle,
+  mapClientElicitationAction,
+  parseClientCapabilities,
+  type NormalizedClientCapabilities,
+} from '../gateway/protocol-shared.ts'
+import {
   type GatewayCatalogView,
-  type GatewayClientCapabilities,
   type GatewayEdgeEvent,
-  type GatewayElicitationAction,
-  type GatewayElicitationKind,
   type GatewayElicitationRequest,
   type GatewayInvokeResponse,
   type GatewayTaskHandle,
@@ -25,7 +28,9 @@ const HEARTBEAT_MS = 15000
 const RELEASE_TIMEOUT_MS = 2500
 const EVENT_RECONNECT_MS = 1000
 const TASK_POLL_MS = 250
+const TASK_POLL_SSE_FALLBACK_MS = 1000
 const ELICITATION_POLL_MS = 250
+const ELICITATION_POLL_SSE_FALLBACK_MS = 1000
 const ELICITATION_WAIT_TIMEOUT_MS = 120_000
 const MAX_MISMATCH_BOOTS = 64
 const MAX_TRACKED_TASKS = 256
@@ -45,13 +50,6 @@ interface ActiveSession {
   readonly bootId: string
   expiresAt: number
   lastTab?: string
-}
-
-interface NormalizedClientCapabilities extends GatewayClientCapabilities {
-  readonly tasks: boolean
-  readonly elicitation: boolean
-  readonly elicitationModes: { readonly url: boolean; readonly form: boolean }
-  readonly events: boolean
 }
 
 interface OutgoingRequest {
@@ -91,50 +89,6 @@ export function singleFlight<T>(run: () => Promise<T>): () => Promise<T> {
     inFlight = run().finally(() => { inFlight = undefined })
     return inFlight
   }
-}
-
-export function parseClientCapabilities(raw: unknown): NormalizedClientCapabilities {
-  const caps = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
-  const extensions = caps['extensions'] !== null && typeof caps['extensions'] === 'object'
-    ? caps['extensions'] as Record<string, unknown> : {}
-  const experimental = caps['experimental'] !== null && typeof caps['experimental'] === 'object'
-    ? caps['experimental'] as Record<string, unknown> : {}
-  const hasTaskExtension = extensions['io.modelcontextprotocol/tasks'] !== undefined
-    || experimental['io.modelcontextprotocol/tasks'] !== undefined
-  const hasEventExtension = extensions['io.modelcontextprotocol/events'] !== undefined
-    || extensions['io.modelcontextprotocol/edge'] !== undefined
-    || experimental['io.modelcontextprotocol/events'] !== undefined
-    || experimental['io.modelcontextprotocol/edge'] !== undefined
-  const tasks = typeof caps['tasks'] === 'boolean' ? caps['tasks'] : caps['tasks'] !== undefined || hasTaskExtension
-  const events = typeof caps['events'] === 'boolean' ? caps['events'] : caps['events'] !== undefined || hasEventExtension
-  const rawElicitation = caps['elicitation']
-  let elicitation = false
-  let url = false
-  let form = true
-  if (typeof rawElicitation === 'boolean') {
-    elicitation = rawElicitation
-    if (!elicitation) form = false
-  } else if (rawElicitation !== undefined && rawElicitation !== null) {
-    elicitation = true
-    if (typeof rawElicitation === 'object' && !Array.isArray(rawElicitation)) {
-      const modes = rawElicitation as Record<string, unknown>
-      const hasUrl = Object.hasOwn(modes, 'url')
-      const hasForm = Object.hasOwn(modes, 'form')
-      url = hasUrl
-      form = hasForm || !hasUrl
-    }
-  }
-  return { tasks, elicitation, elicitationModes: { url, form }, events }
-}
-
-function capabilitySignature(caps: NormalizedClientCapabilities): string {
-  return JSON.stringify([caps.tasks, caps.elicitation, caps.elicitationModes.url, caps.elicitationModes.form, caps.events])
-}
-
-function isTaskHandle(value: unknown): value is GatewayTaskHandle {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  return record['ok'] === undefined && typeof record['taskId'] === 'string' && record['status'] === 'working'
 }
 
 const LOCAL_PLUGIN_VERSION = (() => {
@@ -234,45 +188,6 @@ function taskHandleResult(handle: GatewayTaskHandle): Record<string, unknown> {
   }
 }
 
-function mapClientElicitationAction(
-  result: unknown,
-  kind: GatewayElicitationKind,
-  isErrorResponse: boolean,
-): { action: GatewayElicitationAction; content?: Record<string, unknown> } {
-  if (isErrorResponse) return { action: 'cancel' }
-  const record = result !== null && typeof result === 'object' && !Array.isArray(result)
-    ? result as Record<string, unknown> : {}
-  const content = record['content'] !== null && typeof record['content'] === 'object' && !Array.isArray(record['content'])
-    ? record['content'] as Record<string, unknown> : undefined
-  const actionRaw = typeof record['action'] === 'string'
-    ? record['action']
-    : typeof content?.['action'] === 'string' ? content['action'] : undefined
-  const decisionRaw = typeof record['decision'] === 'string'
-    ? record['decision']
-    : typeof content?.['decision'] === 'string' ? content['decision'] : undefined
-  const base = { ...(content === undefined ? {} : { content }) }
-  if (kind === 'tool_approval') {
-    if (decisionRaw === 'allow_once' || decisionRaw === 'allow_session' || decisionRaw === 'deny') {
-      return { action: decisionRaw, ...base }
-    }
-    if (actionRaw === 'allow_once' || actionRaw === 'allow_session' || actionRaw === 'deny') {
-      return { action: actionRaw, ...base }
-    }
-    if (actionRaw === 'accept' || actionRaw === 'allow') return { action: 'allow_once', ...base }
-    if (actionRaw === 'decline') return { action: 'decline', ...base }
-    if (actionRaw === 'cancel') return { action: 'cancel', ...base }
-    return { action: 'deny', ...base }
-  }
-  if (actionRaw === 'accept' || actionRaw === 'released' || actionRaw === 'allow_once' || actionRaw === 'allow_session') {
-    return { action: 'accept', ...base }
-  }
-  if (actionRaw === 'decline' || actionRaw === 'deny') return { action: 'decline', ...base }
-  if (actionRaw === 'cancel') return { action: 'cancel', ...base }
-  if (decisionRaw === 'allow_once' || decisionRaw === 'allow_session') return { action: 'accept', ...base }
-  if (decisionRaw === 'deny') return { action: 'decline', ...base }
-  return { action: 'decline', ...base }
-}
-
 export async function runMcp(): Promise<void> {
   const env = process.env
   const targetInstance = env['WEBOPS_INSTANCE'] ?? env['WEBOPS_DEFAULT_INSTANCE']
@@ -300,6 +215,7 @@ export async function runMcp(): Promise<void> {
   const outgoing = new Map<string | number, OutgoingRequest>()
   const tasks = new Map<string, TaskEntry>()
   const notifiedTasks = new Set<string>()
+  const elicitationWaiters = new Map<string, () => void>()
 
   // AC2.1：webops-mcp 整个生命周期对外保持静态 15 工具目录恒定，避免离线/在线切换导致 schemaHash 抖动。
   const currentCatalog = (): GatewayCatalogView => STATIC_CATALOG
@@ -470,6 +386,17 @@ export async function runMcp(): Promise<void> {
     try {
       writeFrame({ jsonrpc: '2.0', method: 'notifications/events', params: event })
     } catch { }
+    if (event.name === 'elicitation.updated') {
+      const elicitationId = event.data['elicitationId']
+      if (typeof elicitationId === 'string') {
+        const wake = elicitationWaiters.get(elicitationId)
+        if (wake !== undefined) {
+          elicitationWaiters.delete(elicitationId)
+          wake()
+        }
+      }
+      return
+    }
     if (event.name === 'task.completed' || event.name === 'task.failed') {
       const taskId = event.data['taskId']
       if (typeof taskId === 'string') {
@@ -581,7 +508,7 @@ export async function runMcp(): Promise<void> {
           entry.polling = false
         }
       })()
-    }, TASK_POLL_MS)
+    }, negotiatedCapabilities.events ? TASK_POLL_SSE_FALLBACK_MS : TASK_POLL_MS)
     entry.watcher.unref?.()
   }
 
@@ -637,6 +564,26 @@ export async function runMcp(): Promise<void> {
     }
   }
 
+  const waitForElicitationTick = (elicitationId: string, ms: number, signal: AbortSignal): Promise<void> =>
+    new Promise((resolve, reject) => {
+      if (signal.aborted) { reject(new GatewayClientError('请求已取消', 'GATEWAY_ABORTED')); return }
+      const finish = (): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        if (elicitationWaiters.get(elicitationId) === finish) elicitationWaiters.delete(elicitationId)
+        resolve()
+      }
+      const onAbort = (): void => {
+        clearTimeout(timer)
+        if (elicitationWaiters.get(elicitationId) === finish) elicitationWaiters.delete(elicitationId)
+        reject(new GatewayClientError('请求已取消', 'GATEWAY_ABORTED'))
+      }
+      const timer = setTimeout(finish, ms)
+      timer.unref?.()
+      elicitationWaiters.set(elicitationId, finish)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+
   const waitGatewayElicitation = async (
     activeClient: GatewayClient,
     token: string,
@@ -644,6 +591,7 @@ export async function runMcp(): Promise<void> {
     signal: AbortSignal,
   ): Promise<GatewayInvokeResponse | GatewayTaskHandle> => {
     const deadline = Date.now() + ELICITATION_WAIT_TIMEOUT_MS
+    const pollMs = negotiatedCapabilities.events ? ELICITATION_POLL_SSE_FALLBACK_MS : ELICITATION_POLL_MS
     for (;;) {
       if (signal.aborted) throw new GatewayClientError('请求已取消', 'GATEWAY_ABORTED')
       const status = await activeClient.getElicitation(token, elicitationId, signal)
@@ -662,7 +610,7 @@ export async function runMcp(): Promise<void> {
       if (Date.now() > deadline) {
         throw new GatewayClientError('等待原位交互结果超时。', 'GATEWAY_ELICITATION_TIMEOUT')
       }
-      await sleep(ELICITATION_POLL_MS, signal)
+      await waitForElicitationTick(elicitationId, pollMs, signal)
     }
   }
 
@@ -1081,6 +1029,7 @@ export async function runMcp(): Promise<void> {
     if (eventReconnectTimer !== undefined) clearTimeout(eventReconnectTimer)
     eventAbort?.abort()
     for (const entry of tasks.values()) stopTaskWatcher(entry)
+    elicitationWaiters.clear()
     for (const [requestId, entry] of outgoing) {
       outgoing.delete(requestId)
       try {

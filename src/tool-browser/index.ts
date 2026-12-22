@@ -153,11 +153,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   const sharedResults = enabled.network && enabled.execute
     ? new ExecuteResultStore<ExecuteOutput>()
     : undefined
-  if (sharedResults !== undefined) {
-    setGatewayResultReader({
-      read: (resultId, offset, limit) => sharedResults.readUnscoped(resultId, offset, limit) as unknown as Record<string, unknown>,
-    })
-  }
+  const resultReader = sharedResults === undefined
+    ? undefined
+    : {
+      read: (resultId: string, offset: number, limit: number) =>
+        sharedResults.readUnscoped(resultId, offset, limit) as unknown as Record<string, unknown>,
+    }
+  if (resultReader !== undefined) setGatewayResultReader(resultReader)
   if (enabled.console || enabled.network) {
     registerDebug(toolCtx, { console: enabled.console, network: enabled.network }, sharedResults, noticeTracker)
   }
@@ -173,7 +175,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     .filter(key => enabled[key])
   noteLoaded('webpage-tools', `registered ${registered.join(', ')}`)
 
-  const stopGateway = startGatewayFromPlugin(ctx, sharedDefinitions)
+  const stopGateway = startGatewayFromPlugin(ctx, sharedDefinitions, resultReader)
   ctx.effect(function* () {
     yield stopGateway
   }, 'webpage-tools.gateway()')

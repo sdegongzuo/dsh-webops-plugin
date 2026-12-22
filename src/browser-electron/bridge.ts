@@ -185,6 +185,7 @@ export interface TabHostChannel {
   onTabWoken?: (listener: (tabId: string) => void) => () => void
   onClose: (listener: () => void) => () => void
   pushGatewayState?: (state: unknown) => void
+  pushGatewayHeartbeat?: () => void
   showElicitation?: (prompt: GatewayElicitationPrompt) => Promise<void>
   clearElicitation?: (id: string) => Promise<void>
   onElicitationAction?: (listener: (action: GatewayElicitationAction) => void) => () => void
@@ -316,6 +317,14 @@ export class ElectronWindowBridge implements TabHostChannel {
     if (this.closed) return
     try {
       this.socket.write(`${JSON.stringify({ type: 'gateway-state', state })}\n`)
+    } catch {
+    }
+  }
+
+  pushGatewayHeartbeat(): void {
+    if (this.closed) return
+    try {
+      this.socket.write('{"type":"gateway-heartbeat"}\n')
     } catch {
     }
   }

@@ -231,6 +231,7 @@ export async function releaseCliSession(
   })
 }
 
+/** @deprecated 并发场景请使用带别名锁的 updateStoredLastTabAsync。 */
 export function updateStoredLastTab(
   instanceId: string,
   alias: string,
@@ -241,4 +242,19 @@ export function updateStoredLastTab(
   const stored = loadStoredSession(instanceId, alias, env)
   if (stored === undefined || stored.lastTab === lastTab) return
   saveStoredSession(instanceId, { ...stored, lastTab }, env)
+}
+
+export async function updateStoredLastTabAsync(
+  instanceId: string,
+  alias: string,
+  lastTab: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (lastTab === undefined) return
+  validateAlias(alias)
+  await withAliasLock(instanceId, alias, env, async () => {
+    const stored = loadStoredSession(instanceId, alias, env)
+    if (stored === undefined || stored.lastTab === lastTab) return
+    saveStoredSession(instanceId, { ...stored, lastTab }, env)
+  })
 }

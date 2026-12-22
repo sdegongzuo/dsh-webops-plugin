@@ -7,7 +7,7 @@ import {
   loadStoredSession,
   releaseCliSession,
   removeStoredSession,
-  updateStoredLastTab,
+  updateStoredLastTabAsync,
   validateAlias,
 } from '../gateway/session-store.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
@@ -278,7 +278,7 @@ export async function main(argv: readonly string[]): Promise<number> {
         }
         if (updateTab && response.ok && response.data !== null && typeof response.data === 'object') {
           const sessionId = (response.data as Record<string, unknown>)['session_id']
-          if (typeof sessionId === 'string' && sessionId.length > 0) updateStoredLastTab(instance, alias, sessionId, env)
+          if (typeof sessionId === 'string' && sessionId.length > 0) await updateStoredLastTabAsync(instance, alias, sessionId, env)
         }
         return printInvokeResponse(response, screenshotPolicy, json, out, err)
       } finally {

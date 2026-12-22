@@ -13,6 +13,7 @@ export interface GatewayElicitationAction {
 
 export interface GatewayWindowChannel {
   pushState(state: unknown): void
+  pushHeartbeat?(): void
   showElicitation?(prompt: GatewayElicitationPrompt): void | Promise<void>
   clearElicitation?(id: string): void | Promise<void>
 }
@@ -26,6 +27,12 @@ export function setGatewayWindowChannel(channel: GatewayWindowChannel | undefine
 
 export function pushGatewayWindowState(state: unknown): void {
   activeChannel?.pushState(state)
+}
+
+export function pushGatewayHeartbeat(): boolean {
+  if (activeChannel?.pushHeartbeat === undefined) return false
+  activeChannel.pushHeartbeat()
+  return true
 }
 
 export function pushGatewayElicitation(prompt: GatewayElicitationPrompt): void {

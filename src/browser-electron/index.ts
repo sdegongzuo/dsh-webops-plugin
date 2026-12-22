@@ -67,6 +67,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (settings.enabled) {
     setGatewayWindowChannel({
       pushState: state => transport.pushGatewayState(state),
+      pushHeartbeat: () => transport.pushGatewayHeartbeat(),
       showElicitation: prompt => transport.showElicitation({
         id: prompt.id,
         ...(prompt.tabId === undefined ? {} : { tabId: prompt.tabId }),

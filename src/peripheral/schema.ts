@@ -7,6 +7,11 @@ export function toJsonSchema(spec: unknown): Record<string, unknown> {
   if (typeof input['type'] === 'string') out['type'] = input['type']
   if (typeof input['description'] === 'string') out['description'] = input['description']
   if (Array.isArray(input['enum'])) out['enum'] = input['enum']
+  if (typeof input['minimum'] === 'number') out['minimum'] = input['minimum']
+  if (typeof input['maximum'] === 'number') out['maximum'] = input['maximum']
+  if (typeof input['minLength'] === 'number') out['minLength'] = input['minLength']
+  if (typeof input['maxLength'] === 'number') out['maxLength'] = input['maxLength']
+  if (input['default'] !== undefined) out['default'] = input['default']
   if (input['additionalProperties'] === false) out['additionalProperties'] = false
   if (input['items'] !== undefined) out['items'] = toJsonSchema(input['items'])
   if (input['properties'] !== null && typeof input['properties'] === 'object' && !Array.isArray(input['properties'])) {

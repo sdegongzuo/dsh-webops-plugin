@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { noteLoaded } from '../debug.ts'
-import { pushGatewayWindowState } from '../browser-electron/gateway-channel.ts'
+import { pushGatewayHeartbeat, pushGatewayWindowState } from '../browser-electron/gateway-channel.ts'
 import { resolveInstanceIdentity } from './discovery.ts'
+import type { GatewayResultReader } from './record-store.ts'
 import { GatewayServer } from './server.ts'
 
 function pluginVersion(): string {
@@ -24,6 +25,7 @@ function parseIdle(raw: string | undefined): number | undefined {
 export function startGatewayFromPlugin(
   ctx: Context,
   definitions: ReadonlyMap<string, ToolDefinition>,
+  resultReader?: GatewayResultReader,
 ): () => void {
   if (process.env['DSH_WEBOPS_GATEWAY'] !== '1') return () => undefined
   if (process.env['DSH_BROWSER_PROVIDER'] !== 'electron') {
@@ -44,7 +46,9 @@ export function startGatewayFromPlugin(
       browser: ctx.browser,
       ...(mcpIdleMs === undefined ? {} : { mcpIdleMs }),
       ...(cliIdleMs === undefined ? {} : { cliIdleMs }),
+      ...(resultReader === undefined ? {} : { resultReader }),
       onState: view => { pushGatewayWindowState(view) },
+      onHeartbeat: () => pushGatewayHeartbeat(),
       log: line => { noteLoaded('webops-gateway', line) },
     })
   } catch (error) {

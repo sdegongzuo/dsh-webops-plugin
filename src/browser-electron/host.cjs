@@ -2341,6 +2341,10 @@ app.whenReady().then(() => {
           gatewayHost?.setState(command.state)
           continue
         }
+        if (command?.type === 'gateway-heartbeat') {
+          gatewayHost?.heartbeat()
+          continue
+        }
         void handle(command)
       }
     })

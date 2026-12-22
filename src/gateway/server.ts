@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import type { BrowserControlChange, BrowserRuntime, BrowserTabGone } from '../browser/index.ts'
@@ -20,11 +20,13 @@ import {
   type GatewayInvokeResponse,
   type GatewaySessionInfo,
 } from './types.ts'
-import { buildCatalogView, catalogDigestOf, isExternallyAllowed, type SharedToolCatalog } from './catalog.ts'
+import { createCatalogCache, isExternallyAllowed, type CatalogCache } from './catalog.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
 import { GatewayEdgeEvents } from './edge-events.ts'
+import { resolveInvocationStatus, resolveInvocationUrl, resolveRawInvocationTab } from './event-projector.ts'
 import { HintEngine, sessionExpiryWarningMs } from './hint-engine.ts'
-import { GatewayRecordStore, getActiveRecordStore, sanitizeIntent, setActiveRecordStore } from './record-store.ts'
+import { mergeClientCapabilities, normalizeElicitationAction, parsePartialClientCapabilities } from './protocol-shared.ts'
+import { GatewayRecordStore, getActiveRecordStore, sanitizeIntent, setActiveRecordStore, type GatewayResultReader } from './record-store.ts'
 import { GATEWAY_TASK_FAST_WINDOW_MS, GatewayTaskStore } from './task-store.ts'
 import {
   clearGatewayElicitation,
@@ -54,7 +56,6 @@ import {
 import { executeSharedTool } from './tool-adapter.ts'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const MAX_SYNC_HASH_BYTES = 16 * 1024 * 1024
 const BODY_READ_TIMEOUT_MS = 5000
 const MAX_CONCURRENT_REQUESTS = 64
 const SESSION_TOKEN_LIMIT = 256
@@ -81,57 +82,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-export function parseClientCapabilities(raw: unknown): GatewayClientCapabilities {
-  const record = asRecord(raw)
-  if (record === undefined) return {}
-  const extensions = asRecord(record['extensions'])
-  const experimental = asRecord(record['experimental'])
-  const hasExt = (name: string): boolean =>
-    extensions?.[name] !== undefined || experimental?.[name] !== undefined
-  const tasks = typeof record['tasks'] === 'boolean'
-    ? record['tasks']
-    : record['tasks'] !== undefined || hasExt('io.modelcontextprotocol/tasks')
-  const events = typeof record['events'] === 'boolean'
-    ? record['events']
-    : record['events'] !== undefined || hasExt('io.modelcontextprotocol/events')
-  let elicitation = false
-  let modes: { url?: boolean; form?: boolean } | undefined
-  const rawElicitation = record['elicitation']
-  if (typeof rawElicitation === 'boolean') {
-    elicitation = rawElicitation
-  } else if (rawElicitation !== undefined && rawElicitation !== null) {
-    elicitation = true
-    const elicitationRecord = asRecord(rawElicitation)
-    if (elicitationRecord !== undefined) {
-      const hasUrl = Object.hasOwn(elicitationRecord, 'url')
-      const hasForm = Object.hasOwn(elicitationRecord, 'form')
-      modes = { url: hasUrl, form: hasForm || !hasUrl }
-    }
-  }
-  const explicitModes = asRecord(record['elicitationModes'])
-  if (explicitModes !== undefined) {
-    modes = { url: explicitModes['url'] === true, form: explicitModes['form'] === true }
-  }
-  return {
-    tasks: tasks === true,
-    elicitation,
-    ...(modes === undefined ? {} : { elicitationModes: modes }),
-    events: events === true,
-  }
-}
-
-function mergeClientCapabilities(base: GatewayClientCapabilities, extra: GatewayClientCapabilities): GatewayClientCapabilities {
-  const tasks = extra.tasks ?? base.tasks
-  const elicitation = extra.elicitation ?? base.elicitation
-  const elicitationModes = extra.elicitationModes ?? base.elicitationModes
-  const events = extra.events ?? base.events
-  return {
-    ...(tasks === undefined ? {} : { tasks }),
-    ...(elicitation === undefined ? {} : { elicitation }),
-    ...(elicitationModes === undefined ? {} : { elicitationModes }),
-    ...(events === undefined ? {} : { events }),
-  }
-}
+export { parsePartialClientCapabilities as parseClientCapabilities }
 
 interface SessionState {
   readonly sessionId: string
@@ -200,7 +151,9 @@ export interface GatewayServerOptions {
   readonly browser: BrowserRuntime
   readonly mcpIdleMs?: number
   readonly cliIdleMs?: number
+  readonly resultReader?: GatewayResultReader
   readonly onState?: (view: GatewayEventView) => void
+  readonly onHeartbeat?: () => boolean
   readonly log?: (line: string) => void
   readonly taskFastWindowMs?: number
 }
@@ -230,16 +183,24 @@ export class GatewayServer {
   private disposed = false
   private closing = false
   private timers: ReturnType<typeof setInterval>[] = []
+  private readonly catalogCache: CatalogCache
   private currentCatalog: GatewayCatalogView
+  private lastPushedVersion = -1
   private lastSweepAt = 0
   private readonly log: (line: string) => void
 
   constructor(options: GatewayServerOptions) {
     this.options = options
     this.log = options.log ?? (() => undefined)
-    this.currentCatalog = buildCatalogView(options.definitions)
+    this.catalogCache = createCatalogCache(options.definitions)
+    this.currentCatalog = this.catalogCache.get()
     this.artifacts = new GatewayArtifactStore({ root: options.identity.dataRoot, instanceId: options.identity.instanceId })
-    this.records = new GatewayRecordStore({ dataRoot: options.identity.dataRoot, instanceId: options.identity.instanceId })
+    this.records = new GatewayRecordStore({
+      dataRoot: options.identity.dataRoot,
+      instanceId: options.identity.instanceId,
+      asyncHead: true,
+      ...(options.resultReader === undefined ? {} : { resultReader: options.resultReader }),
+    })
     this.edge = new GatewayEdgeEvents(this.bootId)
     this.tasks = new GatewayTaskStore({
       onTerminal: info => {
@@ -439,7 +400,8 @@ export class GatewayServer {
     }
     this.events.cancelAllRunning()
     this.events.setAttribution(new Map())
-    this.pushState()
+    this.records.flush()
+    this.pushState(true)
     for (const server of this.servers) {
       await new Promise<void>(resolve => {
         server.closeAllConnections?.()
@@ -490,7 +452,7 @@ export class GatewayServer {
       }
     }
     this.expireElicitations(now)
-    this.pushState()
+    this.pushState(false)
     if (now - this.lastSweepAt >= 60_000) {
       this.lastSweepAt = now
       this.artifacts.sweep(now)
@@ -515,6 +477,7 @@ export class GatewayServer {
           },
         }
         clearGatewayElicitation(id)
+        this.emitElicitationUpdated(pending)
       }
       if (pending.status !== 'pending' && now - pending.expiresAt > ELICITATION_RETENTION_MS) {
         this.elicitations.delete(id)
@@ -529,8 +492,22 @@ export class GatewayServer {
     }
   }
 
+  private emitElicitationUpdated(pending: PendingElicitation): void {
+    this.edge.emit({
+      name: 'elicitation.updated',
+      sessionId: pending.sessionId,
+      ...(pending.tabId === undefined ? {} : { tab: sanitizeTabId(pending.tabId) }),
+      data: {
+        elicitationId: pending.id,
+        kind: pending.kind,
+        status: pending.status,
+        ...(pending.errorCode === undefined ? {} : { errorCode: pending.errorCode }),
+      },
+    })
+  }
+
   private refreshCatalog(): GatewayCatalogView {
-    this.currentCatalog = buildCatalogView(this.options.definitions)
+    this.currentCatalog = this.catalogCache.get()
     return this.currentCatalog
   }
 
@@ -595,10 +572,11 @@ export class GatewayServer {
         error: { code: 'GATEWAY_SESSION_RELEASED', message: '会话已释放，原位交互无法继续。', dispatchState: 'not_dispatched' },
       }
       clearGatewayElicitation(pending.id)
+      this.emitElicitationUpdated(pending)
     }
   }
 
-  private pushState(): void {
+  private pushState(force = true): void {
     const attribution = new Map<string, { source: string; sessionShort: string }>()
     try {
       for (const item of this.options.browser.ownershipSnapshot()) {
@@ -613,14 +591,19 @@ export class GatewayServer {
     }
     this.events.setAttribution(attribution)
     if (this.options.onState === undefined) return
+    const currentVersion = this.events.currentVersion()
+    if (!force && currentVersion === this.lastPushedVersion) {
+      if (this.options.onHeartbeat?.() === true) return
+    }
+    this.lastPushedVersion = currentVersion
     const enabled = !this.disposed
     const view = this.events.view(enabled, enabled && !this.closing)
     this.options.onState(view)
   }
 
   private catalogViewCached(): GatewayCatalogView {
-    // 目录必须即时反映当前能力开关与授权；撤销敏感能力后旧客户端不能继续看到或调用它。
-    this.currentCatalog = buildCatalogView(this.options.definitions)
+    // 缓存按授权环境与定义快照失效，撤销敏感能力仍会立即重建。
+    this.currentCatalog = this.catalogCache.get()
     return this.currentCatalog
   }
 
@@ -764,7 +747,7 @@ export class GatewayServer {
         pluginVersion: this.options.pluginVersion,
         provider: this.options.provider,
         schemaHash: catalog.schemaHash,
-        catalogDigest: catalogDigestOf(catalog),
+        catalogDigest: this.catalogCache.digest(),
       }
       return this.sendJson(res, 200, health)
     }
@@ -792,7 +775,7 @@ export class GatewayServer {
       }
       const displayName = sanitizeSourceName(body['displayName'] ?? (clientType === 'cli' ? 'CLI' : 'MCP'))
       if (this.sessions.size >= SESSION_TOKEN_LIMIT) return this.sendError(res, 503, 'GATEWAY_BUSY', '会话数量达到上限')
-      const capabilities = parseClientCapabilities(body['clientCapabilities'])
+      const capabilities = parsePartialClientCapabilities(body['clientCapabilities'])
       const info = this.createSession(clientType, displayName, alias, capabilities)
       this.pushState()
       return this.sendJson(res, 200, info)
@@ -871,7 +854,7 @@ export class GatewayServer {
       const body = await this.readBody(req)
       if (isBodyError(body)) return this.sendError(res, body.error.status, body.error.code, body.error.message)
       const rawAction = body['action'] ?? body['decision']
-      const action = this.normalizeElicitationAction(pending.kind, rawAction)
+      const action = normalizeElicitationAction(pending.kind, rawAction)
       if (action === undefined) return this.sendError(res, 400, 'GATEWAY_INVALID_ELICITATION_ACTION', 'action 无效')
       await this.resolveElicitation(elicitationId, action)
       return this.sendJson(res, 200, this.elicitationStatusView(pending))
@@ -906,7 +889,7 @@ export class GatewayServer {
       const asyncMode: 'auto' | 'sync' = asyncModeRaw === 'auto' ? 'auto' : 'sync'
       const effectiveCaps = mergeClientCapabilities(
         session.clientCapabilities,
-        parseClientCapabilities(body['clientCapabilities'] ?? body['capabilities']),
+        parsePartialClientCapabilities(body['clientCapabilities'] ?? body['capabilities']),
       )
       const catalog = this.catalogViewCached()
       const definition = this.options.definitions.get(tool)
@@ -1082,12 +1065,8 @@ export class GatewayServer {
     }
     const startedAt = Date.now()
     session.hints.nextStep()
-    const singleBatchTab = Array.isArray(args['session_ids']) && args['session_ids'].length === 1
-      ? args['session_ids'][0]
-      : undefined
-    const startedTab = sanitizeTabId(args['session_id'] ?? singleBatchTab)
-    const startedUrl = sanitizeEventUrl(args['url'])
-      ?? (startedTab !== '-' ? this.records.headSnapshot().tabs[startedTab]?.origin : undefined)
+    const startedTab = sanitizeTabId(resolveRawInvocationTab(args))
+    const startedUrl = resolveInvocationUrl(args, undefined, startedTab, this.records.headSnapshot().tabs, false)
     const startedIntent = sanitizeIntent(args['intent'])
     this.events.start({
       requestId,
@@ -1141,17 +1120,10 @@ export class GatewayServer {
         ...(artifacts.length > 0 ? { artifacts } : {}),
         ...(result.error === undefined ? {} : { error: result.error }),
       }
-      // execute_state/action_sent 为 unknown 时即使 HTTP 响应丢了也要按“结果未知”展示，不能误报成明确失败。
-      const outcomeUnknown = result.dispatchState === 'unknown'
-        || result.error?.execute_state === 'unknown'
-        || result.error?.action_sent === 'unknown'
-      const status = result.ok ? 'success'
-        : result.error?.code === 'BROWSER_HUMAN_HOLDING' ? 'human_takeover'
-          : outcomeUnknown ? 'unknown' : 'error'
+      const status = resolveInvocationStatus(result)
       const dataRecord = asRecord(result.value)
-      const resolvedTab = sanitizeTabId(args['session_id'] ?? singleBatchTab ?? dataRecord?.['session_id'])
-      const resolvedUrl = sanitizeEventUrl(dataRecord?.['url'] ?? args['url'])
-        ?? (resolvedTab !== '-' ? this.records.headSnapshot().tabs[resolvedTab]?.origin : undefined)
+      const resolvedTab = sanitizeTabId(resolveRawInvocationTab(args, dataRecord))
+      const resolvedUrl = resolveInvocationUrl(args, dataRecord, resolvedTab, this.records.headSnapshot().tabs, true)
       this.events.finish(requestId, {
         status,
         finishedAt: Date.now(),
@@ -1264,27 +1236,27 @@ export class GatewayServer {
     const taskId = typeof data['task_id'] === 'string' ? data['task_id'] : undefined
     if (phase === 'complete') {
       const path = typeof data['path'] === 'string' ? data['path'] : undefined
-      let sha256: string | undefined
-      if (path !== undefined) {
-        try {
-          if (statSync(path).size <= MAX_SYNC_HASH_BYTES) {
-            sha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
-          }
-        } catch { }
-      }
-      this.edge.emit({
-        name: 'download.completed',
-        sessionId: session.sessionId,
+      const baseData = {
         tab,
-        data: {
+        action,
+        ...(typeof data['name'] === 'string' ? { name: data['name'] } : {}),
+        ...(typeof data['size'] === 'number' ? { bytes: data['size'] } : {}),
+        ...(path === undefined ? {} : { path }),
+        ...(taskId === undefined ? {} : { task_id: taskId }),
+      }
+      if (path === undefined) {
+        this.edge.emit({ name: 'download.completed', sessionId: session.sessionId, tab, data: baseData })
+        return
+      }
+      // 流式异步计算 SHA-256，避免大文件同步 readFileSync 阻塞主线程事件循环。
+      void this.hashFileAsync(path).then(sha256 => {
+        if (this.disposed) return
+        this.edge.emit({
+          name: 'download.completed',
+          sessionId: session.sessionId,
           tab,
-          action,
-          ...(typeof data['name'] === 'string' ? { name: data['name'] } : {}),
-          ...(typeof data['size'] === 'number' ? { bytes: data['size'] } : {}),
-          ...(path === undefined ? {} : { path }),
-          ...(sha256 === undefined ? {} : { sha256 }),
-          ...(taskId === undefined ? {} : { task_id: taskId }),
-        },
+          data: sha256 === undefined ? baseData : { ...baseData, sha256 },
+        })
       })
       return
     }
@@ -1304,6 +1276,16 @@ export class GatewayServer {
         },
       })
     }
+  }
+
+  private hashFileAsync(path: string): Promise<string | undefined> {
+    return new Promise(resolve => {
+      const hash = createHash('sha256')
+      const stream = createReadStream(path)
+      stream.on('data', chunk => { hash.update(chunk) })
+      stream.on('end', () => { resolve(hash.digest('hex')) })
+      stream.on('error', () => { resolve(undefined) })
+    })
   }
 
   private describeToolImpact(tool: string): string {
@@ -1435,24 +1417,10 @@ export class GatewayServer {
     }
   }
 
-  private normalizeElicitationAction(kind: GatewayElicitationKind, raw: unknown): GatewayElicitationAction | undefined {
-    if (typeof raw !== 'string') return undefined
-    if (kind === 'tool_approval') {
-      if (raw === 'allow_once' || raw === 'allow_session' || raw === 'deny' || raw === 'cancel') return raw
-      if (raw === 'accept') return 'allow_once'
-      if (raw === 'decline') return 'deny'
-      return undefined
-    }
-    if (raw === 'accept' || raw === 'released' || raw === 'decline' || raw === 'cancel') return raw
-    if (raw === 'allow_once' || raw === 'allow_session') return 'accept'
-    if (raw === 'deny') return 'decline'
-    return undefined
-  }
-
   private async handleElicitationChannelAction(action: { id: string; action: string }): Promise<void> {
     const pending = this.elicitations.get(action.id)
     if (pending === undefined || pending.status !== 'pending') return
-    const normalized = this.normalizeElicitationAction(pending.kind, action.action)
+    const normalized = normalizeElicitationAction(pending.kind, action.action)
     if (normalized === undefined) return
     await this.resolveElicitation(action.id, normalized)
   }
@@ -1554,6 +1522,7 @@ export class GatewayServer {
       }
     } finally {
       pending.resolving = false
+      if (pending.status !== 'pending') this.emitElicitationUpdated(pending)
     }
   }
 

@@ -238,6 +238,14 @@ export class ElectronWindowTransport implements CdpTransport {
     }).catch(() => undefined)
   }
 
+  pushGatewayHeartbeat(): void {
+    const pending = this.bridge
+    if (pending === undefined) return
+    void pending.then((bridge) => {
+      if (!bridge.isClosed) bridge.pushGatewayHeartbeat?.()
+    }).catch(() => undefined)
+  }
+
   onBridgeClose(listener: () => void): () => void {
     this.bridgeCloseListeners.add(listener)
     return () => { this.bridgeCloseListeners.delete(listener) }

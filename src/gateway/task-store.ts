@@ -32,6 +32,7 @@ interface InternalTask {
   progress?: { checkpoint?: unknown; updatedAt: number }
   errorCode?: string
   errorMessage?: string
+  lateOutcome?: 'completed' | 'failed'
 }
 
 function extractResultId(response: GatewayInvokeResponse): string | undefined {
@@ -67,6 +68,7 @@ function toView(task: InternalTask): GatewayTaskView {
     })()),
     ...(task.errorCode === undefined ? {} : { errorCode: task.errorCode }),
     ...(task.errorMessage === undefined ? {} : { errorMessage: task.errorMessage }),
+    ...(task.lateOutcome === undefined ? {} : { lateOutcome: task.lateOutcome }),
   }
 }
 
@@ -174,7 +176,13 @@ export class GatewayTaskStore {
   }
 
   private finish(task: InternalTask, response: GatewayInvokeResponse): void {
-    if (task.finishedAt !== undefined) return
+    if (task.finishedAt !== undefined) {
+      // cancel() 超时或淘汰后底层 Promise 仍可能晚到落地；记录真实晚到结果供诊断，但不重复派发终态回调。
+      if (task.status === 'cancelled' && task.lateOutcome === undefined) {
+        task.lateOutcome = response.ok ? 'completed' : 'failed'
+      }
+      return
+    }
     task.finishedAt = this.now()
     task.response = response
     task.status = task.cancelRequested ? 'cancelled' : response.ok ? 'completed' : 'failed'

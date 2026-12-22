@@ -153,6 +153,8 @@ export function sanitizeErrorMessage(input: unknown): string | undefined {
 export class GatewayEventStore {
   readonly bootId: string
   private seq = 0
+  private version = 0
+  private attributionSignature = '{}'
   private readonly running = new Map<string, GatewayEventRecord>()
   private readonly history: GatewayEventRecord[] = []
   private truncated = false
@@ -165,6 +167,10 @@ export class GatewayEventStore {
   nextSeq(): number {
     this.seq += 1
     return this.seq
+  }
+
+  currentVersion(): number {
+    return this.version
   }
 
   start(input: {
@@ -195,6 +201,7 @@ export class GatewayEventStore {
       ...(intent === undefined ? {} : { intent }),
     }
     this.running.set(input.requestId, record)
+    this.version += 1
     return record
   }
 
@@ -232,6 +239,7 @@ export class GatewayEventStore {
       this.history.splice(0, this.history.length - GATEWAY_HISTORY_LIMIT)
       this.truncated = true
     }
+    this.version += 1
     return finished
   }
 
@@ -242,14 +250,22 @@ export class GatewayEventStore {
   }
 
   setAttribution(map: ReadonlyMap<string, GatewayAttribution>): void {
-    this.attribution.clear()
+    const next = new Map<string, GatewayAttribution>()
     for (const [tabId, value] of map) {
       if (!/^[A-Za-z0-9._-]{1,64}$/u.test(tabId)) continue
-      this.attribution.set(tabId, {
+      next.set(tabId, {
         source: sanitizeSourceName(value.source),
         sessionShort: value.sessionShort.slice(0, 8),
       })
     }
+    const obj: Record<string, GatewayAttribution> = {}
+    for (const [tabId, value] of next) obj[tabId] = value
+    const sig = JSON.stringify(obj)
+    if (sig === this.attributionSignature) return
+    this.attributionSignature = sig
+    this.attribution.clear()
+    for (const [tabId, value] of next) this.attribution.set(tabId, value)
+    this.version += 1
   }
 
   view(enabled: boolean, connected: boolean): GatewayEventView {

@@ -147,6 +147,7 @@ export interface GatewayTaskView {
   readonly result_id?: string
   readonly errorCode?: string
   readonly errorMessage?: string
+  readonly lateOutcome?: 'completed' | 'failed'
 }
 
 export type GatewayElicitationKind = 'human_takeover' | 'tool_approval'
@@ -182,6 +183,7 @@ export type GatewayEdgeEventName =
   | 'download.failed'
   | 'task.completed'
   | 'task.failed'
+  | 'elicitation.updated'
   | 'tab.crashed'
   | 'session.expiring'
 

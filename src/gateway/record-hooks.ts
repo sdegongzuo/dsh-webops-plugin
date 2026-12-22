@@ -1,4 +1,5 @@
 import { BrowserError } from '../browser/types.ts'
+import { collectArtifactRefs, resolveRawInvocationTab } from './event-projector.ts'
 import { shortSessionId } from './events.ts'
 import { getActiveRecordStore, toRecordArtifact, type RecordArtifact } from './record-store.ts'
 
@@ -13,27 +14,7 @@ function ownerOf(exec: unknown): string {
 }
 
 function artifactsOf(value: unknown): RecordArtifact[] {
-  if (value === null || typeof value !== 'object') return []
-  const record = value as Record<string, unknown>
-  const candidates = Array.isArray(record['artifacts'])
-    ? record['artifacts']
-    : record['artifact'] !== undefined ? [record['artifact']] : []
-  const out: RecordArtifact[] = []
-  for (const candidate of candidates) {
-    if (candidate === null || typeof candidate !== 'object') continue
-    const item = candidate as Record<string, unknown>
-    if (typeof item['path'] !== 'string' || typeof item['name'] !== 'string'
-      || typeof item['mime'] !== 'string' || typeof item['bytes'] !== 'number'
-      || typeof item['sha256'] !== 'string') continue
-    out.push(toRecordArtifact({
-      path: item['path'],
-      name: item['name'],
-      mime: item['mime'],
-      bytes: item['bytes'],
-      sha256: item['sha256'],
-    }))
-  }
-  return out
+  return collectArtifactRefs(value).map(toRecordArtifact)
 }
 
 /** 内部 DSH 工具调用直接在工具层记账；经网关发起的外部调用由 GatewayServer 统一记账（exec.gatewayManaged 避免重复）。 */
@@ -59,12 +40,7 @@ export function wrapToolExecuteForRecords<T extends { readonly name: string; rea
 }
 
 function tabIdOf(args: Record<string, unknown>, value: unknown): string | undefined {
-  if (typeof args['session_id'] === 'string' && args['session_id'].length > 0) return args['session_id']
-  if (value !== null && typeof value === 'object') {
-    const id = (value as Record<string, unknown>)['session_id']
-    if (typeof id === 'string' && id.length > 0) return id
-  }
-  return undefined
+  return resolveRawInvocationTab(args, value)
 }
 
 function recordSuccess(tool: string, args: Record<string, unknown>, exec: unknown, value: unknown, durationMs: number): void {

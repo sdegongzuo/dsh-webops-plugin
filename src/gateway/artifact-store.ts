@@ -53,7 +53,7 @@ export class GatewayArtifactStore {
     this.writesSinceSweep += 1
     // 长驻实例不能只靠启动时清理；累计写入达阈值或显著超容量时异步级回收，避免紧邻连拍误删刚返回的产物路径。
     if (this.writesSinceSweep >= 32 || this.estimatedBytes > this.capacityBytes * 2) {
-      this.sweep()
+      this.sweep(Date.now(), path)
     }
     return {
       path,
@@ -64,7 +64,7 @@ export class GatewayArtifactStore {
     }
   }
 
-  sweep(now = Date.now()): void {
+  sweep(now = Date.now(), protectPath?: string): void {
     let entries: string[]
     try {
       entries = readdirSync(this.root)
@@ -97,6 +97,7 @@ export class GatewayArtifactStore {
     files.sort((a, b) => a.mtime - b.mtime)
     for (const file of files) {
       if (total <= this.capacityBytes) break
+      if (file.path === protectPath) continue
       try {
         unlinkSync(file.path)
         total -= file.size

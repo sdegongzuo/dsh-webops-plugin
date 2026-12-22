@@ -105,3 +105,48 @@ export function catalogDigestOf(view: GatewayCatalogView): string {
     .update(JSON.stringify({ schemaHash: view.schemaHash, names: view.tools.map(tool => tool.name) }), 'utf8')
     .digest('hex')
 }
+
+export interface CatalogCache {
+  get(): GatewayCatalogView
+  digest(): string
+}
+
+/** 仅在授权白名单或工具定义快照变化时重建目录与 SHA-256，消除热路径重复序列化。 */
+export function createCatalogCache(definitions: ReadonlyMap<string, ToolDefinition>): CatalogCache {
+  let cachedAllow: string | undefined
+  let cachedEntries: [string, string, unknown, unknown][] | undefined
+  let cachedView: GatewayCatalogView | undefined
+  let cachedDigest: string | undefined
+
+  const matches = (allowRaw: string): boolean => {
+    if (cachedView === undefined || cachedAllow !== allowRaw || cachedEntries === undefined) return false
+    if (definitions.size !== cachedEntries.length) return false
+    let i = 0
+    for (const [name, def] of definitions) {
+      const prev = cachedEntries[i++]
+      if (prev === undefined || prev[0] !== name || prev[1] !== def.description || prev[2] !== def.parameters || prev[3] !== def.execute) {
+        return false
+      }
+    }
+    return true
+  }
+
+  const get = (): GatewayCatalogView => {
+    const allowRaw = process.env['DSH_WEBOPS_EXTERNAL_ALLOW'] ?? 'all'
+    if (matches(allowRaw)) return cachedView!
+    const view = buildCatalogView(definitions, allowedExternalAuthorization())
+    cachedAllow = allowRaw
+    cachedEntries = [...definitions.entries()].map(([name, def]) => [name, def.description, def.parameters, def.execute])
+    cachedView = view
+    cachedDigest = catalogDigestOf(view)
+    return view
+  }
+
+  return {
+    get,
+    digest: () => {
+      get()
+      return cachedDigest!
+    },
+  }
+}

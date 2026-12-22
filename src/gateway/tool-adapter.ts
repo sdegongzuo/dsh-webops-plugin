@@ -1,5 +1,6 @@
 import type { ToolDefinition, ToolExecutionResult, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { BrowserError, recoveryAdviceOf } from '../browser/types.ts'
+import { collectArtifactRefs } from './event-projector.ts'
 import type { GatewayArtifactRef, GatewayContentBlock, GatewayErrorBody } from './types.ts'
 
 export interface AdapterResult {
@@ -131,7 +132,7 @@ export async function executeSharedTool(input: {
       else if (block.type === 'image') content.push({ type: 'image', mimeType: 'image/png' })
     }
     // 截图工具通过 saveImage 钩子落盘私有产物；适配器只收集工具返回值自带的产物引用，服务端再合并已落盘产物。
-    const artifacts = collectArtifacts(value)
+    const artifacts = collectArtifactRefs(value)
     const enhanced = mergeImageArtifactInfo(content, artifacts, input.imagePolicy ?? 'both')
     return {
       ok: true,
@@ -164,23 +165,6 @@ export async function executeSharedTool(input: {
     error: normalized.error,
     dispatchState: normalized.dispatchState,
   }
-}
-
-function collectArtifacts(value: unknown): GatewayArtifactRef[] {
-  const out: GatewayArtifactRef[] = []
-  if (value !== null && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    const candidates = Array.isArray(record['artifacts']) ? record['artifacts'] : record['artifact'] !== undefined ? [record['artifact']] : []
-    for (const candidate of candidates) {
-      if (candidate === null || typeof candidate !== 'object') continue
-      const item = candidate as Record<string, unknown>
-      if (typeof item['path'] !== 'string' || typeof item['name'] !== 'string'
-        || typeof item['mime'] !== 'string' || typeof item['bytes'] !== 'number'
-        || typeof item['sha256'] !== 'string') continue
-      out.push({ path: item['path'], name: item['name'], mime: item['mime'], bytes: item['bytes'], sha256: item['sha256'] })
-    }
-  }
-  return out
 }
 
 function mergeImageArtifactInfo(

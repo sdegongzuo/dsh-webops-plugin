@@ -9,7 +9,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { resolveInvocationStatus, resolveRawInvocationTab } from './event-projector.ts'
 import type {
   GatewayArtifactRef,
   GatewayDispatchState,
@@ -221,13 +223,22 @@ export class GatewayRecordStore {
   private sequence = 0
   private readonly artifacts = new Map<string, RecordArtifact>()
   private readonly now: () => number
+  private readonly resultReader: GatewayResultReader | undefined
+  private readonly asyncHead: boolean
+  private headDirty = false
+  private headTimer: ReturnType<typeof setTimeout> | undefined
+  private headWriteChain: Promise<void> = Promise.resolve()
 
   constructor(options: {
     readonly dataRoot: string
     readonly instanceId: string
     readonly now?: () => number
+    readonly resultReader?: GatewayResultReader
+    readonly asyncHead?: boolean
   }) {
     this.now = options.now ?? (() => Date.now())
+    this.resultReader = options.resultReader
+    this.asyncHead = options.asyncHead === true
     this.root = join(options.dataRoot, 'records', options.instanceId)
     mkdirSync(this.root, { recursive: true, mode: 0o700 })
     this.headPath = join(this.root, 'head.json')
@@ -312,9 +323,28 @@ export class GatewayRecordStore {
 
   private saveHead(): void {
     this.head = { ...this.head, updatedAt: this.now() }
+    if (this.asyncHead) {
+      this.headDirty = true
+      if (this.headTimer !== undefined) return
+      this.headTimer = setTimeout(() => {
+        this.headTimer = undefined
+        if (!this.headDirty) return
+        this.headDirty = false
+        const snapshot = JSON.stringify(this.head)
+        this.headWriteChain = this.headWriteChain
+          .then(() => this.writeHeadAsync(snapshot))
+          .catch(() => undefined)
+      }, 50)
+      this.headTimer.unref?.()
+      return
+    }
+    this.writeHeadSync(JSON.stringify(this.head))
+  }
+
+  private writeHeadSync(payload: string): void {
     const temp = `${this.headPath}.${randomBytes(5).toString('hex')}.tmp`
     try {
-      writeFileSync(temp, JSON.stringify(this.head), { mode: 0o600 })
+      writeFileSync(temp, payload, { mode: 0o600 })
       try {
         renameSync(temp, this.headPath)
       } catch {
@@ -325,6 +355,35 @@ export class GatewayRecordStore {
       try { unlinkSync(temp) } catch { }
       throw error
     }
+  }
+
+  private async writeHeadAsync(payload: string): Promise<void> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 })
+    const temp = `${this.headPath}.${randomBytes(5).toString('hex')}.tmp`
+    try {
+      await writeFile(temp, payload, { mode: 0o600 })
+      try {
+        await rename(temp, this.headPath)
+      } catch {
+        try { await unlink(this.headPath) } catch { }
+        await rename(temp, this.headPath)
+      }
+    } catch {
+      try { await unlink(temp) } catch { }
+    }
+  }
+
+  /** 在进程关闭前同步冲刷待落盘的 head.json，避免异步防抖窗口内丢状态。 */
+  flush(): void {
+    if (this.headTimer !== undefined) {
+      clearTimeout(this.headTimer)
+      this.headTimer = undefined
+    }
+    if (!this.headDirty) return
+    this.headDirty = false
+    try {
+      this.writeHeadSync(JSON.stringify(this.head))
+    } catch { }
   }
 
   private appendLedger(entry: RecordLedgerEntry, artifacts: readonly RecordArtifact[]): void {
@@ -509,24 +568,13 @@ export class GatewayRecordStore {
     const data = response.data !== null && typeof response.data === 'object'
       ? response.data as Record<string, unknown>
       : undefined
-    const singleBatchTab = Array.isArray(input.args['session_ids']) && input.args['session_ids'].length === 1 && typeof input.args['session_ids'][0] === 'string'
-      ? input.args['session_ids'][0]
-      : undefined
-    const tabId = input.tabId
-      ?? (typeof input.args['session_id'] === 'string' ? input.args['session_id'] : undefined)
-      ?? singleBatchTab
-      ?? (data !== undefined && typeof data['session_id'] === 'string' ? data['session_id'] : undefined)
+    const tabId = input.tabId ?? resolveRawInvocationTab(input.args, data)
     const resultId = data !== undefined && typeof data['result_id'] === 'string' ? data['result_id'] : undefined
     const url = typeof input.args['url'] === 'string' ? input.args['url'] : data !== undefined && typeof data['url'] === 'string' ? data['url'] : undefined
     const title = data !== undefined && typeof data['title'] === 'string' ? data['title'] : undefined
     const intent = sanitizeIntent(input.args['intent'])
     const artifacts = (response.artifacts ?? []).map(toRecordArtifact)
-    const outcomeUnknown = response.dispatchState === 'unknown'
-      || response.error?.execute_state === 'unknown'
-      || response.error?.action_sent === 'unknown'
-    const status = response.ok ? 'success'
-      : response.error?.code === 'BROWSER_HUMAN_HOLDING' ? 'human_takeover'
-        : outcomeUnknown ? 'unknown' : 'error'
+    const status = resolveInvocationStatus(response)
     return this.recordAction({
       tool: input.tool,
       args: input.args,
@@ -668,7 +716,7 @@ export class GatewayRecordStore {
     if (options.result_id !== undefined) {
       const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset ?? 0)) : 0
       const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(32768, Math.floor(options.limit ?? 12000))) : 12000
-      const reader = activeResultReader
+      const reader = this.resultReader ?? activeResultReader
       if (reader === undefined) {
         return { ...base, result_id: options.result_id, unavailable: true, error: { code: 'GATEWAY_RECORD_RESULT_UNAVAILABLE', message: '当前进程没有可用的 execute 结果缓存。' } }
       }
