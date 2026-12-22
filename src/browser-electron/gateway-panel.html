@@ -971,6 +971,32 @@ document.getElementById('ins-close').addEventListener('click', () => {
   state.selectedId = ''
   render()
 })
+document.addEventListener('keydown', (ev) => {
+  const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : ''
+  const typing = tag === 'input' || tag === 'textarea' || tag === 'select'
+  if (ev.key === '/' && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    ev.preventDefault()
+    searchInput.focus()
+    return
+  }
+  if (ev.key === 'Escape' && state.selectedId) {
+    state.selectedId = ''
+    render()
+    return
+  }
+  if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !typing && state.lastFiltered.length > 0) {
+    ev.preventDefault()
+    const list = state.lastFiltered
+    const idx = list.findIndex(e => e.requestId === state.selectedId)
+    const nextIdx = ev.key === 'ArrowDown'
+      ? (idx < 0 ? 0 : Math.min(list.length - 1, idx + 1))
+      : (idx < 0 ? list.length - 1 : Math.max(0, idx - 1))
+    state.selectedId = list[nextIdx].requestId
+    render()
+    const row = rowsBox.querySelector('tr.row.selected')
+    row?.scrollIntoView?.({ block: 'nearest' })
+  }
+})
 document.getElementById('back').addEventListener('click', () => { window.dshTabBar?.gatewayBack() })
 document.getElementById('refresh').addEventListener('click', () => {
   window.dshTabBar?.gatewayRead().then(view => { applyView(view) })

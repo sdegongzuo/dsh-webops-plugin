@@ -85,12 +85,17 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   const snapshotCache: SnapshotCache = new Map()
   const noticeTracker = createNoticeTracker()
+  const MAX_TAUGHT_OWNERS = 512
   const taught = new Set<string>()
   const teach = (owner?: string, error = false, source: 'navigate' | 'execute' = 'execute') => {
     if (!enabled.execute || !owner) return undefined
     if (config.quickRefPolicy === 'on_error') return error ? quickRef : undefined
     if (config.quickRefPolicy === 'on_execute' && source !== 'execute' && !error) return undefined
     if (config.quickRefPolicy !== 'always' && taught.has(owner)) return undefined
+    if (!taught.has(owner) && taught.size >= MAX_TAUGHT_OWNERS) {
+      const oldest = taught.values().next().value
+      if (oldest !== undefined) taught.delete(oldest)
+    }
     taught.add(owner)
     return quickRef
   }

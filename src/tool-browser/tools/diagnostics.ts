@@ -981,10 +981,15 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             'BROWSER_PROTOCOL_ERROR', { cause: error },
           )
         }
-        if (envelope.timed_out) throw new BrowserError(
-          'execute_state=unknown. The page script timed out and may still be running. Inspect the page before retrying.' + executeLogText(envelope),
-          'BROWSER_EXECUTE_TIMEOUT',
-        )
+        if (envelope.timed_out) {
+          const card = teach(caller?.ownerId ?? '', true)
+          throw new BrowserError(
+            'execute_state=unknown. The page script timed out and may still be running. Inspect the page before retrying.'
+              + executeLogText(envelope)
+              + (card ? '\n' + card : ''),
+            'BROWSER_EXECUTE_TIMEOUT',
+          )
+        }
         if (envelope.script_error !== undefined) {
           const scriptError = envelope.script_error
           const location = locateExecuteError(code, marker, scriptError)

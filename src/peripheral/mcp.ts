@@ -27,6 +27,8 @@ const EVENT_RECONNECT_MS = 1000
 const TASK_POLL_MS = 250
 const ELICITATION_POLL_MS = 250
 const ELICITATION_WAIT_TIMEOUT_MS = 120_000
+const MAX_MISMATCH_BOOTS = 64
+const MAX_TRACKED_TASKS = 256
 
 interface RpcRequest {
   readonly jsonrpc?: string
@@ -323,6 +325,21 @@ export async function runMcp(): Promise<void> {
     }
   }
 
+  const pruneFinishedTasks = (): void => {
+    if (tasks.size <= MAX_TRACKED_TASKS && notifiedTasks.size <= MAX_TRACKED_TASKS) return
+    for (const [taskId, entry] of tasks) {
+      if (tasks.size <= MAX_TRACKED_TASKS) break
+      if (entry.watcher === undefined && entry.view !== undefined && entry.view.status !== 'working') {
+        tasks.delete(taskId)
+      }
+    }
+    while (notifiedTasks.size > MAX_TRACKED_TASKS) {
+      const oldest = notifiedTasks.values().next().value
+      if (oldest === undefined) break
+      notifiedTasks.delete(oldest)
+    }
+  }
+
   const refreshOnline = singleFlight(async (): Promise<void> => {
     if (shuttingDown) return
     try {
@@ -335,6 +352,10 @@ export async function runMcp(): Promise<void> {
         remoteVersion: next.file.pluginVersion,
       })
       if (mismatch !== undefined && !warnedMismatchBoots.has(next.file.bootId)) {
+        if (warnedMismatchBoots.size >= MAX_MISMATCH_BOOTS) {
+          const oldest = warnedMismatchBoots.values().next().value
+          if (oldest !== undefined) warnedMismatchBoots.delete(oldest)
+        }
         warnedMismatchBoots.add(next.file.bootId)
         mismatchNoticePending = mismatch
         try { process.stderr.write(`[webops-mcp] ${mismatch}\n`) } catch { }
@@ -476,6 +497,7 @@ export async function runMcp(): Promise<void> {
           task.view = view
           stopTaskWatcher(task)
           if (task.callId !== undefined) pending.delete(task.callId)
+          pruneFinishedTasks()
         }
       }
     }
@@ -553,6 +575,7 @@ export async function runMcp(): Promise<void> {
             stopTaskWatcher(entry)
             emitTaskNotification(view)
             if (entry.callId !== undefined) pending.delete(entry.callId)
+            pruneFinishedTasks()
           }
         } catch (error) {
           if (error instanceof GatewayClientError && (error.code === 'GATEWAY_TASK_NOT_FOUND' || error.code === 'GATEWAY_SESSION_RELEASED')) {

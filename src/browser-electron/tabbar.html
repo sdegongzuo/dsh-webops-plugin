@@ -108,6 +108,8 @@
     background: var(--bg-active); color: var(--fg);
     box-shadow: inset 0 0 0 1px var(--line);
   }
+  .tab[data-sleeping="1"] { opacity: 0.65; }
+  .tab[data-sleeping="1"] .tab-id { border-style: dashed; }
   .tab .title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
   .tab .x {
     flex: 0 0 auto; width: 16px; height: 16px; line-height: 15px; text-align: center;
@@ -230,9 +232,11 @@
       const node = document.createElement('div')
       node.className = 'tab'
       node.dataset.active = tab.active ? '1' : '0'
+      node.dataset.sleeping = tab.sleeping ? '1' : '0'
       const badge = formatTabBadge(tab.id)
       const label = tab.title === '' ? '新标签页' : tab.title
-      node.title = badge ? `[${badge}] ${label}${tab.url ? `\n${tab.url}` : ''}` : (tab.url ?? '')
+      const sleepNote = tab.sleeping ? '（已休眠，点击唤醒）' : ''
+      node.title = badge ? `[${badge}] ${label}${sleepNote}${tab.url ? `\n${tab.url}` : ''}` : `${label}${sleepNote}${tab.url ? `\n${tab.url}` : ''}`
 
       if (badge) {
         const idEl = document.createElement('span')

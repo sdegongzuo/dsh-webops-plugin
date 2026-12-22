@@ -107,6 +107,8 @@ export function sanitizeSummary(tool: string, args: Record<string, unknown>): st
     ? `time=${String(Math.round(args['time_ms']))}ms`
     : undefined
   const newTab = args['new_tab'] === true ? 'new_tab' : undefined
+  const observe = args['observe'] === true ? 'observe' : undefined
+  const scroll = safeTool === 'webpage_element' && args['scroll'] === true ? 'scroll' : undefined
   const batchClose = Array.isArray(args['session_ids']) && args['session_ids'].length > 0
     ? `batch=${String(args['session_ids'].length)}`
     : undefined
@@ -124,6 +126,8 @@ export function sanitizeSummary(tool: string, args: Record<string, unknown>): st
     ...(help === undefined ? [] : [`help=${help}`]),
     ...(exportAs === undefined ? [] : [`export=${exportAs}`]),
     ...(newTab === undefined ? [] : [newTab]),
+    ...(observe === undefined ? [] : [observe]),
+    ...(scroll === undefined ? [] : [scroll]),
     ...(batchClose === undefined ? [] : [batchClose]),
     ...(timeMs === undefined ? [] : [timeMs]),
     ...(hasRef ? ['ref'] : []),
@@ -135,10 +139,12 @@ export function sanitizeSummary(tool: string, args: Record<string, unknown>): st
 
 export function sanitizeErrorMessage(input: unknown): string | undefined {
   if (typeof input !== 'string') return undefined
-  let text = input.replace(/https?:\/\/[^\s"'<>]+/giu, '[url]')
-  text = text.replace(/[A-Za-z]:\\[^\s"'<>]+/gu, '[path]')
-  text = text.replace(/\\[^\s"'<>]+/gu, '[path]')
-  text = text.replace(/\b(base64|token|bearer)\s*[=:]\s*\S+/giu, '$1=[redacted]')
+  let text = input.replace(/file:\/\/\/[^\s"'<>]+/giu, '[path]')
+  text = text.replace(/https?:\/\/[^\s"'<>]+/giu, '[url]')
+  text = text.replace(/[A-Za-z]:[\\/][^\s"'<>]+/gu, '[path]')
+  text = text.replace(/\\\\[^\s"'<>]+/gu, '[path]')
+  text = text.replace(/\b(base64|password|passwd|pwd|secret|token|api[_-]?key|cookie|authorization|bearer)\s*[=:]\s*\S+/giu, '$1=[redacted]')
+  text = text.replace(/\bBearer\s+\S+/giu, 'Bearer [redacted]')
   text = text.replace(/[\u0000-\u001f\u007f]/gu, ' ').trim()
   if (text.length === 0) return undefined
   return clip(text, ERROR_MESSAGE_LIMIT)

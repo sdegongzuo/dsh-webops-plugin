@@ -1533,6 +1533,7 @@ function wakeTab(entry) {
       wc.removeListener('did-finish-load', finish)
       wc.removeListener('did-fail-load', finish)
       wc.removeListener('destroyed', finish)
+      if (entry.wakeReady === wakePromise) entry.wakeReady = undefined
       resolve()
     }
     wc.once('did-finish-load', finish)
@@ -2040,9 +2041,8 @@ async function handle(command) {
         if (!shell.isVisible()) shell.showInactive()
       }
       const targetEntry = tabs.get(command.tabId)
-      const wasSleeping = targetEntry?.sleeping === true
       activateTab(command.tabId)
-      if (wasSleeping && targetEntry?.wakeReady !== undefined) await targetEntry.wakeReady
+      if (targetEntry?.wakeReady !== undefined) await targetEntry.wakeReady
       send({ type: 'activated', id: command.id, tabId: command.tabId })
       return
     }

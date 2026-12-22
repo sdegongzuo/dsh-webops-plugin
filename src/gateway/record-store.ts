@@ -505,8 +505,12 @@ export class GatewayRecordStore {
     const data = response.data !== null && typeof response.data === 'object'
       ? response.data as Record<string, unknown>
       : undefined
+    const singleBatchTab = Array.isArray(input.args['session_ids']) && input.args['session_ids'].length === 1 && typeof input.args['session_ids'][0] === 'string'
+      ? input.args['session_ids'][0]
+      : undefined
     const tabId = input.tabId
       ?? (typeof input.args['session_id'] === 'string' ? input.args['session_id'] : undefined)
+      ?? singleBatchTab
       ?? (data !== undefined && typeof data['session_id'] === 'string' ? data['session_id'] : undefined)
     const resultId = data !== undefined && typeof data['result_id'] === 'string' ? data['result_id'] : undefined
     const url = typeof input.args['url'] === 'string' ? input.args['url'] : data !== undefined && typeof data['url'] === 'string' ? data['url'] : undefined

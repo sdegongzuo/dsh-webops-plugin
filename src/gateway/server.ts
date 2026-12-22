@@ -1077,7 +1077,10 @@ export class GatewayServer {
     }
     const startedAt = Date.now()
     session.hints.nextStep()
-    const startedTab = sanitizeTabId(args['session_id'])
+    const singleBatchTab = Array.isArray(args['session_ids']) && args['session_ids'].length === 1
+      ? args['session_ids'][0]
+      : undefined
+    const startedTab = sanitizeTabId(args['session_id'] ?? singleBatchTab)
     const startedUrl = sanitizeEventUrl(args['url'])
       ?? (startedTab !== '-' ? this.records.headSnapshot().tabs[startedTab]?.origin : undefined)
     const startedIntent = sanitizeIntent(args['intent'])
