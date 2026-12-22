@@ -48,3 +48,4 @@ vendor/plugins/manifest.json.bak-*
 /.dsh-meow/
 
 e2e/out/
+/peripheral/lib/

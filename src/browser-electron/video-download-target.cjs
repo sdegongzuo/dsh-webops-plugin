@@ -158,7 +158,7 @@ function resolveVideoTarget(pageUrl, snapshot = []) {
 
   const { entry: focused, ambiguous, score } = focusedPost(posts.values())
   if (ambiguous || (unresolvedScore > 0 && unresolvedScore >= score - 0.16)) {
-    return { message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。' }
+    return { message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载。' }
   }
   if (page.post?.explicit && (posts.size === 0 || focused?.post.id === page.post.id)) {
     const activeAttachments = focused?.videos.filter(video => video.playing && video.target) ?? []
@@ -168,8 +168,8 @@ function resolveVideoTarget(pageUrl, snapshot = []) {
   const entry = focused ?? (detail?.videos.some(video => video.visible !== false) ? detail : undefined)
   if (!entry) return {
     message: page.post
-      ? '当前屏幕里没有可识别的 X 视频。请把目标视频滚到画面中央，再点下载视频。'
-      : '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。',
+      ? '当前屏幕里没有可识别的 X 视频。请把目标视频滚到画面中央，再点下载。'
+      : '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载。',
   }
 
   const ranked = entry.videos.filter(video => video.visible !== false && (video.playing || video.visible))
@@ -182,7 +182,7 @@ function resolveVideoTarget(pageUrl, snapshot = []) {
   }
   const choices = entry.videos.map(video => video.target).filter(Boolean)
   if (new Set(choices.map(choice => choice.url)).size === entry.videos.length) return { choices }
-  return { message: '这个帖子有多个视频。请打开目标视频详情，再点下载视频。' }
+  return { message: '这个帖子有多个视频。请打开目标视频详情，再点下载。' }
 }
 
 function matchesPreparedVideo(target, prepared) {

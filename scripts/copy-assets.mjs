@@ -33,6 +33,8 @@ const ASSETS = [
   ['src/browser-electron/url-suggest.html', 'lib/browser-electron/url-suggest.html'],
   ['src/browser-electron/prompt-bridge.cjs', 'lib/browser-electron/prompt-bridge.cjs'],
   ['src/browser-electron/diagnose-probe.cjs', 'lib/browser-electron/diagnose-probe.cjs'],
+  ['src/browser-electron/gateway-host.cjs', 'lib/browser-electron/gateway-host.cjs'],
+  ['src/browser-electron/gateway-panel.html', 'lib/browser-electron/gateway-panel.html'],
 ]
 
 for (const [from, to] of ASSETS) {

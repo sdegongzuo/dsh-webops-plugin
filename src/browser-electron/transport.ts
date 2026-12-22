@@ -22,6 +22,7 @@ export class ElectronWindowTransport implements CdpTransport {
     await bridge.command(targetId, 'Dsh.projectTyping', { objectId })
   }
   private bridge: Promise<TabHostChannel> | undefined
+  private lastGatewayState: unknown
   private readonly bridgeCloseListeners = new Set<() => void>()
   private readonly commandTimeoutMs: number
   private readonly keepAlive: boolean
@@ -202,6 +203,15 @@ export class ElectronWindowTransport implements CdpTransport {
     return new CdpConnection(new WindowCdpSocket(bridge, tabId), this.commandTimeoutMs)
   }
 
+  pushGatewayState(state: unknown): void {
+    this.lastGatewayState = state
+    const pending = this.bridge
+    if (pending === undefined) return
+    void pending.then((bridge) => {
+      if (!bridge.isClosed) bridge.pushGatewayState?.(this.lastGatewayState)
+    }).catch(() => undefined)
+  }
+
   onBridgeClose(listener: () => void): () => void {
     this.bridgeCloseListeners.add(listener)
     return () => { this.bridgeCloseListeners.delete(listener) }
@@ -225,6 +235,7 @@ export class ElectronWindowTransport implements CdpTransport {
       })
     }
     const started = this.startBridge().then((bridge) => {
+      if (this.lastGatewayState !== undefined) bridge.pushGatewayState?.(this.lastGatewayState)
       bridge.onClose(() => {
         if (this.bridge === started) {
           this.bridge = undefined

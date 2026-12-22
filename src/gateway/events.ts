@@ -1,0 +1,175 @@
+import { createHash } from 'node:crypto'
+import type {
+  GatewayAttribution,
+  GatewayEventRecord,
+  GatewayEventStatus,
+  GatewayEventView,
+} from './types.ts'
+
+export const GATEWAY_HISTORY_LIMIT = 500
+const SOURCE_NAME_LIMIT = 32
+const ERROR_MESSAGE_LIMIT = 400
+const SUMMARY_LIMIT = 160
+const TAB_LIMIT = 64
+
+export function sanitizeSourceName(input: unknown): string {
+  const raw = typeof input === 'string' ? input : 'client'
+  // 只保留可见字符，去掉控制字符和可能混淆的格式字符，再按长度截断。
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/gu, '')
+    .replace(/\s+/gu, ' ').trim()
+  const text = cleaned.length === 0 ? 'client' : cleaned
+  return text.length <= SOURCE_NAME_LIMIT ? text : text.slice(0, SOURCE_NAME_LIMIT)
+}
+
+export function shortSessionId(seed: string): string {
+  const digest = createHash('sha256').update(seed, 'utf8').digest()
+  const value = digest.readUInt32BE(0) % 36 ** 3
+  return value.toString(36).toUpperCase().padStart(3, '0')
+}
+
+export function sanitizeTabId(input: unknown): string {
+  if (typeof input !== 'string' && typeof input !== 'number') return '-'
+  const raw = String(input).replace(/[^A-Za-z0-9._-]/gu, '')
+  if (raw.length === 0) return '-'
+  const text = raw.length <= TAB_LIMIT ? raw : raw.slice(0, TAB_LIMIT)
+  return text.startsWith('t') ? `#${text.slice(1)}` : `#${text}`
+}
+
+function clip(value: string, limit: number): string {
+  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`
+}
+
+export function sanitizeSummary(tool: string, args: Record<string, unknown>): string {
+  const safeTool = tool.replace(/[^A-Za-z0-9_]/gu, '').slice(0, 48)
+  const action = typeof args['action'] === 'string' && /^[A-Za-z0-9_-]{1,24}$/u.test(args['action'])
+    ? args['action']
+    : undefined
+  const hasRef = typeof args['ref'] === 'string' && /^(ref:)?e[0-9]+$/u.test(args['ref'])
+  const region = typeof args['region_ref'] === 'string'
+  const pieces = [safeTool, ...(action === undefined ? [] : [action]), ...(hasRef ? ['ref'] : []), ...(region ? ['region_ref'] : [])]
+  // 专门不记录 URL 参数、脚本、表单值、文件路径或原始返回。
+  return clip(pieces.join(' '), SUMMARY_LIMIT)
+}
+
+export function sanitizeErrorMessage(input: unknown): string | undefined {
+  if (typeof input !== 'string') return undefined
+  let text = input.replace(/https?:\/\/[^\s"'<>]+/giu, '[url]')
+  text = text.replace(/[A-Za-z]:\\[^\s"'<>]+/gu, '[path]')
+  text = text.replace(/\\[^\s"'<>]+/gu, '[path]')
+  text = text.replace(/\b(base64|token|bearer)\s*[=:]\s*\S+/giu, '$1=[redacted]')
+  text = text.replace(/[\u0000-\u001f\u007f]/gu, ' ').trim()
+  if (text.length === 0) return undefined
+  return clip(text, ERROR_MESSAGE_LIMIT)
+}
+
+export class GatewayEventStore {
+  readonly bootId: string
+  private seq = 0
+  private readonly running = new Map<string, GatewayEventRecord>()
+  private readonly history: GatewayEventRecord[] = []
+  private truncated = false
+  private readonly attribution = new Map<string, GatewayAttribution>()
+
+  constructor(bootId: string) {
+    this.bootId = bootId
+  }
+
+  nextSeq(): number {
+    this.seq += 1
+    return this.seq
+  }
+
+  start(input: {
+    readonly requestId: string
+    readonly source: string
+    readonly sessionShort: string
+    readonly tab: string
+    readonly tool: string
+    readonly time: number
+    readonly summary: string
+  }): GatewayEventRecord {
+    const record: GatewayEventRecord = {
+      bootId: this.bootId,
+      seq: this.nextSeq(),
+      requestId: input.requestId,
+      source: sanitizeSourceName(input.source),
+      sessionShort: input.sessionShort,
+      tab: input.tab,
+      tool: input.tool,
+      time: input.time,
+      status: 'running',
+      summary: input.summary,
+    }
+    this.running.set(input.requestId, record)
+    return record
+  }
+
+  finish(requestId: string, patch: {
+    readonly status: GatewayEventStatus
+    readonly finishedAt: number
+    readonly dispatchState?: GatewayEventRecord['dispatchState']
+    readonly errorCode?: string
+    readonly errorMessage?: string
+    readonly recovery?: string
+    readonly executeState?: string
+  }): GatewayEventRecord | undefined {
+    const current = this.running.get(requestId)
+    if (current === undefined) return undefined
+    this.running.delete(requestId)
+    const sanitizedMessage = patch.errorMessage === undefined ? undefined : sanitizeErrorMessage(patch.errorMessage)
+    const finished: GatewayEventRecord = {
+      ...current,
+      status: patch.status,
+      finishedAt: patch.finishedAt,
+      durationMs: Math.max(0, patch.finishedAt - current.time),
+      ...(patch.dispatchState === undefined ? {} : { dispatchState: patch.dispatchState }),
+      ...(patch.errorCode === undefined ? {} : { errorCode: patch.errorCode }),
+      ...(sanitizedMessage === undefined ? {} : { errorMessage: sanitizedMessage }),
+      ...(patch.recovery === undefined ? {} : { recovery: clip(patch.recovery, ERROR_MESSAGE_LIMIT) }),
+      ...(patch.executeState === undefined ? {} : { executeState: patch.executeState }),
+    }
+    this.history.push(finished)
+    if (this.history.length > GATEWAY_HISTORY_LIMIT) {
+      this.history.splice(0, this.history.length - GATEWAY_HISTORY_LIMIT)
+      this.truncated = true
+    }
+    return finished
+  }
+
+  cancelAllRunning(): void {
+    for (const record of [...this.running.values()]) {
+      this.finish(record.requestId, { status: 'unknown', finishedAt: Date.now(), dispatchState: 'unknown' })
+    }
+  }
+
+  setAttribution(map: ReadonlyMap<string, GatewayAttribution>): void {
+    this.attribution.clear()
+    for (const [tabId, value] of map) {
+      if (!/^[A-Za-z0-9._-]{1,64}$/u.test(tabId)) continue
+      this.attribution.set(tabId, {
+        source: sanitizeSourceName(value.source),
+        sessionShort: value.sessionShort.slice(0, 8),
+      })
+    }
+  }
+
+  view(enabled: boolean, connected: boolean): GatewayEventView {
+    const events = [...this.history]
+    events.push(...this.running.values())
+    const sorted = events.sort((a, b) => b.time - a.time || b.seq - a.seq)
+    const attribution: Record<string, GatewayAttribution> = {}
+    for (const [tabId, value] of this.attribution) attribution[tabId] = value
+    return {
+      enabled,
+      connected,
+      bootId: this.bootId,
+      seq: this.seq,
+      running: this.running.size,
+      maxHistory: GATEWAY_HISTORY_LIMIT,
+      truncated: this.truncated,
+      updatedAt: Date.now(),
+      events: sorted,
+      attribution,
+    }
+  }
+}

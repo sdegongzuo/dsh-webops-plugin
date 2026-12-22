@@ -55,6 +55,24 @@ export default defineConfig([
     },
   },
   {
+    name: `${PLUGIN_ID}/peripheral`,
+    entry: {
+      cli: 'src/peripheral/cli.ts',
+      mcp: 'src/peripheral/mcp.ts',
+    },
+    outDir: 'peripheral/lib',
+    format: ['esm'],
+    platform: 'node',
+    target: 'es2024',
+    fixedExtension: false,
+    dts: false,
+    clean: true,
+    deps: {
+      neverBundle: isFirstParty,
+      alwaysBundle: (specifier: string) => !isFirstParty(specifier),
+    },
+  },
+  {
     name: `${PLUGIN_ID}/client`,
     entry: { client: 'src/client/index.ts' },
     outDir: 'lib',

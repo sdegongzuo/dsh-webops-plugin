@@ -521,6 +521,16 @@ export class TabLeaseRegistry {
     return this.entries.get(leaseKey(providerId, targetId))?.ownerId
   }
 
+  snapshot(): { providerId: string; targetId: string; state: BrowserTabLeaseState; ownerId: string | undefined }[] {
+    this.expire()
+    const out: { providerId: string; targetId: string; state: BrowserTabLeaseState; ownerId: string | undefined }[] = []
+    for (const [key, entry] of this.entries) {
+      const { providerId, targetId } = splitLeaseKey(key)
+      out.push({ providerId, targetId, state: entry.state, ownerId: entry.ownerId })
+    }
+    return out
+  }
+
   private setAvailable(key: string, entry: LeaseEntry): void {
     for (const memberKey of this.familyOf(key)) {
       const member = this.entries.get(memberKey)

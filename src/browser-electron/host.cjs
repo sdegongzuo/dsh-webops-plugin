@@ -11,6 +11,7 @@ const { createBrowserDownloadManager } = require('./browser-download.cjs')
 const { createBrowserHistory } = require('./browser-history.cjs')
 const { HISTORY_PANEL_FILE, HISTORY_TAB_URL, createHistoryController } = require('./history-controller.cjs')
 const { createPromptBridge } = require('./prompt-bridge.cjs')
+const { createGatewayHost, GATEWAY_PANEL_FILE, GATEWAY_TAB_URL } = require('./gateway-host.cjs')
 const { createHostIdleController } = require('./host-idle.cjs')
 const { evaluateMemoryPressure } = require('./memory-pressure.cjs')
 const { selectTabsToSleep } = require('./tab-sleeper.cjs')
@@ -140,6 +141,7 @@ let pickWait
 let pickTimer
 let tabBar
 let actionOverlay
+let gatewayHost
 let actionRevision = 0
 
 async function projectAction(entry, params, typing = false) {
@@ -213,7 +215,7 @@ function isTabBusy(tabId) {
 }
 
 function sleepTab(entry) {
-  if (!entry || entry.sleeping === true || entry.isHistoryTab === true) return false
+  if (!entry || entry.sleeping === true || isInternalTab(entry)) return false
   endCapture(entry.id)
   try {
     entry.savedUrl = !entry.view?.webContents?.isDestroyed() ? entry.view.webContents.getURL() : (entry.savedUrl ?? 'about:blank')
@@ -386,6 +388,7 @@ function releaseWindowResources() {
   downloadPanelHeight = undefined
   downloadSetup = undefined
   downloadSetupNotice = undefined
+  gatewayReturnTabId = undefined
   historyController?.detachViews()
   lastNormalContentSize = undefined
   shell = undefined
@@ -408,7 +411,7 @@ function releaseWindowResources() {
     } catch {
     }
     destroyWebContentsNow(entry.view?.webContents)
-    if (!entry.isHistoryTab) send({ type: 'closed', tabId: id })
+    if (!isInternalTab(entry)) send({ type: 'closed', tabId: id })
   }
   browserHistory?.flush()
   idleController.markWindowClosed()
@@ -466,6 +469,7 @@ const browserDownloads = createBrowserDownloadManager({
 const hookedDownloadSessions = new WeakSet()
 let browserHistory
 let historyController
+let gatewayReturnTabId
 
 function findHistoryTab() {
   for (const entry of tabs.values()) {
@@ -532,6 +536,95 @@ function openHistoryTab() {
   }, { kind: WRITE_HUMAN })
   void view.webContents.loadFile(HISTORY_PANEL_FILE).catch(() => undefined)
   return entry
+}
+
+function isInternalTab(entry) {
+  return entry?.isHistoryTab === true || entry?.isGatewayTab === true
+}
+
+function findGatewayTab() {
+  for (const entry of tabs.values()) {
+    if (entry.isGatewayTab) return entry
+  }
+  return undefined
+}
+
+function openGatewayTab() {
+  if (downloadPanelOpen) {
+    downloadPanelOpen = false
+    if (shell && !shell.isDestroyed()) layoutDownloadPanel(shell.getContentBounds())
+    sendVideoDownloadState()
+  }
+  historyController?.closeHistoryPopover()
+  const existing = findGatewayTab()
+  if (existing !== undefined) {
+    const active = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
+    if (active !== undefined && !isInternalTab(active) && active.id !== existing.id) gatewayReturnTabId = active.id
+    inputQueue.noteHumanSelect()
+    void inputQueue.enqueueWindowWrite(() => {
+      if (tabs.has(existing.id)) activateTab(existing.id)
+      gatewayHost?.sendGatewayState()
+    }, { kind: WRITE_HUMAN })
+    return existing
+  }
+  const window = ensureShell()
+  if (window === undefined) return undefined
+  const active = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
+  if (active !== undefined && !isInternalTab(active)) gatewayReturnTabId = active.id
+  const id = `tab-${++sequence}`
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'tabbar-preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  })
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  view.webContents.on('will-navigate', (event) => { event.preventDefault() })
+  window.contentView.addChildView(view)
+  const entry = {
+    id,
+    view,
+    debugger: view.webContents.debugger,
+    debuggerAttached: false,
+    lettingGo: false,
+    holder: 'human',
+    isGatewayTab: true,
+    creationId: `${inputQueue.epoch}:${id}`,
+    openerTabId: undefined,
+    openerControlEpoch: inputQueue.controlEpoch,
+    displayRegistered: true,
+  }
+  view.webContents.on('did-finish-load', () => {
+    sendTabBar()
+    gatewayHost?.sendGatewayState()
+  })
+  tabs.set(id, entry)
+  const bounds = window.getContentBounds()
+  const topInset = tabBarHeight()
+  if (bounds.width > 0 && bounds.height > topInset) {
+    view.setBounds({ x: 0, y: topInset, width: bounds.width, height: bounds.height - topInset })
+  }
+  sendTabList()
+  inputQueue.noteHumanSelect()
+  void inputQueue.enqueueWindowWrite(() => {
+    if (tabs.has(id)) activateTab(id)
+  }, { kind: WRITE_HUMAN })
+  void view.webContents.loadFile(GATEWAY_PANEL_FILE).catch(() => undefined)
+  return entry
+}
+
+function closeGatewayTab() {
+  const entry = findGatewayTab()
+  if (entry !== undefined) closeTab(entry.id)
+}
+
+function returnFromGatewayTab() {
+  const entry = findGatewayTab()
+  if (entry === undefined) return
+  const preferred = gatewayReturnTabId
+  gatewayReturnTabId = undefined
+  closeTab(entry.id, preferred)
 }
 
 function getHistoryController() {
@@ -931,14 +1024,15 @@ function sendTabBar() {
   sendNavState()
   sendControlState()
   sendTabList()
+  gatewayHost?.broadcastTabBar()
 }
 
 function sendTabList() {
   if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
   tabBar.webContents.send('dsh-tabs', [...tabs.values()].map(tab => ({
     id: tab.id,
-    title: tab.isHistoryTab ? '历史记录' : tab.sleeping ? (tab.savedTitle || '休眠标签') : tab.view.webContents.getTitle(),
-    url: tab.isHistoryTab ? HISTORY_TAB_URL : tab.sleeping ? (tab.savedUrl || 'about:blank') : tab.view.webContents.getURL(),
+    title: tab.isHistoryTab ? '历史记录' : tab.isGatewayTab ? '外部调用' : tab.sleeping ? (tab.savedTitle || '休眠标签') : tab.view.webContents.getTitle(),
+    url: tab.isHistoryTab ? HISTORY_TAB_URL : tab.isGatewayTab ? GATEWAY_TAB_URL : tab.sleeping ? (tab.savedUrl || 'about:blank') : tab.view.webContents.getURL(),
     active: tab.id === activeTabId,
     ...(tab.sleeping ? { sleeping: true } : {}),
   })))
@@ -951,9 +1045,9 @@ function sendNavState() {
     tabBar.webContents.send('dsh-nav-state', { url: '', canGoBack: false, canForward: false })
     return
   }
-  if (entry.isHistoryTab) {
+  if (isInternalTab(entry)) {
     tabBar.webContents.send('dsh-nav-state', {
-      url: HISTORY_TAB_URL,
+      url: entry.isHistoryTab ? HISTORY_TAB_URL : GATEWAY_TAB_URL,
       canGoBack: false,
       canForward: false,
       canDownloadVideo: false,
@@ -971,25 +1065,32 @@ function sendNavState() {
 }
 
 
+function controlStatePayload() {
+  const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
+  if (isInternalTab(entry)) {
+    return { tabId: '', holder: 'agent', inputBlocked: false }
+  }
+  const inputBlocked = inputQueue.status().blocked
+  const attribution = entry === undefined ? undefined : gatewayHost?.getAttribution(entry.id)
+  return {
+    tabId: entry === undefined ? '' : entry.id,
+    holder: entry === undefined ? 'agent' : entry.holder,
+    inputBlocked,
+    ...(attribution === undefined ? {} : { attribution }),
+  }
+}
+
 function sendControlState() {
   if (tabBar === undefined || tabBar.webContents.isDestroyed()) return
   const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
-  if (entry?.isHistoryTab) {
+  if (isInternalTab(entry)) {
     actionOverlay?.setControl(entry.id, 'human')
-    tabBar.webContents.send('dsh-control-state', {
-      tabId: '',
-      holder: 'human',
-      inputBlocked: false,
-    })
+    tabBar.webContents.send('dsh-control-state', controlStatePayload())
     return
   }
   const inputBlocked = inputQueue.status().blocked
   actionOverlay?.setControl(entry?.id, inputBlocked ? 'agent' : entry?.holder)
-  tabBar.webContents.send('dsh-control-state', {
-    tabId: entry === undefined ? '' : entry.id,
-    holder: entry === undefined ? 'agent' : entry.holder,
-    inputBlocked,
-  })
+  tabBar.webContents.send('dsh-control-state', controlStatePayload())
 }
 
 async function setHolder(tabId, holder) {
@@ -1030,9 +1131,13 @@ function handleNav(action, url) {
     getHistoryController().openOrFocusHistoryTab()
     return
   }
+  if (action === 'navigate' && String(url ?? '').trim().toLowerCase() === GATEWAY_TAB_URL) {
+    if (gatewayHost?.isEnabled()) openGatewayTab()
+    return
+  }
   const entry = activeTabId !== undefined ? tabs.get(activeTabId) : undefined
   if (entry === undefined) return
-  if (entry.isHistoryTab) {
+  if (isInternalTab(entry)) {
     if (action === 'navigate') {
       const target = normalizeAddress(url)
       if (target !== '') openTab(target, undefined, { announce: true, humanForeground: true })
@@ -1127,6 +1232,7 @@ function ensureShell(size) {
     sendTabBar()
     sendVideoDownloadState()
     historyController?.sendHistoryState()
+    gatewayHost?.broadcastTabBar()
   })
   void tabBar.webContents.loadFile(TAB_BAR_FILE)
   shell.on('resize', () => {
@@ -1396,16 +1502,16 @@ function activateTab(id) {
   inputQueue.foregroundChanged()
 }
 
-function closeTab(id) {
+function closeTab(id, preferredNextId) {
   const entry = tabs.get(id)
   if (entry === undefined) return
-  if (!entry.isHistoryTab && !entry.sleeping && entry.view?.webContents && !entry.view.webContents.isDestroyed()) {
+  if (!isInternalTab(entry) && !entry.sleeping && entry.view?.webContents && !entry.view.webContents.isDestroyed()) {
     browserHistory?.pushClosedTab({
       url: entry.view.webContents.getURL(),
       title: entry.view.webContents.getTitle(),
       actor: entry.holder,
     })
-  } else if (!entry.isHistoryTab && entry.sleeping && entry.savedUrl) {
+  } else if (!isInternalTab(entry) && entry.sleeping && entry.savedUrl) {
     browserHistory?.pushClosedTab({
       url: entry.savedUrl,
       title: entry.savedTitle || '',
@@ -1418,7 +1524,15 @@ function closeTab(id) {
   const wasActive = id === activeTabId
   if (wasActive) clearAction()
   tabs.delete(id)
-  const next = wasActive ? [...tabs.keys()].at(-1) : undefined
+  let next
+  if (wasActive) {
+    const preferred = preferredNextId !== undefined && preferredNextId !== id ? tabs.get(preferredNextId) : undefined
+    const normalIds = [...tabs.entries()].filter(([key, item]) => key !== id && !isInternalTab(item)).map(([key]) => key)
+    if (preferred !== undefined && !isInternalTab(preferred)) next = preferredNextId
+    else if (isInternalTab(entry)) next = normalIds.at(-1) ?? [...tabs.keys()].filter(key => key !== id).at(-1)
+    else next = [...tabs.keys()].at(-1)
+  }
+  if (id === gatewayReturnTabId || entry.isGatewayTab) gatewayReturnTabId = undefined
   try {
     if (shell !== undefined && !shell.isDestroyed() && entry.view !== undefined) shell.contentView.removeChildView(entry.view)
   } catch {
@@ -1439,7 +1553,7 @@ function closeTab(id) {
     layout()
     sendTabBar()
   }
-  if (!entry.isHistoryTab) send({ type: 'closed', tabId: id })
+  if (!isInternalTab(entry)) send({ type: 'closed', tabId: id })
 }
 
 // re-attach 后之前 enable 的 domain 会失效，由父进程每次读取前重新 enable；宿主不维护 enable 清单。
@@ -1969,7 +2083,7 @@ async function handle(command) {
       send({
         type: 'list',
         id: command.id,
-        tabs: [...tabs.values()].filter(entry => !entry.isHistoryTab).map(entry => ({
+        tabs: [...tabs.values()].filter(entry => !isInternalTab(entry)).map(entry => ({
           id: entry.id,
           url: entry.sleeping ? (entry.savedUrl || 'about:blank') : entry.view.webContents.getURL(),
           title: entry.sleeping ? (entry.savedTitle || '') : entry.view.webContents.getTitle(),
@@ -2017,6 +2131,16 @@ app.on('window-all-closed', () => {
 app.whenReady().then(() => {
   announce('host-ready')
   getHistoryController()
+  gatewayHost = createGatewayHost({
+    ipcMain,
+    getTabBar: () => tabBar,
+    getActiveTab: () => (activeTabId !== undefined ? tabs.get(activeTabId) : undefined),
+    getGatewayTab: findGatewayTab,
+    openGatewayTab,
+    closeGatewayTab,
+    returnFromGatewayTab,
+    controlState: () => controlStatePayload(),
+  })
   ipcMain.on('dsh-video-download', (...args) => { idleController.noteActivity(); handleVideoDownload(...args) })
   ipcMain.on('dsh-history', (event, action, payload) => { idleController.noteActivity(); getHistoryController().handleHistoryIpc(event, action, payload) })
   ipcMain.on('dsh-url-suggest', (event, action, payload) => { idleController.noteActivity(); getHistoryController().handleUrlSuggestIpc(event, action, payload) })
@@ -2104,6 +2228,10 @@ app.whenReady().then(() => {
           command = JSON.parse(line)
         } catch {
           send({ type: 'error', message: 'malformed command line' })
+          continue
+        }
+        if (command?.type === 'gateway-state') {
+          gatewayHost?.setState(command.state)
           continue
         }
         void handle(command)

@@ -9,6 +9,7 @@ let latestControlState = { tabId: '', holder: 'agent' }
 let latestDownloadState = { open: false, status: 'idle' }
 let latestHistoryState = { open: false, items: [], closedTabs: [], total: 0, closedCount: 0, search: '', actor: 'all', activeIsHuman: false }
 let latestUrlSuggestState = { open: false, query: '', items: [], selectedIndex: -1 }
+let latestGatewayState = { enabled: false, connected: false, bootId: '', seq: 0, running: 0, maxHistory: 500, truncated: false, updatedAt: 0, events: [], attribution: {} }
 
 contextBridge.exposeInMainWorld('dshTabBar', {
   onTabs: (listener) => {
@@ -72,5 +73,17 @@ contextBridge.exposeInMainWorld('dshTabBar', {
     ipcRenderer.on('dsh-control-state', handler)
     listener(latestControlState)
     return () => { ipcRenderer.removeListener('dsh-control-state', handler) }
+  },
+  gatewayOpen: () => { ipcRenderer.send('dsh-gateway-open') },
+  gatewayBack: () => { ipcRenderer.send('dsh-gateway-back') },
+  gatewayRead: () => ipcRenderer.invoke('dsh-gateway-read'),
+  onGatewayState: (listener) => {
+    const handler = (_event, state) => {
+      latestGatewayState = state
+      listener(state)
+    }
+    ipcRenderer.on('dsh-gateway-state', handler)
+    listener(latestGatewayState)
+    return () => { ipcRenderer.removeListener('dsh-gateway-state', handler) }
   },
 })

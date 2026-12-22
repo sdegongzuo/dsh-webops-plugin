@@ -1,0 +1,21 @@
+{
+  "name": "dsh-webops-peripheral",
+  "version": "0.2.36",
+  "private": true,
+  "description": "WebOps 本机网关外围客户端：webops CLI 与 webops-mcp stdio 服务器",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "webops": "./bin/webops.mjs",
+    "webops-mcp": "./bin/webops-mcp.mjs"
+  },
+  "files": [
+    "lib",
+    "bin",
+    "SKILL.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}

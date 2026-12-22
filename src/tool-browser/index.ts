@@ -18,6 +18,8 @@ import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure, webpageToolName } from './di
 import { callerOf } from './tool-runtime.ts'
 import { createNoticeTracker } from './common-output.ts'
 import { noteLoaded } from '../debug.ts'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { startGatewayFromPlugin } from '../gateway/runtime.ts'
 
 export {
   TOOL_BROWSER_SECTION_ORDER,
@@ -58,6 +60,25 @@ export function apply(ctx: Context, config: Config = {}): void {
     upload: config.upload ?? true,
     download: config.download ?? true,
   }
+
+  const sharedDefinitions = new Map<string, ToolDefinition>()
+  const registerProxy = new Proxy(ctx.tools as object, {
+    get(target, property, receiver) {
+      if (property === 'register') {
+        return (definition: ToolDefinition) => {
+          sharedDefinitions.set(definition.name, definition)
+          return (target as { register: (def: ToolDefinition) => unknown }).register(definition)
+        }
+      }
+      return Reflect.get(target, property, receiver)
+    },
+  })
+  const toolCtx = new Proxy(ctx as object, {
+    get(target, property, receiver) {
+      if (property === 'tools') return registerProxy
+      return Reflect.get(target, property, receiver)
+    },
+  }) as Context
 
   const snapshotCache: SnapshotCache = new Map()
   const noticeTracker = createNoticeTracker()
@@ -107,13 +128,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   registerSystemPrompt(ctx, disclosure, { webFetchHidden: hideHostTools.includes('web_fetch') })
 
   if (enabled.open || enabled.navigate) {
-    registerNavigate(ctx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach, noticeTracker)
+    registerNavigate(toolCtx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach, noticeTracker)
   }
-  if (enabled.snapshot) registerSnapshot(ctx, snapshotCache, noticeTracker)
-  if (enabled.screenshot) registerScreenshot(ctx, snapshotCache)
-  if (enabled.tabs) registerTabs(ctx, snapshotCache, disclosure, noticeTracker)
+  if (enabled.snapshot) registerSnapshot(toolCtx, snapshotCache, noticeTracker)
+  if (enabled.screenshot) registerScreenshot(toolCtx, snapshotCache)
+  if (enabled.tabs) registerTabs(toolCtx, snapshotCache, disclosure, noticeTracker)
   if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.touch || enabled.fill || enabled.compose || enabled.press || enabled.scroll || enabled.wait) {
-    registerMutations(ctx, snapshotCache, {
+    registerMutations(toolCtx, snapshotCache, {
       click: enabled.click, hover: enabled.hover, drag: enabled.drag, hold: enabled.hold, touch: enabled.touch,
       fill: enabled.fill, compose: enabled.compose, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
       networkSummary: enabled.network,
@@ -124,17 +145,22 @@ export function apply(ctx: Context, config: Config = {}): void {
     ? new ExecuteResultStore<ExecuteOutput>()
     : undefined
   if (enabled.console || enabled.network) {
-    registerDebug(ctx, { console: enabled.console, network: enabled.network }, sharedResults, noticeTracker)
+    registerDebug(toolCtx, { console: enabled.console, network: enabled.network }, sharedResults, noticeTracker)
   }
-  if (enabled.execute) registerExecute(ctx, snapshotCache, config, teach, sharedResults, noticeTracker)
-  if (enabled.find) registerFind(ctx, snapshotCache, noticeTracker)
-  if (enabled.element) registerElement(ctx, snapshotCache, noticeTracker)
-  if (enabled.dialog) registerDialog(ctx, noticeTracker)
-  if (enabled.upload || enabled.download) registerFiles(ctx, { upload: enabled.upload, download: enabled.download })
-  registerToolLoader(ctx, disclosure)
+  if (enabled.execute) registerExecute(toolCtx, snapshotCache, config, teach, sharedResults, noticeTracker)
+  if (enabled.find) registerFind(toolCtx, snapshotCache, noticeTracker)
+  if (enabled.element) registerElement(toolCtx, snapshotCache, noticeTracker)
+  if (enabled.dialog) registerDialog(toolCtx, noticeTracker)
+  if (enabled.upload || enabled.download) registerFiles(toolCtx, { upload: enabled.upload, download: enabled.download })
+  registerToolLoader(toolCtx, disclosure)
   disclosure.attachExisting()
 
   const registered = (Object.keys(enabled) as (keyof typeof enabled)[])
     .filter(key => enabled[key])
   noteLoaded('webpage-tools', `registered ${registered.join(', ')}`)
+
+  const stopGateway = startGatewayFromPlugin(ctx, sharedDefinitions)
+  ctx.effect(function* () {
+    yield stopGateway
+  }, 'webpage-tools.gateway()')
 }

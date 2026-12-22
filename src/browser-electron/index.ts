@@ -9,6 +9,7 @@ import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
 import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { setGatewayWindowChannel } from './gateway-channel.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
 export { APP_HOST_ENV, BridgeError, ElectronWindowBridge } from './bridge.ts'
@@ -55,19 +56,21 @@ export const Config: z<Config> = z.object({
 
 export function apply(ctx: Context, config: Config = {}): void {
   const settings = resolveConfig(config)
+  const transport = new ElectronWindowTransport({
+    electronPath: settings.electronPath ?? '',
+    hostScript: resolveHostScript(),
+    appMode: settings.appMode,
+    windowSize: settings.windowSize,
+    ...settings.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: settings.commandTimeoutMs },
+    ...settings.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: settings.handshakeTimeoutMs },
+  })
+  if (settings.enabled) setGatewayWindowChannel({ pushState: state => transport.pushGatewayState(state) })
   const provider = new ElectronBrowserProvider(
     {
       ...settings.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: settings.commandTimeoutMs },
       snapshotLimits: DEFAULT_SNAPSHOT_LIMITS,
     },
-    new ElectronWindowTransport({
-      electronPath: settings.electronPath ?? '',
-      hostScript: resolveHostScript(),
-      appMode: settings.appMode,
-      windowSize: settings.windowSize,
-      ...settings.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: settings.commandTimeoutMs },
-      ...settings.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: settings.handshakeTimeoutMs },
-    }),
+    transport,
     settings.enabled,
   )
   ctx.browser.registerProvider(provider)
@@ -100,6 +103,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   ctx.effect(function* () {
     yield () => {
+      if (settings.enabled) setGatewayWindowChannel(undefined)
       void provider.dispose().catch(() => undefined)
     }
   }, 'browser-electron.dispose()')

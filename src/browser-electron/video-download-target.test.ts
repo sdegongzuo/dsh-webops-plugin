@@ -33,10 +33,10 @@ describe('桌面视频下载目标识别', () => {
     expect(resolveVideoTarget('https://x.com/home', [
       { href: 'https://x.com/user/status/100', videos: [{ playing: true }] },
       { href: 'https://x.com/another/status/200', videos: [{ playing: true }] },
-    ])).toEqual({ message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。' })
+    ])).toEqual({ message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载。' })
     expect(resolveVideoTarget('https://x.com/home', [
       { href: 'https://third-party.test/user/status/100', videos: [{ playing: true }] },
-    ])).toEqual({ message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。' })
+    ])).toEqual({ message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载。' })
   })
 
   it('X 帖子详情忽略不可见的回复，多个暂停视频的明确附件链接提供选择', () => {
@@ -182,7 +182,7 @@ describe('桌面视频下载目标识别', () => {
   it('X 当前播放器的归属不明确时不会回退到屏幕外的旧帖', () => {
     expect(resolveVideoTarget('https://x.com/user/status/100', [
       { unresolved: true, videos: [{ visible: true, attention: 0.95 }] },
-    ])).toEqual({ message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。' })
+    ])).toEqual({ message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载。' })
   })
 
   it('X 只挂载了一个播放器时要求下载器验证帖子只有一个视频', () => {
@@ -196,7 +196,7 @@ describe('桌面视频下载目标识别', () => {
       { href: 'https://x.com/user/status/100', videos: [
         { playing: true, href: 'https://x.com/quote/status/200/video/1' }, { playing: false },
       ] },
-    ])).toEqual({ message: '这个帖子有多个视频。请打开目标视频详情，再点下载视频。' })
+    ])).toEqual({ message: '这个帖子有多个视频。请打开目标视频详情，再点下载。' })
   })
 
   it('X 明确的视频序号保留在单条帖子链接中', () => {
@@ -208,13 +208,13 @@ describe('桌面视频下载目标识别', () => {
   it('X DOM 扫描失败时，普通帖子不会回退到地址栏，明确附件仍能定位', async () => {
     const contents = { executeJavaScriptInIsolatedWorld: async () => { throw Error('页面已销毁') } }
     await expect(identifyVideoTarget(contents, 'https://x.com/user/status/100')).resolves.toEqual({
-      message: '当前屏幕里没有可识别的 X 视频。请把目标视频滚到画面中央，再点下载视频。',
+      message: '当前屏幕里没有可识别的 X 视频。请把目标视频滚到画面中央，再点下载。',
     })
     await expect(identifyVideoTarget(contents, 'https://x.com/user/status/100/video/2')).resolves.toEqual({
       target: { url: 'https://x.com/i/web/status/100/video/2' },
     })
     await expect(identifyVideoTarget(contents, 'https://x.com/home')).resolves.toEqual({
-      message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载视频。',
+      message: '暂时无法确定时间线上的视频。请打开对应的 X 帖子详情，再点下载。',
     })
   })
 })

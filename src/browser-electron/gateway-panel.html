@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>外部调用</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f6f8;
+    --surface: #ffffff;
+    --surface-sub: #f6f8fb;
+    --fg: #1b1f26;
+    --muted: #606975;
+    --line: #e4e8ef;
+    --line-strong: #cfd6e2;
+    --hover: #eef2f8;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --ok: #15803d;
+    --ok-soft: #ecfdf3;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #171a20;
+      --surface: #1e2128;
+      --surface-sub: #171a20;
+      --fg: #eef2f7;
+      --muted: #9aa3b2;
+      --line: #323744;
+      --line-strong: #454c5d;
+      --hover: #2d3340;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
+  .topbar { position: sticky; top: 0; z-index: 10; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .topbar-inner { max-width: 860px; margin: 0 auto; padding: 14px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .title-bar { display: flex; align-items: center; gap: 8px; }
+  .title-left { display: flex; align-items: center; gap: 8px; }
+  .header-icon { width: 18px; height: 18px; color: var(--accent); flex: none; }
+  h1 { font-size: 18px; font-weight: 650; margin: 0; flex: 0 0 auto; letter-spacing: -0.01em; }
+  .back-btn {
+    height: 30px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--surface); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+  }
+  .back-btn:hover { background: var(--hover); }
+  .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; flex: 1 1 320px; min-width: 0; }
+  .filters label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  select {
+    height: 32px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px; outline: none; min-width: 86px; cursor: pointer;
+  }
+  select:focus { border-color: var(--accent); background: var(--surface); }
+  .meta-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+  #count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #refresh { border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+  #refresh:hover { background: var(--hover); color: var(--fg); }
+  #refresh:focus-visible, .back-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #running { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; white-space: nowrap; }
+  #running::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  #running[data-zero="1"] { background: var(--surface-sub); color: var(--muted); font-weight: 500; }
+  #banner { max-width: 860px; margin: 0 auto; padding: 9px 14px; border-top: 1px solid var(--line); background: var(--warn-soft); color: var(--warn); font-size: 12.5px; }
+  #banner[data-offline="1"] { background: var(--danger-soft); color: var(--danger); }
+  main { max-width: 860px; margin: 0 auto; width: 100%; padding: 20px 20px 48px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 18px; }
+  .card-header { padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 12.5px; font-weight: 650; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-hint { font-weight: 400; font-size: 12px; opacity: 0.85; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 11px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+  tbody > tr:last-child > td { border-bottom: none; }
+  col.time { width: 104px; } col.source { width: 150px; } col.tab { width: 56px; } col.status { width: 102px; } col.duration { width: 88px; }
+  th.duration, td.duration { text-align: right; }
+  tr.row { cursor: pointer; }
+  tr.row:hover, tr.row.expanded { background: var(--hover); }
+  tr.row td.source { font-weight: 550; }
+  tr.row td.tool { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 12.5px; }
+  tr.row td.time, tr.row td.tab, tr.row td.duration { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .status-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+  .status-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .status-running { background: var(--accent-soft); color: var(--accent); }
+  .status-success { background: var(--ok-soft); color: var(--ok); }
+  .status-error { background: var(--danger-soft); color: var(--danger); }
+  .status-human_takeover, .status-unknown { background: var(--warn-soft); color: var(--warn); }
+  tr.detail td { white-space: normal; background: var(--surface-sub); padding: 0 16px 14px 32px; }
+  .detail-grid { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 6px 14px; margin: 0; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; }
+  .detail-grid dt { color: var(--muted); }
+  .detail-grid dd { margin: 0; word-break: break-word; }
+  .detail-grid dd.mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+  .detail-grid dd.warn-text { color: var(--warn); font-weight: 600; }
+  #empty { margin: 48px 0; text-align: center; color: var(--muted); font-size: 13.5px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="title-bar">
+        <div class="title-left">
+          <button id="back" class="back-btn" type="button">← 返回网页</button>
+          <svg class="header-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 10h12M10.5 5l5 5-5 5" />
+          </svg>
+          <h1>外部调用</h1>
+        </div>
+      </div>
+      <div class="filters">
+        <label>来源 <select id="f-source"><option value="">全部</option></select></label>
+        <label>状态 <select id="f-status"><option value="">全部</option></select></label>
+        <label>标签 <select id="f-tab"><option value="">全部</option></select></label>
+      </div>
+      <div class="meta-actions">
+        <span id="running" data-zero="1">运行中 0</span>
+        <span id="count"></span>
+        <button id="refresh" type="button" title="重新读取记录">刷新</button>
+      </div>
+    </div>
+    <div id="banner" hidden></div>
+  </header>
+  <main>
+    <section id="records" class="card" hidden>
+      <div class="card-header"><span>本次启动</span><span class="card-hint">仅保留本次宿主启动期间的记录</span></div>
+      <table>
+        <colgroup><col class="time"><col class="source"><col class="tab"><col class="tool"><col class="status"><col class="duration"></colgroup>
+        <thead><tr><th>时间</th><th>来源</th><th>标签</th><th>工具</th><th>状态</th><th class="duration">耗时</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+    <p id="empty" hidden>暂无外部调用记录</p>
+  </main>
+<script>
+const STATUS_LABEL = { running: '运行中', success: '成功', error: '失败', human_takeover: '人工接管', unknown: '结果未知' }
+const STATUS_OPTIONS = ['running', 'success', 'error', 'human_takeover', 'unknown']
+const DISPATCH_LABEL = { not_dispatched: '未派发', dispatched: '已派发', unknown: '结果未知' }
+const EXECUTE_LABEL = { not_started: '未开始', started: '已开始', completed: '已完成', failed: '失败', unknown: '结果未知' }
+const state = { view: null, bootId: '', expanded: new Set() }
+const rowsBox = document.getElementById('rows')
+const recordsBox = document.getElementById('records')
+const emptyBox = document.getElementById('empty')
+const banner = document.getElementById('banner')
+const runningEl = document.getElementById('running')
+const countEl = document.getElementById('count')
+const sourceFilter = document.getElementById('f-source')
+const statusFilter = document.getElementById('f-status')
+const tabFilter = document.getElementById('f-tab')
+
+function fmtTime(ts) {
+  if (!Number.isFinite(ts) || ts <= 0) return '-'
+  const d = new Date(ts)
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':')
+}
+function fmtDuration(ms) {
+  if (!Number.isFinite(ms)) return '-'
+  if (ms < 1000) return Math.max(0, Math.round(ms)) + ' ms'
+  return (ms / 1000).toFixed(1) + ' s'
+}
+function syncOptions(select, values, labelOf) {
+  const current = select.value
+  const keep = select.querySelector('option[value=""]')
+  select.replaceChildren(keep)
+  for (const value of values) {
+    const option = document.createElement('option')
+    option.value = value
+    option.textContent = labelOf ? labelOf(value) : value
+    select.appendChild(option)
+  }
+  select.value = values.includes(current) ? current : ''
+}
+function applyView(view) {
+  if (!view || typeof view !== 'object') return
+  if (view.bootId && state.bootId && view.bootId !== state.bootId) state.expanded.clear()
+  if (view.bootId) state.bootId = view.bootId
+  state.view = view
+  render()
+}
+function makeCell(text, className) {
+  const td = document.createElement('td')
+  td.textContent = text
+  if (className) td.className = className
+  td.title = text
+  return td
+}
+function render() {
+  const view = state.view
+  if (!view) return
+  const running = Number(view.running) || 0
+  runningEl.textContent = '运行中 ' + String(running)
+  runningEl.dataset.zero = running === 0 ? '1' : '0'
+  const events = Array.isArray(view.events) ? view.events : []
+  const sources = [...new Set(events.map(e => e.source).filter(Boolean))].sort()
+  const tabs = [...new Set(events.map(e => e.tab).filter(Boolean))].sort()
+  syncOptions(sourceFilter, sources)
+  syncOptions(statusFilter, STATUS_OPTIONS, s => STATUS_LABEL[s] || s)
+  syncOptions(tabFilter, tabs)
+
+  if (!view.connected) {
+    banner.hidden = false
+    banner.dataset.offline = '1'
+    banner.textContent = '连接中断，已保留记录；数据时间 ' + fmtTime(view.updatedAt) + '，恢复后自动补齐。'
+  } else if (view.truncated) {
+    banner.hidden = false
+    banner.dataset.offline = '0'
+    banner.textContent = '仅保留最近 ' + String(view.maxHistory) + ' 条已结束调用；重启后清空。'
+  } else {
+    banner.hidden = true
+    banner.dataset.offline = '0'
+    banner.textContent = ''
+  }
+
+  const filtered = events.filter(e => {
+    if (sourceFilter.value && e.source !== sourceFilter.value) return false
+    if (statusFilter.value && e.status !== statusFilter.value) return false
+    if (tabFilter.value && e.tab !== tabFilter.value) return false
+    return true
+  })
+  countEl.textContent = events.length === 0 ? '' : (filtered.length === events.length ? '共 ' + String(events.length) + ' 条' : String(filtered.length) + ' / ' + String(events.length) + ' 条')
+
+  const fragment = document.createDocumentFragment()
+  for (const event of filtered) {
+    const expanded = state.expanded.has(event.requestId)
+    const tr = document.createElement('tr')
+    tr.className = 'row' + (expanded ? ' expanded' : '')
+    tr.setAttribute('aria-expanded', expanded ? 'true' : 'false')
+    tr.title = expanded ? '点击收起详情' : '点击查看详情'
+    tr.appendChild(makeCell(fmtTime(event.time), 'time'))
+    tr.appendChild(makeCell(event.source + (event.sessionShort ? ' · ' + event.sessionShort : ''), 'source'))
+    tr.appendChild(makeCell(event.tab || '-', 'tab'))
+    tr.appendChild(makeCell(event.tool, 'tool'))
+    const statusTd = document.createElement('td')
+    const pill = document.createElement('span')
+    pill.className = 'status-badge status-' + event.status
+    pill.textContent = STATUS_LABEL[event.status] || event.status
+    statusTd.appendChild(pill)
+    tr.appendChild(statusTd)
+    const elapsed = event.status === 'running'
+      ? fmtDuration(Math.max(0, (Number(view.updatedAt) || Date.now()) - (Number(event.time) || Date.now())))
+      : fmtDuration(event.durationMs)
+    tr.appendChild(makeCell(elapsed, 'duration'))
+    tr.addEventListener('click', () => {
+      if (state.expanded.has(event.requestId)) state.expanded.delete(event.requestId)
+      else state.expanded.add(event.requestId)
+      render()
+    })
+    fragment.appendChild(tr)
+    if (expanded) {
+      const detail = document.createElement('tr')
+      detail.className = 'detail'
+      const td = document.createElement('td')
+      td.colSpan = 6
+      const dl = document.createElement('dl')
+      dl.className = 'detail-grid'
+      const add = (name, value, className) => {
+        if (value === undefined || value === null || value === '') return
+        const dt = document.createElement('dt'); dt.textContent = name
+        const dd = document.createElement('dd'); dd.textContent = String(value)
+        if (className) dd.className = className
+        dl.appendChild(dt); dl.appendChild(dd)
+      }
+      add('请求编号', event.requestId, 'mono')
+      add('操作摘要', event.summary)
+      add('派发状态', DISPATCH_LABEL[event.dispatchState] || event.dispatchState)
+      add('错误码', event.errorCode, 'mono')
+      add('错误信息', event.errorMessage)
+      add('恢复建议', event.recovery)
+      add('执行状态', EXECUTE_LABEL[event.executeState] || event.executeState)
+      add('结果未知', event.status === 'unknown' ? '结果未知，请先查看页面和记录，不提供一键重试' : undefined, 'warn-text')
+      td.appendChild(dl)
+      detail.appendChild(td)
+      fragment.appendChild(detail)
+    }
+  }
+  rowsBox.replaceChildren(fragment)
+  const hasFilter = Boolean(sourceFilter.value || statusFilter.value || tabFilter.value)
+  recordsBox.hidden = filtered.length === 0
+  emptyBox.hidden = filtered.length > 0
+  if (filtered.length === 0) emptyBox.textContent = events.length === 0 ? '暂无外部调用记录' : '当前筛选条件下没有匹配记录'
+  else emptyBox.textContent = ''
+}
+for (const select of [sourceFilter, statusFilter, tabFilter]) select.addEventListener('change', render)
+document.getElementById('back').addEventListener('click', () => { window.dshTabBar?.gatewayBack() })
+document.getElementById('refresh').addEventListener('click', () => {
+  window.dshTabBar?.gatewayRead().then(view => { applyView(view) })
+})
+window.dshTabBar?.onGatewayState(view => { applyView(view) })
+window.dshTabBar?.gatewayRead().then(view => { applyView(view) })
+</script>
+</body>
+</html>

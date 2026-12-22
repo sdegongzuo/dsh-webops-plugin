@@ -468,20 +468,55 @@ export class BrowserRuntime extends Service {
   }
 
   releaseCaller(caller: BrowserCaller | undefined): number {
+    return this.releaseCallerDetailed(caller).released.length
+  }
+
+  releaseCallerDetailed(caller: BrowserCaller | undefined): {
+    released: string[]
+    pending: { sessionId: string; reason: string }[]
+    failed: { sessionId: string; reason: string }[]
+  } {
     const ownerId = caller?.ownerId
-    if (ownerId === undefined || ownerId.trim().length === 0) return 0
-    let released = 0
+    if (ownerId === undefined || ownerId.trim().length === 0) return { released: [], pending: [], failed: [] }
+    const released: string[] = []
+    const pending: { sessionId: string; reason: string }[] = []
+    const failed: { sessionId: string; reason: string }[] = []
     for (const provider of this.providers.values()) {
       const held = this.lease.listHeld(provider.id, ownerId)
+      const handled = new Set<string>()
       for (const view of held) {
+        if (handled.has(view.targetId)) continue
+        const family = this.lease.familyTargets(provider.id, view.targetId)
         try {
           this.lease.release(provider.id, view.targetId, ownerId)
-          released += 1
-        } catch {
+          for (const targetId of family) {
+            handled.add(targetId)
+            released.push(targetId)
+          }
+        } catch (error) {
+          if (error instanceof BrowserError && error.code === 'BROWSER_TAB_BUSY') {
+            for (const targetId of family) handled.add(targetId)
+            pending.push({ sessionId: view.targetId, reason: 'busy' })
+          } else {
+            handled.add(view.targetId)
+            failed.push({
+              sessionId: view.targetId,
+              reason: error instanceof Error ? error.message : String(error),
+            })
+          }
         }
       }
     }
-    return released
+    return { released, pending, failed }
+  }
+
+  ownershipSnapshot(): { providerId: string; targetId: string; ownerId: string; state: string }[] {
+    const out: { providerId: string; targetId: string; ownerId: string; state: string }[] = []
+    for (const item of this.lease.snapshot()) {
+      if (item.ownerId === undefined || item.state !== 'held') continue
+      out.push({ providerId: item.providerId, targetId: item.targetId, ownerId: item.ownerId, state: item.state })
+    }
+    return out
   }
 
   private async pruneIdleTabs(provider: BrowserProvider): Promise<void> {

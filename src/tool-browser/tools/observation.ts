@@ -851,7 +851,10 @@ export function registerScreenshot(ctx: Context, cache: SnapshotCache): void {
       if (screenshot.kind !== 'screenshot') {
         throw new Error(`webpage_screenshot received a "${observation.kind}" observation`)
       }
-      const ref = await ctx.attachments.saveImage({
+      const saveImage = (exec as unknown as {
+        saveImage?: (input: { data: Uint8Array; mediaType: string; name?: string }) => Promise<ImageAttachmentRef>
+      }).saveImage ?? ctx.attachments.saveImage.bind(ctx.attachments)
+      const ref = await saveImage({
         data: screenshot.data,
         mediaType: screenshot.mediaType,
         name: 'browser-screenshot.png',

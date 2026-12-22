@@ -171,6 +171,7 @@ export interface TabHostChannel {
   onTabCreated?: (listener: TabCreatedListener) => () => void
   onTabWoken?: (listener: (tabId: string) => void) => () => void
   onClose: (listener: () => void) => () => void
+  pushGatewayState?: (state: unknown) => void
 }
 
 export class ElectronWindowBridge implements TabHostChannel {
@@ -289,6 +290,14 @@ export class ElectronWindowBridge implements TabHostChannel {
     return () => {
       set.delete(listener)
       if (set.size === 0) this.listeners.delete(tabId)
+    }
+  }
+
+  pushGatewayState(state: unknown): void {
+    if (this.closed) return
+    try {
+      this.socket.write(`${JSON.stringify({ type: 'gateway-state', state })}\n`)
+    } catch {
     }
   }
 
