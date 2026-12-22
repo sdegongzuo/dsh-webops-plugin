@@ -275,12 +275,26 @@ export class GatewayTaskStore {
       }
       if (victim === undefined) victim = this.tasks.values().next().value
       if (victim === undefined) break
-      if (victim.status === 'working') {
+      const wasWorking = victim.status === 'working' && victim.finishedAt === undefined
+      if (wasWorking) {
         victim.cancelRequested = true
+        victim.finishedAt = this.now()
         victim.status = 'cancelled'
+        victim.response = {
+          ok: false,
+          requestId: victim.requestId,
+          dispatchState: 'unknown',
+          content: [{ type: 'text', text: '后台任务数达到上限，该任务已被淘汰取消；若操作已派发，结果未知。' }],
+          error: { code: 'GATEWAY_ABORTED', message: '后台任务数达到上限，该任务已被淘汰取消。', dispatchState: 'unknown' },
+        }
+        victim.errorCode = 'GATEWAY_ABORTED'
+        victim.errorMessage = '后台任务数达到上限，该任务已被淘汰取消。'
         victim.controller.abort(new Error('task evicted'))
       }
       this.tasks.delete(victim.taskId)
+      if (wasWorking) {
+        try { this.options.onTerminal?.({ task: toView(victim), sessionId: victim.sessionId, requestId: victim.requestId }) } catch { }
+      }
     }
   }
 }

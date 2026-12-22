@@ -17,7 +17,7 @@ import type { GatewayTaskHandle } from '../gateway/types.ts'
 const VALUE_FLAGS = new Set([
   'instance', 'session', 'source', 'screenshot', 'view', 'section', 'max-lines', 'ref',
   'region-ref', 'action', 'scope', 'handoff-code', 'tab', 'args', 'code', 'result-id', 'offset',
-  'mode', 'export-as', 'max-ops',
+  'mode', 'export-as', 'max-ops', 'lod', 'query', 'limit', 'intent',
   'since', 'wait', 'timeout',
 ])
 const BOOLEAN_FLAGS = new Set([
@@ -78,6 +78,16 @@ function flagBool(parsed: Parsed, name: string): boolean {
   return parsed.flags.get(name) === true
 }
 
+function parseIntFlag(parsed: Parsed, name: string, min: number): { ok: true; value?: number } | { ok: false; error: string } {
+  const raw = flagString(parsed, name)
+  if (raw === undefined) return { ok: true }
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < min) {
+    return { ok: false, error: `--${name} 必须是 >= ${String(min)} 的整数` }
+  }
+  return { ok: true, value }
+}
+
 function printHelp(out: (line: string) => void): void {
   out('webops — 操作选定 DSH 桌面实例中的 Electron 网页（经本机回环网关）')
   out('')
@@ -93,11 +103,11 @@ function printHelp(out: (line: string) => void): void {
   out('命令：')
   out('  health             查看实例、代次、协议与插件版本')
   out('  tools              查看宿主启用且允许外部调用的工具目录')
-  out('  open <url> [--new-tab] [--observe] [--view outline|content]')
+  out('  open <url> [--new-tab] [--observe] [--view outline|content] [--intent 意图]')
   out('  snapshot [--view content] [--section 标题] [--max-lines N] [--full] [--incremental] [--geometry]')
   out('  screenshot [--ref <ref>] [--full-page]')
-  out('  execute <code> [--mode ...] [--result-id ...] [--offset N]')
-  out('  tabs [--scope held|available]')
+  out('  execute [<code>] [--mode ...] [--result-id ...] [--offset N] [--export-as fmt] [--intent 意图]')
+  out('  tabs [--action list|claim|release|handoff|activate|close|records] [--scope held|available] [--tab id] [--lod 0|1|2] [--query 词] [--limit N]')
   out('  events [--since <cursor>] [--wait <name>] [--timeout <ms>]')
   out('  call <工具名> [JSON 参数 | --args JSON | 从 stdin 读取 JSON]')
   out('  release            释放当前 CLI 会话持有的标签')
@@ -353,6 +363,8 @@ export async function main(argv: readonly string[]): Promise<number> {
       if (flagBool(parsed, 'observe')) toolArgs['observe'] = true
       const view = flagString(parsed, 'view')
       if (view !== undefined) toolArgs['view'] = view
+      const intent = flagString(parsed, 'intent')
+      if (intent !== undefined) toolArgs['intent'] = intent
       return await callTool('webpage_navigate', toolArgs, true)
     }
     if (command === 'snapshot') {
@@ -366,13 +378,16 @@ export async function main(argv: readonly string[]): Promise<number> {
       if (view !== undefined) toolArgs['view'] = view
       const section = flagString(parsed, 'section')
       if (section !== undefined) toolArgs['section'] = section
-      const maxLines = flagString(parsed, 'max-lines')
-      if (maxLines !== undefined) toolArgs['max_lines'] = Number(maxLines)
+      const maxLines = parseIntFlag(parsed, 'max-lines', 1)
+      if (!maxLines.ok) { err(maxLines.error); return 1 }
+      if (maxLines.value !== undefined) toolArgs['max_lines'] = maxLines.value
       for (const name of ['full', 'incremental', 'geometry', 'region-viewport', 'region-tail'] as const) {
         if (flagBool(parsed, name)) toolArgs[name.replace(/-/g, '_')] = true
       }
       const regionRef = flagString(parsed, 'region-ref')
       if (regionRef !== undefined) toolArgs['region_ref'] = regionRef
+      const intent = flagString(parsed, 'intent')
+      if (intent !== undefined) toolArgs['intent'] = intent
       return await callTool('webpage_snapshot', toolArgs)
     }
     if (command === 'screenshot') {
@@ -385,35 +400,61 @@ export async function main(argv: readonly string[]): Promise<number> {
       const ref = flagString(parsed, 'ref')
       if (ref !== undefined) toolArgs['ref'] = ref
       if (flagBool(parsed, 'full-page')) toolArgs['full_page'] = true
+      const intent = flagString(parsed, 'intent')
+      if (intent !== undefined) toolArgs['intent'] = intent
       return await callTool('webpage_screenshot', toolArgs)
     }
     if (command === 'execute') {
       const sessionId = flagString(parsed, 'tab') ?? lastTab
       let code = flagString(parsed, 'code') ?? args[0]
       if (code === '-') code = readFileSync(0, 'utf8')
+      const resultId = flagString(parsed, 'result-id')
       if (sessionId === undefined) {
         err('当前会话还没有标签；请先 open 或通过 --tab 指定标签 session_id。')
         return 1
       }
-      if (code === undefined) {
-        err('用法：webops ... execute <code>（传 - 从 stdin 读取脚本）')
+      if (code === undefined && resultId === undefined) {
+        err('用法：webops ... execute <code>（传 - 从 stdin 读取脚本，或配合 --result-id --offset 续读）')
         return 1
       }
-      const toolArgs: Record<string, unknown> = { session_id: sessionId, code }
-      for (const name of ['mode', 'result-id', 'export-as'] as const) {
+      const toolArgs: Record<string, unknown> = {
+        session_id: sessionId,
+        ...(code === undefined ? {} : { code }),
+      }
+      for (const name of ['mode', 'result-id', 'export-as', 'intent'] as const) {
         const value = flagString(parsed, name)
         if (value !== undefined) toolArgs[name.replace(/-/g, '_')] = value
       }
-      const offset = flagString(parsed, 'offset')
-      if (offset !== undefined) toolArgs['offset'] = Number(offset)
-      const maxOps = flagString(parsed, 'max-ops')
-      if (maxOps !== undefined) toolArgs['max_ops'] = Number(maxOps)
+      const offset = parseIntFlag(parsed, 'offset', 0)
+      if (!offset.ok) { err(offset.error); return 1 }
+      if (offset.value !== undefined) toolArgs['offset'] = offset.value
+      const maxOps = parseIntFlag(parsed, 'max-ops', 1)
+      if (!maxOps.ok) { err(maxOps.error); return 1 }
+      if (maxOps.value !== undefined) toolArgs['max_ops'] = maxOps.value
       return await callTool('webpage_execute', toolArgs)
     }
     if (command === 'tabs') {
-      const toolArgs: Record<string, unknown> = { action: flagString(parsed, 'action') ?? 'list' }
+      const action = flagString(parsed, 'action') ?? 'list'
+      const toolArgs: Record<string, unknown> = { action }
       const scope = flagString(parsed, 'scope')
       if (scope !== undefined) toolArgs['scope'] = scope
+      const tab = flagString(parsed, 'tab')
+      if (tab !== undefined) {
+        if (action === 'records') toolArgs['tab'] = tab
+        else toolArgs['session_id'] = tab
+      }
+      const handoffCode = flagString(parsed, 'handoff-code')
+      if (handoffCode !== undefined) toolArgs['handoff_code'] = handoffCode
+      const query = flagString(parsed, 'query')
+      if (query !== undefined) toolArgs['query'] = query
+      const intent = flagString(parsed, 'intent')
+      if (intent !== undefined) toolArgs['intent'] = intent
+      const lod = parseIntFlag(parsed, 'lod', 0)
+      if (!lod.ok) { err(lod.error); return 1 }
+      if (lod.value !== undefined) toolArgs['lod'] = lod.value
+      const limit = parseIntFlag(parsed, 'limit', 1)
+      if (!limit.ok) { err(limit.error); return 1 }
+      if (limit.value !== undefined) toolArgs['limit'] = limit.value
       return await callTool('webpage_tabs', toolArgs)
     }
     if (command === 'call') {

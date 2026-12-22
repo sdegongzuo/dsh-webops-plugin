@@ -22,6 +22,8 @@ export class GatewayArtifactStore {
   private readonly maxImageBytes: number
   private readonly ttlMs: number
   private readonly capacityBytes: number
+  private estimatedBytes = 0
+  private writesSinceSweep = 0
 
   constructor(options: {
     readonly root: string
@@ -47,6 +49,12 @@ export class GatewayArtifactStore {
     const name = `shot-${randomBytes(8).toString('hex')}.${ext}`
     const path = join(this.root, name)
     writeFileSync(path, data, { mode: 0o600 })
+    this.estimatedBytes += data.byteLength
+    this.writesSinceSweep += 1
+    // 长驻实例不能只靠启动时清理；累计写入达阈值或显著超容量时异步级回收，避免紧邻连拍误删刚返回的产物路径。
+    if (this.writesSinceSweep >= 32 || this.estimatedBytes > this.capacityBytes * 2) {
+      this.sweep()
+    }
     return {
       path,
       name,
@@ -81,7 +89,11 @@ export class GatewayArtifactStore {
       }
     }
     let total = files.reduce((sum, file) => sum + file.size, 0)
-    if (total <= this.capacityBytes) return
+    this.writesSinceSweep = 0
+    if (total <= this.capacityBytes) {
+      this.estimatedBytes = total
+      return
+    }
     files.sort((a, b) => a.mtime - b.mtime)
     for (const file of files) {
       if (total <= this.capacityBytes) break
@@ -91,5 +103,6 @@ export class GatewayArtifactStore {
       } catch {
       }
     }
+    this.estimatedBytes = total
   }
 }

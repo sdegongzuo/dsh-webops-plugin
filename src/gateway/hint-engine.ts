@@ -95,7 +95,9 @@ export class HintEngine {
           && typeof data['next_offset'] !== 'number' && typeof data['offset'] !== 'number'
         candidates.push({
           code: 'truncated',
-          text: `${cachedOnly ? '结果较长已缓存' : '输出已截断'}，可直接续读：result_id=${resultId} offset=${String(nextOffset)}（webpage_execute 传 result_id+offset，不重新执行代码）`,
+          text: cachedOnly
+            ? `结果较长已缓存，可用 result_id=${resultId} 传 code 过滤或传 offset=${String(nextOffset)} 续读（不重新执行原脚本）`
+            : `输出已截断，可直接续读：result_id=${resultId} offset=${String(nextOffset)}（webpage_execute 传 result_id+offset，不重新执行代码）`,
         })
       } else if (data['truncated'] === true || data['truncated_by_budget'] === true) {
         candidates.push({

@@ -140,6 +140,7 @@ function httpJson<T>(options: HttpOptions): Promise<T> {
       signal?.removeEventListener('abort', onAbort)
       fn()
     }
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body), 'utf8')
     const req = request({
       host: '127.0.0.1',
       port: file.port,
@@ -149,8 +150,7 @@ function httpJson<T>(options: HttpOptions): Promise<T> {
       headers: {
         Host: `127.0.0.1:${String(file.port)}`,
         Authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        ...(body === undefined ? {} : { 'Content-Length': String(Buffer.byteLength(JSON.stringify(body))) }),
+        ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': String(payload.byteLength) }),
       },
     }, response => {
       const status = response.statusCode ?? 0
@@ -165,6 +165,7 @@ function httpJson<T>(options: HttpOptions): Promise<T> {
       response.on('data', (chunk: Buffer) => {
         size += chunk.byteLength
         if (size > MAX_RESPONSE_BYTES) {
+          response.destroy()
           req.destroy()
           finish(() => reject(new GatewayClientError('网关响应超过客户端上限。', 'GATEWAY_RESPONSE_TOO_LARGE', { status })))
           return
@@ -219,7 +220,7 @@ function httpJson<T>(options: HttpOptions): Promise<T> {
         code,
       )))
     })
-    if (body !== undefined) req.write(JSON.stringify(body))
+    if (payload !== undefined) req.write(payload)
     req.end()
   })
 }

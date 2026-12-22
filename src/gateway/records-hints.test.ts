@@ -13,6 +13,8 @@ import {
 } from './record-store.ts'
 import { wrapToolExecuteForRecords } from './record-hooks.ts'
 import { GatewayEdgeEvents } from './edge-events.ts'
+import { GatewayArtifactStore } from './artifact-store.ts'
+import { GatewayTaskStore } from './task-store.ts'
 import type { GatewayInvokeResponse } from './types.ts'
 
 const dirs: string[] = []
@@ -293,6 +295,7 @@ describe('可信提示轨与冷却', () => {
     const first = engine.collect({ ...input, now: 1000 })
     expect(first.join('\n')).toContain('结果较长已缓存')
     expect(first.join('\n')).toContain('result_id=res-long')
+    expect(first.join('\n')).toContain('code 过滤')
     expect(first.join('\n')).toContain('offset=0')
     engine.nextStep()
     expect(engine.collect({ ...input, now: 2000 })).toEqual([])
@@ -341,5 +344,48 @@ describe('边沿事件环形缓冲', () => {
     expect(edge.since(0).map(e => e.cursor)).toEqual([2, 3])
     expect(edge.since(2).map(e => e.eventId)).toEqual([c.eventId])
     expect(edge.latestCursor()).toBe(3)
+  })
+})
+
+describe('任务上限淘汰与截图产物运行时回收', () => {
+  it('enforceLimit 淘汰 running 任务时会且仅会触发一次 cancelled 终态回调', async () => {
+    const terminals: { taskId: string; status: string }[] = []
+    const store = new GatewayTaskStore({
+      maxTasks: 1,
+      onTerminal: info => { terminals.push({ taskId: info.task.taskId, status: info.task.status }) },
+    })
+    let releaseFirst!: () => void
+    const first = store.start({
+      sessionId: 's1',
+      requestId: 'r1',
+      tool: 'webpage_execute',
+      summary: 'webpage_execute script',
+      controller: new AbortController(),
+      run: () => new Promise(resolve => { releaseFirst = () => resolve(okResponse({ ok: true })) }),
+    })
+    store.start({
+      sessionId: 's1',
+      requestId: 'r2',
+      tool: 'webpage_execute',
+      summary: 'webpage_execute page',
+      controller: new AbortController(),
+      run: () => new Promise(() => undefined),
+    })
+    expect(terminals).toEqual([{ taskId: first.taskId, status: 'cancelled' }])
+    releaseFirst()
+    await first.settled
+    expect(terminals).toHaveLength(1)
+  })
+
+  it('ArtifactStore.saveImage 超过容量阈值时运行期自动回收旧截图', () => {
+    const root = tempRoot()
+    const store = new GatewayArtifactStore({ root, instanceId: 'inst', capacityBytes: 100 })
+    const a = store.saveImage(new Uint8Array(80), 'image/png')
+    const b = store.saveImage(new Uint8Array(80), 'image/png')
+    const c = store.saveImage(new Uint8Array(80), 'image/png')
+    expect(a.bytes + b.bytes + c.bytes).toBe(240)
+    expect(existsSync(c.path)).toBe(true)
+    const remaining = [a, b, c].filter(item => existsSync(item.path))
+    expect(remaining.length).toBeLessThanOrEqual(1)
   })
 })

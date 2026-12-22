@@ -313,12 +313,17 @@ export class GatewayRecordStore {
   private saveHead(): void {
     this.head = { ...this.head, updatedAt: this.now() }
     const temp = `${this.headPath}.${randomBytes(5).toString('hex')}.tmp`
-    writeFileSync(temp, JSON.stringify(this.head), { mode: 0o600 })
     try {
-      renameSync(temp, this.headPath)
-    } catch {
-      try { unlinkSync(this.headPath) } catch { }
-      renameSync(temp, this.headPath)
+      writeFileSync(temp, JSON.stringify(this.head), { mode: 0o600 })
+      try {
+        renameSync(temp, this.headPath)
+      } catch {
+        try { unlinkSync(this.headPath) } catch { }
+        renameSync(temp, this.headPath)
+      }
+    } catch (error) {
+      try { unlinkSync(temp) } catch { }
+      throw error
     }
   }
 

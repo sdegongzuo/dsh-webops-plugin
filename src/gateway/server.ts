@@ -1584,12 +1584,22 @@ export class GatewayServer {
       if (event.cursor <= lastCursor) return false
       if (names !== undefined && !names.has(event.name)) return false
       lastCursor = event.cursor
-      res.write(`id: ${String(event.cursor)}\nevent: ${event.name}\ndata: ${JSON.stringify(event)}\n\n`)
-      return true
+      try {
+        res.write(`id: ${String(event.cursor)}\nevent: ${event.name}\ndata: ${JSON.stringify(event)}\n\n`)
+        return true
+      } catch {
+        closed = true
+        return false
+      }
     }
     const unsubscribe = this.edge.subscribe(event => { writeEvent(event) })
     const timer = setInterval(() => {
-      if (!closed && !res.writableEnded && !res.destroyed) res.write(': ping\n\n')
+      if (closed || res.writableEnded || res.destroyed) return
+      try {
+        res.write(': ping\n\n')
+      } catch {
+        closed = true
+      }
     }, 15_000)
     timer.unref?.()
     const state: EventStreamState = {
