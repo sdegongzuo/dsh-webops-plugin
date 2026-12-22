@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { BrowserRuntime } from '../browser/index.ts'
+import { BrowserError } from '../browser/types.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
 import { allowedExternalAuthorization, buildCatalogView, isExternallyAllowed, schemaHashOf } from './catalog.ts'
+import { GatewayClient } from './client.ts'
 import { discoveryFilePath, publishDiscovery, readDiscoveryFile, resolveInstanceIdentity, tokensEqual, type InstanceIdentity } from './discovery.ts'
 import { GATEWAY_HISTORY_LIMIT, GatewayEventStore, sanitizeErrorMessage, sanitizeSourceName, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
 import { GatewayServer } from './server.ts'
@@ -216,8 +218,20 @@ function httpCall(port: number, method: string, path: string, options: { token?:
   })
 }
 
+function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  return new Promise((resolve, reject) => {
+    const check = (): void => {
+      if (predicate()) { resolve(); return }
+      if (Date.now() > deadline) { reject(new Error('waitFor timeout')); return }
+      setTimeout(check, 20)
+    }
+    check()
+  })
+}
+
 describe('gateway server protocol', () => {
-  async function startServer(allow: string): Promise<{ server: GatewayServer; browser: FakeBrowser; identity: InstanceIdentity; token: string; port: number; states: GatewayEventView[]; calls: string[]; restoreEnv: () => void }> {
+  async function startServer(allow: string, options: { cliIdleMs?: number; extraDefinitions?: Record<string, ToolDefinition> } = {}): Promise<{ server: GatewayServer; browser: FakeBrowser; identity: InstanceIdentity; token: string; port: number; states: GatewayEventView[]; calls: string[]; restoreEnv: () => void }> {
     const root = tempDir(); cleanupDirs.push(root)
     const identity: InstanceIdentity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
     const browser = new FakeBrowser()
@@ -241,7 +255,16 @@ describe('gateway server protocol', () => {
         return { ok: true }
       }, () => [{ type: 'text', text: 'Captured screenshot' }, { type: 'image', attachment: { id: 'x' } }]),
     })
-    const server = new GatewayServer({ identity, pluginVersion: '0.2.36', provider: 'electron', definitions, browser: browser as unknown as BrowserRuntime, onState: view => { states.push(view) } })
+    for (const [name, definition] of Object.entries(options.extraDefinitions ?? {})) definitions.set(name, definition)
+    const server = new GatewayServer({
+      identity,
+      pluginVersion: '0.2.36',
+      provider: 'electron',
+      definitions,
+      browser: browser as unknown as BrowserRuntime,
+      onState: view => { states.push(view) },
+      ...(options.cliIdleMs === undefined ? {} : { cliIdleMs: options.cliIdleMs }),
+    })
     await server.start()
     const restoreEnv = (): void => {
       if (prev === undefined) delete process.env['DSH_WEBOPS_EXTERNAL_ALLOW']
@@ -345,6 +368,221 @@ describe('gateway server protocol', () => {
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()
+    }
+  })
+
+  it('preserves 202 pending release status through the shared client', async () => {
+    const ctx = await startServer('')
+    try {
+      const created = await httpCall(ctx.port, 'POST', '/sessions', { token: ctx.token, body: { clientType: 'cli', displayName: 'CLI' } })
+      const token = String(created.body['token'])
+      await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'r1', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/' } } })
+      const file = readDiscoveryFile(discoveryFilePath(ctx.identity))
+      if (file === undefined) throw new Error('missing discovery')
+      const client = new GatewayClient({ instanceId: 'inst', file })
+      ctx.browser.busy.add('t1')
+      const pending = await client.releaseSession(token)
+      expect(pending.status).toBe(202)
+      expect(pending.body['state']).toBe('pending')
+      ctx.browser.busy.delete('t1')
+      const released = await client.releaseSession(token)
+      expect(released.status).toBe(200)
+      expect(released.body['state']).toBe('released')
+      expect(released.body['released']).toEqual(['t1'])
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('keeps a session alive during a long call when heartbeats continue', async () => {
+    let starts = 0
+    let aborted = false
+    const ctx = await startServer('', {
+      cliIdleMs: 1000,
+      extraDefinitions: {
+        webpage_find: makeDefinition('webpage_find', async (_args, exec) => {
+          starts += 1
+          const signal = (exec as { signal: AbortSignal }).signal
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 1600)
+            signal.addEventListener('abort', () => { aborted = true; clearTimeout(timer); reject(new Error('aborted')) }, { once: true })
+          })
+          return { ok: true }
+        }),
+      },
+    })
+    try {
+      const created = await httpCall(ctx.port, 'POST', '/sessions', { token: ctx.token, body: { clientType: 'cli', displayName: 'CLI' } })
+      expect(created.status).toBe(200)
+      const token = String(created.body['token'])
+      const heartbeatTimer = setInterval(() => {
+        void httpCall(ctx.port, 'POST', '/sessions/current/heartbeat', { token, body: {} }).catch(() => undefined)
+      }, 400)
+      try {
+        const response = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'long-1', tool: 'webpage_find', args: {} } })
+        expect(response.status).toBe(200)
+        expect((response.body as unknown as GatewayInvokeResponse).ok).toBe(true)
+        expect(starts).toBe(1)
+        expect(aborted).toBe(false)
+      } finally {
+        clearInterval(heartbeatTimer)
+      }
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('aborts in-flight calls as unknown without redispatching cached request ids', async () => {
+    let starts = 0
+    let aborted = false
+    const ctx = await startServer('', {
+      extraDefinitions: {
+        webpage_find: makeDefinition('webpage_find', async (_args, exec) => {
+          starts += 1
+          const signal = (exec as { signal: AbortSignal }).signal
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 5000)
+            signal.addEventListener('abort', () => { aborted = true; clearTimeout(timer); reject(new Error('client disconnected after dispatch')) }, { once: true })
+          })
+          return { ok: true }
+        }),
+        webpage_element: makeDefinition('webpage_element', async () => {
+          throw new BrowserError('参数无效', 'BROWSER_INVALID_PARAMS', { dispatchState: 'not_dispatched' })
+        }),
+        webpage_wait: makeDefinition('webpage_wait', async () => {
+          throw new BrowserError('[BROWSER_EXECUTE_TIMEOUT] execute_state=unknown action_sent=unknown', 'BROWSER_EXECUTE_TIMEOUT')
+        }),
+      },
+    })
+    try {
+      const created = await httpCall(ctx.port, 'POST', '/sessions', { token: ctx.token, body: { clientType: 'cli', displayName: 'CLI' } })
+      const token = String(created.body['token'])
+      await new Promise<void>(resolve => {
+        const payload = JSON.stringify({ requestId: 'cancel-1', tool: 'webpage_find', args: {} })
+        const req = request({
+          host: '127.0.0.1', port: ctx.port, path: '/invoke', method: 'POST', agent: false,
+          headers: {
+            Host: `127.0.0.1:${String(ctx.port)}`,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'Content-Length': String(Buffer.byteLength(payload)),
+          },
+        }, response => { response.resume(); resolve() })
+        req.on('error', () => { resolve() })
+        req.write(payload)
+        req.end()
+        setTimeout(() => { req.destroy() }, 80)
+      })
+      await waitFor(() => (ctx.states.at(-1)?.events ?? []).some(e => e.requestId === 'cancel-1' && e.status === 'unknown'))
+      expect(starts).toBe(1)
+      expect(aborted).toBe(true)
+      const cancelledEvent = ctx.states.at(-1)?.events.find(e => e.requestId === 'cancel-1')
+      expect(cancelledEvent?.dispatchState).toBe('unknown')
+      const retry = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'cancel-1', tool: 'webpage_find', args: {} } })
+      expect(retry.status).toBe(200)
+      const retryResponse = retry.body as unknown as GatewayInvokeResponse
+      expect(retryResponse.ok).toBe(false)
+      expect(retryResponse.dispatchState).toBe('unknown')
+      expect(starts).toBe(1)
+      const notDispatched = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'invalid-1', tool: 'webpage_element', args: {} } })
+      expect(notDispatched.status).toBe(200)
+      const ndResponse = notDispatched.body as unknown as GatewayInvokeResponse
+      expect(ndResponse.ok).toBe(false)
+      expect(ndResponse.dispatchState).toBe('not_dispatched')
+      const ndEvent = ctx.states.at(-1)?.events.find(e => e.requestId === 'invalid-1')
+      expect(ndEvent?.status).toBe('error')
+      expect(ndEvent?.dispatchState).toBe('not_dispatched')
+      const unknownExec = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'unknown-exec', tool: 'webpage_wait', args: {} } })
+      expect(unknownExec.status).toBe(200)
+      const timeoutEvent = ctx.states.at(-1)?.events.find(e => e.requestId === 'unknown-exec')
+      expect(timeoutEvent?.status).toBe('unknown')
+      expect(timeoutEvent?.executeState).toBe('unknown')
+      expect(timeoutEvent?.dispatchState).toBe('dispatched')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('invalidates cached authorization immediately when host permission changes', async () => {
+    const ctx = await startServer('execute')
+    try {
+      const created = await httpCall(ctx.port, 'POST', '/sessions', { token: ctx.token, body: { clientType: 'cli', displayName: 'CLI' } })
+      const token = String(created.body['token'])
+      const before = await httpCall(ctx.port, 'GET', '/tools', { token: ctx.token })
+      expect((before.body['tools'] as { name: string }[]).map(t => t.name)).toContain('webpage_execute')
+      process.env['DSH_WEBOPS_EXTERNAL_ALLOW'] = ''
+      const denied = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'denied-1', tool: 'webpage_execute', args: { code: 'return 1' } } })
+      expect(denied.status).toBe(403)
+      expect(ctx.calls.filter(c => c === 'execute')).toHaveLength(0)
+      const after = await httpCall(ctx.port, 'GET', '/tools', { token: ctx.token })
+      expect((after.body['tools'] as { name: string }[]).map(t => t.name)).not.toContain('webpage_execute')
+      const toolsTool = await httpCall(ctx.port, 'POST', '/invoke', { token, body: { requestId: 'denied-2', tool: 'webpage_tools', args: {} } })
+      expect(toolsTool.status).toBe(403)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('keeps two gateway instances isolated and never falls back when one is offline', async () => {
+    const root = tempDir(); cleanupDirs.push(root)
+    const discoveryRoot = join(root, 'gateways')
+    const makeIdentity = (instanceId: string): InstanceIdentity => ({
+      instanceId,
+      dataRoot: join(root, instanceId),
+      discoveryRoot,
+      sessionRoot: join(root, 'sessions'),
+    })
+    const makeServer = async (identity: InstanceIdentity): Promise<{ server: GatewayServer; browser: FakeBrowser }> => {
+      const browser = new FakeBrowser()
+      const server = new GatewayServer({
+        identity,
+        pluginVersion: '0.2.36',
+        provider: 'electron',
+        definitions: allBusinessDefinitions({
+          webpage_navigate: makeDefinition('webpage_navigate', async (args, exec) => {
+            const agent = (exec as { agent: { id: string } }).agent.id
+            const sessionId = String(args['session_id'] ?? 't1')
+            browser.owned.set(sessionId, agent)
+            return { ok: true, session_id: sessionId, url: args['url'] }
+          }),
+        }),
+        browser: browser as unknown as BrowserRuntime,
+      })
+      await server.start()
+      return { server, browser }
+    }
+    const a = await makeServer(makeIdentity('inst-a'))
+    const b = await makeServer(makeIdentity('inst-b'))
+    const env = { DSH_WEBOPS_GATEWAY_DIR: discoveryRoot, DSH_WEBOPS_EXTERNAL_ALLOW: '' }
+    try {
+      const clientA = await GatewayClient.connect({ instance: 'inst-a', env })
+      const clientB = await GatewayClient.connect({ instance: 'inst-b', env })
+      expect(clientA.file.instanceId).toBe('inst-a')
+      expect(clientB.file.instanceId).toBe('inst-b')
+      expect(clientA.file.bootId).not.toBe(clientB.file.bootId)
+      expect(clientA.file.token).not.toBe(clientB.file.token)
+      const sessionA = await clientA.createSession({ clientType: 'cli', displayName: 'CLI-A' })
+      const sessionB = await clientB.createSession({ clientType: 'cli', displayName: 'CLI-B' })
+      const invokeA = await clientA.invoke({ token: sessionA.token, requestId: 'a-1', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/a' } })
+      const invokeB = await clientB.invoke({ token: sessionB.token, requestId: 'b-1', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/b' } })
+      expect(invokeA.ok).toBe(true)
+      expect(invokeB.ok).toBe(true)
+      expect(a.browser.owned.get('t1')).toBe(`ext:${sessionA.sessionId}`)
+      expect(b.browser.owned.get('t1')).toBe(`ext:${sessionB.sessionId}`)
+      await a.server.dispose()
+      await expect(clientA.health()).rejects.toMatchObject({ code: 'GATEWAY_OFFLINE' })
+      await expect(GatewayClient.connect({ instance: 'inst-a', env })).rejects.toMatchObject({ code: 'GATEWAY_OFFLINE' })
+      const stillB = await clientB.health()
+      expect(stillB.instanceId).toBe('inst-b')
+      const stillInvoke = await clientB.invoke({ token: sessionB.token, requestId: 'b-2', tool: 'webpage_navigate', args: { url: 'http://127.0.0.1:9781/b2' } })
+      expect(stillInvoke.ok).toBe(true)
+    } finally {
+      await a.server.dispose()
+      await b.server.dispose()
     }
   })
 })

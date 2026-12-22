@@ -234,19 +234,29 @@ export async function main(argv: readonly string[]): Promise<number> {
     const lastTab = loadStoredSession(instance, alias, env)?.lastTab
 
     const callTool = async (tool: string, toolArgs: Record<string, unknown>, updateTab = false): Promise<number> => {
-      const response = await client.invoke({
-        token: stored.token,
-        requestId: randomBytes(12).toString('hex'),
-        tool,
-        args: toolArgs,
-        screenshotPolicy,
-        signal: controller.signal,
-      })
-      if (updateTab && response.ok && response.data !== null && typeof response.data === 'object') {
-        const sessionId = (response.data as Record<string, unknown>)['session_id']
-        if (typeof sessionId === 'string' && sessionId.length > 0) updateStoredLastTab(instance, alias, sessionId, env)
+      // 长任务执行期间也要续期，避免会话在调用尚未返回时被宿主按空闲回收。
+      const heartbeatInterval = Math.max(250, Math.min(15000, stored.heartbeatIntervalMs ?? 5000))
+      const heartbeatTimer = setInterval(() => {
+        void client.heartbeat(stored.token).catch(() => undefined)
+      }, heartbeatInterval)
+      heartbeatTimer.unref?.()
+      try {
+        const response = await client.invoke({
+          token: stored.token,
+          requestId: randomBytes(12).toString('hex'),
+          tool,
+          args: toolArgs,
+          screenshotPolicy,
+          signal: controller.signal,
+        })
+        if (updateTab && response.ok && response.data !== null && typeof response.data === 'object') {
+          const sessionId = (response.data as Record<string, unknown>)['session_id']
+          if (typeof sessionId === 'string' && sessionId.length > 0) updateStoredLastTab(instance, alias, sessionId, env)
+        }
+        return printInvokeResponse(response, screenshotPolicy, json, out, err)
+      } finally {
+        clearInterval(heartbeatTimer)
       }
-      return printInvokeResponse(response, screenshotPolicy, json, out, err)
     }
 
     if (command === 'open') {

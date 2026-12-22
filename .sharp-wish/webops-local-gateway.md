@@ -1,7 +1,7 @@
 <!-- sharp-wish: verifying -->
 # WebOps 本机网关方案
 
-**状态**　已实现，核心 CLI/MCP 与安全边界已在固定实例验收；桌面二级页交互、双实例、接管/移交、取消/未知结果、禁用能力实测、R1/R3 打包验收仍待补验。基线为 `dsh-webops-plugin` 的 `main@450724b`。本文取代原稿中的接口和验收设计，原稿保留。
+**状态**　已实现并在固定实例完成主要 CLI/MCP、桌面外调页、接管/交还、外部移交、长任务续期、在途释放与取消/未知结果实测；真实双实例/崩溃、内部↔外部双向移交、断线重连/Dock 对照及 R3 候选包验收仍未完成，任务保持 verifying。基线为 `dsh-webops-plugin` 的 `main@450724b`。本文取代原稿中的接口和验收设计，原稿保留。
 
 ## 1. 用户路径与范围
 
@@ -176,22 +176,25 @@ webops --instance portable-test --session qa1 release
 
 **实现范围**　新增 `src/gateway/`（目录与授权、事件脱敏、截图私有产物、实例发现、工具适配、回环 HTTP 服务、运行时、共享客户端、CLI 会话存储、静态目录）与 `src/peripheral/`（`webops` CLI、`webops-mcp` stdio MCP、参数 schema、独立外围包与 `SKILL.md` / `README.md`）。接入 `src/browser/lease.ts`、`src/browser/index.ts` 的释放明细与归属快照、`tool-browser` 注册收集与截图落盘钩子、Electron 桥接/工具栏/二级页（`gateway-host.cjs`、`gateway-panel.html`、`gateway-channel.ts`）及构建/资源拷贝。
 
-**固定测试实例**　插件 `0.2.36`，部署至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin`；最终运行代次 `82e50b7b3d2204ce78679136a39927a6`，端口 `60367`，schemaHash `62dc187da8c3bfea34b06db725689aab7254366c85e12395f787d6ef2a17fff7`。启动使用临时 WMI 包装命令注入 `DSH_WEBOPS_GATEWAY=1`、`DSH_WEBOPS_EXTERNAL_ALLOW=execute,upload,download,debug`、`DSH_WEBOPS_INSTANCE_ID=portable-test`、`DSH_WEBOPS_CLI_IDLE_MS=15000`；临时启动/探针脚本已删除。
+**固定测试实例**　插件 `0.2.36`，部署至 `D:\dsh-build\portable-test\home\profiles\desktop\node_modules\dsh-webops-plugin`；最终运行代次 `250068c91808fb3518a297768ecf219b`，schemaHash `62dc187da8c3bfea34b06db725689aab7254366c85e12395f787d6ef2a17fff7`，协议 v1，提供方 electron。启动使用临时 WMI 包装命令注入 `DSH_WEBOPS_GATEWAY=1`、`DSH_WEBOPS_EXTERNAL_ALLOW=execute,upload,download,debug`、`DSH_WEBOPS_INSTANCE_ID=portable-test`、`DSH_WEBOPS_CLI_IDLE_MS=15000`。验收用临时 fixture 服务（9781）已停止，临时脚本 `.probe-fixture.cjs`、`.probe-mcp.cjs`、`.probe-abort.cjs`、`.probe-truncate.cjs` 已删除；桌面保留最终构建的外调页与 1 个空闲受控标签 `t2`。
 
 **已验证**
 
-- R2：`pnpm exec tsc --noEmit` 通过；`pnpm test` 为 90 passed / 2 skipped 文件，1873 passed / 17 skipped 用例（含新增 `src/gateway/gateway.test.ts` 13 项）；`pnpm build` 通过；`pnpm check:tab-lease` 通过。
+- R2：最终构建后 `pnpm exec tsc --noEmit` 通过；`pnpm test` 为 90 passed / 2 skipped 文件，1878 passed / 17 skipped 用例（`src/gateway/gateway.test.ts` 18 项全部通过）；`pnpm build` 通过；`pnpm check:tab-lease` 全部变异检查 caught 并通过。
 - AC1 部分：不设 `DSH_WEBOPS_GATEWAY` 启动时无发现文件，`webops health` 返回离线；启用后重启 bootId 变化、旧发现文件清理、CLI 按新代创建会话。旧会话令牌直接 401 未单独实测。
 - AC3：真实固定实例 HTTP 探针验证健康 200、缺失/错误/格式不符凭据 401、非法 Host/Origin 403、2 MiB 超限 413、非法 JSON 400、未知路径 404；未授权调用不进入页面操作。发现文件字段齐全、token 为 32 字节 base64url，服务日志脱敏；Windows ACL 继承当前用户目录权限（同账户程序处于共同信任域）。
 - AC4：真实 stdio MCP 客户端离线启动，初始化成功、`tools/list` 返回 15 项、`tools/call` 返回 `isError:true` 与目标实例提示；宿主上线后 18 秒内恢复，真实导航与内容快照成功；在线另测 MCP 截图返回 `image/png` base64 内容块，stdin 关闭后会话释放（CLI 新会话确认 0 持有标签）。
 - AC5 部分：CLI 跨进程 `open → snapshot → input fill → mouse click → dialog status/accept → execute → screenshot → release` 全通过；页面结果 `hello Ada`、`accepted`，截图 PNG 文件落盘可读且默认终端仅输出路径、无 Base64；释放后页面保留为 available，新 CLI 会话 0 持有标签；截图 24h 过期/容量清理由单测覆盖，未做真实 24h 等待。
 - AC14 部分：目录默认 11 项、未授权敏感工具给出警告、直接调用返回 403 `GATEWAY_TOOL_FORBIDDEN`；单测覆盖。未在本轮逐项实测所有组合工具的副作用。
 - AC15 部分：真实 CLI/MCP 完成查询、表单、弹窗、错误恢复与截图，核对页面结果与回执。
-- AC11 部分（2026-12-22 界面修正）：先发现行被嵌套 `<tbody>` 包裹导致表头与行各算一套列宽；按用户要求改为对齐历史记录的实现方式：不再用覆盖在网页上的独立 WebContentsView 二级页，而是像 `isHistoryTab` 一样创建 `isGatewayTab` 内置标签页（`dsh://gateway`，挂 `tabbar-preload.cjs`，禁用导航/弹窗，不发送 opened/closed、不进入受控标签列表、不参与休眠），入口打开/聚焦该标签页，「返回网页」关闭并回到原网页；页面样式复用 `history-panel.html` 的顶栏、860px 内容列、卡片与配色规范。已在固定实例桌面窗口实测：点击「外部调用」打开标签页、地址栏 `dsh://gateway`、3 条 CLI 记录对齐显示、入口不进入 `webops tabs` 受控列表、点击「← 返回网页」回到原页面。另修正红框标出的工具栏错乱：`#gateway-toggle` 选择器优先级低于 `#navbar button` 导致宽度被压成 26px、文字与历史图标重叠；改为 `#navbar #gateway-toggle` 后按钮恢复自适应宽度与胶囊底色，实测 UIA 边界宽 132px 且与右侧历史图标间距正常。运行中/失败/筛选/断线/切换对话等其余 AC11 场景仍待完整验收。
+- AC11/AC12 界面（2026-12-22 最终构建实测）：外调页为桌面壳管理的 `isGatewayTab` 内部标签页（`dsh://gateway`、`tabbar-preload.cjs`、禁用导航/弹窗、不发送 opened/closed、不进受控列表、不休眠），非 overlay；顶栏/860px 卡片/配色对齐历史记录。工具栏「外调」按钮胶囊宽度正常，与「下载」「历史」无重叠。运行中：真实 CLI `webpage_wait 18000ms` 期间 UIA 显示入口 `helpText="外部调用（1 运行中）"`、页头 `运行中 1`、首行蓝色「运行中 1.2 s」，结束后自动转「成功 18.0 s」且入口角标消失；CLI 心跳让 18s 调用跨过 `CLI_IDLE_MS=15000` 成功完成。来源同时出现 `CLI · ...` 与 `UiMCP · ...`；状态实测覆盖成功、失败、人工接管、结果未知。筛选：状态选「运行中」且当前无运行项时显示 `0 / 9 条` 与「当前筛选条件下没有匹配记录」，恢复「全部」后恢复 `共 9 条`。历史容量：原始 HTTP 连续 505 次 `webpage_tabs/list`，UI 最终显示 `共 500 条` 与黄色提示「仅保留最近 500 条已结束调用；重启后清空。」（高频推送时 DOM 更新有约 4s 排队，最终一致）。展开行显示请求编号、操作摘要、派发状态、错误码、错误信息、恢复建议、执行状态。普通 fixture 页面内 `webpage_execute` 返回 `tabBar/gatewayOpen/require/electron` 均为 `undefined`；`webpage_navigate dsh://gateway` 返回 `BROWSER_INVALID_PARAMS`、`not_dispatched`。关闭原标签返回：在外调页打开时用 CLI 关闭原标签 `t1`，点「← 返回网页」后外调页关闭并激活剩余的 `t2`（`?second=1`），`webops tabs --scope available` 只剩 `t2`，未重开 `t1`。未实测：断线提示/恢复重连的 GUI 画面、切换 DSH 对话列表是否不变、Dock/聊天无外部记录的真实桌面逐项对照（架构上外调页为独立内部标签页，不写入 Dock/会话消息）。
+- AC7 外部方向/AC9（真实固定实例）：`refqa` 调用 `webpage_tabs handoff t3` 获得一次性码；`recvqa` 用该码 claim 成功（`ref epoch 10`，新 refs `e20/e21`）；`refqa` 立即写 `t3` 被拒 `BROWSER_TAB_NOT_HELD`（state: handoff）；`reuseqa` 重用同一码被拒 `BROWSER_HANDOFF_INVALID`。人工接管 `t3` 后 `refqa` fill 返回 `BROWSER_HUMAN_HOLDING`，同时 `otherqa` 操作 `t5` 成功；点工具栏「交还」后旧 ref `e5` 被拒 `BROWSER_TAB_NOT_HELD`（state: available），重新 claim + 完整 snapshot 得到新 epoch refs `e17/e18`，fill `Recovered` 后 click `Go`，页面显示 `clicked Recovered`。内部↔外部双向移交未做真实桌面实测（共享层自动化测试覆盖）。
+- AC8/AC10（真实固定实例 + 原始 HTTP）：CLI 会话空闲超过 15s 后标签回到 `available`，旧会话失去 `t3`；另一进程 `webops --session recvqa release` 在执行中释放时返回「处理中」，在途 `webpage_wait` 收到 `session released / 派发状态：unknown`，随后 `tabs --scope available` 显示 `t1/t3/t5` 均为 `available`。取消计数页：派发前已中止的请求后 `/count` 为 0；发出 `webpage_execute` 后 1.5s 断开客户端连接，`/count` 为 1；同 requestId 重发返回缓存结果 `ok:false, dispatchState:unknown, BROWSER_PROTOCOL_ERROR`，重发后 `/count` 仍为 1（不自动重放）。外调页对该在途释放与断连分别显示「结果未知」。真实 `webpage_execute` 4s 超时（脚本 7s）返回 `BROWSER_EXECUTE_TIMEOUT`、`execute_state=unknown`、`action_sent=unknown`、`派发状态：dispatched`；最终构建已把此类结果映射为「结果未知」并在展开详情显示「执行状态：结果未知」及橙色警示「结果未知，请先查看页面和记录，不提供一键重试」。自动化 18 项覆盖 202 pending release 状态透传、心跳保活、在途取消/缓存重放、权限撤销即时生效、双实例隔离与离线不回退、`execute_state=unknown` 归类。
+- 基线后修复的缺陷：`GatewayClient` 心跳/释放透传真实 HTTP 状态（202 待释放不再误报成功）；会话存储 `heartbeatIntervalMs` 持久化，CLI 在 invoke 在途期间按服务端间隔续期，修复长任务被空闲回收；工具目录取消 500ms 缓存使撤销权限立即反映到 `/tools` 与 `/health`；HTTP 响应增加 `res.destroyed` 与 `error` 防护；invoke 结果按 `dispatchState/execute_state/action_sent` 判定 unknown；外调页详情按终态/executeState/dispatchState 显示结果未知警示。
 
 **未完成 / 下一步**
 
-1. 桌面 GUI 验收：人工在固定实例网页窗口确认「外部调用」入口、运行中计数、归属显示、二级页筛选/断线提示、返回不改变标签/焦点/ref、普通页面不可读与 Dock 无外部记录（AC11、AC12）。
-2. 双实例隔离与崩溃/迟到清理（AC2）；内部对话 + MCP + CLI 三页并发与跨会话归属（AC6）；交接/接管（AC7、AC9）；断线/空闲/在途释放与待释放重试的真实桌面场景（AC8）；取消与丢响应计数 0/1（AC10）；超过 500 条事件与反复建销会话（AC13，单测已覆盖部分事件/会话淘汰逻辑）。
-3. R1 内部工具/Dock/附件回归；R3 在 `dsh-portable` 对候选包运行 `verify:card` / `verify:portable`，确认无 MCP SDK 与 fake-llm 补丁。
-4. 修复的已知缺陷：敏感工具授权短名（`execute` 等）与工具名 `webpage_execute` 的映射、`webpage_tools` 禁止对外与静态目录摘要重生成、已禁用敏感工具直接调用 403、已释放会话清理 `recent` 缓存并按 64 条保留幂等回执。
+1. AC2 真实双实例同时运行与退出/崩溃/迟到清理未做桌面实测（`gateway.test.ts` 已自动覆盖双实例隔离、互不串连、离线不回退）；AC6 内部对话 + MCP + CLI 三页真实并发与跨会话归属未做完整 GUI 实测（自动化覆盖归属与权限边界）。
+2. AC7 内部对话与外部之间双向移交未真实桌面实测；AC8 正常退出/异常崩溃/断网重连及重复释放的 GUI 未逐项实测（202 幂等重试由单测覆盖）；AC11 断线提示/恢复重连画面、切换 DSH 对话不改变列表、Dock/聊天无外部记录的真实桌面核对未完成；R1 内部工具、Dock 与附件视觉回归仅由全量自动化测试覆盖，未做真实对话/Dock 截图对照。
+3. R3：同级 `dsh-portable` 执行 `pnpm run verify:portable -- --dir D:/dsh-build/portable-test` 在前两步产物完整性与插件登记通过后，因该仓脚本自身 `scripts/verify-portable.mjs:349 ReferenceError: PORTABLE_ROOT is not defined` 退出 1，未完成后续断言；`verify:card` 需先跑带 `fake-llm` 的 `dev:desktop`，未对固定便携实例运行。已核对插件 Host `lib` 无 `@modelcontextprotocol` 引用，MCP SDK 仅在外围产物；固定实例 profile patch 与依赖无 `fake-llm`/`llm/stream`。未组装新的发布候选包。
+4. 遗留：高频 505 次调用时外调页逐事件全量重绘导致约 4s 更新积压（最终一致），后续可合并渲染；真实离线断线后状态重连与补齐未实测。

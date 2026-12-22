@@ -277,7 +277,8 @@ function render() {
       add('错误信息', event.errorMessage)
       add('恢复建议', event.recovery)
       add('执行状态', EXECUTE_LABEL[event.executeState] || event.executeState)
-      add('结果未知', event.status === 'unknown' ? '结果未知，请先查看页面和记录，不提供一键重试' : undefined, 'warn-text')
+      const resultUnknown = event.status === 'unknown' || event.executeState === 'unknown' || event.dispatchState === 'unknown'
+      add('结果未知', resultUnknown && event.errorCode !== 'BROWSER_HUMAN_HOLDING' ? '结果未知，请先查看页面和记录，不提供一键重试' : undefined, 'warn-text')
       td.appendChild(dl)
       detail.appendChild(td)
       fragment.appendChild(detail)

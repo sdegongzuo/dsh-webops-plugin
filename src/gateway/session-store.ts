@@ -24,6 +24,7 @@ export interface StoredCliSession {
   readonly expiresAt: number
   readonly source: string
   readonly lastTab?: string
+  readonly heartbeatIntervalMs?: number
 }
 
 export function validateAlias(alias: string): string {
@@ -50,6 +51,7 @@ export function loadStoredSession(instanceId: string, alias: string, env: NodeJS
       || !isValidTokenFormat(parsed['token']) || typeof parsed['expiresAt'] !== 'number'
       || typeof parsed['source'] !== 'string') return undefined
     if (parsed['lastTab'] !== undefined && typeof parsed['lastTab'] !== 'string') return undefined
+    if (parsed['heartbeatIntervalMs'] !== undefined && (typeof parsed['heartbeatIntervalMs'] !== 'number' || !Number.isFinite(parsed['heartbeatIntervalMs']))) return undefined
     return parsed as unknown as StoredCliSession
   } catch {
     return undefined
@@ -70,6 +72,7 @@ export function saveStoredSession(instanceId: string, session: StoredCliSession,
     expiresAt: session.expiresAt,
     source: session.source,
     ...(session.lastTab === undefined ? {} : { lastTab: session.lastTab }),
+    ...(session.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: session.heartbeatIntervalMs }),
   }
   writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' })
   renameSync(temp, path)
@@ -137,6 +140,7 @@ async function ensureSessionUnlocked(
         const updated: StoredCliSession = {
           ...existing,
           expiresAt: typeof body['expiresAt'] === 'number' ? body['expiresAt'] : existing.expiresAt,
+          ...(typeof body['heartbeatIntervalMs'] === 'number' ? { heartbeatIntervalMs: body['heartbeatIntervalMs'] } : {}),
         }
         saveStoredSession(instanceId, updated, env)
         return updated
@@ -163,6 +167,7 @@ async function ensureSessionUnlocked(
     token: info.token,
     expiresAt: info.expiresAt,
     source: info.source,
+    heartbeatIntervalMs: info.heartbeatIntervalMs,
   }
   saveStoredSession(instanceId, created, env)
   return created

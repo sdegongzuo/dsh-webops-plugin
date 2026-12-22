@@ -114,6 +114,7 @@ interface HttpOptions {
   readonly body?: unknown
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
+  readonly onStatus?: (status: number) => void
 }
 
 function httpJson<T>(options: HttpOptions): Promise<T> {
@@ -146,6 +147,7 @@ function httpJson<T>(options: HttpOptions): Promise<T> {
       },
     }, response => {
       const status = response.statusCode ?? 0
+      options.onStatus?.(status)
       if (status >= 300 && status < 400) {
         response.resume()
         finish(() => reject(new GatewayClientError(`网关返回重定向（${String(status)}），客户端禁止跟随。`, 'GATEWAY_REDIRECT_REJECTED', { status })))
@@ -322,6 +324,7 @@ export class GatewayClient {
   }
 
   async heartbeat(token: string, signal?: AbortSignal): Promise<SessionCallResult> {
+    let status = 200
     const raw = await httpJson<unknown>({
       file: this.file,
       method: 'POST',
@@ -329,9 +332,10 @@ export class GatewayClient {
       token,
       body: {},
       timeoutMs: CONTROL_TIMEOUT_MS,
+      onStatus: value => { status = value },
       ...(signal === undefined ? {} : { signal }),
     })
-    return { status: 200, body: raw }
+    return { status, body: raw }
   }
 
   async invoke(input: {
@@ -370,15 +374,17 @@ export class GatewayClient {
   }
 
   async releaseSession(token: string, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {
+    let status = 200
     const raw = await httpJson<unknown>({
       file: this.file,
       method: 'DELETE',
       path: '/sessions/current',
       token,
       timeoutMs: CONTROL_TIMEOUT_MS,
+      onStatus: value => { status = value },
       ...(signal === undefined ? {} : { signal }),
     })
     const body = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
-    return { status: 200, body }
+    return { status, body }
   }
 }

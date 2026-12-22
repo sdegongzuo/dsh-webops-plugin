@@ -294,11 +294,9 @@ export class GatewayServer {
   }
 
   private catalogViewCached(): GatewayCatalogView {
-    const now = Date.now()
-    if (now - this.catalogAt > 500) {
-      this.catalogAt = now
-      this.currentCatalog = buildCatalogView(this.options.definitions)
-    }
+    // 目录必须即时反映当前能力开关与授权；撤销敏感能力后旧客户端不能继续看到或调用它。
+    this.catalogAt = Date.now()
+    this.currentCatalog = buildCatalogView(this.options.definitions)
     return this.currentCatalog
   }
 
@@ -387,7 +385,7 @@ export class GatewayServer {
   }
 
   private sendJson(res: ServerResponse, status: number, body: unknown): void {
-    if (res.headersSent || res.writableEnded) return
+    if (res.headersSent || res.writableEnded || res.destroyed) return
     const payload = JSON.stringify(body)
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
@@ -403,6 +401,7 @@ export class GatewayServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    res.on('error', () => undefined)
     if (this.disposed || this.closing) {
       this.sendError(res, 503, 'GATEWAY_CLOSING', '网关正在关闭')
       return
@@ -689,9 +688,13 @@ export class GatewayServer {
         ...(artifacts.length > 0 ? { artifacts } : {}),
         ...(result.error === undefined ? {} : { error: result.error }),
       }
+      // execute_state/action_sent 为 unknown 时即使 HTTP 响应丢了也要按“结果未知”展示，不能误报成明确失败。
+      const outcomeUnknown = result.dispatchState === 'unknown'
+        || result.error?.execute_state === 'unknown'
+        || result.error?.action_sent === 'unknown'
       const status = result.ok ? 'success'
         : result.error?.code === 'BROWSER_HUMAN_HOLDING' ? 'human_takeover'
-          : result.dispatchState === 'unknown' ? 'unknown' : 'error'
+          : outcomeUnknown ? 'unknown' : 'error'
       this.events.finish(requestId, {
         status,
         finishedAt: Date.now(),
