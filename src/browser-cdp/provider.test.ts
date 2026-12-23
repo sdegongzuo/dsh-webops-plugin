@@ -5077,8 +5077,35 @@ describe('script 跨域写守卫（watchScript / isAllowedScriptWriteOrigin）',
       emitCdp(socket, 'Network.requestWillBeSent', {
         documentURL: 'https://github.com/openai/codex/issues/14507',
         request: { method: 'POST', url: 'https://evil.example/exfil' },
+        initiator: { type: 'script', stack: { callFrames: [{ url: 'dsh-webpage-execute-abc123' }] } },
       })
       expect(() => monitor.check()).toThrow(/cross_origin_write_detected: https:\/\/evil\.example/)
+    } finally {
+      monitor.dispose()
+    }
+  })
+
+  it('watchScript 忽略页面自身脚本与导航产生的跨站写请求，避免误伤只读搜索页', async () => {
+    const chrome = new FakeChrome()
+    chrome.axeNodes = [{ nodeId: '1', role: { value: 'document' }, name: { value: 'Example' } }]
+    chrome.page = { url: 'about:blank', title: '' }
+    const provider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+    const session = await provider.open({ url: 'about:blank' })
+    const monitor = provider.watchScript(session.id)
+    try {
+      const socket = chrome.sockets.at(-1)!
+      emitCdp(socket, 'Network.requestWillBeSent', {
+        documentURL: 'https://www.baidu.com/s?wd=test',
+        request: { method: 'POST', url: 'https://mbd.baidu.com/report' },
+        initiator: { type: 'script', stack: { callFrames: [{ url: 'https://www.baidu.com/static/search.js' }] } },
+      })
+      expect(() => monitor.check()).not.toThrow()
+
+      emitCdp(socket, 'Network.requestWillBeSent', {
+        documentURL: 'https://www.baidu.com/s?wd=test',
+        request: { method: 'POST', url: 'https://mbd.baidu.com/report' },
+      })
+      expect(() => monitor.check()).not.toThrow()
     } finally {
       monitor.dispose()
     }

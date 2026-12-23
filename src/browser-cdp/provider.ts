@@ -136,6 +136,16 @@ export function isAllowedScriptWriteOrigin(destUrl: string, currentUrl: string):
   return destHost.endsWith(`.${curHost}`)
 }
 
+const AGENT_SCRIPT_URL_PREFIX = 'dsh-webpage-execute-'
+
+// watchScript 只对 Agent 注入页面执行的脚本发起的写请求负责；页面自身脚本、跳转与埋点产生的 POST 不应归因给工具调用。
+function isAgentScriptRequest(payload: { initiator?: { url?: string; stack?: { callFrames?: { url?: string }[] } } }): boolean {
+  const { initiator } = payload
+  if (!initiator) return false
+  const urls = [initiator.url, ...(initiator.stack?.callFrames ?? []).map(frame => frame?.url)]
+  return urls.some(url => typeof url === 'string' && url.startsWith(AGENT_SCRIPT_URL_PREFIX))
+}
+
 export class CdpBrowserProvider implements BrowserProvider {
   private readonly execution: PageExecution
   private readonly nodes: PageNodes
@@ -926,9 +936,14 @@ export class CdpBrowserProvider implements BrowserProvider {
     const generation = session.controlGeneration
     let blocked = ''
     const dispose = session.connection.on('Network.requestWillBeSent', event => {
-      const payload = event as { request?: { method?: string; url?: string }; documentURL?: string }
+      const payload = event as {
+        request?: { method?: string; url?: string }
+        documentURL?: string
+        initiator?: { url?: string; stack?: { callFrames?: { url?: string }[] } }
+      }
       const request = payload?.request
       if (!request?.url || !/^(POST|PUT|PATCH|DELETE)$/i.test(request.method ?? '')) return
+      if (!isAgentScriptRequest(payload)) return
       const baseUrl = /^https?:/i.test(session.url)
         ? session.url
         : (typeof payload.documentURL === 'string' && /^https?:/i.test(payload.documentURL) ? payload.documentURL : session.url)
