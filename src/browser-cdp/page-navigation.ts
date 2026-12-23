@@ -146,7 +146,16 @@ export class PageNavigation {
         { signal, timeoutMs: this.config.commandTimeoutMs },
       )
       const transientNetwork = (errorText: string): boolean => /ERR_(?:NETWORK_CHANGED|INTERNET_DISCONNECTED)/i.test(errorText)
-      let result = await navigate()
+      let result: NavigateResult
+      try {
+        result = await navigate()
+      } catch (error: unknown) {
+        if (signal?.aborted || !(error instanceof BrowserError) || error.code !== 'BROWSER_CDP_COMMAND_TIMEOUT') throw error
+        // 导航命令超时后请求可能仍在加载，先停止加载再由调用方收敛真实页面状态，避免标签停在未知导航中。
+        await connection.send('Page.stopLoading', {}, { timeoutMs: Math.min(this.config.commandTimeoutMs, 2_000) })
+          .catch(() => undefined)
+        return false
+      }
       if (result.errorText !== undefined && result.errorText.length > 0 && transientNetwork(result.errorText)) {
         signal?.throwIfAborted()
         result = await navigate()

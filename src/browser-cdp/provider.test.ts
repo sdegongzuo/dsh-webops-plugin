@@ -81,6 +81,7 @@ class FakeChrome {
   hangScreenshot = false
   wheelAcks = true
   hangEvaluate = false
+  hangNavigate = false
   delayEvaluateMs = 0
   executeTargetFacts: { isElement: boolean; connected: boolean; mainDocument: boolean; nodeType: number } = {
     isElement: true, connected: true, mainDocument: true, nodeType: 1,
@@ -142,6 +143,7 @@ class FakeChrome {
       case 'Runtime.enable':
       case 'Log.enable':
       case 'Network.enable':
+      case 'Page.stopLoading':
         return {}
       case 'Runtime.evaluate': {
         const expression = String(params['expression'])
@@ -604,6 +606,10 @@ class FakeSocket implements CdpSocket {
       return
     }
     if (request.method === 'Page.captureScreenshot' && this.chrome.hangScreenshot) {
+      this.chrome.handle(this, request.method, params)
+      return
+    }
+    if (request.method === 'Page.navigate' && this.chrome.hangNavigate) {
       this.chrome.handle(this, request.method, params)
       return
     }
@@ -1262,6 +1268,19 @@ describe('CdpBrowserProvider', () => {
     expect(failure).not.toMatchObject({ actionSent: 'false', retry: 'retry', dispatchState: 'not_dispatched' })
     expect((failure as Error).message).toContain('re-observe before retrying')
     expect(chrome.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(2)
+  })
+
+  it('stops loading and reconciles session state when Page.navigate command times out', async () => {
+    const tight = new CdpBrowserProvider({ commandTimeoutMs: 120, navigationTimeoutMs: 200 }, chrome.transport())
+    const session = await tight.open({})
+    chrome.hangNavigate = true
+    const failure = await tight.navigate({ sessionId: session.id, url: 'https://example.com/slow' }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(failure).toMatchObject({ code: 'BROWSER_NAVIGATION_FAILED' })
+    expect(chrome.calls.some(call => call.method === 'Page.stopLoading')).toBe(true)
+    await expect(tight.observe({ kind: 'snapshot', sessionId: session.id })).resolves.toBeTruthy()
   })
 
   it('reports an unknown session id rather than guessing', async () => {
