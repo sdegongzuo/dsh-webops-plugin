@@ -15,20 +15,11 @@ export const inject = ['slots', 'locale', 'connection']
 export const BROWSER_TOOLS = [
   'webpage_navigate',
   'webpage_snapshot',
-  'webpage_screenshot',
-  'webpage_tabs',
-  'webpage_mouse',
-  'webpage_touch',
-  'webpage_input',
-  'webpage_wait',
-  'webpage_debug',
-  'webpage_dialog',
-  'webpage_upload',
-  'webpage_download',
+  'webpage_interact',
   'webpage_execute',
-  'webpage_find',
-  'webpage_element',
-  'webpage_tools',
+  'webpage_tabs',
+  'webpage_debug',
+  'webpage_file',
 ] as const
 
 function markLoaded(): void {

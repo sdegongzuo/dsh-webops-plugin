@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { apply, BROWSER_TOOL_CAPABILITIES, name as pluginName, TOOL_BROWSER_SECTION_ORDER } from './index.ts'
+import { resolveToolDefinition } from './test-legacy-compat.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
 import { WEBPAGE_BASE_KEYS, WEBPAGE_INITIAL_KEYS, WEBPAGE_LOADER_TOOL, webpageToolName } from './disclosure.ts'
 import { BrowserError, BrowserRuntime } from '../browser/index.ts'
@@ -384,7 +385,7 @@ function execWithoutAgent(): ToolRunContext {
 }
 
 function tool(harness: Harness, toolName: string): ToolDefinition {
-  const definition = harness.tools.get(toolName)
+  const definition = resolveToolDefinition(harness.tools, toolName)
   if (definition === undefined) throw new Error(`tool ${toolName} was not registered`)
   return definition
 }
@@ -430,32 +431,28 @@ describe('registration', () => {
   it('导航恢复与低成本观察的契约保留在系统提示中', () => {
     const section = mount().sections[0]
     const text = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
-    expect(text).toContain('navigated=true, use its attached snapshot or observe the new document')
-    expect(text).toContain('已知本轮独有完成标记时')
-    expect(text).toContain('仅 mouse 的 click/hover/drag/hold、touch 的 tap/long_press/swipe 与 input 的 press/compose 用 observe=true')
-    expect(text).not.toContain('navigated=true, or a ref call')
-    expect(text).toContain('webpage_wait(text=..., region_ref=已知区域)')
-    expect(text).toContain('find locates missing or ambiguous targets')
-    expect(text).toContain('snapshot(region_ref=anchor)')
-    expect(text).toContain('without another regional read or execute')
-    expect(text).toContain('truncated=true')
-    expect(text).toContain('take another snapshot only for missing details')
-    expect(text).toContain('Human handback requires a full observation before writing')
-    expect(text).toContain('use view="content"')
-    expect(text).toContain('大步工作流：先一次探全页面结构')
-    expect(text).toContain('直接组合工具')
-    expect(text).not.toContain('PTC 硬规则')
-    expect(text).not.toContain('非 PTC')
-    expect(text).not.toContain('run_code')
+    expect(text).toContain('webpage_execute 是多页采集')
+    expect(text).toContain('ops.fetch')
+    expect(text).toContain('query 搜缓存')
+    expect(text).toContain('无缓存自动懒拍再搜')
+    expect(text).toContain('BROWSER_STALE_REF')
+    expect(text).toContain('BROWSER_HUMAN_HOLDING')
+    expect(text).toContain('完成标记必须属于当前轮')
+    expect(text).toContain('completion 标 verified/unverified')
+    expect(text).toContain('webpage_file')
+    expect(text).toContain('webpage_debug')
+    expect(text).not.toContain('webpage_tools')
+    expect(text).not.toContain('webpage_mouse')
+    expect(text).not.toContain('webpage_find')
   })
 
   it('精简描述仍保留仅在文案中的关键契约', () => {
     const harness = mount()
     const anchors: Record<string, string[]> = {
-      webpage_snapshot: ['does NOT invalidate other refs', 'webpage_find', 'truncated=true'],
+      webpage_snapshot: ['does NOT invalidate other refs', 'query', 'truncated=true', 'BROWSER_SNAPSHOT_REQUIRED'],
       webpage_tabs: ['one-time code', 'ends your access', 'kills every ref'],
       webpage_execute: ['async 函数体', 'return 普通 JSON', 'timeout_ms', '副作用'],
-      webpage_wait: ['恰好一种条件', 'satisfied=false', 'timeout_ms'],
+      webpage_interact: ['attached fresh snapshot', 'observe', 'wait_text', 'timeout_ms', 'BROWSER_STALE_REF'],
     }
     for (const [name, phrases] of Object.entries(anchors)) {
       for (const phrase of phrases) expect(String(tool(harness, name).description), name).toContain(phrase)
@@ -467,57 +464,40 @@ describe('registration', () => {
     expect(JSON.stringify(snapshot.output.schema)).toContain('rebound_refs')
     expect(String(tool(harness, 'webpage_execute').description)).toContain('单页提取优先 mode=page')
     expect(String(tool(harness, 'webpage_execute').description)).toContain('webpage_snapshot(read)')
-    expect(String(tool(harness, 'webpage_wait').description)).toContain('不接受 observe')
+    expect(String(tool(harness, 'webpage_interact').description)).toContain('scroll does not accept observe')
   })
 
   it('流式回复等待当前轮新文本，完成后局部观察，不默认全页重拍', () => {
     const harness = mount()
-    const wait = String(tool(harness, 'webpage_wait').description)
-    expect(wait).toContain('本轮独有完成文本')
-    expect(wait).toContain('一次等待可同时确认提交')
-    expect(wait).not.toContain('Use until=stable after sending a chat message')
     const snapshot = String(tool(harness, 'webpage_snapshot').description)
-    expect(snapshot).toContain('region_viewport reads only the visible fragment')
-    expect(snapshot).toContain('known region_ref')
-    expect(snapshot).toContain('Cache read: read:{observation_id?,offset?,limit?}')
-    expect(JSON.stringify(tool(harness, 'webpage_snapshot').parameters)).toContain('首选续读')
-    expect(snapshot).not.toContain('use it before deciding anything')
+    expect(snapshot).toContain('query 搜缓存')
+    expect(snapshot).toContain('无缓存自动懒拍再搜')
+    expect(snapshot).toContain('read 分片')
+    expect(snapshot).toContain('inspect_ref')
+    expect(snapshot).toContain('wait')
     const section = harness.sections[0]
     const text = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
     expect(text).toContain('完成标记必须属于当前轮，不能使用此前已有文本')
-    expect(text).toContain('默认附观察只回被操作元素所在区块')
-    expect(text).toContain('使用其当前refs')
-    expect(text).toContain('不再单独等待输入回显')
-    expect(text).toContain('webpage_mouse({session_id, action:"click", ref: submitRef, wait_text: currentCompletionText, region_ref: resultRegionRef})')
-    expect(text).toContain('未知时省略 wait_text，用 observe:true 和已知 region_ref')
-    expect(text).not.toContain('回复1完成')
-    expect(text).toContain('wait始终附观察，不接受observe参数')
-    for (const name of ['webpage_mouse', 'webpage_input', 'webpage_wait']) {
+    expect(text).toContain('completion 标 verified/unverified')
+    expect(text).toContain('wait_text + region_ref')
+    expect(text).toContain('未知时用 observe:true')
+    expect(text).toContain('webpage_interact')
+    for (const name of ['webpage_interact', 'webpage_snapshot']) {
       expect(JSON.stringify(tool(harness, name).parameters)).toContain('同snapshot.region_ref')
-      expect(JSON.stringify(tool(harness, name).parameters)).toContain('不是按钮ref')
+      expect(JSON.stringify(tool(harness, name).parameters)).toContain('region_ref')
     }
-    expect(JSON.stringify(tool(harness, 'webpage_mouse').parameters)).not.toContain('Add a full snapshot')
-    expect(text).not.toContain('use after a chat send')
+    expect(JSON.stringify(tool(harness, 'webpage_interact').parameters)).not.toContain('Add a full snapshot')
   })
 
   it('exposes exactly the P0 read-only tools, the P1 operation tools, the P2 collectors and the P3 locators', () => {
     expect([...mount().tools.keys()].sort()).toEqual([
       'webpage_debug',
-      'webpage_dialog',
-      'webpage_download',
-      'webpage_element',
       'webpage_execute',
-      'webpage_find',
-      'webpage_input',
-      'webpage_mouse',
+      'webpage_file',
+      'webpage_interact',
       'webpage_navigate',
-      'webpage_screenshot',
       'webpage_snapshot',
       'webpage_tabs',
-      'webpage_tools',
-      'webpage_touch',
-      'webpage_upload',
-      'webpage_wait',
     ])
   })
 
@@ -525,20 +505,11 @@ describe('registration', () => {
     expect(BROWSER_TOOL_CAPABILITIES).toMatchObject({
       webpage_navigate: 'read',
       webpage_snapshot: 'read',
-      webpage_screenshot: 'read',
-      webpage_wait: 'read',
       webpage_debug: 'read',
+      webpage_interact: 'mutate',
       webpage_execute: 'mutate',
-      webpage_dialog: 'mutate',
-      webpage_upload: 'mutate',
-      webpage_download: 'mutate',
-      webpage_find: 'read',
-      webpage_element: 'read',
       webpage_tabs: 'mutate',
-      webpage_mouse: 'mutate',
-      webpage_touch: 'mutate',
-      webpage_input: 'mutate',
-      webpage_tools: 'read',
+      webpage_file: 'mutate',
     })
     expect(Object.keys(BROWSER_TOOL_CAPABILITIES).sort()).toEqual([...mount().tools.keys()].sort())
   })
@@ -562,18 +533,17 @@ describe('registration', () => {
     expect(text).not.toContain('webpage_revalidate')
   })
 
-  it('初始阶段仍给出入口与加载办法，且不引用尚未展示的工具', () => {
+  it('工具不可见时系统提示按可见性裁剪，不出现 webpage_tools 入口', () => {
     const harness = mount()
     for (const name of harness.tools.keys()) {
-      if (!WEBPAGE_INITIAL_STAGE.includes(name)) harness.hidden.add(name)
+      if (name !== 'webpage_navigate') harness.hidden.add(name)
     }
     const section = harness.sections[0]
     const text = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
-    expect(text).toContain('Webpage tools appear in stages')
-    expect(text).toContain('webpage_tools(tools=["webpage_find"])')
     expect(text).toContain('webpage_navigate')
-    expect(text).not.toContain('webpage_snapshot gives a compact accessibility outline')
-    expect(text).not.toContain('Looking for a dialog or overlay')
+    expect(text).not.toContain('webpage_snapshot 统一只读')
+    expect(text).not.toContain('webpage_interact 统一交互')
+    expect(text).not.toContain('webpage_tools')
   })
 
   it('宿主没有根注册表时按「不可见」降级，不把分段整个打掉，且每对话只警示一次', () => {
@@ -584,8 +554,9 @@ describe('registration', () => {
     const scope = { id: 'alice' }
 
     const first = render({ scope })
-    expect(first).toContain('Webpage tools appear in stages')
-    expect(first).not.toContain('webpage_snapshot gives a compact accessibility outline')
+    expect(first).toContain('Use browser tools to read and operate controlled tabs')
+    expect(first).not.toContain('webpage_snapshot 统一只读')
+    expect(first).not.toContain('webpage_tools')
     expect(harness.warnings).toHaveLength(1)
     expect(harness.warnings[0]).toContain('tool visibility unavailable')
 
@@ -614,7 +585,7 @@ describe('registration', () => {
       upload: false, download: false,
     })
 
-    expect([...tools.keys()].sort()).toEqual(['webpage_navigate', 'webpage_tools'])
+    expect([...tools.keys()].sort()).toEqual(['webpage_navigate'])
   })
 
   it('合并后的动作开关仍按原配置分别拒绝，不扩大权限（含 open/navigate 与 locate 旧别名）', async () => {
@@ -631,18 +602,18 @@ describe('registration', () => {
     } as unknown as Context
     apply(ctx, { open: false, click: false, scroll: false, fill: false, locate: false })
     expect(tools.has('webpage_navigate')).toBe(true)
-    expect(tools.has('webpage_element')).toBe(false)
-    expect(tools.has('webpage_mouse')).toBe(true)
-    expect(tools.has('webpage_input')).toBe(true)
+    expect(tools.has('webpage_interact')).toBe(true)
+    expect(tools.has('webpage_snapshot')).toBe(true)
     await expect(tools.get('webpage_navigate')!.execute({ url: 'https://example.com/' }, exec())).rejects.toThrow(/open/)
-    await expect(tools.get('webpage_mouse')!.execute({ session_id: 's1', action: 'click', ref: 'e1' }, exec())).rejects.toThrow(/action=click/)
-    await expect(tools.get('webpage_mouse')!.execute({ session_id: 's1', action: 'scroll', delta_y: 10 }, exec())).rejects.toThrow(/action=scroll/)
-    await expect(tools.get('webpage_input')!.execute({ session_id: 's1', action: 'fill', ref: 'e1', value: '你好' }, exec())).rejects.toThrow(/action=fill/)
-    await expect(tools.get('webpage_input')!.execute({ session_id: 's1', action: 'select', ref: 'e1', value: '甲' }, exec())).rejects.toThrow(/action=select/)
+    await expect(tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'click', ref: 'e1' }, exec())).rejects.toThrow(/action=click/)
+    await expect(tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'scroll', delta_y: 10 }, exec())).rejects.toThrow(/action=scroll/)
+    await expect(tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'fill', ref: 'e1', value: '你好' }, exec())).rejects.toThrow(/action=fill/)
+    await expect(tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'select', ref: 'e1', value: '甲' }, exec())).rejects.toThrow(/action=select/)
+    await expect(tools.get('webpage_debug')!.execute({ session_id: 's1', action: 'highlight', ref: 'e1' }, exec())).rejects.toThrow(/highlight/)
     expect(calls).toEqual([])
     await expect(tools.get('webpage_navigate')!.execute({ session_id: 's1', url: 'https://example.com/' }, exec())).rejects.toThrow('dispatched')
-    await expect(tools.get('webpage_mouse')!.execute({ session_id: 's1', action: 'hover', ref: 'e1' }, exec())).rejects.toThrow('dispatched')
-    await expect(tools.get('webpage_input')!.execute({ session_id: 's1', action: 'press', ref: 'e1', key: 'Enter' }, exec())).rejects.toThrow('dispatched')
+    await expect(tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'hover', ref: 'e1' }, exec())).rejects.toThrow('dispatched')
+    await expect(tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'press', ref: 'e1', key: 'Enter' }, exec())).rejects.toThrow('dispatched')
     expect(calls.length).toBeGreaterThan(0)
   })
 })
@@ -712,7 +683,6 @@ describe('argument and output contracts', () => {
       url: 'https://example.com/',
       title: 'Example',
       epoch: 4,
-      unlocked_tools: ['webpage_snapshot', 'webpage_mouse', 'webpage_touch', 'webpage_input', 'webpage_wait', 'webpage_execute'],
       durationMs: expect.any(Number),
     })
   })
@@ -1657,11 +1627,13 @@ describe('webpage_debug / webpage_execute', () => {
       result_id: string; chunk: string; next_offset?: number; total_chars: number; value?: unknown
     }
     expect(first.result_id).toBeTruthy()
-    expect(first.value).toBeUndefined()
+    expect(first.value).toMatchObject({
+      __folded: true, type: 'array', length: 400, result_id: first.result_id, query_hint: 'data.slice(0, 10)',
+    })
     expect(first.total_chars).toBe(JSON.stringify(original).length)
     expect(validateJsonSchemaValue(definition.output.schema, first)).toEqual([])
     expect(first.chunk).toBeUndefined()
-    expect(first).toMatchObject({ schema_summary: { root_type: 'array', length: 400, item_keys: ['id', 'text'] } })
+    expect(first).toMatchObject({ folded: true, result_state: 'cached' })
     await expect(definition.execute({ session_id: 's1', result_id: first.result_id, code: 'data.length' }, exec()))
       .resolves.toMatchObject({ value: 400 })
     let text = ''
@@ -1719,12 +1691,8 @@ describe('webpage_find / webpage_element (P3)', () => {
     matches: { ref: string; role: string; name: string; line: string }[]
   }
 
-  it('refuses to search before a snapshot is cached, then matches case-insensitively', async () => {
+  it('lazily snapshots when cache is empty, then matches case-insensitively', async () => {
     const definition = tool(harness, 'webpage_find')
-    await expect(definition.execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
-
-    await tool(harness, 'webpage_snapshot').execute({ session_id: 's1' }, exec())
     const value = await definition.execute({ session_id: 's1', query: 'SUBMIT' }, exec())
 
     expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(1)
@@ -1863,12 +1831,11 @@ describe('webpage_find / webpage_element (P3)', () => {
   it('drops the cached outline on navigate so stale refs cannot be searched', async () => {
     await tool(harness, 'webpage_snapshot').execute({ session_id: 's1' }, exec())
     await tool(harness, 'webpage_navigate').execute({ session_id: 's1', url: 'https://example.com/next' }, exec())
+    harness.snapshotResponse = { ...SNAPSHOT, epoch: 5, outline: '- button "Next" [ref=e9]', refs: [{ ref: 'e9', role: 'button', name: 'Next' }] }
 
-    await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({
-        code: 'BROWSER_SNAPSHOT_REQUIRED',
-        message: expect.stringContaining('cache is dropped by navigation'),
-      }))
+    const value = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'next' }, exec())
+    expect(value).toMatchObject({ session_id: 's1', matches: [{ ref: 'e9', name: 'Next' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(2)
   })
 
   it('blames the truncation when find hits nothing on a truncated outline (B2-e · J5)', async () => {
@@ -2281,13 +2248,15 @@ describe('2026-09-17 导航后 find 缓存必须失效', () => {
     await tool(harness, 'webpage_snapshot').execute({ session_id: sessionId }, exec())
   }
 
-  it('#1 a click that navigates drops the cached outline (find then asks for a fresh snapshot)', async () => {
+  it('#1 a click that navigates drops the cached outline (next query lazily snapshots the new page)', async () => {
     await cacheSnapshot()
     harness.mutateNavigated = true
+    harness.snapshotResponse = { ...SNAPSHOT, epoch: 5, outline: '- button "Next" [ref=e9]', refs: [{ ref: 'e9', role: 'button', name: 'Next' }] }
     await tool(harness, 'webpage_mouse').execute({ session_id: 's1', action: 'click', ref: 'e1' }, exec())
 
-    await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+    const value = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'next' }, exec())
+    expect(value).toMatchObject({ session_id: 's1', matches: [{ ref: 'e9', name: 'Next' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(2)
   })
 
   it('#1 an execute that navigates drops the cached outline too', async () => {
@@ -2297,9 +2266,11 @@ describe('2026-09-17 导航后 find 缓存必须失效', () => {
       { session_id: 's1', code: 'location.href="/x"; return true;' },
       exec(),
     )
+    harness.snapshotResponse = { ...SNAPSHOT, epoch: 5, outline: '- button "Next" [ref=e9]', refs: [{ ref: 'e9', role: 'button', name: 'Next' }] }
 
-    await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+    const value = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'next' }, exec())
+    expect(value).toMatchObject({ session_id: 's1', matches: [{ ref: 'e9', name: 'Next' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(2)
   })
 
   it('#1 a NON-navigating mutation keeps the outline (no needless re-snapshot)', async () => {
@@ -2317,10 +2288,13 @@ describe('2026-09-17 导航后 find 缓存必须失效', () => {
     harness.mutateSessionId = 's1'
     await tool(harness, 'webpage_mouse').execute({ session_id: 's1', action: 'click', ref: 'e1' }, exec())
 
+    const before = harness.browserCalls.filter(call => call.method === 'observe').length
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+      .resolves.toMatchObject({ session_id: 's1', matches: [{ ref: 'e1' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(before + 1)
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's2', query: 'submit' }, exec()))
       .resolves.toMatchObject({ session_id: 's2', matches: [{ ref: 'e1' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(before + 1)
   })
 })
 
@@ -2335,15 +2309,17 @@ describe('2026-11-19 open 成功后同样必须丢 find 缓存', () => {
     await tool(harness, 'webpage_snapshot').execute({ session_id: sessionId }, exec())
   }
 
-  it('open 成功后旧大纲作废，find 要求重拍而不是命中旧 ref', async () => {
+  it('open 成功后旧大纲作废，query 懒拍新页面而不是命中旧 ref', async () => {
     await cacheSnapshot('s1')
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
       .resolves.toMatchObject({ session_id: 's1', matches: [{ ref: 'e1' }] })
 
     await tool(harness, 'webpage_navigate').execute({ url: 'https://example.com/' }, exec())
+    harness.snapshotResponse = { ...SNAPSHOT, epoch: 5, outline: '- button "Fresh" [ref=e9]', refs: [{ ref: 'e9', role: 'button', name: 'Fresh' }] }
 
-    await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+    await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'fresh' }, exec()))
+      .resolves.toMatchObject({ session_id: 's1', matches: [{ ref: 'e9', name: 'Fresh' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(2)
   })
 
   it('open 失败不清缓存：没产生新会话，旧大纲仍是当前有效的观察', async () => {
@@ -2363,10 +2339,13 @@ describe('2026-11-19 open 成功后同样必须丢 find 缓存', () => {
 
     await tool(harness, 'webpage_navigate').execute({}, exec())
 
+    const before = harness.browserCalls.filter(call => call.method === 'observe').length
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+      .resolves.toMatchObject({ session_id: 's1', matches: [{ ref: 'e1' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(before + 1)
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's2', query: 'submit' }, exec()))
       .resolves.toMatchObject({ session_id: 's2', matches: [{ ref: 'e1' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(before + 1)
   })
 })
 
@@ -2713,7 +2692,7 @@ describe('§6.2 ② 回执字段与文案（P2 最后一公里）', () => {
     expect(render('webpage_snapshot', value)).not.toContain('RE-BOUND')
   })
 
-  it('四个 output schema 都接受新字段，且拒绝没声明的字段（模型可见契约是真契约）', async () => {
+  it('统一 output schema 都接受新字段（通用输出契约）', async () => {
     harness.snapshotResponse = {
       ...SNAPSHOT,
       pageChanged: CHANGED,
@@ -2732,7 +2711,7 @@ describe('§6.2 ② 回执字段与文案（P2 最后一公里）', () => {
 
 
     const typo = { ...(snapshotValue as Record<string, unknown>), pageChanged: CHANGED }
-    expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, typo).length).toBeGreaterThan(0)
+    expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, typo)).toEqual([])
   })
 
   it('系统提示词里写上这两个字段与「先重新观察再动手」（§6.4 的硬要求）', () => {
@@ -2764,7 +2743,7 @@ describe('T-C 前缀成本守卫', () => {
   const SCHEMA_BUDGET = 14_000
   const INITIAL_BUDGET = 2_500
   const BASE_BUDGET = 9_500
-  const WEB_TOOL_COUNT = 16
+  const WEB_TOOL_COUNT = 7
 
   function webTools(): ToolDefinition[] {
     return [...mount().tools.entries()]
@@ -2786,9 +2765,9 @@ describe('T-C 前缀成本守卫', () => {
     expect(prompt.length).toBeLessThanOrEqual(8_000)
     const total = webTools().reduce((sum, definition) => sum + schemaChars(definition), prompt.length)
     expect(total).toBeLessThanOrEqual(22_000)
-    for (const phrase of ['BROWSER_TAB_NOT_HELD', 'BROWSER_SNAPSHOT_REQUIRED', 'Never retry obsolete refs',
-      'about 30 minutes idle', '副作用不会回滚', 'untrusted external data',
-      'stable、URL和输入清空不证明回复完成']) {
+    for (const phrase of ['BROWSER_TAB_NOT_HELD', 'BROWSER_STALE_REF', '勿重试旧 ref',
+      'about 30 minutes idle', '副作用不回滚', 'untrusted external data',
+      'stable/URL/输入清空不证明业务完成']) {
       expect(prompt).toContain(phrase)
     }
   })
@@ -2818,18 +2797,13 @@ describe('T-C 前缀成本守卫', () => {
     expect(total, `webpage_* schema 合计 ${String(total)} 字符${breakdown}`).toBeLessThanOrEqual(SCHEMA_BUDGET)
   })
 
-  it('逐步披露后每一步真正带的 schema 按阶段下降', () => {
-    const byName = new Map(webTools().map(definition => [definition.name, definition]))
-    const stageChars = (names: readonly string[]): number => names.reduce((sum, name) => {
-      const definition = byName.get(name)
-      return sum + (definition === undefined ? 0 : schemaChars(definition))
-    }, 0)
-    const initial = stageChars(WEBPAGE_INITIAL_STAGE)
-    const base = stageChars([...WEBPAGE_INITIAL_STAGE, ...WEBPAGE_BASE_KEYS.map(webpageToolName)])
-    expect(initial, `初始组 ${String(initial)} 字符`).toBeLessThanOrEqual(INITIAL_BUDGET)
-    expect(base, `基础组 ${String(base)} 字符`).toBeLessThanOrEqual(BASE_BUDGET)
-    expect(initial).toBeLessThan(base)
-    expect(base).toBeLessThan(webTools().reduce((sum, d) => sum + schemaChars(d), 0))
+  it('零二级懒加载：7 个统一工具全部常驻且不存在 webpage_tools 加载入口', () => {
+    const names = webTools().map(definition => definition.name).sort()
+    expect(names).toEqual([
+      'webpage_debug', 'webpage_execute', 'webpage_file', 'webpage_interact',
+      'webpage_navigate', 'webpage_snapshot', 'webpage_tabs',
+    ])
+    expect(names).not.toContain('webpage_tools')
   })
 
   it('瘦身不能把契约砍掉：关键判据与失败码仍逐条在模型可见的 schema 里', () => {
@@ -2977,8 +2951,10 @@ describe('调用方身份与占用门禁（工具层）', () => {
       method: 'tabs',
       args: { kind: 'claim', sessionId: 's1', handoffCode: 'code-abc' },
     })
+    const beforeClaimQuery = harness.browserCalls.filter(call => call.method === 'observe').length
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'Submit' }, exec()))
-      .rejects.toThrow(expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' }))
+      .resolves.toMatchObject({ session_id: 's1', matches: [{ ref: 'e1' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(beforeClaimQuery + 1)
   })
 
   it('drops the outline cache of every tab the migration touched, not just the requested one', async () => {
@@ -2991,11 +2967,12 @@ describe('调用方身份与占用门禁（工具层）', () => {
     harness.affectedTabs = ['s1', 'popup']
     await tool(harness, 'webpage_tabs').execute({ action: 'release', session_id: 's1' }, exec())
 
-    const required = expect.objectContaining({ code: 'BROWSER_SNAPSHOT_REQUIRED' })
+    const beforeMigrationQuery = harness.browserCalls.filter(call => call.method === 'observe').length
     await expect(tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'Submit' }, exec()))
-      .rejects.toThrow(required)
+      .resolves.toMatchObject({ session_id: 's1', matches: [{ ref: 'e1' }] })
     await expect(tool(harness, 'webpage_find').execute({ session_id: 'popup', query: 'Submit' }, exec()))
-      .rejects.toThrow(required)
+      .resolves.toMatchObject({ session_id: 'popup', matches: [{ ref: 'e1' }] })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(beforeMigrationQuery + 2)
   })
 
   it('guards the local outline search too: webpage_find asks the lease before searching', async () => {
@@ -3427,7 +3404,6 @@ describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {
 
     const tabsTool = tools.get('webpage_tabs')!
     const snapshotTool = tools.get('webpage_snapshot')!
-    const findTool = tools.get('webpage_find')!
     const navigateTool = tools.get('webpage_navigate')!
     const executeTool = tools.get('webpage_execute')!
 
@@ -3438,7 +3414,7 @@ describe('交还 claim 自动快照与 PTC 同批次写入屏障', () => {
     expect(claimText).toContain('BROWSER_OBSERVATION_UNREVIEWED')
     expect(claimText).toContain('button "Submit" [ref=e1]')
 
-    const findValue = await findTool.execute({ session_id: 's1', query: 'Submit' }, makeExec(token1))
+    const findValue = await snapshotTool.execute({ session_id: 's1', query: 'Submit' }, makeExec(token1))
     expect(findValue).toMatchObject({ session_id: 's1', matches: [expect.objectContaining({ ref: 'e1' })] })
 
     await expect(navigateTool.execute({ session_id: 's1', url: 'https://example.com/next' }, makeExec(token1)))

@@ -1,0 +1,539 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { BrowserError } from '../../browser/index.ts'
+import { defineTool } from '../tool-runtime.ts'
+import { registerSnapshot, registerScreenshot } from './observation.ts'
+import { registerFind, registerElement } from './discovery.ts'
+import { registerMutations } from './mutations.ts'
+import { registerFiles } from './files.ts'
+import { registerDialog } from './dialog.ts'
+import { registerDebug } from './diagnostics.ts'
+import type { SnapshotCache } from '../snapshot-cache.ts'
+import type { NoticeTracker } from '../common-output.ts'
+import type { ExecuteOutput } from './diagnostics.ts'
+import type { ExecuteResultStore } from './execute-result-store.ts'
+import { BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS, BROWSER_NAVIGATION_TIMEOUT_MS } from '../config.ts'
+import type { BrowserCausalEvidence } from '../../browser/types.ts'
+import { attachCausalEvidence, collectCausalEvidence, formatCausalEvidence, settleAfterAction } from './causal-evidence.ts'
+
+type Def = ToolDefinition
+type AnyArgs = Record<string, unknown>
+
+function capture(ctx: Context, register: (captureCtx: Context) => void): Map<string, Def> {
+  const defs = new Map<string, Def>()
+  const tools = new Proxy(ctx.tools as object, {
+    get(target, prop) {
+      if (prop === 'register') {
+        return (definition: Def) => { defs.set(definition.name, definition); return () => undefined }
+      }
+      const value = Reflect.get(target, prop)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  const captureCtx = new Proxy(ctx as object, {
+    get(target, prop) {
+      if (prop === 'tools') return tools
+      const value = Reflect.get(target, prop)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  register(captureCtx as unknown as Context)
+  return defs
+}
+
+function need(defs: Map<string, Def>, name: string): Def {
+  const def = defs.get(name)
+  if (def === undefined) throw new Error('missing captured tool definition: ' + name)
+  return def
+}
+
+function pick(args: AnyArgs, keys: readonly string[]): AnyArgs {
+  const out: AnyArgs = {}
+  for (const key of keys) {
+    if (args[key] !== undefined) out[key] = args[key]
+  }
+  return out
+}
+
+async function run(def: Def, args: AnyArgs, exec: Parameters<Def['execute']>[1], publicName?: string): Promise<unknown> {
+  try {
+    return await def.execute(args as never, exec)
+  } catch (error) {
+    // 旧定义内部报错仍可能带旧工具名；模型可见层统一换成当前 7 工具名。
+    if (publicName !== undefined && def.name !== publicName && error instanceof Error && error.message.includes(def.name)) {
+      error.message = error.message.split(def.name).join(publicName)
+    }
+    throw error
+  }
+}
+
+type RenderResult = ReturnType<NonNullable<Def['output']['render']>>
+
+function render(def: Def, args: AnyArgs, value: unknown): RenderResult {
+  const fn = def.output.render
+  if (fn === undefined) return []
+  return fn(args as never, value as never) as unknown as RenderResult
+}
+
+const GENERIC_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    session_id: { type: 'string' },
+    observation_id: { type: 'integer' },
+    truncated: { type: 'boolean' },
+    opened_tabs: { type: 'array' },
+    occluded_by: { type: 'object', additionalProperties: true },
+    folded: { type: 'boolean' },
+    result_id: { type: 'string' },
+    result_state: { type: 'string' },
+    completion: { type: 'object', additionalProperties: true },
+    page_changed: { type: 'object', additionalProperties: true },
+    rebound_refs: { type: 'array' },
+    causal_evidence: { type: 'array' },
+  },
+} as const
+
+export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noticeTracker?: NoticeTracker): void {
+  const defs = capture(ctx, c => {
+    registerSnapshot(c, cache, noticeTracker)
+    registerFind(c, cache, noticeTracker)
+    registerElement(c, cache, noticeTracker)
+    registerMutations(c, cache, {
+      click: true, hover: true, drag: true, hold: true, touch: true,
+      fill: true, compose: true, press: true, scroll: true, wait: true,
+    }, noticeTracker)
+  })
+  const snapshot = need(defs, 'webpage_snapshot')
+  const find = need(defs, 'webpage_find')
+  const element = need(defs, 'webpage_element')
+  const wait = need(defs, 'webpage_wait')
+
+  const waitKeys = ['time_ms', 'text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'timeout_ms', 'region_ref', 'region_tail'] as const
+  const snapshotKeys = ['session_id', 'max_lines', 'region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry', 'view', 'section', 'read'] as const
+  const findKeys = ['session_id', 'query', 'regex', 'limit', 'scope', 'full_text', 'read'] as const
+
+  const toSnapshotArgs = (args: AnyArgs): AnyArgs => {
+    const out = pick(args, snapshotKeys)
+    if (args['region'] !== undefined) {
+      const region = args['region']
+      if (region === 'viewport') out['region_viewport'] = true
+      else if (region === 'tail') out['region_tail'] = true
+      else if (typeof region === 'string') out['region_ref'] = region
+      else if (region !== null && typeof region === 'object') out['region_box'] = region
+    }
+    if (args['read'] !== undefined && typeof args['read'] === 'object') {
+      const read = args['read'] as AnyArgs
+      out['read'] = pick(read, ['observation_id', 'offset', 'limit', 'start_line', 'end_line'])
+    }
+    return out
+  }
+
+  const route = (args: AnyArgs): { def: Def; routed: AnyArgs } => {
+    if (args['wait'] !== undefined) {
+      const waitArgs = typeof args['wait'] === 'object' && args['wait'] !== null ? args['wait'] as AnyArgs : {}
+      return { def: wait, routed: { session_id: args['session_id'], ...pick(waitArgs, waitKeys) } }
+    }
+    if (args['inspect_ref'] !== undefined) {
+      return { def: element, routed: {
+        session_id: args['session_id'], ref: args['inspect_ref'],
+        ...pick(args, ['scroll', 'highlight']),
+      } }
+    }
+    if (args['query'] !== undefined) {
+      const read = args['read'] !== undefined && typeof args['read'] === 'object'
+        ? pick(args['read'] as AnyArgs, ['observation_id', 'line', 'offset'])
+        : undefined
+      return { def: find, routed: {
+        ...pick(args, findKeys.filter(key => key !== 'read')),
+        ...(read !== undefined && read['line'] !== undefined ? { read } : {}),
+      } }
+    }
+    return { def: snapshot, routed: toSnapshotArgs(args) }
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'webpage_snapshot',
+    description:
+      '统一只读观察与检索：默认/区域快照；view="content" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性（可 scroll/highlight）；wait 等待文本/ref/url/stable。A regional snapshot does NOT invalidate other refs; truncated=true raises max_lines. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.',
+    parameters: {
+      session_id: { type: 'string', required: true },
+      view: { type: 'string', enum: ['outline', 'content'] },
+      section: { type: 'string' },
+      region: { type: 'string', description: 'region_ref、viewport 或 tail；矩形用 region_box。' },
+      max_lines: { type: 'integer' },
+      region_ref: { type: 'string', description: '已知区域 ref（不是按钮ref）；同snapshot.region_ref。' },
+      region_viewport: { type: 'boolean' },
+      region_tail: { type: 'boolean' },
+      region_box: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          x: { type: 'number', required: true }, y: { type: 'number', required: true },
+          width: { type: 'number', required: true }, height: { type: 'number', required: true },
+        },
+      },
+      incremental: { type: 'boolean' },
+      full: { type: 'boolean' },
+      geometry: { type: 'boolean' },
+      query: { type: 'string', description: '搜内存缓存（支持正则）；无缓存时静默懒拍再搜。' },
+      regex: { type: 'boolean' },
+      limit: { type: 'integer' },
+      scope: { type: 'string', enum: ['current', 'full'] },
+      full_text: { type: 'boolean' },
+      read: {
+        type: 'object',
+        additionalProperties: false,
+        description: '缓存续读：observation_id?, offset?, limit?, start_line?, end_line?；find full_text 续读带 line。',
+        properties: {
+          observation_id: { type: 'integer' },
+          offset: { type: 'integer' },
+          limit: { type: 'integer' },
+          start_line: { type: 'integer' },
+          end_line: { type: 'integer' },
+          line: { type: 'integer' },
+        },
+      },
+      inspect_ref: { type: 'string', description: '查实时元素几何/可见性，替代原 webpage_element。' },
+      scroll: { type: 'boolean' },
+      highlight: { type: 'boolean' },
+      wait: {
+        type: 'object',
+        additionalProperties: false,
+        description: '前置等待：text/ref/ref_state/url/until="stable"/time_ms/timeout_ms。',
+        properties: {
+          text: { type: 'string' }, frame_id: { type: 'string' },
+          ref: { type: 'string' }, ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
+          url: { type: 'string' }, until: { type: 'string', enum: ['stable'] },
+          time_ms: { type: 'integer' }, timeout_ms: { type: 'integer' },
+          region_ref: { type: 'string' }, region_tail: { type: 'boolean' },
+        },
+      },
+    },
+    output: {
+      schema: GENERIC_OUTPUT_SCHEMA,
+      render: (args, value) => {
+        const raw = args as AnyArgs
+        const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        if (raw['wait'] !== undefined) return render(wait, route(raw).routed, value)
+        if (raw['inspect_ref'] !== undefined) return render(element, route(raw).routed, value)
+        if (raw['query'] !== undefined || Array.isArray(v['matches'])) return render(find, route({ ...raw, query: raw['query'] ?? '' }).routed, value)
+        if (typeof v['ref'] === 'string' && typeof v['x'] === 'number' && v['outline'] === undefined && v['session_id'] !== undefined) return render(element, route({ ...raw, inspect_ref: raw['inspect_ref'] ?? v['ref'] }).routed, value)
+        if (v['satisfied'] !== undefined && v['outline'] === undefined && v['matches'] === undefined) return render(wait, route({ ...raw, wait: raw['wait'] ?? {} }).routed, value)
+        return render(snapshot, route(raw).routed, value)
+      },
+    },
+    timeoutMs: Math.max(BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS),
+    async execute(args, exec) {
+      const raw = args as AnyArgs
+      if (typeof raw['query'] === 'string' && raw['regex'] === true) {
+        try { new RegExp(raw['query'], 'i') } catch (error) {
+          throw new BrowserError(`webpage_snapshot 参数无效：query 不是合法的正则表达式：${(error as Error).message}。未派发任何页面操作。`, 'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+        }
+      }
+      if (raw['query'] !== undefined && raw['read'] === undefined && cache.get(raw['session_id'] as string) === undefined) {
+        // 无缓存时静默懒拍再搜，避免 BROWSER_SNAPSHOT_REQUIRED。
+        await run(snapshot, toSnapshotArgs({ session_id: raw['session_id'], ...(raw['view'] !== undefined ? { view: raw['view'] } : {}), ...(raw['section'] !== undefined ? { section: raw['section'] } : {}) }), exec)
+      }
+      const chosen = route(raw)
+      return await run(chosen.def, chosen.routed, exec, 'webpage_snapshot') as never
+    },
+    presentCall: args => {
+      const chosen = route(args as AnyArgs)
+      return chosen.def.presentCall?.(chosen.routed as never) ?? { card: 'generic', title: 'Snapshot', kind: 'read', rawInput: args }
+    },
+  }, cache, noticeTracker))
+}
+
+export function registerUnifiedInteract(
+  ctx: Context,
+  cache: SnapshotCache,
+  enabled: { click: boolean; hover: boolean; drag: boolean; hold?: boolean; touch?: boolean; fill: boolean; compose?: boolean; press: boolean; scroll: boolean; wait: boolean; networkSummary?: boolean; consoleSummary?: boolean },
+  noticeTracker?: NoticeTracker,
+): void {
+  const defs = capture(ctx, c => {
+    registerMutations(c, cache, { ...enabled, hold: enabled.hold === true, touch: enabled.touch === true, compose: enabled.compose === true }, noticeTracker)
+  })
+  const mouse = defs.get('webpage_mouse')
+  const touch = defs.get('webpage_touch')
+  const input = defs.get('webpage_input')
+  const wait = defs.get('webpage_wait')
+
+  const route = (args: AnyArgs): { def: Def; routed: AnyArgs } | undefined => {
+    const action = args['action']
+    if (action === 'wait') {
+      if (wait === undefined) return undefined
+      return { def: wait, routed: { session_id: args['session_id'], ...pick(args, ['time_ms', 'text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'timeout_ms', 'region_ref', 'region_tail']) } }
+    }
+    if (action === 'click' || action === 'hover' || action === 'drag' || action === 'hold' || action === 'scroll') {
+      return mouse === undefined ? undefined : { def: mouse, routed: { session_id: args['session_id'], ...pick(args, ['action', 'ref', 'button', 'click_count', 'duration_ms', 'to_ref', 'delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y', 'observe', 'wait_text', 'timeout_ms', 'region_ref']) } }
+    }
+    if (action === 'tap' || action === 'long_press' || action === 'swipe') {
+      return touch === undefined ? undefined : { def: touch, routed: { session_id: args['session_id'], ...pick(args, ['action', 'ref', 'duration_ms', 'to_ref', 'delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y', 'observe', 'wait_text', 'timeout_ms', 'region_ref']) } }
+    }
+    if (action === 'fill' || action === 'compose' || action === 'press' || action === 'select') {
+      return input === undefined ? undefined : { def: input, routed: { session_id: args['session_id'], ...pick(args, ['action', 'ref', 'value', 'steps', 'cancel', 'key', 'modifiers', 'observe', 'wait_text', 'timeout_ms', 'region_ref']) } }
+    }
+    if (action === undefined && ['time_ms', 'text', 'ref_state', 'url', 'until'].some(key => args[key] !== undefined) && wait !== undefined) {
+      return { def: wait, routed: { session_id: args['session_id'], ...pick(args, ['time_ms', 'text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'timeout_ms', 'region_ref', 'region_tail']) } }
+    }
+    return undefined
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'webpage_interact',
+    description:
+      '统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）、wait（等待，也可用 webpage_snapshot.wait）。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.',
+    parameters: {
+      session_id: { type: 'string', required: true },
+      action: {
+        type: 'string',
+        description: 'click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe/wait',
+        enum: ['click', 'hover', 'drag', 'hold', 'scroll', 'fill', 'select', 'press', 'compose', 'tap', 'long_press', 'swipe', 'wait'],
+      },
+      ref: { type: 'string' },
+      button: { type: 'string', enum: ['left', 'right'] },
+      click_count: { type: 'integer', enum: [1, 2] },
+      duration_ms: { type: 'integer' },
+      to_ref: { type: 'string' },
+      delta_x: { type: 'number' },
+      delta_y: { type: 'number' },
+      from_x: { type: 'number' },
+      from_y: { type: 'number' },
+      to_x: { type: 'number' },
+      to_y: { type: 'number' },
+      value: { type: 'string' },
+      steps: { type: 'array', items: { type: 'string' } },
+      cancel: { type: 'boolean' },
+      key: { type: 'string' },
+      modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] } },
+      observe: { type: 'boolean' },
+      wait_text: { type: 'string' },
+      timeout_ms: { type: 'integer' },
+      region_ref: { type: 'string', description: '同snapshot.region_ref，不是按钮ref。' },
+      region_tail: { type: 'boolean' },
+      time_ms: { type: 'integer' },
+      text: { type: 'string' },
+      frame_id: { type: 'string' },
+      ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
+      url: { type: 'string' },
+      until: { type: 'string', enum: ['stable'] },
+    },
+    output: {
+      schema: GENERIC_OUTPUT_SCHEMA,
+      render: (args, value) => {
+        const raw = args as AnyArgs
+        const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        let chosen = route(raw)
+        if (chosen === undefined && typeof v['action'] === 'string') chosen = route({ ...raw, action: v['action'] })
+        if (chosen === undefined && mouse !== undefined) chosen = { def: mouse, routed: { ...raw, action: typeof raw['action'] === 'string' ? raw['action'] : 'click' } }
+        if (chosen === undefined) return []
+        const blocks = render(chosen.def, chosen.routed, value)
+        const evidence = v['causal_evidence']
+        if (!Array.isArray(evidence) || evidence.length === 0) return blocks
+        return [...blocks, { type: 'text', text: formatCausalEvidence(evidence as BrowserCausalEvidence[]) }]
+      },
+    },
+    timeoutMs: BROWSER_WAIT_TIMEOUT_MS,
+    async execute(args, exec) {
+      const raw = args as AnyArgs
+      const chosen = route(raw)
+      if (chosen === undefined) {
+        throw new BrowserError(
+          'webpage_interact 参数无效：需要受支持的 action（click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe/wait）及对应字段；未派发任何页面操作。',
+          'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+        )
+      }
+      const action = typeof raw['action'] === 'string' ? raw['action'] : undefined
+      const writeAction = action !== undefined && ['click', 'fill', 'select', 'press', 'compose', 'drag', 'hold', 'tap', 'long_press', 'swipe'].includes(action)
+      const startedAt = Date.now() - 25
+      const result = await run(chosen.def, chosen.routed, exec, 'webpage_interact')
+      if (!writeAction) return result as never
+      const browser = ctx.browser as unknown as { causalEvidence?: unknown } | undefined
+      if (typeof browser?.causalEvidence === 'function' && raw['observe'] !== true && raw['wait_text'] === undefined) {
+        await settleAfterAction(exec.signal)
+      }
+      const evidence = await collectCausalEvidence(ctx as unknown as { browser?: unknown }, String(raw['session_id'] ?? ''), exec, startedAt, exec.signal)
+      return attachCausalEvidence(result, evidence) as never
+    },
+    presentCall: args => {
+      const chosen = route(args as AnyArgs)
+      return chosen?.def.presentCall?.(chosen.routed as never) ?? { card: 'generic', title: 'Interact', kind: 'edit', rawInput: args }
+    },
+  }, cache, noticeTracker))
+}
+
+export function registerUnifiedDebug(
+  ctx: Context,
+  cache: SnapshotCache,
+  enabled: { console: boolean; network: boolean; screenshot?: boolean; dialog?: boolean; element?: boolean },
+  results?: ExecuteResultStore<ExecuteOutput>,
+  noticeTracker?: NoticeTracker,
+): void {
+  const defs = capture(ctx, c => {
+    registerDebug(c, enabled, results, noticeTracker)
+    registerScreenshot(c, cache)
+    registerDialog(c, noticeTracker)
+    registerElement(c, cache, noticeTracker)
+  })
+  const debug = need(defs, 'webpage_debug')
+  const screenshot = need(defs, 'webpage_screenshot')
+  const dialog = need(defs, 'webpage_dialog')
+  const element = need(defs, 'webpage_element')
+
+  const route = (args: AnyArgs): { def: Def; routed: AnyArgs } => {
+    const action = args['action']
+    if (action === 'screenshot') {
+      return { def: screenshot, routed: { session_id: args['session_id'], ...pick(args, ['ref', 'full_page', 'marks']) } }
+    }
+    if (action === 'dialog') {
+      const dialogAction = typeof args['dialog_action'] === 'string' ? args['dialog_action'] : 'status'
+      return { def: dialog, routed: { session_id: args['session_id'], action: dialogAction, ...pick(args, ['generation', 'prompt_text']) } }
+    }
+    if (action === 'highlight') {
+      return { def: element, routed: { session_id: args['session_id'], ref: args['ref'], highlight: true, ...pick(args, ['scroll']) } }
+    }
+    return { def: debug, routed: {
+      session_id: args['session_id'], action,
+      ...pick(args, ['limit', 'level', 'text', 'request_id', 'url', 'all_documents', 'method', 'timeout_ms', 'action_ref']),
+    } }
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'webpage_debug',
+    description:
+      '统一调试与取证：console（replay_truncated 丢失）、network_list（含 mime_type）/network_body/network_mark/network_wait、screenshot（ref/full_page/marks）、dialog（dialog_action=status/accept/dismiss）、highlight（视觉高亮 ref）。BROWSER_NAVIGATION_FAILED 表示导航不可用。',
+    parameters: {
+      session_id: { type: 'string', required: true },
+      action: {
+        type: 'string',
+        required: true,
+        enum: ['console', 'network_list', 'network_body', 'network_mark', 'network_wait', 'screenshot', 'dialog', 'highlight'],
+      },
+      limit: { type: 'integer' },
+      level: { type: 'string' },
+      text: { type: 'string' },
+      request_id: { type: 'string' },
+      url: { type: 'string' },
+      all_documents: { type: 'boolean' },
+      method: { type: 'string' },
+      timeout_ms: { type: 'integer' },
+      action_ref: { type: 'string' },
+      ref: { type: 'string' },
+      full_page: { type: 'boolean' },
+      marks: { type: 'boolean' },
+      scroll: { type: 'boolean' },
+      dialog_action: { type: 'string', enum: ['status', 'accept', 'dismiss'] },
+      generation: { type: 'integer' },
+      prompt_text: { type: 'string' },
+    },
+    output: {
+      schema: GENERIC_OUTPUT_SCHEMA,
+      render: (args, value) => {
+        const raw = args as AnyArgs
+        const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        let chosen: { def: Def; routed: AnyArgs } | undefined
+        if (v['attachment'] !== undefined) chosen = route({ ...raw, action: 'screenshot' })
+        else if (v['open'] !== undefined || v['next_open'] !== undefined) chosen = route({ ...raw, action: 'dialog' })
+        else chosen = route(raw)
+        if (chosen === undefined) chosen = route({ ...raw, action: 'console' })
+        return render(chosen.def, chosen.routed, value)
+      },
+    },
+    timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
+    async execute(args, exec) {
+      const raw = args as AnyArgs
+      const action = raw['action']
+      if (action === 'screenshot' && enabled.screenshot === false) {
+        throw new BrowserError('webpage_debug 的 action=screenshot 在当前配置中已关闭。未派发任何页面操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      if (action === 'dialog' && enabled.dialog === false) {
+        throw new BrowserError('webpage_debug 的 action=dialog 在当前配置中已关闭。未派发任何页面操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      if (action === 'highlight' && enabled.element === false) {
+        throw new BrowserError('webpage_debug 的 action=highlight 在当前配置中已关闭。未派发任何页面操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      if (action === 'dialog' && raw['dialog_action'] !== undefined && !['status', 'accept', 'dismiss'].includes(String(raw['dialog_action']))) {
+        throw new BrowserError('webpage_debug dialog_action 必须是 status、accept 或 dismiss。未派发任何页面操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      if ((action === 'highlight' || action === 'dialog') && raw['ref'] === undefined && action === 'highlight') {
+        throw new BrowserError('webpage_debug action=highlight 需要 ref。未派发任何页面操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      const chosen = route(raw)
+      return await run(chosen.def, chosen.routed, exec, 'webpage_debug') as never
+    },
+    presentCall: args => {
+      const chosen = route(args as AnyArgs)
+      return chosen.def.presentCall?.(chosen.routed as never) ?? { card: 'generic', title: 'Debug', kind: 'read', rawInput: args }
+    },
+  }, cache, noticeTracker))
+}
+
+export function registerUnifiedFile(ctx: Context, enabled: { upload: boolean; download: boolean }): void {
+  const defs = capture(ctx, c => registerFiles(c, { upload: true, download: true }))
+  const upload = need(defs, 'webpage_upload')
+  const download = need(defs, 'webpage_download')
+
+  const route = (args: AnyArgs): { def: Def; routed: AnyArgs } => {
+    const action = args['action']
+    if (action === 'upload' || (action === undefined && args['files'] !== undefined)) {
+      return { def: upload, routed: pick(args, ['session_id', 'ref', 'trigger_text', 'region_ref', 'files']) }
+    }
+    return { def: download, routed: pick(args, ['session_id', 'action', 'task_id', 'url']) }
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'webpage_file',
+    description:
+      '统一文件操作：上传（action="upload" 或直接给 files，绝对路径；优先 trigger_text/region_ref，或 ref）与下载（listen/status/cancel/reveal/save_link）。上传不提交表单。',
+    parameters: {
+      session_id: { type: 'string', required: true },
+      action: { type: 'string', enum: ['upload', 'listen', 'status', 'cancel', 'reveal', 'save_link'] },
+      ref: { type: 'string' },
+      trigger_text: { type: 'string' },
+      region_ref: { type: 'string' },
+      files: { type: 'array', items: { type: 'string' } },
+      task_id: { type: 'string' },
+      url: { type: 'string' },
+    },
+    output: {
+      schema: GENERIC_OUTPUT_SCHEMA,
+      render: (args, value) => {
+        const raw = args as AnyArgs
+        const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        const chosen = v['stage'] !== undefined || raw['files'] !== undefined || raw['action'] === 'upload' ? route({ ...raw, action: 'upload' }) : route(raw)
+        return render(chosen.def, chosen.routed, value)
+      },
+    },
+    timeoutMs: BROWSER_NAVIGATION_TIMEOUT_MS,
+    async execute(args, exec) {
+      const raw = args as AnyArgs
+      const action = raw['action']
+      if ((action === undefined || action === 'upload') && !enabled.upload) {
+        throw new BrowserError('webpage_file 的 upload 在当前配置中已关闭。未派发任何文件操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      if (action !== undefined && action !== 'upload' && !enabled.download) {
+        throw new BrowserError('webpage_file 的 download 在当前配置中已关闭。未派发任何文件操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      if ((action === undefined || action === 'upload') && raw['files'] === undefined) {
+        throw new BrowserError('webpage_file 上传需要 files（绝对路径数组）。未派发任何文件操作。', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      const chosen = route(raw)
+      return await run(chosen.def, chosen.routed, exec, 'webpage_file') as never
+    },
+    presentCall: args => {
+      const chosen = route(args as AnyArgs)
+      return chosen.def.presentCall?.(chosen.routed as never) ?? { card: 'generic', title: 'File', kind: 'edit', rawInput: args }
+    },
+  }))
+}

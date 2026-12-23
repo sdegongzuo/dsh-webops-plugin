@@ -22,6 +22,7 @@ const bootstrap = String.raw`
     })
     return new Proxy(Object.freeze({
       query: (fn,arg,opts) => rpc('query',Function.prototype.toString.call(fn),arg,opts),
+      fetch: (urls,opts) => rpc('fetch',urls,opts),
       navigate: (...args) => rpc('navigate',...args),
       click: (...args) => rpc('click',...args),
       hover: (...args) => rpc('hover',...args),
@@ -122,11 +123,14 @@ const bootstrap = String.raw`
   }
   const pump = reply => {
     if (reply) {
-      const {id,value,error,code} = parse(reply)
+      const {id,value,error,code,details} = parse(reply)
       const call = pending.get(id)
       pending.delete(id)
       if (call) {
-        if (error) call.reject(Object.assign(Error(error),{code}))
+        if (error) {
+          const failure = Object.assign(Error(typeof error === 'string' ? error : String(error)), code ? {code} : {}, details && typeof details === 'object' ? details : {})
+          call.reject(failure)
+        }
         else call.resolve(value)
       }
     }
@@ -227,6 +231,7 @@ const vm = require('node:vm')
 // Node 22+ 的普通 contextify 全局会把 getter 抛错折叠成 ReferenceError（globalThis.document 甚至静默成 undefined）；
 // 有 DONT_CONTEXTIFY 时用真正的普通全局对象，让只读 getter 按规格直接抛出引导。旧 Node 退回原行为（下方 fail 仍兜底）。
 const context = vm.createContext(vm.constants?.DONT_CONTEXTIFY ?? Object.create(null), {codeGeneration:{strings:false,wasm:false}})
+let compilePosted = false
 try {
   // 脚本宿主没有 DOM：顶层访问 document/window 立即抛出明确引导，避免只得到 ReferenceError。
   vm.runInContext(
@@ -237,7 +242,14 @@ try {
   )
   const bridge = vm.runInContext(workerData.bootstrap,context)
   parentPort.postMessage(bridge.saved)
-  const fn = vm.runInContext('(async function(__rawOps,signal,log,checkpoint){"use strict";\n'+workerData.prologue+'\n'+workerData.code+'\n})', context)
+  let fn
+  try {
+    fn = vm.runInContext('(async function(__rawOps,signal,__dshLog,checkpoint){"use strict";\n'+workerData.prologue+'\nconst log = __dshLog;\nreturn await (async function(){\n'+workerData.code+'\n}).call(this)\n})', context)
+  } catch (error) {
+    compilePosted = true
+    parentPort.postMessage(JSON.stringify({compile_error:String(error?.message ?? error)}))
+    throw error
+  }
   bridge.start(fn, value => {
     parentPort.postMessage(JSON.stringify({progress:true,checkpoint:value}))
   })
@@ -257,7 +269,7 @@ try {
   }
   parentPort.on('message',tick)
   setImmediate(tick)
-} catch { parentPort.postMessage('null') }
+} catch { if (!compilePosted) parentPort.postMessage('null') }
 `
 
 export function scriptWorker(code: string) {

@@ -161,7 +161,8 @@ export function observedPage(call: BrowserCall): PageObservation | undefined {
     case 'webpage_scroll':
     case 'webpage_mouse':
     case 'webpage_input':
-    case 'webpage_wait': {
+    case 'webpage_wait':
+    case 'webpage_interact': {
       if (!/^\S+ done on session_id=/.test(firstLine)) return undefined
       const at = firstLine.indexOf('(now at ')
       if (at === -1) return undefined
@@ -262,7 +263,7 @@ export function observeBrowser(calls: readonly BrowserCall[]): BrowserObservatio
     if (!call.settled) running = true
     if (call.settled && call.isError) failures += 1
     if (call.toolName === 'webpage_snapshot') snapshots += 1
-    if (call.toolName === 'webpage_screenshot') screenshots += 1
+    if (call.toolName === 'webpage_screenshot' || (call.toolName === 'webpage_debug' && /"action"\s*:\s*"screenshot"/.test(call.argsRaw))) screenshots += 1
     const observed = observedPage(call)
     if (observed !== undefined) {
       if (observed.sessionId !== undefined) {

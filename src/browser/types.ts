@@ -725,6 +725,21 @@ export interface BrowserNetworkResult {
   readonly note?: string
 }
 
+export interface BrowserCausalRequest {
+  readonly sessionId: string
+  readonly since: number
+  readonly limit?: number
+}
+
+export interface BrowserCausalEvidence {
+  readonly type: 'http_error' | 'network_failed' | 'console_error' | 'exception'
+  readonly summary: string
+  readonly ts?: number
+  readonly url?: string
+  readonly status?: number
+  readonly code?: string
+}
+
 export interface BrowserExecuteRequest {
   readonly sessionId: string
   readonly method: string
@@ -751,6 +766,74 @@ export interface BrowserExecuteResult {
   readonly result?: unknown
   readonly truncated: boolean
   readonly leaseGeneration?: string
+}
+
+export interface BrowserFetchRequest {
+  readonly sessionId: string
+  readonly urls: readonly string[]
+  readonly headers?: Readonly<Record<string, string>>
+  readonly maxBytes?: number
+  readonly timeoutMs?: number
+  readonly concurrency?: number
+  readonly batchId?: string
+  readonly transport?: 'auto' | 'fetch' | 'tab'
+  readonly channel?: 'auto' | 'l0' | 'l1'
+  readonly method?: 'GET' | 'HEAD'
+  readonly readySelector?: string
+  readonly readyText?: string
+}
+
+export interface BrowserFetchPage {
+  readonly url: string
+  readonly finalUrl?: string
+  readonly status?: number
+  readonly ok: boolean
+  readonly transport_used: 'fetch' | 'tab' | 'tab_escalated'
+  readonly escalation_reason?: string
+  readonly title?: string
+  readonly contentType?: string
+  readonly text?: string
+  readonly base64?: string
+  readonly bytes?: number
+  readonly truncated?: boolean
+  readonly headings?: readonly { readonly level: number; readonly text: string }[]
+  readonly sections?: Readonly<Record<string, string>>
+  readonly links?: readonly { readonly href: string; readonly text: string }[]
+  readonly json?: unknown
+  readonly content_len: number
+  readonly timings_ms: {
+    readonly queue: number
+    readonly fetch_or_nav: number
+    readonly wait: number
+    readonly parse: number
+  }
+  readonly error?: string
+  readonly errorCode?: string
+  readonly retryable?: boolean
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+export interface BrowserFetchResource {
+  readonly url: string
+  readonly finalUrl?: string
+  readonly status?: number
+  readonly ok: boolean
+  readonly contentType?: string
+  readonly text?: string
+  readonly base64?: string
+  readonly bytes?: number
+  readonly truncated?: boolean
+  readonly error?: string
+  readonly errorCode?: string
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+export interface BrowserFetchResult {
+  readonly pages: readonly BrowserFetchPage[]
+  readonly transport_used?: 'fetch' | 'tab' | 'mixed'
+  readonly completed?: readonly string[]
+  readonly remaining?: readonly string[]
+  readonly batchId?: string
 }
 
 export interface BrowserLocateRequest {
@@ -872,7 +955,9 @@ export interface BrowserProvider {
   readWaitTextBaseline?(sessionId: string, text: string, signal?: AbortSignal, options?: { readonly ref?: string; readonly frameId?: string }): Promise<BrowserTextBaseline | undefined>
   console(request: BrowserConsoleRequest, signal?: AbortSignal): Promise<BrowserConsoleResult>
   network(request: BrowserNetworkRequest, signal?: AbortSignal): Promise<BrowserNetworkResult>
+  causalEvidence?(request: BrowserCausalRequest, signal?: AbortSignal): Promise<readonly BrowserCausalEvidence[]>
   execute(request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult>
+  fetchL0?(request: BrowserFetchRequest, signal?: AbortSignal): Promise<readonly BrowserFetchResource[]>
   locate(request: BrowserLocateRequest, signal?: AbortSignal): Promise<BrowserLocateResult>
   revalidate(request: BrowserRevalidateRequest, signal?: AbortSignal): Promise<BrowserRevalidateResult>
   dialog?(request: BrowserDialogRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserDialogResult>

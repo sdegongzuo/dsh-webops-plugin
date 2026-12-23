@@ -31,7 +31,8 @@ import { ExecuteAudit } from '../orchestrator/audit.ts'
 import { ScriptSessions } from '../orchestrator/ops.ts'
 import { help, quickRef, SDK_VERSION } from '../orchestrator/help.ts'
 import { ExecuteArtifacts } from './execute-artifacts.ts'
-import { queryResult, summarize, tooLarge } from './execute-query.ts'
+import { queryResult, tooLarge } from './execute-query.ts'
+import { cachedQueryHint, foldExecuteValue } from './execute-fold.ts'
 import {
   ExecuteResultStore,
   type ExecuteResultPage,
@@ -125,6 +126,8 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   log_ms?: number[]
   logs?: string[]
   logs_truncated?: boolean
+  folded?: boolean
+  result_state?: 'inline' | 'cached' | 'no_return_value'
 }
 
 function formatConsoleOutput(value: ConsoleOutput): string {
@@ -358,6 +361,7 @@ function formatExecuteOutput(value: ExecuteOutput): string {
     notes.unshift('This command navigated the page: every ref from earlier snapshots is now invalid — run webpage_snapshot again.')
   }
   if (value.truncated) notes.unshift(`The returned value reached the absolute size limit and was truncated${value.original_chars !== undefined ? ` (original_chars=${value.original_chars}, returned_chars=${value.returned_chars})` : ''}.`)
+  if (value.folded === true) notes.unshift('Large result folded by field: scalar and small fields are inline, oversized fields are marked __folded with result_id and query_hint. Query cached data with result_id + code (expression over data); no page code runs again.')
   const continuation = value.result_id === undefined ? '' : `result_id=${value.result_id}, offset=${value.offset}, total_chars=${value.total_chars}${value.next_offset !== undefined ? `, next_offset=${value.next_offset}. Continue with webpage_execute({session_id, result_id, offset: next_offset}); concatenate JSON chunks. No code will run again.` : '. End of cached JSON result.'}`
   const changed = value.page_changed === undefined ? '' : `\n${formatPageChanged(value.page_changed)}\n`
   const artifactLines = value.artifacts !== undefined && value.artifacts.length > 0
@@ -374,15 +378,15 @@ function formatExecuteOutput(value: ExecuteOutput): string {
       ? `${value.method} cached JSON on session_id=${value.session_id}`
       : `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
     changed,
-    ...(value.schema_summary !== undefined
+    ...(value.schema_summary !== undefined || (value.folded === true && value.result_id !== undefined)
       ? [
-        `result_id=${value.result_id}, total_chars=${value.total_chars}. Query with result_id + code (expression over data), or read from offset=0.`,
-        'Query cached data: webpage_execute({ session_id, result_id, code: "data.slice(0, 10)" })',
+        `result_id=${String(value.result_id)}, total_chars=${String(value.total_chars)}. Query with result_id + code (expression over data), or read from offset=0.`,
+        `Query cached data: webpage_execute({ session_id, result_id, code: ${JSON.stringify(cachedQueryHint(payload ?? value.schema_summary))} })`,
       ]
       : continuation !== '' ? [continuation, ''] : []),
     value.artifact !== undefined ? JSON.stringify(value.artifact) :
-    value.schema_summary !== undefined ? JSON.stringify(value.schema_summary) : value.chunk !== undefined ? value.chunk : value.has_value
-      ? (rendered ?? 'null')
+    value.schema_summary !== undefined && !value.has_value ? JSON.stringify(value.schema_summary) : value.chunk !== undefined ? value.chunk : value.has_value
+      ? (value.folded === true ? JSON.stringify(value.value) : (rendered ?? 'null'))
       : 'The function body returned undefined as its top-level value: either no return was executed, or the '
         + 'expression after return evaluated to undefined - typically reading a property that does not exist '
         + '(return page.missing). For optional fields write page.missing ?? null; to get data back, return an '
@@ -817,7 +821,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'Run multi-step async JS / batch DOM & multi-URL actions: async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。单页提取优先 mode=page（大结果用result_id+code）；mode=script 仅跨动作/跨URL（ops.navigate）/页内原子循环/续传（先看 help=script），避免循环长时间 ops.wait；长文本用 webpage_snapshot(read)。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
+      'Run multi-step async JS / batch DOM & multi-URL actions（多页采集、2-hop 溯源与批量处理首选入口）：async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。单页提取优先 mode=page（大结果用result_id+code）；mode=script 用于跨动作/跨URL/多页批量（内置 ops.fetch 双通道并发：静态/API 走 L0，反爬/空壳自动升级 L1，支持 transport/readySelector/readyText/maxBytes/timeoutMs；ops.navigate/ops.wait）、页内原子循环/续传（先看 help=script），避免循环长时间 ops.wait；长文本用 webpage_snapshot(read)。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
@@ -871,15 +875,16 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             ...(card ? { quick_ref: card } : {}),
             ...(run.checkpoint !== undefined ? { checkpoint: run.checkpoint as SerializableJson } : {}),
           }
-          if (run.text === undefined) return base
+          if (run.text === undefined) return { ...base, result_state: 'no_return_value' }
           const value = JSON.parse(run.text) as SerializableJson
           if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
           if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
-          if (run.text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value }
+          if (run.text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
           const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: run.leaseGeneration }
           const { quick_ref: _card, trace: _trace, logs: _logs, checkpoint: _progress, ...metadata } = base
           const { result_id, total_chars } = results.put(scope, run.text, metadata)
-          return { ...base, result_id, total_chars, schema_summary: summarize(value) as SerializableJson }
+          const folded = foldExecuteValue(value, result_id)
+          return { ...base, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
         }
         if (args.result_id !== undefined) {
           try {
@@ -897,9 +902,10 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             const base = entry.metadata
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
-            if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value }
+            if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
             const { result_id, total_chars } = results.put(scope, text, base)
-            return { ...base, result_id, total_chars, schema_summary: summarize(value) as SerializableJson }
+            const folded = foldExecuteValue(value, result_id)
+            return { ...base, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
           } catch (error) {
             if (error instanceof BrowserError && !error.message.startsWith('execute_state=')) {
               throw annotateExecuteFailure(error, 'not_started')
@@ -1035,7 +1041,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           ...envelope.logs !== undefined ? { logs: [...envelope.logs] } : {},
           ...envelope.logs_truncated !== undefined ? { logs_truncated: envelope.logs_truncated } : {},
         }
-        if (!envelope.has_value) return output
+        if (!envelope.has_value) return { ...output, result_state: 'no_return_value' }
         if (args.export_as) {
           if (!caller || ctx.browser.assertHeld(sessionId, caller) !== result.leaseGeneration)
             throw new BrowserError('Lease changed before export.', 'BROWSER_EXECUTE_RESULT_EXPIRED')
@@ -1046,7 +1052,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           throw tooLarge()
         }
         if (serialized.length <= EXECUTE_RESULT_INLINE_CHARS) {
-          return { ...output, value: envelope.value as SerializableJson }
+          return { ...output, value: envelope.value as SerializableJson, result_state: 'inline' }
         }
         if (caller === undefined || result.leaseGeneration === undefined) {
           throw new BrowserError('execute_state=result_unavailable. The execution result could not be stored under the current lease. Side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
@@ -1054,7 +1060,8 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: result.leaseGeneration }
         const { logs: _logs, log_ms: _times, logs_truncated: _logsTruncated, ...metadata } = output
         const { result_id, total_chars } = results.put(scope, serialized, metadata)
-        return { ...output, result_id, total_chars, schema_summary: summarize(envelope.value) as SerializableJson }
+        const folded = foldExecuteValue(envelope.value, result_id)
+        return { ...output, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
       }
       try {
         const output = await execute()

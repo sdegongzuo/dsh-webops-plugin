@@ -267,3 +267,48 @@ it('超过 50 步 trace 截断时 artifacts 仍完整保留', async () => {
   expect(result.artifacts).toHaveLength(51)
   expect(result.artifacts?.map(item => item.name)).toEqual(Array.from({ length: 51 }, (_, i) => `f${i}.json`))
 })
+
+it('用户代码可声明 const log，既有 log() 调用保持兼容', async () => {
+  const local = await runScript({ ...options, code: "const log = []; log.push('local'); return log" })
+  expect(local.text).toBe('["local"]')
+  const hostLog = await runScript({ ...options, code: "log('host'); const log2 = 1; return log2" })
+  expect(hostLog.logs).toEqual(['host'])
+})
+
+it('编译失败报告 compile_error、execute_state=not_started 且 action_sent=false', async () => {
+  let called = false
+  const failure = await runScript({ ...options, code: 'const =;', async call() { called = true } }).catch(error => error)
+  expect(failure).toMatchObject({
+    code: 'BROWSER_EXECUTE_SCRIPT_ERROR', actionSent: 'false', dispatchState: 'not_dispatched', retry: 'retry',
+  })
+  expect(String(failure.message)).toContain('execute_state=not_started')
+  expect(String(failure.message)).toContain('error_kind=compile_error')
+  expect(called).toBe(false)
+})
+
+it('单步 wait 超时可被 .catch() 捕获并继续后续步骤，整批预算仍不可绕过', async () => {
+  const calls: string[] = []
+  const result = await runScript({ ...options, timeout: 4000, code: `
+    let caught
+    try { await ops.wait({ text: 'x', timeoutMs: 200 }) } catch (error) {
+      caught = { code: error.code, op: error.op, retryable: error.retryable, elapsed: error.elapsedMs }
+    }
+    const title = await ops.query(() => document.title)
+    return { caught, title }
+  `, async call(op, _args, signal) {
+    calls.push(op)
+    if (op === 'wait') return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+    return 'ok'
+  } })
+  expect(calls).toEqual(['wait', 'query'])
+  expect(JSON.parse(result.text!)).toEqual({ caught: { code: 'STEP_TIMEOUT', op: 'wait', retryable: true, elapsed: expect.any(Number) }, title: 'ok' })
+  expect(result.trace).toContainEqual(expect.objectContaining({ op: 'wait', ok: false, err_code: 'STEP_TIMEOUT' }))
+
+  const budgetFailure = await runScript({ ...options, timeout: 300, code: `
+    try { await new Promise(() => {}) } catch {}
+    return 1
+  ` }).catch(error => error)
+  expect(budgetFailure).toMatchObject({ code: 'BROWSER_EXECUTE_BUDGET_EXCEEDED' })
+})

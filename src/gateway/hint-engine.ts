@@ -68,7 +68,7 @@ export class HintEngine {
       if (error.code === 'BROWSER_JAVASCRIPT_DIALOG') {
         candidates.push({
           code: 'dialog',
-          text: '页面存在 JavaScript 弹窗：先用 webpage_dialog(action="status") 查看，再按 generation 执行 accept 或 dismiss；不要重放被阻塞的写入。',
+          text: '页面存在 JavaScript 弹窗：先用 webpage_debug(action="dialog", dialog_action="status") 查看，再按 generation 执行 accept 或 dismiss；不要重放被阻塞的写入。',
         })
       }
       if (error.recovery !== undefined && error.recovery.trim() !== '') {
@@ -118,7 +118,7 @@ export class HintEngine {
           })
         }
       }
-      if (input.tool === 'webpage_dialog' && data['open'] === true) {
+      if ((input.tool === 'webpage_dialog' || input.tool === 'webpage_debug') && data['open'] === true) {
         const generation = data['generation']
         candidates.push({
           code: 'dialog',

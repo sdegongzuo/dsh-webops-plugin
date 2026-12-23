@@ -1703,6 +1703,51 @@ async function handle(command) {
       }
       return
     }
+    case 'fetch': {
+      idleController.noteActivity()
+      const urls = Array.isArray(command.urls) ? command.urls.filter(url => typeof url === 'string') : []
+      const rawHeaders = command.headers && typeof command.headers === 'object' ? command.headers : {}
+      const headers = {}
+      for (const [key, value] of Object.entries(rawHeaders)) {
+        if (typeof value === 'string' && !/^(cookie|authorization|host|content-length|connection)$/i.test(key)) headers[key] = value
+      }
+      const maxBytes = Number.isFinite(command.maxBytes) ? Math.max(1, Math.min(2000000, Math.floor(command.maxBytes))) : 500000
+      const timeoutMs = Number.isFinite(command.timeoutMs) ? Math.max(1, Math.min(30000, Math.floor(command.timeoutMs))) : 15000
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      const results = await Promise.all(urls.map(async (url) => {
+        try {
+          const parsed = new URL(url)
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported URL scheme')
+          const response = await session.defaultSession.fetch(parsed.href, {
+            method: command.method === 'HEAD' ? 'HEAD' : 'GET',
+            headers,
+            redirect: 'follow',
+            signal: controller.signal,
+          })
+          const contentType = response.headers.get('content-type') || ''
+          const buffer = Buffer.from(await response.arrayBuffer())
+          const truncated = buffer.length > maxBytes
+          const body = truncated ? buffer.subarray(0, maxBytes) : buffer
+          const textLike = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
+          const selected = {}
+          for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
+            const value = response.headers.get(name)
+            if (value !== null) selected[name] = value
+          }
+          return {
+            url, finalUrl: response.url, status: response.status, ok: response.ok, contentType,
+            bytes: buffer.length, truncated, headers: selected,
+            ...(textLike ? { text: body.toString('utf8') } : { base64: body.toString('base64') }),
+          }
+        } catch (error) {
+          return { url, ok: false, error: String(error?.message ?? error), errorCode: 'L0_FETCH_FAILED' }
+        }
+      }))
+      clearTimeout(timer)
+      send({ type: 'fetched', id: command.id, results })
+      return
+    }
     case 'activate': {
       idleController.noteActivity()
       if (tabs.get(command.tabId)?.holder === 'human') {

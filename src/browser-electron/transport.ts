@@ -1,6 +1,7 @@
 import { CdpConnection, type CdpTarget, type CdpTransport, type CdpVersion, type CdpWindowInputCapability, type CdpWindowTicket } from '../browser-cdp/protocol.ts'
 import { ElectronWindowBridge, type BridgeControl, type BridgeDevTools, type BridgeOptions, type BridgeTabBar, type TabHostChannel, type TabCreatedListener, type GatewayElicitationAction, type GatewayElicitationPrompt } from './bridge.ts'
 import type { ControlHolder, ControlListener, TakeoverListener, TabOpenedListener } from './bridge.ts'
+import type { BrowserFetchResource } from '../browser/types.ts'
 import { DEFAULT_BRIDGE_COMMAND_TIMEOUT_MS } from './bridge.ts'
 import { WindowCdpSocket } from './socket.ts'
 
@@ -238,6 +239,21 @@ export class ElectronWindowTransport implements CdpTransport {
     }
     const bridge = await this.requireBridge()
     return new CdpConnection(new WindowCdpSocket(bridge, tabId), this.commandTimeoutMs)
+  }
+
+  async fetchResources(request: {
+    readonly urls: readonly string[]
+    readonly headers?: Readonly<Record<string, string>>
+    readonly maxBytes?: number
+    readonly timeoutMs?: number
+    readonly method?: 'GET' | 'HEAD'
+  }, signal?: AbortSignal): Promise<readonly BrowserFetchResource[]> {
+    signal?.throwIfAborted()
+    const bridge = await this.requireBridge()
+    if (bridge.fetchResources === undefined) return []
+    const results = await bridge.fetchResources(request)
+    signal?.throwIfAborted()
+    return results
   }
 
   pushGatewayState(state: unknown): void {

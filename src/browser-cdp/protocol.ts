@@ -1,5 +1,5 @@
 import { BrowserError } from '../browser/types.ts'
-import type { BrowserErrorCode } from '../browser/types.ts'
+import type { BrowserErrorCode, BrowserFetchResource } from '../browser/types.ts'
 import { noteLoaded } from '../debug.ts'
 import { decideRebind } from '../browser/runtime-check.ts'
 import { isLoopbackHost, loopbackCandidates, withHost } from '../loopback.ts'
@@ -39,6 +39,12 @@ export interface CdpTransport {
   closeTarget(targetId: string, signal?: AbortSignal): Promise<void>
   connect(webSocketDebuggerUrl: string, signal?: AbortSignal): Promise<CdpConnection>
   activateTarget?(targetId: string, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<void>
+  fetchResources?(request: {
+    readonly urls: readonly string[]
+    readonly headers?: Readonly<Record<string, string>>
+    readonly maxBytes?: number
+    readonly timeoutMs?: number
+  }, signal?: AbortSignal): Promise<readonly BrowserFetchResource[]>
   activeTargetId?(): Promise<string | undefined>
   windowInput?: CdpWindowInputCapability
 }

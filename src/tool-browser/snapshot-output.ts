@@ -58,6 +58,10 @@ export interface SnapshotOutput extends SessionOutput {
     returned_chars: number
     total_chars: number
     next_offset?: number
+    start_line?: number
+    end_line?: number
+    total_lines?: number
+    next_start_line?: number
     kind: 'outline' | 'content'
   }
 }
@@ -68,19 +72,23 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     const header = [
       `${snapshot.url}`,
       snapshot.title.length > 0 ? `title: ${snapshot.title}` : 'title: (empty — the document sets no <title>, or it is still loading)',
-      `session_id=${snapshot.session_id} (cached ${read.kind} read, observation_id=${String(read.observation_id)}, offset=${String(read.offset)}, returned_chars=${String(read.returned_chars)}, total_chars=${String(read.total_chars)})`,
+      `session_id=${snapshot.session_id} (cached ${read.kind} read, observation_id=${String(read.observation_id)}, ${read.start_line !== undefined ? `lines=${String(read.start_line)}-${String(read.end_line)}/${String(read.total_lines)}` : `offset=${String(read.offset)}`}, returned_chars=${String(read.returned_chars)}, total_chars=${String(read.total_chars)})`,
       ...(snapshot.scope !== undefined ? [`scope=${snapshot.scope}`] : []),
       ...(snapshot.section !== undefined ? [`section=${snapshot.section} (matched=${String(snapshot.section_matched ?? false)})`] : []),
     ].join('\n')
     const body = snapshot.outline.length > 0 ? snapshot.outline : '(empty slice)'
     const notes = [
-      read.next_offset !== undefined
+      read.next_start_line !== undefined
+        ? `More cached lines remain. Continue with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, start_line:${String(read.next_start_line)}}}) — no browser call.`
+      : read.next_offset !== undefined
         ? `More cached text remains. Continue with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, offset:${String(read.next_offset)}, limit:${String(read.limit)}}}) — no browser call; do not use webpage_execute to scrape the same text.`
         : 'End of cached text for this observation.',
       'Read-only cache read: no browser command was dispatched; live refs and page state were not refreshed.',
       UNTRUSTED_PAGE_CONTENT_NOTICE,
     ]
-    const next = read.next_offset === undefined
+    const next = read.next_start_line !== undefined
+      ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, start_line:${String(read.next_start_line)}}}) — no browser call.`
+      : read.next_offset === undefined
       ? ''
       : `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, offset:${String(read.next_offset)}, limit:${String(read.limit)}}}) — no browser call.`
     return `${header}\n\n${next.length > 0 ? `${next}\n\n` : ''}${body}\n\n${notes.join('\n')}`
@@ -113,6 +121,9 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       notes.unshift(
         `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars `
         + 'to keep this receipt small. The full content view is cached for webpage_find and read continuation; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.'
+        + (snapshot.preview.total_lines > 300 && snapshot.observation_id !== undefined
+          ? ` For a long document jump by line: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, start_line, end_line}}) (total_lines=${String(snapshot.preview.total_lines)}).`
+          : '')
         + (snapshot.preview.source_truncated === true ? ' The underlying content view also reached its source limit.' : ''),
       )
     }
@@ -178,11 +189,14 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     const readHint = snapshot.observation_id === undefined
       ? ''
       : ` Cached full outline (observation_id=${String(snapshot.observation_id)}, ${String(snapshot.preview.total_chars)} chars) can be paged with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}).`
-    notes.unshift(
-      `First-screen preview: showing ${String(snapshot.preview.shown_lines)} of ${String(snapshot.preview.total_lines)} outline lines `
-      + `(${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars) to keep this receipt small. `
-      + 'The full observation is cached: use webpage_find to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
-      + readHint
+      notes.unshift(
+        `First-screen preview: showing ${String(snapshot.preview.shown_lines)} of ${String(snapshot.preview.total_lines)} outline lines `
+        + `(${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars) to keep this receipt small. `
+        + 'The full observation is cached: use webpage_find to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
+        + (snapshot.preview.total_lines > 300 && snapshot.observation_id !== undefined
+          ? ` For a long page jump by line: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, start_line, end_line}}) (total_lines=${String(snapshot.preview.total_lines)}).`
+          : '')
+        + readHint
       + (snapshot.preview.source_truncated === true ? ' The underlying snapshot also reached its outline limit.' : ''),
     )
   }
@@ -348,6 +362,10 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
         returned_chars: { type: 'integer', required: true },
         total_chars: { type: 'integer', required: true },
         next_offset: { type: 'integer' },
+        start_line: { type: 'integer' },
+        end_line: { type: 'integer' },
+        total_lines: { type: 'integer' },
+        next_start_line: { type: 'integer' },
         kind: { type: 'string', enum: ['outline', 'content'], required: true },
       },
     },

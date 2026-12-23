@@ -1125,7 +1125,7 @@ export class GatewayServer {
         signal: controller.signal,
         imagePolicy: screenshotPolicy,
         recordStore: this.records,
-        ...(tool === 'webpage_screenshot' ? {
+        ...(tool === 'webpage_screenshot' || (tool === 'webpage_debug' && args['action'] === 'screenshot') ? {
           saveImage: async (image: { data: Uint8Array; mediaType: string; name?: string }) => {
             const artifact = this.artifacts.saveImage(image.data, image.mediaType)
             saved.push(artifact)
@@ -1260,7 +1260,7 @@ export class GatewayServer {
     response: GatewayInvokeResponse,
     session: SessionState,
   ): void {
-    if (tool !== 'webpage_download' || !response.ok) return
+    if ((tool !== 'webpage_download' && tool !== 'webpage_file') || !response.ok) return
     const data = asRecord(response.data)
     if (data === undefined) return
     const phase = typeof data['phase'] === 'string' ? data['phase'] : ''
@@ -1324,6 +1324,7 @@ export class GatewayServer {
 
   private describeToolImpact(tool: string): string {
     switch (tool) {
+      case 'webpage_file': return '读取本机指定文件上传到页面，或保存下载文件到本机磁盘'
       case 'webpage_upload': return '读取本机指定文件并提交给页面文件输入框'
       case 'webpage_download': return '保存下载文件到本机磁盘'
       case 'webpage_debug': return '读取页面控制台日志、网络请求与响应内容'

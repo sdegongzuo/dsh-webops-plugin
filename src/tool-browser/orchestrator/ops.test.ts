@@ -490,3 +490,53 @@ describe('ops.navigate 跨 URL 批量导航', () => {
   })
 })
 
+describe('ops.fetch 脚本入口', () => {
+  it('透传 URL、选项并返回逐项结果', async () => {
+    let received: Record<string, unknown> | undefined
+    const browser = {
+      assertHeld: () => 7,
+      fetch: async (request: Record<string, unknown>) => {
+        received = request
+        return {
+          transport_used: 'fetch', batchId: 'b1', completed: request['urls'], remaining: [],
+          pages: (request['urls'] as string[]).map(url => ({ url, ok: true, status: 200, text: 'body', transport_used: 'fetch', content_len: 4, timings_ms: { queue: 0, fetch_or_nav: 0, wait: 0, parse: 0 } })),
+        }
+      },
+    }
+    const files = new ExecuteArtifacts()
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), files, {})
+    try {
+      const result = await sessions.run('s1', CALLER, `
+        const out = await ops.fetch(['https://example.com/a', 'https://example.com/b'], { transport: 'fetch', concurrency: 2, headers: { Accept: 'text/html' } })
+        return out.pages.map(page => page.url + ':' + page.status)
+      `, 5000, 20, new ExecuteAudit())
+      expect(JSON.parse(result.text!)).toEqual(['https://example.com/a:200', 'https://example.com/b:200'])
+      expect(received).toMatchObject({
+        sessionId: 's1', urls: ['https://example.com/a', 'https://example.com/b'],
+        transport: 'fetch', concurrency: 2, headers: { Accept: 'text/html' },
+      })
+      expect(String(received?.['batchId'])).toContain('script:s1:')
+    } finally { files.release('s1') }
+  })
+
+  it('非法 URL、channel 与参数在调用浏览器前拒绝', async () => {
+    let calls = 0
+    const browser = {
+      assertHeld: () => 7,
+      fetch: async () => { calls += 1; return { channel: 'l0', pages: [] } },
+    }
+    const files = new ExecuteArtifacts()
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), files, {})
+    try {
+      await expect(sessions.run('s1', CALLER, "await ops.fetch('file:///C:/secret')", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_POLICY_BLOCKED' })
+      await expect(sessions.run('s1', CALLER, "await ops.fetch('https://example.com/a', { transport: 'fast' })", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+      await expect(sessions.run('s1', CALLER, "await ops.fetch([])", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+      await expect(sessions.run('s1', CALLER, "await ops.fetch('https://example.com/a', { timeoutMs: -1 })", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+      expect(calls).toBe(0)
+    } finally { files.release('s1') }
+  })
+})

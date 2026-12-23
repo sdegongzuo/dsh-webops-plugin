@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Script } from 'node:vm'
 import { BrowserError } from '../../browser/types.ts'
 import { DEFAULT_CONFIG } from '../../browser-cdp/provider-config.ts'
 import { scriptInput } from '../../browser/script-input.ts'
@@ -39,12 +40,22 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
   return new Promise((resolve, reject) => {
     options.signal?.throwIfAborted()
     options.assertHeld()
+    const compileError = scriptCompileError(options.code)
+    if (compileError !== undefined) {
+      reject(new BrowserError(
+        `execute_state=not_started. error_kind=compile_error. compile_error: ${compileError}`,
+        'BROWSER_EXECUTE_SCRIPT_ERROR',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry' },
+      ))
+      return
+    }
     const worker = scriptWorker(options.code)
     let saved: Uint16Array | undefined
     let finalHandler: ((raw: unknown) => void) | undefined
     const controller = new AbortController()
     const progress: Progress = { logs: [], trace: [], audit_flags: [] }
     let steps = 0, same = 0, last = '', lastWrite = 0, failed = false
+    let dispatched = false
     let readLogs = 0
     function append(line: string) {
       if (progress.logs.length < 20 && JSON.stringify([...progress.logs,line]).length <= 4000) progress.logs.push(line)
@@ -85,7 +96,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       scriptInput.delete(controller.signal)
       if (terminate) void worker.terminate()
     }
-    function fail(error: unknown) {
+    function fail(error: unknown, forcedKind?: 'compile' | 'budget') {
       if (controller.signal.aborted || failed) return
       failed = true
       stop(false)
@@ -108,7 +119,20 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
             catch {  }
           }
         }
-        reject(new BrowserError('execute_state=threw. ' + e.message + '\nUntrusted progress: ' + JSON.stringify(progress), e.code))
+        const isCompile = forcedKind === 'compile'
+          || (e.code === 'BROWSER_EXECUTE_SCRIPT_ERROR' && (e.dispatchState === 'not_dispatched' || /\bcompile_error\b/.test(e.message)))
+        const isBudget = forcedKind === 'budget' || e.code === 'BROWSER_EXECUTE_BUDGET_EXCEEDED'
+        const kind = isCompile ? 'compile_error' : isBudget ? 'budget_exceeded' : 'runtime_error'
+        const state = isCompile ? 'not_started' : 'threw'
+        const actionSent = isCompile ? 'false' : dispatched ? 'true' : 'false'
+        const prefix = isCompile
+          ? `execute_state=not_started. error_kind=compile_error. `
+          : `execute_state=threw. `
+        const suffix = isCompile ? '' : `\nerror_kind=${kind}`
+        reject(new BrowserError(prefix + e.message + '\nUntrusted progress: ' + JSON.stringify(progress) + suffix, e.code, {
+          ...(isCompile ? { dispatchState: 'not_dispatched' as const, retry: 'retry' as const } : {}),
+          actionSent,
+        }))
       }
       const grace = setTimeout(finish,200)
       finalHandler = (raw:unknown) => {
@@ -127,13 +151,19 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (failed || controller.signal.aborted) return
       const msg = JSON.parse(raw)
       if (!msg) throw new BrowserError('Invalid script or output limit exceeded. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+      if (typeof msg.compile_error === 'string') {
+        throw new BrowserError('execute_state=not_started. error_kind=compile_error. compile_error: ' + msg.compile_error, 'BROWSER_EXECUTE_SCRIPT_ERROR', {
+          dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
+        })
+      }
       merge(msg.logs)
       progress.checkpoint = msg.checkpoint
       options.assertHeld()
       if (msg.done && Object.hasOwn(msg.done,'error')) {
         const cause = previousError ?? callbackError
+        const doneCode = msg.done.code === 'STEP_TIMEOUT' ? 'BROWSER_EXECUTE_SCRIPT_ERROR' : 'BROWSER_EXECUTE_SCRIPT_ERROR'
         throw cause && cause.code === msg.done.code ? cause :
-          new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+          new BrowserError(String(msg.done.error) || 'Script threw', doneCode)
       }
       if (!msg.request && msg.done) {
         stop()
@@ -167,24 +197,70 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         : isNav
           ? Math.min(60000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 30000))
           : input ? Math.max(inputTimeout, holdBudget) : 10000
-      const timer = setTimeout(() => fail(budget('Step timeout: ' + op)), timeout)
       let value: unknown
+      const stepController = new AbortController()
+      const relayAbort = () => stepController.abort(controller.signal.reason)
+      controller.signal.addEventListener('abort', relayAbort, { once: true })
+      scriptInput.set(stepController.signal, waiting => {
+        foreground = waiting
+        if (waiting && !progress.audit_flags.includes('foreground_wait_deferred')) progress.audit_flags.push('foreground_wait_deferred')
+      })
+      let stepSettled = false
+      let timedOut = false
+      const finishStep = (payload: Record<string, unknown>) => {
+        if (stepSettled) return
+        stepSettled = true
+        clearTimeout(stepTimer)
+        controller.signal.removeEventListener('abort', relayAbort)
+        scriptInput.delete(stepController.signal)
+        if (!failed && !controller.signal.aborted) worker.postMessage(JSON.stringify({ id, ...payload }))
+      }
+      const stepTimer = setTimeout(() => {
+        if (stepSettled) return
+        if (foreground) {
+          stepSettled = true
+          fail(budget('Step timeout: ' + op))
+          return
+        }
+        timedOut = true
+        stepController.abort(new Error('Step timeout'))
+        progress.trace.push({ ...(tab ? {tab} : {}), step: steps, op, ms: Date.now()-started, ok: false, err_code: 'STEP_TIMEOUT' })
+        if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
+        finishStep({ error: 'Step timeout: ' + op, code: 'STEP_TIMEOUT', details: { op, elapsedMs: Date.now()-started, retryable: true } })
+      }, timeout)
       try {
         if (failed || controller.signal.aborted) return
-        value = await options.call(op, args, controller.signal, append, tab)
+        dispatched = true
+        value = await options.call(op, args, stepController.signal, append, tab)
+        if (timedOut) {
+          const signature = 'STEP_TIMEOUT:' + op
+          same = signature === last ? same + 1 : 1
+          last = signature
+          if (same >= 3) throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
+          return
+        }
         if (op === 'tab.enter') depth++
         if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
         callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel' || op === 'download.cancel'
           ? previousError ?? callbackError : undefined
         previousError = undefined
       } catch (error) {
+        if (timedOut) {
+          const signature = 'STEP_TIMEOUT:' + op
+          same = signature === last ? same + 1 : 1
+          last = signature
+          if (same >= 3) throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
+          return
+        }
         if (error instanceof BrowserError && error.code === 'BROWSER_WINDOW_HUMAN_FOREGROUND')
           throw new BrowserError(error.message, 'BROWSER_EXECUTE_FOREGROUND_BUSY')
         if (!(error instanceof BrowserError) || ['BROWSER_HUMAN_HOLDING','BROWSER_EXECUTE_POLICY_BLOCKED',
           'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED'].includes(error.code)) throw error
         previousError = error
       } finally {
-        clearTimeout(timer)
+        clearTimeout(stepTimer)
+        controller.signal.removeEventListener('abort', relayAbort)
+        scriptInput.delete(stepController.signal)
       }
       if (controller.signal.aborted) return
       options.assertHeld()
@@ -201,7 +277,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       last = signature
       if ((!polling || code) && same >= (code ? 3 : 5) && (code || op !== 'wait'))
         throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
-      worker.postMessage(JSON.stringify({ id, value, error: previousError?.message, code }))
+      finishStep({ value, error: previousError?.message, code })
     }
     worker.on('message', raw => {
       if (ArrayBuffer.isView(raw)) { saved = raw as Uint16Array; return }
@@ -216,7 +292,19 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       }
       void handle(raw).catch(fail)
     })
-    worker.on('error', () => fail(budget('Worker failure or memory limit')))
-    worker.once('exit', () => fail(budget('Worker stopped')))
+    worker.on('error', () => fail(budget('Worker failure or memory limit'), 'budget'))
+    worker.once('exit', () => fail(budget('Worker stopped'), 'budget'))
   })
+}
+
+function scriptCompileError(code: string): string | undefined {
+  try {
+    new Script(`(async function(){\n${code}\n})`, { filename: 'webpage_script' })
+    return undefined
+  } catch (error) {
+    const stack = error instanceof Error ? error.stack ?? '' : ''
+    const match = /^webpage_script:(\d+)\n[^\n]*\n( *)\^/.exec(stack)
+    const where = match ? ` at code line ${Math.max(1, Number(match[1])-1)}, column ${match[2]!.length+1}` : ''
+    return `SyntaxError${where}: ${error instanceof Error ? error.message : String(error)}`
+  }
 }

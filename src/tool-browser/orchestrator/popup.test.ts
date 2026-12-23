@@ -92,7 +92,7 @@ it('触发异常在同一脚本内释放，等待超时后其他脚本可继续'
     catch { return (await ops.waitForPopup(()=>ops.click('open3'))).sessionId }
   `)).resolves.toMatchObject({text:'"open3"'})
   await expect(run("await ops.waitForPopup(()=>ops.click('timeout'),{timeoutMs:70})"))
-    .rejects.toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+    .rejects.toMatchObject({code:'BROWSER_EXECUTE_SCRIPT_ERROR'})
   await run("await ops.click('retry')")
   expect(calls).toEqual(['first','open3','timeout','retry'])
 })

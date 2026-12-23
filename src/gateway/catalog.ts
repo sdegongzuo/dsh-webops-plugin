@@ -17,15 +17,11 @@ export interface SharedToolCatalog {
 const BUILTIN_EXTERNAL = new Set([
   'webpage_navigate',
   'webpage_snapshot',
-  'webpage_screenshot',
+  'webpage_interact',
+  'webpage_execute',
   'webpage_tabs',
-  'webpage_mouse',
-  'webpage_touch',
-  'webpage_input',
-  'webpage_wait',
-  'webpage_find',
-  'webpage_element',
-  'webpage_dialog',
+  'webpage_debug',
+  'webpage_file',
 ])
 
 const SENSITIVE = new Set<string>(SENSITIVE_EXTERNAL_TOOLS)
@@ -72,7 +68,8 @@ export function buildCatalogView(
 ): GatewayCatalogView {
   const tools: GatewayToolDescriptor[] = []
   const warnings: string[] = []
-  for (const [name, definition] of [...definitions.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  const priority = (name: string): number => name === 'webpage_execute' ? 0 : name === 'webpage_navigate' ? 1 : 2
+  for (const [name, definition] of [...definitions.entries()].sort(([a], [b]) => priority(a) - priority(b) || a.localeCompare(b))) {
     if (name === 'webpage_tools') continue
     // 外部 MCP 静态暴露完整 webpage_* 业务工具族；敏感工具不再从目录隐藏，调用时再走静态白名单或原位审批。
     if (name.startsWith('webpage_') || isExternallyAllowed(name, definitions, allow)) {

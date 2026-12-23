@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs'
 import { captureDownload } from './script-download.ts'
+import { buildCausalEvidence } from './causal.ts'
 
 import { type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
 import { releaseFrameWatch } from './frame-snapshot.ts'
@@ -27,6 +28,8 @@ import {
   type BrowserNetworkResult,
   type BrowserExecuteRequest,
   type BrowserExecuteResult,
+  type BrowserFetchRequest,
+  type BrowserFetchResource,
   type BrowserPageChanged,
   type BrowserMutationTarget,
   type BrowserProvider,
@@ -801,6 +804,19 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
   }
 
+  /** 被动因果取证：只读已有 console/network 收集器，不新开 CDP 订阅，正常返回空数组。 */
+  async causalEvidence(
+    request: { readonly sessionId: string; readonly since: number; readonly limit?: number },
+    signal?: AbortSignal,
+  ): Promise<readonly import('../browser/types.ts').BrowserCausalEvidence[]> {
+    const session = this.require(request.sessionId)
+    const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+    await session.consoleCollector.refresh(options)
+    const consoleErrors = session.consoleCollector.read({ limit: 200, level: 'error' }).entries
+    await session.networkCollector.refresh(options)
+    return buildCausalEvidence(consoleErrors, session.networkCollector.entries(), request.since, request.limit)
+  }
+
   async readWaitTextBaseline(
     sessionId: string,
     text: string,
@@ -932,6 +948,66 @@ export class CdpBrowserProvider implements BrowserProvider {
 
   async execute(request: BrowserExecuteRequest, signal?: AbortSignal, executionBatch?: symbol): Promise<BrowserExecuteResult> {
     return this.execution.execute(this.require(request.sessionId), request, signal, executionBatch)
+  }
+
+  async fetchL0(request: BrowserFetchRequest, signal?: AbortSignal): Promise<readonly BrowserFetchResource[]> {
+    const maxBytes = Math.max(1, Math.min(2_000_000, Math.floor(request.maxBytes ?? 500_000)))
+    const timeoutMs = Math.max(1, Math.min(30_000, Math.floor(request.timeoutMs ?? 15_000)))
+    if (this.transport.fetchResources !== undefined) {
+      return await this.transport.fetchResources({
+        urls: request.urls,
+        ...(request.headers !== undefined ? { headers: request.headers } : {}),
+        maxBytes,
+        timeoutMs,
+      }, signal)
+    }
+    const session = this.sessions.get(request.sessionId)
+    if (session === undefined) {
+      return request.urls.map(url => ({ url, ok: false, error: 'No browser session is available for L0 fetch', errorCode: 'L0_UNAVAILABLE' }))
+    }
+    const expression = `(async (urls, opts) => {
+      const out = [];
+      await Promise.all(urls.map(async (url) => {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+          let response;
+          try {
+            response = await fetch(url, { credentials: 'include', redirect: 'follow', headers: opts.headers, signal: controller.signal });
+          } finally { clearTimeout(timer); }
+          const contentType = response.headers.get('content-type') || '';
+          const text = await response.text();
+          const bytes = new TextEncoder().encode(text).length;
+          const truncated = text.length > opts.maxBytes;
+          out.push({ url, finalUrl: response.url, status: response.status, ok: response.ok, contentType, text: truncated ? text.slice(0, opts.maxBytes) : text, bytes, truncated });
+        } catch (error) {
+          out.push({ url, ok: false, error: String(error && error.message || error), errorCode: 'L0_FETCH_FAILED' });
+        }
+      }));
+      return out;
+    })(${JSON.stringify(request.urls)}, ${JSON.stringify({ headers: request.headers ?? {}, maxBytes, timeoutMs })})`
+    try {
+      const raw = await session.connection.send('Runtime.evaluate', {
+        expression, awaitPromise: true, returnByValue: true, userGesture: false,
+      }, { signal, timeoutMs: timeoutMs + 2000 }) as { result?: { value?: unknown }; value?: unknown }
+      const value = raw?.result?.value ?? raw?.value
+      if (!Array.isArray(value)) {
+        return request.urls.map(url => ({ url, ok: false, error: 'L0 fetch returned no data', errorCode: 'L0_FETCH_FAILED' }))
+      }
+      const byUrl = new Map<string, BrowserFetchResource>()
+      for (const item of value) {
+        if (item !== null && typeof item === 'object' && typeof (item as BrowserFetchResource).url === 'string') {
+          byUrl.set((item as BrowserFetchResource).url, item as BrowserFetchResource)
+        }
+      }
+      return request.urls.map((url, index) => byUrl.get(url) ?? (value[index] as BrowserFetchResource) ?? {
+        url, ok: false, error: 'L0 fetch returned no result', errorCode: 'L0_FETCH_FAILED',
+      })
+    } catch (error) {
+      return request.urls.map(url => ({
+        url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'L0_FETCH_FAILED',
+      }))
+    }
   }
 
   async dispose(): Promise<void> {

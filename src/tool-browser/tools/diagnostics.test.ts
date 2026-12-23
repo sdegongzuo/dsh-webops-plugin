@@ -22,6 +22,8 @@ interface ExecuteView {
   trace_truncated?: boolean
   result_id?: string
   schema_summary?: unknown
+  folded?: boolean
+  result_state?: string
 }
 
 function mount() {
@@ -236,7 +238,8 @@ it('首包 result_id 的文本回执附一行可抄的缓存查询示例', async
     fixture.setExecuteValue(rows)
     const output = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, exec()) as unknown as ExecuteView
     expect(output.result_id).toBeTruthy()
-    expect(output.schema_summary).toBeDefined()
+    expect(output.folded).toBe(true)
+    expect(output.value).toMatchObject({ __folded: true, type: 'array', length: 400, query_hint: 'data.slice(0, 10)' })
     expect(output).not.toHaveProperty('artifacts')
     expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
     const text = renderOutputText(fixture.tool, output)

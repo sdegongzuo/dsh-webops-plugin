@@ -570,6 +570,8 @@ export class ScriptSessions {
     }
     const root = bind(main)
     const scopes = new Map([[main,root]])
+    const fetchBatchPrefix = `script:${sessionId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
+    let fetchSeq = 0
     const assertHeld = () => {
       for (const scope of scopes.values()) scope.check()
     }
@@ -585,6 +587,59 @@ export class ScriptSessions {
         const {update} = binding
         const group = op.startsWith('network.') ? 'network' : op.startsWith('console.') ? 'console'
           : op.startsWith('popup.') || op.startsWith('tab.') ? 'tabs' : undefined
+        if (op === 'fetch') {
+          const urlsInput = typeof a === 'string' ? [a] : Array.isArray(a) ? a.map(value => string(value)) : invalid('ops.fetch expects a URL string or an array of URL strings')
+          if (urlsInput.length === 0 || urlsInput.length > 50) return invalid('ops.fetch accepts 1-50 URLs')
+          const opts = record(b)
+          let headers: Record<string, string> | undefined
+          if (opts['headers'] !== undefined) {
+            const rawHeaders = record(opts['headers'])
+            headers = {}
+            for (const [key, value] of Object.entries(rawHeaders)) {
+              if (typeof value !== 'string') return invalid('ops.fetch headers must map header names to strings')
+              headers[key] = value
+            }
+          }
+          const transport = opts['transport'] ?? (opts['channel'] === 'l1' ? 'tab' : opts['channel'] === 'l0' ? 'fetch' : opts['channel'])
+          if (transport !== undefined && transport !== 'auto' && transport !== 'fetch' && transport !== 'tab')
+            return invalid('ops.fetch transport must be auto, fetch or tab')
+          const readySelector = opts['readySelector']
+          if (readySelector !== undefined && typeof readySelector !== 'string')
+            return invalid('ops.fetch readySelector must be a string')
+          const readyText = opts['readyText']
+          if (readyText !== undefined && typeof readyText !== 'string')
+            return invalid('ops.fetch readyText must be a string')
+          const positive = (name: string): number | undefined => {
+            const value = opts[name]
+            if (value === undefined) return undefined
+            if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return invalid(`ops.fetch ${name} must be a positive number`)
+            return value
+          }
+          const maxBytes = positive('maxBytes')
+          const timeoutMs = positive('timeoutMs')
+          const concurrency = positive('concurrency')
+          const urls = urlsInput.map((raw) => {
+            const url = raw.trim()
+            try { validateTargetUrl(url) } catch {
+              throw new BrowserError('Fetch URL blocked by URL policy: ' + url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
+            }
+            if (!/^https?:\/\//i.test(url)) throw new BrowserError('ops.fetch only supports http(s) URLs', 'BROWSER_EXECUTE_POLICY_BLOCKED')
+            return url
+          })
+          const fetched = await browser.fetch({
+            sessionId, urls,
+            ...(headers !== undefined ? { headers } : {}),
+            ...(maxBytes !== undefined ? { maxBytes } : {}),
+            ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+            ...(concurrency !== undefined ? { concurrency } : {}),
+            ...(transport !== undefined ? { transport: transport as 'auto' | 'fetch' | 'tab' } : {}),
+            ...(readySelector !== undefined ? { readySelector } : {}),
+            ...(readyText !== undefined ? { readyText } : {}),
+            batchId: `${fetchBatchPrefix}:${++fetchSeq}`,
+          }, caller, stepSignal)
+          assertHeld()
+          return fetched
+        }
         if (group && this.config[group] === false)
           throw new BrowserError(group + ' disabled', 'BROWSER_EXECUTE_POLICY_BLOCKED')
         if (group === 'network' || group === 'console')

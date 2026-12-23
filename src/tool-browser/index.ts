@@ -4,15 +4,12 @@ import type {} from '../browser/index.ts'
 import { quickRef } from './orchestrator/help.ts'
 import type { Config } from './config.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
-import { registerNavigate, registerSnapshot, registerScreenshot } from './tools/observation.ts'
+import { registerNavigate } from './tools/observation.ts'
 import { registerTabs } from './tools/tabs.ts'
-import { clearStallCountsForOwner, registerMutations } from './tools/mutations.ts'
-import { registerDebug, registerExecute, type ExecuteOutput } from './tools/diagnostics.ts'
+import { clearStallCountsForOwner } from './tools/mutations.ts'
+import { registerExecute, type ExecuteOutput } from './tools/diagnostics.ts'
 import { ExecuteResultStore } from './tools/execute-result-store.ts'
-import { registerDialog } from './tools/dialog.ts'
-import { registerFiles } from './tools/files.ts'
-import { registerFind, registerElement } from './tools/discovery.ts'
-import { registerToolLoader } from './tools/loader.ts'
+import { registerUnifiedSnapshot, registerUnifiedInteract, registerUnifiedDebug, registerUnifiedFile } from './tools/unified.ts'
 import { registerSystemPrompt } from './system-prompt.ts'
 import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure, webpageToolName } from './disclosure.ts'
 import { callerOf } from './tool-runtime.ts'
@@ -118,20 +115,20 @@ export function apply(ctx: Context, config: Config = {}): void {
     return undefined
   })
 
-  const registeredTools = (Object.keys(enabled) as (keyof typeof enabled)[])
-    .filter(key => enabled[key] && !['open', 'navigate', 'click', 'hover', 'drag', 'hold', 'touch', 'scroll', 'fill', 'compose', 'press', 'console', 'network'].includes(key))
-    .map(webpageToolName)
+  const registeredTools: string[] = []
   if (enabled.open || enabled.navigate) registeredTools.push('webpage_navigate')
-  if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.scroll) registeredTools.push('webpage_mouse')
-  if (enabled.touch) registeredTools.push('webpage_touch')
-  if (enabled.fill || enabled.compose || enabled.press) registeredTools.push('webpage_input')
-  if (enabled.console || enabled.network) registeredTools.push('webpage_debug')
+  if (enabled.snapshot || enabled.find || enabled.element || enabled.wait) registeredTools.push('webpage_snapshot')
+  if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.touch || enabled.fill || enabled.compose || enabled.press || enabled.scroll) registeredTools.push('webpage_interact')
+  if (enabled.execute) registeredTools.push('webpage_execute')
+  if (enabled.tabs) registeredTools.push('webpage_tabs')
+  if (enabled.console || enabled.network || enabled.screenshot || enabled.dialog || enabled.element) registeredTools.push('webpage_debug')
+  if (enabled.upload || enabled.download) registeredTools.push('webpage_file')
   const hideHostTools = registeredTools.length > 0 && config.hideHostWebFetch !== false
     ? HOST_WEB_FETCH_TOOLS
     : []
   const disclosure = mountToolDisclosure(ctx, registeredTools, {
     hideHostTools,
-    progressive: config.progressiveDisclosure !== false,
+    progressive: false,
   })
 
   registerSystemPrompt(ctx, disclosure, { webFetchHidden: hideHostTools.includes('web_fetch') })
@@ -139,11 +136,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (enabled.open || enabled.navigate) {
     registerNavigate(toolCtx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach, noticeTracker)
   }
-  if (enabled.snapshot) registerSnapshot(toolCtx, snapshotCache, noticeTracker)
-  if (enabled.screenshot) registerScreenshot(toolCtx, snapshotCache)
+  if (enabled.snapshot || enabled.find || enabled.element || enabled.wait) registerUnifiedSnapshot(toolCtx, snapshotCache, noticeTracker)
   if (enabled.tabs) registerTabs(toolCtx, snapshotCache, disclosure, noticeTracker)
-  if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.touch || enabled.fill || enabled.compose || enabled.press || enabled.scroll || enabled.wait) {
-    registerMutations(toolCtx, snapshotCache, {
+  if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.touch || enabled.fill || enabled.compose || enabled.press || enabled.scroll) {
+    registerUnifiedInteract(toolCtx, snapshotCache, {
       click: enabled.click, hover: enabled.hover, drag: enabled.drag, hold: enabled.hold, touch: enabled.touch,
       fill: enabled.fill, compose: enabled.compose, press: enabled.press, scroll: enabled.scroll, wait: enabled.wait,
       networkSummary: enabled.network,
@@ -160,15 +156,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         sharedResults.readUnscoped(resultId, offset, limit) as unknown as Record<string, unknown>,
     }
   if (resultReader !== undefined) setGatewayResultReader(resultReader)
-  if (enabled.console || enabled.network) {
-    registerDebug(toolCtx, { console: enabled.console, network: enabled.network }, sharedResults, noticeTracker)
+  if (enabled.console || enabled.network || enabled.screenshot || enabled.dialog || enabled.element) {
+    registerUnifiedDebug(toolCtx, snapshotCache, {
+      console: enabled.console, network: enabled.network,
+      screenshot: enabled.screenshot, dialog: enabled.dialog, element: enabled.element,
+    }, sharedResults, noticeTracker)
   }
   if (enabled.execute) registerExecute(toolCtx, snapshotCache, config, teach, sharedResults, noticeTracker)
-  if (enabled.find) registerFind(toolCtx, snapshotCache, noticeTracker)
-  if (enabled.element) registerElement(toolCtx, snapshotCache, noticeTracker)
-  if (enabled.dialog) registerDialog(toolCtx, noticeTracker)
-  if (enabled.upload || enabled.download) registerFiles(toolCtx, { upload: enabled.upload, download: enabled.download })
-  registerToolLoader(toolCtx, disclosure)
+  if (enabled.upload || enabled.download) registerUnifiedFile(toolCtx, { upload: enabled.upload, download: enabled.download })
   disclosure.attachExisting()
 
   const registered = (Object.keys(enabled) as (keyof typeof enabled)[])

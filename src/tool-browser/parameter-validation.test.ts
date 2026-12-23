@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { apply } from './index.ts'
+import { resolveToolDefinition } from './test-legacy-compat.ts'
 
 function mount() {
   const tools = new Map<string, ToolDefinition>()
@@ -13,8 +14,15 @@ function mount() {
   apply({ browser, tools: { register: (tool: ToolDefinition) => tools.set(tool.name, tool), get: () => undefined },
     systemPrompt: { section: () => {} }, effect: () => {}, on: () => () => {}, get: () => undefined,
     logger: { warn: () => {} } } as unknown as Context)
-  const execute = (name: string, args: unknown) => tools.get(name)!.execute(args, { agent: { id: '验收对话' } } as unknown as ToolRunContext)
-  return { tools, dispatched, sentinel, execute }
+  const resolve = (name: string) => resolveToolDefinition(tools, name)
+  const aliasTools = new Proxy(tools, { get(target, prop) {
+    if (prop === 'get') return (name: string) => resolve(name) ?? target.get(name)
+    if (typeof prop === 'string') { const resolved = resolve(prop); if (resolved !== undefined) return resolved }
+    const value = Reflect.get(target, prop)
+    return typeof value === 'function' ? value.bind(target) : value
+  } })
+  const execute = (name: string, args: unknown) => resolve(name)!.execute(args, { agent: { id: '验收对话' } } as unknown as ToolRunContext)
+  return { tools: aliasTools, dispatched, sentinel, execute }
 }
 
 const basic: Record<string, Record<string, unknown>> = {
@@ -288,7 +296,7 @@ describe('AC-32 modifiers 参数契约', () => {
 
 describe('参数自纠正与缓存续读契约', () => {
   it.each([
-    ['webpage_navigate', { session_id: 's1', url: 'https://example.com', wait_ms: 1000 }, ['webpage_wait', 'observe:true', '示例']],
+    ['webpage_navigate', { session_id: 's1', url: 'https://example.com', wait_ms: 1000 }, ['webpage_snapshot', 'observe:true', '示例']],
     ['webpage_find', { session_id: 's1', text: 'Load more' }, ['query', '"full_text":true']],
     ['webpage_find', { session_id: 's1', query: 'x', observation_id: 1, line: 0, offset: 0 }, ['read:{observation_id,line,offset}', 'full_text:true']],
     ['webpage_snapshot', { session_id: 's1', content: true }, ['view:"content"', 'section']],
@@ -313,7 +321,7 @@ describe('参数自纠正与缓存续读契约', () => {
   })
 
   it.each([
-    ['read 与其他参数同用', { session_id: 's1', view: 'content', read: { observation_id: 1, offset: 0, limit: 100 } }, 'read 续读不能与 view 同用'],
+    ['read 与其他参数同用', { session_id: 's1', region_ref: 'e1', read: { observation_id: 1, offset: 0, limit: 100 } }, 'read 续读不能与 region_ref 同用'],
     ['read.offset 为负', { session_id: 's1', read: { offset: -1 } }, 'read.offset'],
     ['read.limit 过大', { session_id: 's1', read: { limit: 8001 } }, 'read.limit'],
     ['read.observation_id 非法', { session_id: 's1', read: { observation_id: 0 } }, 'read.observation_id'],

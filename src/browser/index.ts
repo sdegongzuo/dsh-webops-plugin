@@ -5,6 +5,8 @@ import { BrowserError } from './types.ts'
 import { TabLeaseRegistry } from './lease.ts'
 import { attachRefRecovery } from './ref-recovery.ts'
 import { TabCallQueue } from './tab-call-queue.ts'
+import { setTimeout as delay } from 'node:timers/promises'
+import { parseFetchBody } from './fetch-parse.ts'
 import type { TabLeaseReleaseListener } from './lease.ts'
 import type {
   BrowserCaller,
@@ -18,6 +20,10 @@ import type {
   BrowserErrorCode,
   BrowserExecuteRequest,
   BrowserExecuteResult,
+  BrowserFetchPage,
+  BrowserFetchRequest,
+  BrowserFetchResource,
+  BrowserFetchResult,
   BrowserKeyModifier,
   BrowserLocateRequest,
   BrowserLocateResult,
@@ -122,6 +128,10 @@ export type {
   BrowserErrorCode,
   BrowserExecuteRequest,
   BrowserExecuteResult,
+  BrowserFetchPage,
+  BrowserFetchRequest,
+  BrowserFetchResource,
+  BrowserFetchResult,
   BrowserKeyModifier,
   BrowserLocateRequest,
   BrowserLocateResult,
@@ -201,6 +211,61 @@ export interface BrowserTabGone {
   readonly reason: 'crashed' | 'closed'
 }
 
+const CHALLENGE_PATTERN = /\b(?:captcha|verify you are human|i am not a robot|cf-chl|challenge-platform|access denied)\b|请完成(?:安全|滑块)?验证/iu
+const ESCALATE_STATUSES = new Set([401, 403, 429, 503])
+
+function fetchEscalationReason(page: BrowserFetchPage, method: BrowserFetchRequest['method']): string | undefined {
+  if (page.error !== undefined) return 'l0_error'
+  if (page.status !== undefined && ESCALATE_STATUSES.has(page.status) && CHALLENGE_PATTERN.test((page.text ?? '').slice(0, 6000))) {
+    return `http_${page.status}_challenge`
+  }
+  if (method !== 'HEAD' && page.json === undefined && page.base64 === undefined && page.content_len < 120) return 'empty_content'
+  return undefined
+}
+
+function looksLikeUnreadySnapshot(snapshot: BrowserSnapshot): boolean {
+  const text = snapshot.outline ?? ''
+  if (text.trim().length === 0) return true
+  return /<script\b/iu.test(text) && text.replace(/<script[\s\S]*?<\/script>/giu, '').replace(/<[^>]+>/gu, '').trim().length < 80
+}
+
+function perPageSignal(parent: AbortSignal, timeoutMs: number): {
+  readonly signal: AbortSignal
+  timedOut(): boolean
+  cleanup(): void
+} {
+  const controller = new AbortController()
+  let timedOut = false
+  const onParent = () => controller.abort(parent.reason)
+  if (parent.aborted) controller.abort(parent.reason)
+  else parent.addEventListener('abort', onParent, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new BrowserError(`page timeout after ${timeoutMs}ms`, 'BROWSER_NAVIGATION_FAILED'))
+  }, timeoutMs)
+  timer.unref?.()
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer)
+      parent.removeEventListener('abort', onParent)
+    },
+  }
+}
+
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new BrowserError('aborted', 'BROWSER_TAB_NOT_HELD'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new BrowserError('aborted', 'BROWSER_TAB_NOT_HELD'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+}
+
 export class BrowserRuntime extends Service {
   static Config: z<BrowserRuntimeConfig> = z.object({
     provider: z.string(),
@@ -216,6 +281,13 @@ export class BrowserRuntime extends Service {
   private readonly popupInputs = new Map<string, PopupTrigger>()
   private readonly controlChangeListeners = new Set<(event: BrowserControlChange) => void>()
   private readonly tabGoneListeners = new Set<(event: BrowserTabGone) => void>()
+  private fetchSeq = 0
+  private readonly fetchBatches = new Map<string, {
+    readonly sessionId: string
+    readonly providerId: string
+    readonly controller: AbortController
+    readonly tabs: Set<string>
+  }>()
 
   private checkPopupInput(provider: BrowserProvider, sessionId: string, trigger?: PopupTrigger) {
     const key = `${provider.id}:${sessionId}`
@@ -249,6 +321,13 @@ export class BrowserRuntime extends Service {
     })
     this.lease.onRelease((providerId, targetId) => {
       this.providers.get(providerId)?.invalidateSession?.(targetId)
+    })
+    this.lease.onEnd((sessionId) => {
+      for (const [batchId, batch] of [...this.fetchBatches]) {
+        if (batch.sessionId !== sessionId) continue
+        batch.controller.abort(new BrowserError('The tab lease ended during ops.fetch; the batch was cancelled.', 'BROWSER_TAB_NOT_HELD'))
+        void this.cleanupFetchBatch(batchId)
+      }
     })
   }
 
@@ -917,6 +996,15 @@ export class BrowserRuntime extends Service {
     return this.withLease(request.sessionId, caller, (provider) => provider.network(request, signal), signal)
   }
 
+  async causalEvidence(
+    request: { readonly sessionId: string; readonly since: number; readonly limit?: number },
+    caller: BrowserCaller | undefined,
+    signal?: AbortSignal,
+  ): Promise<readonly import('./types.ts').BrowserCausalEvidence[]> {
+    return this.withLease(request.sessionId, caller, (provider) =>
+      provider.causalEvidence === undefined ? Promise.resolve([]) : provider.causalEvidence(request, signal), signal)
+  }
+
   async dialog(
     request: BrowserDialogRequest,
     caller: BrowserCaller | undefined,
@@ -975,6 +1063,333 @@ export class BrowserRuntime extends Service {
       const leaseGeneration = `${provider.id}:${this.lease.assertHeld(provider.id, request.sessionId, ownerId)}`
       return { ...await provider.execute(request, signal, owner.executionBatch), leaseGeneration }
     }, signal, true)
+  }
+
+  async fetch(
+    request: BrowserFetchRequest,
+    caller: BrowserCaller | undefined,
+    signal?: AbortSignal,
+  ): Promise<BrowserFetchResult> {
+    return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+      if (!Array.isArray(request.urls) || request.urls.length === 0 || request.urls.length > 50) {
+        throw new BrowserError('ops.fetch requires 1-50 URLs', 'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+      }
+      const urls = request.urls.map((raw) => {
+        const trimmed = String(raw).trim()
+        let parsed: URL
+        try { parsed = new URL(trimmed) } catch {
+          throw new BrowserError(`invalid fetch URL: ${trimmed}`, 'BROWSER_URL_BLOCKED',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new BrowserError(`ops.fetch only supports http(s) URLs: ${trimmed}`, 'BROWSER_URL_BLOCKED',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+        }
+        return parsed.href
+      })
+      const maxBytes = Math.max(1, Math.min(2_000_000, Math.floor(request.maxBytes ?? 500_000)))
+      const timeoutMs = Math.max(1, Math.min(30_000, Math.floor(request.timeoutMs ?? 15_000)))
+      const transport = request.transport ?? (request.channel === 'l1' ? 'tab' : request.channel === 'l0' ? 'fetch' : 'auto')
+      const l0Concurrency = Math.max(1, Math.min(8, Math.floor(request.concurrency ?? 6)))
+      const l1Concurrency = Math.max(1, Math.min(8, Math.floor(request.concurrency ?? 3)))
+      const batchId = request.batchId ?? `fetch:${ownerId}:${++this.fetchSeq}`
+      const batch = { sessionId: request.sessionId, providerId: provider.id, controller: new AbortController(), tabs: new Set<string>() }
+      this.fetchBatches.set(batchId, batch)
+      const onAbort = () => batch.controller.abort(signal?.reason)
+      if (signal?.aborted) batch.controller.abort(signal.reason)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const effectiveSignal = batch.controller.signal
+      const pages: (BrowserFetchPage | undefined)[] = new Array(urls.length)
+      const zeroTimings = { queue: 0, fetch_or_nav: 0, wait: 0, parse: 0 }
+      const failurePage = (
+        url: string,
+        transportUsed: 'fetch' | 'tab' | 'tab_escalated',
+        message: string,
+        timings: BrowserFetchPage['timings_ms'],
+        extra: Partial<BrowserFetchPage> = {},
+      ): BrowserFetchPage => ({
+        url, ok: false, transport_used: transportUsed, error: message, retryable: true,
+        content_len: 0, timings_ms: timings, ...extra,
+      })
+      try {
+        const l0QueuedAt = Date.now()
+        if (transport !== 'tab') {
+          if (provider.fetchL0 === undefined) {
+            for (let i = 0; i < urls.length; i++) {
+              pages[i] = failurePage(urls[i]!, 'fetch', 'L0 fetch unavailable', { ...zeroTimings }, { errorCode: 'L0_UNAVAILABLE' })
+            }
+          } else {
+            let l0Cursor = 0
+            const l0Workers = Math.min(l0Concurrency, urls.length)
+            await Promise.all(Array.from({ length: l0Workers }, async () => {
+              for (;;) {
+                if (effectiveSignal.aborted) break
+                const index = l0Cursor++
+                if (index >= urls.length) break
+                const url = urls[index]!
+                const started = Date.now()
+                const queue = started - l0QueuedAt
+                const pageSig = perPageSignal(effectiveSignal, timeoutMs)
+                try {
+                  const resources = await abortable(
+                    provider.fetchL0!({ ...request, urls: [url], maxBytes, timeoutMs }, pageSig.signal),
+                    pageSig.signal,
+                  )
+                  if (effectiveSignal.aborted) break
+                  if (pageSig.timedOut()) {
+                    pages[index] = failurePage(url, 'fetch', `timeout after ${timeoutMs}ms`, { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, { errorCode: 'FETCH_TIMEOUT' })
+                    continue
+                  }
+                  const resource = resources[0]
+                  if (resource === undefined) {
+                    pages[index] = failurePage(url, 'fetch', 'L0 fetch returned no result', { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, { errorCode: 'L0_FETCH_FAILED' })
+                    continue
+                  }
+                  if (resource.error !== undefined) {
+                    pages[index] = failurePage(url, 'fetch', resource.error, { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, {
+                      ...(resource.status !== undefined ? { status: resource.status } : {}),
+                      ...(resource.errorCode !== undefined ? { errorCode: resource.errorCode } : {}),
+                    })
+                    continue
+                  }
+                  const parseStarted = Date.now()
+                  const fetchMs = parseStarted - started
+                  const contentType = resource.contentType ?? ''
+                  const parsed = resource.text !== undefined
+                    ? parseFetchBody(resource.text, contentType, resource.finalUrl ?? url)
+                    : undefined
+                  const parseMs = Date.now() - parseStarted
+                  const base: BrowserFetchPage = {
+                    url,
+                    ...(resource.finalUrl !== undefined ? { finalUrl: resource.finalUrl } : {}),
+                    ...(resource.status !== undefined ? { status: resource.status } : {}),
+                    ok: resource.ok,
+                    transport_used: 'fetch',
+                    ...(parsed?.title !== undefined ? { title: parsed.title } : {}),
+                    ...(resource.contentType !== undefined ? { contentType: resource.contentType } : {}),
+                    ...(parsed !== undefined ? { text: parsed.text } : {}),
+                    ...(resource.base64 !== undefined ? { base64: resource.base64 } : {}),
+                    ...(resource.bytes !== undefined ? { bytes: resource.bytes } : {}),
+                    ...(resource.truncated !== undefined ? { truncated: resource.truncated } : {}),
+                    ...(parsed !== undefined ? { headings: parsed.headings, sections: parsed.sections, links: parsed.links } : {}),
+                    ...(parsed?.json !== undefined ? { json: parsed.json } : {}),
+                    ...(resource.headers !== undefined ? { headers: resource.headers } : {}),
+                    content_len: parsed?.content_len ?? resource.bytes ?? 0,
+                    timings_ms: { queue, fetch_or_nav: fetchMs, wait: 0, parse: parseMs },
+                  }
+                  pages[index] = base
+                } catch (error) {
+                  if (effectiveSignal.aborted) break
+                  pages[index] = failurePage(url, 'fetch',
+                    pageSig.timedOut() ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
+                    { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
+                    { errorCode: pageSig.timedOut() ? 'FETCH_TIMEOUT' : 'L0_FETCH_FAILED' })
+                } finally {
+                  pageSig.cleanup()
+                }
+              }
+            }))
+          }
+        }
+        const upgrade: { index: number; escalated: boolean; reason?: string }[] = []
+        if (transport === 'tab') {
+          for (let i = 0; i < urls.length; i++) {
+            if (!effectiveSignal.aborted) upgrade.push({ index: i, escalated: false })
+          }
+        } else if (transport === 'auto') {
+          for (let i = 0; i < urls.length; i++) {
+            const page = pages[i]
+            if (page === undefined) continue
+            const reason = fetchEscalationReason(page, request.method)
+            if (reason !== undefined) upgrade.push({ index: i, escalated: true, reason })
+          }
+        }
+        if (upgrade.length > 0 && !effectiveSignal.aborted) {
+          const queuedAt = Date.now()
+          let cursor = 0
+          const workerCount = Math.min(l1Concurrency, upgrade.length)
+          await Promise.all(Array.from({ length: workerCount }, async () => {
+            let tabId: string | undefined
+            try {
+              for (;;) {
+                if (effectiveSignal.aborted) break
+                const slot = cursor++
+                if (slot >= upgrade.length) break
+                const task = upgrade[slot]!
+                const index = task.index
+                const url = urls[index]!
+                const started = Date.now()
+                const queue = started - queuedAt
+                const pageSig = perPageSignal(effectiveSignal, timeoutMs)
+                try {
+                  if (tabId === undefined) {
+                    const opened = await abortable(provider.open({ url: 'about:blank' }, pageSig.signal), pageSig.signal)
+                    tabId = opened.id
+                    batch.tabs.add(tabId)
+                  }
+                  pages[index] = await this.fetchViaTab(
+                    provider, tabId, url, maxBytes, pageSig.signal, owner, request,
+                    task.escalated, task.reason, queue,
+                  )
+                } catch (error) {
+                  if (effectiveSignal.aborted) break
+                  const timedOut = pageSig.timedOut()
+                  pages[index] = failurePage(url, task.escalated ? 'tab_escalated' : 'tab',
+                    timedOut ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
+                    { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
+                    {
+                      ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
+                      errorCode: timedOut ? 'FETCH_TIMEOUT' : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
+                    })
+                } finally {
+                  pageSig.cleanup()
+                }
+              }
+            } finally {
+              if (tabId !== undefined) {
+                batch.tabs.delete(tabId)
+                await provider.close(tabId).catch(() => undefined)
+              }
+            }
+          }))
+        }
+        const completed: string[] = []
+        const remaining: string[] = []
+        const finalPages: BrowserFetchPage[] = []
+        for (let i = 0; i < urls.length; i++) {
+          const page = pages[i]
+          if (page !== undefined) {
+            completed.push(urls[i]!)
+            finalPages.push(page)
+          } else {
+            remaining.push(urls[i]!)
+            finalPages.push(failurePage(urls[i]!, transport === 'tab' ? 'tab' : 'fetch',
+              effectiveSignal.aborted ? 'cancelled or batch budget exhausted before this page completed' : 'not started',
+              { ...zeroTimings }, { errorCode: effectiveSignal.aborted ? 'FETCH_CANCELLED' : 'FETCH_NOT_STARTED' }))
+          }
+        }
+        const used = new Set(finalPages.map(page => page.transport_used))
+        const usedFetch = used.has('fetch')
+        const usedTab = used.has('tab') || used.has('tab_escalated')
+        return {
+          pages: finalPages,
+          transport_used: usedFetch && usedTab ? 'mixed' : usedTab ? 'tab' : 'fetch',
+          completed,
+          remaining,
+          batchId,
+        }
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+        await this.cleanupFetchBatch(batchId)
+      }
+    }, signal, false, true)
+  }
+
+  private async fetchViaTab(
+    provider: BrowserProvider,
+    tabId: string,
+    url: string,
+    maxBytes: number,
+    signal: AbortSignal,
+    owner: BrowserCaller,
+    request: BrowserFetchRequest,
+    escalated: boolean,
+    reason: string | undefined,
+    queueMs: number,
+  ): Promise<BrowserFetchPage> {
+    const timeoutMs = Math.max(1, Math.min(30_000, Math.floor(request.timeoutMs ?? 15_000)))
+    const transportUsed = escalated ? 'tab_escalated' : 'tab'
+    const extra = reason !== undefined ? { escalation_reason: reason } : {}
+    const navStarted = Date.now()
+    await abortable(provider.navigate({ sessionId: tabId, url }, signal, owner.executionBatch), signal)
+    const navMs = Date.now() - navStarted
+    const waitStarted = Date.now()
+    let snapshot: BrowserSnapshot | undefined
+    let ready = false
+    let lastError: string | undefined
+    while (!ready) {
+      signal.throwIfAborted()
+      const observation = await abortable(
+        provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
+        signal,
+      )
+      if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
+      snapshot = observation
+      const text = observation.outline ?? ''
+      if (request.readyText !== undefined) {
+        ready = text.includes(request.readyText)
+        if (!ready) lastError = `readyText "${request.readyText}" not found`
+      } else if (request.readySelector !== undefined) {
+        ready = await this.selectorReady(provider, tabId, request.readySelector, signal, owner)
+        if (!ready) lastError = `readySelector "${request.readySelector}" not found`
+      } else {
+        ready = !looksLikeUnreadySnapshot(observation)
+        if (!ready) lastError = 'page content is still empty or an unrendered shell'
+      }
+      if (ready) break
+      const elapsed = Date.now() - waitStarted
+      if (elapsed >= timeoutMs) break
+      await delay(Math.min(150, Math.max(10, timeoutMs - elapsed)), undefined, { signal }).catch(() => undefined)
+    }
+    const waitMs = Date.now() - waitStarted
+    if (!ready) {
+      throw new BrowserError(`L1 wait timed out after ${timeoutMs}ms: ${lastError ?? 'content not ready'}`, 'BROWSER_NAVIGATION_FAILED')
+    }
+    const parseStarted = Date.now()
+    const rawText = snapshot?.outline ?? ''
+    const truncated = Buffer.byteLength(rawText) > maxBytes
+    const text = truncated ? Buffer.from(rawText).subarray(0, maxBytes).toString('utf8') : rawText
+    const headings = (snapshot?.headings ?? []).map(heading => ({ level: 1, text: heading }))
+    const parsed = parseFetchBody(text, 'text/plain', snapshot?.url ?? url)
+    const parseMs = Date.now() - parseStarted
+    return {
+      url,
+      finalUrl: snapshot?.url ?? url,
+      ok: true,
+      transport_used: transportUsed,
+      ...extra,
+      ...(snapshot?.title !== undefined ? { title: snapshot.title } : {}),
+      contentType: 'text/html',
+      text: parsed.text,
+      ...(truncated ? { truncated: true } : {}),
+      headings,
+      sections: parsed.sections,
+      links: parsed.links,
+      content_len: parsed.content_len,
+      timings_ms: { queue: queueMs, fetch_or_nav: navMs, wait: waitMs, parse: parseMs },
+    }
+  }
+
+  private async selectorReady(
+    provider: BrowserProvider,
+    tabId: string,
+    selector: string,
+    signal: AbortSignal,
+    owner: BrowserCaller,
+  ): Promise<boolean> {
+    try {
+      const expression = `Boolean(document.querySelector(${JSON.stringify(selector)}))`
+      const result = await abortable(provider.execute({
+        sessionId: tabId, method: 'Runtime.evaluate',
+        params: { expression, returnByValue: true },
+        webpageQuery: true, timeoutMs: 1000,
+      }, signal, owner.executionBatch), signal)
+      const value = result.value as { value?: unknown } | undefined
+      return value?.value === true || result.value === true || result.result === true
+    } catch {
+      return false
+    }
+  }
+
+  private async cleanupFetchBatch(batchId: string): Promise<void> {
+    const batch = this.fetchBatches.get(batchId)
+    if (batch === undefined) return
+    this.fetchBatches.delete(batchId)
+    const provider = this.providers.get(batch.providerId)
+    const tabs = [...batch.tabs]
+    batch.tabs.clear()
+    await Promise.allSettled(tabs.map(tabId => provider?.close(tabId)))
   }
 
   async locate(

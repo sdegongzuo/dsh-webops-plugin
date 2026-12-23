@@ -20,7 +20,7 @@ function makeDefinition(name: string, execute?: (args: Record<string, unknown>, 
 }
 
 function allBusinessDefinitions(overrides: Record<string, ToolDefinition> = {}): Map<string, ToolDefinition> {
-  const names = ['webpage_debug', 'webpage_dialog', 'webpage_download', 'webpage_element', 'webpage_execute', 'webpage_find', 'webpage_input', 'webpage_mouse', 'webpage_navigate', 'webpage_screenshot', 'webpage_snapshot', 'webpage_tabs', 'webpage_touch', 'webpage_upload', 'webpage_wait', 'webpage_tools']
+  const names = ['webpage_debug', 'webpage_execute', 'webpage_file', 'webpage_interact', 'webpage_navigate', 'webpage_snapshot', 'webpage_tabs']
   return new Map(names.map(name => [name, overrides[name] ?? makeDefinition(name)]))
 }
 
@@ -57,10 +57,16 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-async function startServer(allow: string, overrides: Record<string, ToolDefinition> = {}): Promise<Harness> {
-  const root = mkdtempSync(join(tmpdir(), 'webops-v2-clients-'))
-  dirs.push(root)
-  const identity: InstanceIdentity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
+async function startServer(allow: string, overrides: Record<string, ToolDefinition> = {}, identityOverride?: InstanceIdentity): Promise<Harness> {
+  let identity: InstanceIdentity
+  if (identityOverride === undefined) {
+    const root = mkdtempSync(join(tmpdir(), 'webops-v2-clients-'))
+    dirs.push(root)
+    identity = { instanceId: 'inst', dataRoot: root, discoveryRoot: join(root, 'gateways'), sessionRoot: join(root, 'sessions') }
+  } else {
+    identity = identityOverride
+  }
+  const root = identity.dataRoot
   const browser = new FakeBrowser()
   const state = { humanHolding: false, uploadCalls: 0, mouseCalls: 0, slowAborts: 0 }
   const downloadPath = join(root, 'download.txt')
@@ -74,7 +80,7 @@ async function startServer(allow: string, overrides: Record<string, ToolDefiniti
       browser.owned.set(sessionId, agent)
       return { ok: true, session_id: sessionId, url: String(args['url'] ?? 'https://example.com/'), title: 'Example' }
     }),
-    webpage_wait: makeDefinition('webpage_wait', async (_args, exec) => {
+    webpage_snapshot: makeDefinition('webpage_snapshot', async (_args, exec) => {
       const signal = (exec as { signal?: AbortSignal }).signal
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, 280)
@@ -86,18 +92,18 @@ async function startServer(allow: string, overrides: Record<string, ToolDefiniti
       })
       return { ok: true, session_id: 'tab-1', done: true }
     }),
-    webpage_mouse: makeDefinition('webpage_mouse', async (args) => {
+    webpage_interact: makeDefinition('webpage_interact', async (args) => {
       if (state.humanHolding) throw new BrowserError('用户已接管页面', 'BROWSER_HUMAN_HOLDING', { dispatchState: 'not_dispatched' })
       state.mouseCalls += 1
       return { ok: true, session_id: args['session_id'], action: args['action'] }
     }),
-    webpage_upload: makeDefinition('webpage_upload', async () => {
-      state.uploadCalls += 1
-      return { ok: true, uploaded: 1 }
+    webpage_file: makeDefinition('webpage_file', async (args) => {
+      if (args['action'] === 'upload') {
+        state.uploadCalls += 1
+        return { ok: true, uploaded: 1 }
+      }
+      return { ok: true, phase: 'complete', action: 'listen', name: 'download.txt', size: 3, path: downloadPath }
     }),
-    webpage_download: makeDefinition('webpage_download', async () => ({
-      ok: true, phase: 'complete', action: 'listen', name: 'download.txt', size: 3, path: downloadPath,
-    })),
     ...overrides,
   })
   const server = new GatewayServer({
@@ -192,7 +198,7 @@ function textOf(result: Record<string, unknown> | undefined): string {
 }
 
 describe('MCP 外围 v2 协议', () => {
-  it('能力协商、静态 15 工具无 list_changed、Tasks 通知/查询/取消、原位审批与人工接管', async () => {
+  it('能力协商、静态 7 工具无 list_changed、Tasks 通知/查询/取消、原位审批与人工接管', async () => {
     const ctx = await startServer('')
     try {
       const proc = new McpProc(ctx.env)
@@ -209,14 +215,14 @@ describe('MCP 外围 v2 协议', () => {
       proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
       const list1 = await proc.request('tools/list', {})
       const tools1 = list1.result?.['tools'] as { name: string }[]
-      expect(tools1).toHaveLength(15)
+      expect(tools1).toHaveLength(7)
       expect(tools1.map(t => t.name)).toContain('webpage_execute')
       expect(tools1.map(t => t.name)).not.toContain('webpage_tools')
       const list2 = await proc.request('tools/list', {})
       expect(JSON.stringify(list2.result)).toBe(JSON.stringify(list1.result))
 
       // 慢调用返回任务句柄，完成推 notifications/tasks，可 tasks/get 与 tasks/result
-      const call1 = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const call1 = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
       const taskId = String(call1.result?.['taskId'] ?? '')
       expect(taskId, JSON.stringify(call1)).not.toBe('')
       expect(call1.result?.['status']).toBe('working')
@@ -231,9 +237,13 @@ describe('MCP 外围 v2 协议', () => {
       const taskResult = await proc.request('tasks/result', { taskId })
       expect(taskResult.result?.['status']).toBe('completed')
       expect(textOf(taskResult.result)).toContain('"done":true')
+      expect(taskResult.result?.['structuredContent']).toMatchObject({
+        ok: true, untrusted: true, content_trust: 'untrusted_external_data',
+        task_id: taskId, task_status: 'completed', data: { done: true },
+      })
 
       // 取消任务并推 task.failed
-      const call2 = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const call2 = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
       const cancelId = String(call2.result?.['taskId'] ?? '')
       const cancelled = await proc.request('tasks/cancel', { taskId: cancelId })
       expect(cancelled.result?.['status']).toBe('cancelled')
@@ -244,20 +254,21 @@ describe('MCP 外围 v2 协议', () => {
       expect(ctx.state.slowAborts).toBe(1)
 
       // 敏感工具原位审批：allow_once 生效
-      const uploadPromise = proc.request('tools/call', { name: 'webpage_upload', arguments: {} })
+      const uploadPromise = proc.request('tools/call', { name: 'webpage_file', arguments: { action: 'upload' } })
       const elic = await proc.waitFor(m => m.method === 'elicitation/create')
       const elicParams = elic.params as Record<string, unknown>
       expect(elicParams['mode']).toBe('form')
-      expect(String(elicParams['message'])).toContain('webpage_upload')
+      expect(String(elicParams['message'])).toContain('webpage_file')
       expect(String(JSON.stringify(elicParams['requestedSchema']))).toContain('allow_once')
       proc.respond(elic.id!, { action: 'accept', content: { decision: 'allow_once' } })
       const uploadResponse = await uploadPromise
       expect(uploadResponse.result?.['isError']).toBe(false)
       expect(textOf(uploadResponse.result)).toContain('"uploaded":1')
+      expect(uploadResponse.result?.['structuredContent']).toMatchObject({ ok: true, untrusted: true, data: { uploaded: 1 } })
       expect(ctx.state.uploadCalls).toBe(1)
 
       // 拒绝不派发
-      const deniedPromise = proc.request('tools/call', { name: 'webpage_upload', arguments: {} })
+      const deniedPromise = proc.request('tools/call', { name: 'webpage_file', arguments: { action: 'upload' } })
       const elic2 = await proc.waitFor(m => m.method === 'elicitation/create' && m.id !== elic.id)
       proc.respond(elic2.id!, { action: 'accept', content: { decision: 'deny' } })
       const deniedResponse = await deniedPromise
@@ -267,7 +278,7 @@ describe('MCP 外围 v2 协议', () => {
 
       // 人工接管原位挂起，accept 后继续执行
       ctx.state.humanHolding = true
-      const mousePromise = proc.request('tools/call', { name: 'webpage_mouse', arguments: { session_id: 'tab-1', action: 'click', ref: 'e1' } })
+      const mousePromise = proc.request('tools/call', { name: 'webpage_interact', arguments: { session_id: 'tab-1', action: 'click', ref: 'e1' } })
       const elic3 = await proc.waitFor(m => m.method === 'elicitation/create' && m.id !== elic.id && m.id !== elic2.id)
       ctx.state.humanHolding = false
       proc.respond(elic3.id!, { action: 'accept' })
@@ -294,7 +305,7 @@ describe('MCP 外围 v2 协议', () => {
       proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
       const nav = await proc.request('tools/call', { name: 'webpage_navigate', arguments: { session_id: 'tab-1', url: 'https://example.com/' } })
       expect(nav.result?.['isError']).toBe(false)
-      const call = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
       const taskId = String(call.result?.['taskId'] ?? '')
       expect(taskId).not.toBe('')
       const event = await proc.waitFor(m => m.method === 'notifications/events' && (m.params?.['name'] === 'task.completed') && ((m.params?.['data'] as Record<string, unknown> | undefined)?.['taskId'] === taskId))
@@ -321,13 +332,100 @@ describe('MCP 外围 v2 协议', () => {
       expect(init.error).toBeUndefined()
       expect(init.result?.['capabilities']).toEqual({ tools: {} })
       proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
-      const call = await proc.request('tools/call', { name: 'webpage_wait', arguments: { session_id: 'tab-1' } })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
       expect(call.result?.['taskId']).toBeUndefined()
       expect(call.result?.['isError']).toBe(false)
       expect(textOf(call.result)).toContain('"done":true')
+      expect(call.result?.['structuredContent']).toMatchObject({ ok: true, untrusted: true, data: { done: true } })
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()
+    }
+  })
+
+  it('大结果文本只留极简摘要，structuredContent 提供逐项状态且标注不可信', async () => {
+    const bigText = 'PAGE-CONTENT-'.repeat(800)
+    const ctx = await startServer('all', {
+      webpage_snapshot: makeDefinition('webpage_snapshot', async () => ({
+        transport_used: 'mixed',
+        completed: ['https://a.example/'],
+        remaining: [],
+        pages: [
+          { url: 'https://a.example/', status: 200, transport_used: 'fetch', ok: true, source: 'L0', text: bigText, content_len: bigText.length },
+          { url: 'https://b.example/', status: 403, transport_used: 'tab_escalated', ok: false, source: 'L1', error: 'forbidden', errorCode: 'HTTP_403' },
+        ],
+      })),
+    })
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18', clientInfo: { name: 'plain-client', version: '1.0' }, capabilities: {},
+      })
+      expect(init.error).toBeUndefined()
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
+      const text = textOf(call.result)
+      expect(text).toContain('https://a.example/')
+      expect(text).toContain('transport_used=fetch')
+      expect(text).toContain('status=403')
+      expect(text).toContain('errorCode=HTTP_403')
+      expect(text).not.toContain('PAGE-CONTENT-PAGE-CONTENT')
+      expect(text.length).toBeLessThan(2000)
+      const structured = call.result?.['structuredContent'] as Record<string, unknown>
+      expect(structured).toMatchObject({ ok: true, untrusted: true, content_trust: 'untrusted_external_data' })
+      expect((structured['data'] as { pages: unknown[] }).pages).toHaveLength(2)
+      expect((structured['data'] as { transport_used: string }).transport_used).toBe('mixed')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('任务句柄跨会话隔离，且网关重启后旧句柄失效不重放', async () => {
+    const ctx = await startServer('all')
+    const proc = new McpProc(ctx.env)
+    try {
+      await proc.request('initialize', {
+        protocolVersion: '2025-06-18', clientInfo: { name: 'tasks-client', version: '1.0' }, capabilities: { tasks: {} },
+      })
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
+      const taskId = String(call.result?.['taskId'] ?? '')
+      expect(taskId).not.toBe('')
+      await proc.waitFor(m => m.method === 'notifications/tasks' && m.params?.['taskId'] === taskId && m.params?.['status'] === 'completed')
+
+      const other = new McpProc(ctx.env)
+      try {
+        await other.request('initialize', {
+          protocolVersion: '2025-06-18', clientInfo: { name: 'other-session', version: '1.0' }, capabilities: { tasks: {} },
+        })
+        other.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+        const foreign = await other.request('tasks/get', { taskId })
+        expect(JSON.stringify(foreign.error ?? foreign.result)).toMatch(/任务不存在或已过期|GATEWAY_TASK_NOT_FOUND/u)
+      } finally {
+        other.child.kill()
+      }
+
+      const identity = ctx.identity
+      await ctx.server.dispose()
+      const restarted = await startServer('all', {}, identity)
+      const after = new McpProc(restarted.env)
+      try {
+        await after.request('initialize', {
+          protocolVersion: '2025-06-18', clientInfo: { name: 'after-restart', version: '1.0' }, capabilities: { tasks: {} },
+        })
+        after.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+        const stale = await after.request('tasks/result', { taskId })
+        expect(JSON.stringify(stale.error ?? stale.result)).toMatch(/任务不存在或已过期|GATEWAY_TASK_NOT_FOUND/u)
+      } finally {
+        after.child.kill()
+        restarted.restoreEnv()
+        await restarted.server.dispose()
+      }
+    } finally {
+      proc.child.kill()
+      ctx.restoreEnv()
+      try { await ctx.server.dispose() } catch {}
     }
   })
 })
@@ -376,7 +474,7 @@ describe('CLI events 命令', () => {
       while (!existsSync(sessionFile) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30))
       expect(existsSync(sessionFile)).toBe(true)
       await new Promise(resolve => setTimeout(resolve, 250))
-      const trigger = runCli(['--instance', 'inst', '--session', alias, '--json', 'call', 'webpage_download', JSON.stringify({ session_id: 'tab-1', action: 'listen' })])
+      const trigger = runCli(['--instance', 'inst', '--session', alias, '--json', 'call', 'webpage_file', JSON.stringify({ session_id: 'tab-1', action: 'listen' })])
       expect(await trigger.done).toBe(0)
       expect(await listener.done).toBe(0)
       const lines = listener.stdoutText().trim().split(/\r?\n/u).filter(line => line.trim() !== '')
@@ -465,12 +563,12 @@ describe('CLI events 命令', () => {
       const mouseAlias = 'cli-mouse-alias'
       const opened = runCli(['--instance', 'inst', '--session', mouseAlias, 'open', 'https://example.com/'])
       expect(await opened.done).toBe(0)
-      const mouse = runCli(['--instance', 'inst', '--session', mouseAlias, '--json', 'call', 'webpage_mouse', JSON.stringify({ action: 'click', ref: 'e1' })])
+      const mouse = runCli(['--instance', 'inst', '--session', mouseAlias, '--json', 'call', 'webpage_interact', JSON.stringify({ action: 'click', ref: 'e1' })])
       expect(await mouse.done).toBe(0)
       expect(ctx.state.mouseCalls).toBe(1)
       expect(mouse.stdoutText()).toContain('tab-1')
 
-      const missing = runCli(['--instance', 'inst', '--session', 'cli-no-tab', 'call', 'webpage_mouse', JSON.stringify({ action: 'click', ref: 'e1' })])
+      const missing = runCli(['--instance', 'inst', '--session', 'cli-no-tab', 'call', 'webpage_interact', JSON.stringify({ action: 'click', ref: 'e1' })])
       expect(await missing.done).toBe(1)
       expect(missing.stderrText()).toContain('需要 session_id')
     } finally {

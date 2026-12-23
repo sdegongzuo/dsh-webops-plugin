@@ -8,6 +8,7 @@ export const help = {
 Avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for a single-page DOM read, or use webpage_wait; return compact JSON only.
 navigate(url | {url?, history?:"back"|"forward"|"reload", timeoutMs?}) => {epoch,url,title,navigated}
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
+fetch(urls,{transport?:"auto"|"fetch"|"tab",headers?,maxBytes?,timeoutMs?,concurrency?,readySelector?,readyText?}?) => {pages:[{url,finalUrl?,status?,ok,transport_used:"fetch"|"tab"|"tab_escalated",escalation_reason?,title?,text?,headings?,sections?,links?,json?,content_len,timings_ms:{queue,fetch_or_nav,wait,parse},error?,retryable?}],transport_used,completed,remaining,batchId}  // 只读批量：默认 L0 浏览器态内 Fetch（继承登录态），挑战/空正文单页自动升级 L1 池化标签；返回逐项结果
 snapshot({regionRef?, geometry?}?) => {refs,text,epoch,geometry?}
 click(ref,{waitText?}?), hover(ref,{observe?,waitText?,timeoutMs?,regionRef?}?), drag(ref,{toRef?,deltaX?,deltaY?,fromX?,fromY?,toX?,toY?,observe?,regionRef?}?), hold(ref,{durationMs?,observe?}?), fill(ref,text), compose(ref,text,{steps?,cancel?,observe?,regionRef?}?), press(key,{ref?,waitText?}?)
 tap(ref,{observe?}?), longPress(ref,{durationMs?,observe?}?), swipe(ref,{toRef?,deltaX?,deltaY?,durationMs?,observe?}?), scroll({direction?,amount?,ref?}), wait({ms?,text?,goneRef?,stableMs?,timeoutMs?})

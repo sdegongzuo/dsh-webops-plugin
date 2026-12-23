@@ -48,3 +48,4 @@
 | 查交付记录、遗留问题、过程记录或安装说明 | [验收记录](docs/验收记录.md)、[遗留问题](docs/遗留问题.md)、[过程记录](docs/records/README.md)（写入前读 [过程记录管理](docs/agent-rules/过程记录.md)）、[安装说明](docs/portable-install.md) |
 
 <!-- sharp-wish: .sharp-wish/webops-local-gateway.md 未结项，上下文压缩后或续做时先用 sharp-wish 技能重读 -->
+<!-- sharp-wish: .sharp-wish/webpage-batch.md 未结项，上下文压缩后或续做时先用 sharp-wish 技能重读 -->

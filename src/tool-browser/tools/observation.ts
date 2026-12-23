@@ -734,11 +734,13 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
       read: {
         type: 'object',
         additionalProperties: false,
-        description: '首选续读：不访问页面，按字符分片读缓存正文/大纲（observation_id?,offset?,limit?≤8000）；preview/truncated/total_chars 大时先用它，勿用 execute 抓整页。',
+        description: '首选续读：不访问页面，按字符分片或按行号读缓存正文/大纲（observation_id?,offset?,limit?≤8000 或 start_line/end_line）；preview/truncated/total_chars 大时先用它，勿用 execute 抓整页。',
         properties: {
           observation_id: { type: 'integer' },
           offset: { type: 'integer' },
           limit: { type: 'integer' },
+          start_line: { type: 'integer' },
+          end_line: { type: 'integer' },
         },
       },
     },
@@ -763,6 +765,14 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
             'BROWSER_SNAPSHOT_REQUIRED',
           )
         }
+        const cachedView = cached.contentView === true ? 'content' : (cached.view ?? 'outline')
+        if (args.view !== undefined && args.view !== cachedView) {
+          throw new BrowserError(
+            `read 续读的 view="${args.view}" 与缓存视图 view="${cachedView}" 不一致；省略 view 或使用与缓存一致的 view。`,
+            'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
         const read = args.read
         if (read.observation_id !== undefined && read.observation_id !== cached.observationId) {
           throw new BrowserError(
@@ -773,7 +783,44 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
         }
         const text = cached.outline
         const total = text.length
-        const offset = read.offset ?? 0
+        const lineMode = read.start_line !== undefined || read.end_line !== undefined
+        const lines = lineMode ? text.split('\n') : undefined
+        const totalLines = lines?.length ?? 0
+        let offset = read.offset ?? 0
+        let lineRange: { start_line: number; end_line: number; total_lines: number; next_start_line?: number } | undefined
+        let limit = Math.min(read.limit ?? DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS)
+        let end: number
+        if (lineMode && lines !== undefined) {
+          const startLine = read.start_line ?? 1
+          const requestedEnd = read.end_line ?? totalLines
+          if (startLine > totalLines) {
+            throw new BrowserError(
+              `read.start_line=${String(startLine)} exceeds cached line count ${String(totalLines)}; lines are 1-based.`,
+              'BROWSER_INVALID_PARAMS',
+              { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+            )
+          }
+          const endLine = Math.min(requestedEnd, totalLines)
+          if (startLine > endLine) {
+            throw new BrowserError('read.start_line 不能大于 read.end_line', 'BROWSER_INVALID_PARAMS',
+              { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+          }
+          offset = 0
+          for (let i = 0; i < startLine - 1; i++) offset += lines[i]!.length + 1
+          end = offset
+          for (let i = startLine - 1; i < endLine; i++) end += lines[i]!.length + (i < endLine - 1 ? 1 : 0)
+          if (end - offset > MAX_SNAPSHOT_READ_CHARS) end = offset + MAX_SNAPSHOT_READ_CHARS
+          const returned = text.slice(offset, end)
+          const returnedLines = returned.split('\n').length
+          const actualEndLine = Math.min(endLine, startLine + returnedLines - 1)
+          limit = Math.max(1, end - offset)
+          lineRange = {
+            start_line: startLine,
+            end_line: actualEndLine,
+            total_lines: totalLines,
+            ...(actualEndLine < totalLines ? { next_start_line: actualEndLine + 1 } : {}),
+          }
+        } else {
         if (offset > total) {
           throw new BrowserError(
             `read.offset=${String(offset)} exceeds cached text length ${String(total)}; use the returned next_offset or offset=0.`,
@@ -781,10 +828,10 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
             { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
           )
         }
-        const limit = Math.min(read.limit ?? DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS)
-        let end = Math.min(offset + limit, total)
+        end = Math.min(offset + limit, total)
         if (end > offset && end < total
           && /[\uD800-\uDBFF]/u.test(text[end - 1]!) && /[\uDC00-\uDFFF]/u.test(text[end]!)) end -= 1
+        }
         const slice = text.slice(offset, end)
         return {
           session_id: cached.session_id,
@@ -808,7 +855,8 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
             limit,
             returned_chars: slice.length,
             total_chars: total,
-            ...(end < total ? { next_offset: end } : {}),
+            ...(lineMode ? {} : end < total ? { next_offset: end } : {}),
+            ...(lineRange !== undefined ? lineRange : {}),
             kind: cached.contentView === true ? 'content' : 'outline',
           },
         } as never

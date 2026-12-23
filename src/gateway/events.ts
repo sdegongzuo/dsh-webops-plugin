@@ -108,7 +108,7 @@ export function sanitizeSummary(tool: string, args: Record<string, unknown>): st
     : undefined
   const newTab = args['new_tab'] === true ? 'new_tab' : undefined
   const observe = args['observe'] === true ? 'observe' : undefined
-  const scroll = safeTool === 'webpage_element' && args['scroll'] === true ? 'scroll' : undefined
+  const scroll = (safeTool === 'webpage_element' || safeTool === 'webpage_snapshot') && args['scroll'] === true ? 'scroll' : undefined
   const batchClose = Array.isArray(args['session_ids']) && args['session_ids'].length > 0
     ? `batch=${String(args['session_ids'].length)}`
     : undefined
