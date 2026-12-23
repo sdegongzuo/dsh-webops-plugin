@@ -131,7 +131,7 @@ for (const kind of ['cdp','electron']) {
       expect(winner.value.name).toBe('b-tab.txt')
       expect(readFileSync(winner.value.path,'utf8')).toBe('p3-download')
       expect(waitingSettled).toBe(false)
-      expect(await waiting).toMatchObject({code:'BROWSER_EXECUTE_BUDGET_EXCEEDED'})
+      expect(await waiting).toMatchObject({code:'BROWSER_EXECUTE_SCRIPT_ERROR'})
       await provider.close(second.id)
       if (kind === 'cdp') {
         const signal = new AbortController().signal

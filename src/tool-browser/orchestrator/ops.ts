@@ -672,13 +672,17 @@ export class ScriptSessions {
           }
           const trigger = pending.get(sessionId)
           if (!trigger?.capture || trigger.token !== a) return invalid('Unknown download token')
+          const cancelOnAbort = () => { void trigger.capture?.close() }
+          stepSignal.addEventListener('abort', cancelOnAbort, { once: true })
           try {
             if (op === 'download.cancel') return
             if (!trigger.dispatched)
               throw new BrowserError('Download trigger must send input on this tab','BROWSER_INVALID_PARAMS')
+            if (stepSignal.aborted) cancelOnAbort()
             const file = await trigger.capture.result
             return save(file.bytes,file.mime,file.name)
           } finally {
+            stepSignal.removeEventListener('abort', cancelOnAbort)
             try { await trigger.capture.close() } finally {
               trigger.release?.()
               pending.delete(sessionId)

@@ -1205,6 +1205,10 @@ export class BrowserRuntime extends Service {
             if (reason !== undefined) upgrade.push({ index: i, escalated: true, reason })
           }
         }
+        // 升级页先清空 L0 空壳结果：若批次在 L1 完成前被取消，必须进入 remaining 而不是伪装成已完成。
+        for (const task of upgrade) {
+          if (task.escalated) pages[task.index] = undefined
+        }
         if (upgrade.length > 0 && !effectiveSignal.aborted) {
           const queuedAt = Date.now()
           let cursor = 0
@@ -1257,16 +1261,21 @@ export class BrowserRuntime extends Service {
         const completed: string[] = []
         const remaining: string[] = []
         const finalPages: BrowserFetchPage[] = []
+        const upgradeByIndex = new Map(upgrade.map(task => [task.index, task]))
         for (let i = 0; i < urls.length; i++) {
           const page = pages[i]
           if (page !== undefined) {
             completed.push(urls[i]!)
             finalPages.push(page)
           } else {
+            const task = upgradeByIndex.get(i)
             remaining.push(urls[i]!)
-            finalPages.push(failurePage(urls[i]!, transport === 'tab' ? 'tab' : 'fetch',
+            finalPages.push(failurePage(urls[i]!, task?.escalated === true ? 'tab_escalated' : transport === 'tab' ? 'tab' : 'fetch',
               effectiveSignal.aborted ? 'cancelled or batch budget exhausted before this page completed' : 'not started',
-              { ...zeroTimings }, { errorCode: effectiveSignal.aborted ? 'FETCH_CANCELLED' : 'FETCH_NOT_STARTED' }))
+              { ...zeroTimings }, {
+                errorCode: effectiveSignal.aborted ? 'FETCH_CANCELLED' : 'FETCH_NOT_STARTED',
+                ...(task?.reason !== undefined ? { escalation_reason: task.reason } : {}),
+              }))
           }
         }
         const used = new Set(finalPages.map(page => page.transport_used))
@@ -1310,27 +1319,38 @@ export class BrowserRuntime extends Service {
     let lastError: string | undefined
     while (!ready) {
       signal.throwIfAborted()
-      const observation = await abortable(
-        provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
-        signal,
-      )
-      if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
-      snapshot = observation
-      const text = observation.outline ?? ''
-      if (request.readyText !== undefined) {
-        ready = text.includes(request.readyText)
-        if (!ready) lastError = `readyText "${request.readyText}" not found`
-      } else if (request.readySelector !== undefined) {
+      if (request.readySelector !== undefined) {
         ready = await this.selectorReady(provider, tabId, request.readySelector, signal, owner)
         if (!ready) lastError = `readySelector "${request.readySelector}" not found`
       } else {
-        ready = !looksLikeUnreadySnapshot(observation)
-        if (!ready) lastError = 'page content is still empty or an unrendered shell'
+        const observation = await abortable(
+          provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
+          signal,
+        )
+        if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
+        snapshot = observation
+        const text = observation.outline ?? ''
+        if (request.readyText !== undefined) {
+          ready = text.includes(request.readyText)
+          if (!ready) lastError = `readyText "${request.readyText}" not found`
+        } else {
+          ready = !looksLikeUnreadySnapshot(observation)
+          if (!ready) lastError = 'page content is still empty or an unrendered shell'
+        }
       }
       if (ready) break
       const elapsed = Date.now() - waitStarted
       if (elapsed >= timeoutMs) break
       await delay(Math.min(150, Math.max(10, timeoutMs - elapsed)), undefined, { signal }).catch(() => undefined)
+    }
+    if (request.readySelector !== undefined) {
+      // selectorReady 查的是实时 DOM，早先的观察可能还是空壳；就绪后必须重新取一份快照。
+      const fresh = await abortable(
+        provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
+        signal,
+      )
+      if (fresh.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
+      snapshot = fresh
     }
     const waitMs = Date.now() - waitStarted
     if (!ready) {

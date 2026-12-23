@@ -174,3 +174,18 @@ DSH 原生直调与纯 MCP 同步统一为以下 **7 个正交工具**（全量�
 - **MCP 低税与长任务**：`structuredContent` 提供结构化数据、逐项状态、来源/失败原因、`result_id`，统一标记 `untrusted/content_trust=untrusted_external_data`；大结果文本轨只留摘要避免重复注入；`tasks/get|cancel|result` 已覆盖跨会话隔离与网关重启后旧句柄失效测试。
 - **验证证据**：`pnpm typecheck` 通过；`pnpm test` 101 passed / 2 skipped（1965 passed / 17 skipped，跳过项为需要真实 CDP/浏览器的 live 测试）；`pnpm check:tab-lease` 通过（全部变异用例 caught=true）；`node --check src/browser-electron/host.cjs` 通过。
 - **尚未验证 / 未完成**：真实 DSH 桌面客户端与纯 MCP 外部客户端交替 ≥3 次对照（已去掉“不经 run_code”限制）；20 页混合集（静态/JSON/CSR 延迟/403 升级）端到端耗时与完整度；目标模型 tokenizer 的常驻 Schema/指引/回执 Token 计量；真实登录态 SPA、弹窗/iframe、文件上传下载与人工接管 GUI 验收；`r1`/`cd24e5dd`/Helium 回放数据。故本任务保持 `working`，不删除锚点。
+
+### 2026-12-23 真实 Chrome live 验证与修复（基于 `df117aa`，已去掉“不经 run_code”限制）
+
+- **规格调整**：验收条件改为 DSH 桌面端允许经 `run_code`/PTC 调用，不再要求绕开；同步移除“不经 `run_code`”的未验项限制。
+- **真实浏览器验证**：启动本机 Chrome 159 远程调试（`DSH_CDP_ENDPOINT=http://127.0.0.1:9222`）：
+  - `src/browser-cdp/live.test.ts`：15 项全部通过（真实 Chrome CDP 的导航/快照/搜索/交互/执行/网络/控制台/上传下载/标签等）。
+  - `src/tool-browser/orchestrator/live-script.test.ts`：CDP 项通过（严格 CSP 页面三页翻页与导出、慢下载超时清理、并发下载归属、弹窗并发与关闭、接口落盘、大结果 `result_id` 续查、接管中断 <500ms 等）；Electron 项因未配置 `DSH_BROWSER_ELECTRON_PATH` 跳过。
+  - 新增 `src/browser/fetch-live.test.ts`（默认无环境变量时跳过）：真实 Chrome 20 页混合集（10 静态 + 4 JSON + 4 CSR 延迟 + 2 403 挑战升级）完整采集 20/20、`transport_used=mixed`、6 页升级 `tab_escalated`、无标签泄漏；连续 3 次通过，脚本内 `ops.fetch` 耗时 453/609/487ms（直接调用 408–887ms，全量并行负载下 940–1474ms）；L1 等待中取消返回 4 完成 + 4 `remaining`（`FETCH_CANCELLED`，`tab_escalated` + `escalation_reason=empty_content`）且关闭自建标签。
+- **live 暴露并修复的缺陷**：
+  - `ops.ts` `download.await` 单步超时/取消时未触发 capture 关闭，残留 `webops-download-*` 目录；已加 `stepSignal` abort 监听调用 `capture.close()`，finally 等待回收。
+  - `browser/index.ts` 升级 L1 的页面在取消时保留 L0 空壳结果被误算入 `completed`；已在 L1 阶段前清空升级页占位，取消时进入 `remaining` 并带 `FETCH_CANCELLED`/升级原因。
+  - `browser/index.ts` `readySelector` 命中后使用命中前的旧快照，偶发漏掉刚渲染的正文；改为 selector 就绪后重新观察快照。
+  - `live-script.test.ts` 未捕获单步超时断言对齐为 `BROWSER_EXECUTE_SCRIPT_ERROR`（与 `popup.test.ts` 及 P0-A 分类一致）。
+- **回归结果**：`pnpm typecheck` 通过；带 `DSH_CDP_ENDPOINT`/`DSH_EXECUTE_TEST_DIR` 的 `pnpm test` 104 个测试文件全部通过（1984 passed / 1 skipped，跳过项为未配置 Electron 可执行文件）；`pnpm check:tab-lease` 退出码 0。
+- **仍待补验**：真实 DSH 桌面客户端 GUI（登录态 SPA、弹窗/iframe、文件上传下载、人工接管）与纯 MCP 外部客户端交替 ≥3 次对照；目标模型 tokenizer 的常驻 Schema/指引/回执 Token 计量；`r1`/`cd24e5dd`/Helium 历史回放与固定模型对照数据。任务仍保持 `working`。
