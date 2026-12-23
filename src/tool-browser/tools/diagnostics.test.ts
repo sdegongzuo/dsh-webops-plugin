@@ -23,6 +23,9 @@ interface ExecuteView {
   result_id?: string
   schema_summary?: unknown
   folded?: boolean
+  preview?: unknown
+  query_hint?: string
+  folded_fields?: unknown
   result_state?: string
 }
 
@@ -239,7 +242,9 @@ it('首包 result_id 的文本回执附一行可抄的缓存查询示例', async
     const output = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, exec()) as unknown as ExecuteView
     expect(output.result_id).toBeTruthy()
     expect(output.folded).toBe(true)
-    expect(output.value).toMatchObject({ __folded: true, type: 'array', length: 400, query_hint: 'data.slice(0, 10)' })
+    expect(output.value).toBeUndefined()
+    expect(output.preview).toBeInstanceOf(Array)
+    expect(output.query_hint).toBe('data.slice(0, 10)')
     expect(output).not.toHaveProperty('artifacts')
     expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
     const text = renderOutputText(fixture.tool, output)

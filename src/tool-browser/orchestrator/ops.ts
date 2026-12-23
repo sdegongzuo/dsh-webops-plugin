@@ -624,7 +624,7 @@ export class ScriptSessions {
         const currentStep = (this.steps.get(main) ?? 0) + 1
         this.steps.set(main, currentStep)
         audit.op(op)
-        const [a,b,c] = args
+        const [a,b,c,d] = args
         const binding = scopes.get(sessionId)
         if (!binding) throw new BrowserError('Tab unavailable','BROWSER_TAB_NOT_HELD')
         const {update} = binding
@@ -632,7 +632,8 @@ export class ScriptSessions {
           : op.startsWith('popup.') || op.startsWith('tab.') ? 'tabs' : undefined
         if (op === 'fetch') {
           const urlsInput = typeof a === 'string' ? [a] : Array.isArray(a) ? a.map(value => string(value)) : invalid('ops.fetch expects a URL string or an array of URL strings')
-          if (urlsInput.length === 0 || urlsInput.length > 50) return invalid('ops.fetch accepts 1-50 URLs')
+          if (urlsInput.length === 0) return invalid('ops.fetch expects at least 1 URL')
+          if (urlsInput.length > 50) return invalid('ops.fetch accepts at most 50 URLs per call; split larger lists into batches of 50 (each call costs 1 op) instead of per-URL navigate/query loops')
           const opts = record(b)
           let headers: Record<string, string> | undefined
           if (opts['headers'] !== undefined) {
@@ -842,15 +843,26 @@ export class ScriptSessions {
         if (op === 'state.delete') return state.delete(string(a))
         if (op === 'state.set') {
           const next = new Map(state).set(string(a), b)
-          if (next.size > 64 || Buffer.byteLength(JSON.stringify([...next])) > 4_000_000)
-            throw new BrowserError('State quota exceeded', 'BROWSER_EXECUTE_BUDGET_EXCEEDED')
+          const keys = next.size
+          const bytes = Buffer.byteLength(JSON.stringify([...next]))
+          if (keys > 64 || bytes > 4_000_000)
+            throw new BrowserError(`State quota exceeded (keys=${keys}/64, bytes=${bytes}/4000000). Delete unused keys with ops.state.delete(key); for large data use ops.saveArtifact(name,data) or checkpoint(data).`, 'BROWSER_EXECUTE_BUDGET_EXCEEDED')
           state.set(string(a), b)
           return
         }
         if (op === 'saveArtifact') {
           const name = string(a)
-          if (c !== undefined && c !== 'csv' && c !== 'text' && c !== 'json') return invalid('Invalid format')
-          const file = this.files.save(main, c ?? 'json', b, name)
+          let format = c
+          let optionsInput = d
+          if (c !== null && typeof c === 'object') {
+            optionsInput = c
+            format = undefined
+          }
+          if (format !== undefined && format !== null && format !== 'csv' && format !== 'text' && format !== 'json') return invalid('Invalid format')
+          const options = optionsInput === undefined || optionsInput === null ? {} : record(optionsInput)
+          if (options['overwrite'] !== undefined && typeof options['overwrite'] !== 'boolean')
+            return invalid('saveArtifact overwrite must be a boolean')
+          const file = this.files.save(main, format ?? 'json', b, name, { overwrite: options['overwrite'] === true })
           audit.bytes += file.bytes
           return file
         }

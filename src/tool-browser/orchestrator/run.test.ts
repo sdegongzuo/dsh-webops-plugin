@@ -48,11 +48,15 @@ it('timeoutMs 非正数报 BROWSER_INVALID_PARAMS，覆盖轮询与 ops.wait',as
   expect(calls).toEqual([])
 })
 
-it('fetch 单步预算按第二参 timeoutMs 计算并保留放行余量，不受默认 10s 截断', () => {
+it('各类操作步骤预算覆盖操作超时并留出清理余量', () => {
   expect(resolveStepTimeoutMs('fetch', undefined, 1000)).toBe(20_000)
   expect(resolveStepTimeoutMs('fetch', { timeoutMs: 20_000 }, 1000)).toBe(25_000)
-  expect(resolveStepTimeoutMs('fetch', { timeoutMs: 60_000 }, 1000)).toBe(40_000)
-  expect(resolveStepTimeoutMs('query', { timeoutMs: 12_000 }, 1000)).toBe(12_000)
+  expect(resolveStepTimeoutMs('fetch', { timeoutMs: 60_000 }, 1000)).toBe(65_000)
+  expect(resolveStepTimeoutMs('query', { timeoutMs: 12_000 }, 1000)).toBe(13_000)
+  expect(resolveStepTimeoutMs('network.waitForResponse', { timeoutMs: 8_000 }, 1000)).toBe(9_000)
+  expect(resolveStepTimeoutMs('wait', { timeoutMs: 200 }, 1000)).toBe(1_200)
+  expect(resolveStepTimeoutMs('navigate', { timeoutMs: 30_000 }, 1000)).toBe(31_000)
+  expect(resolveStepTimeoutMs('click', { timeoutMs: 4_000 }, 1000)).toBe(6_000)
 })
 
 it('ops.fetch 的 timeoutMs 取第二参并拒绝非正值', async () => {
@@ -177,6 +181,9 @@ it('强制终止空转脚本，区分超步和无进展', async () => {
   expect(failure.message).toContain('used_ops=2/2')
   expect(failure.message).toContain('avoid long ops.wait')
   expect(failure.message).toContain('mode="page"')
+  expect(failure.message).toContain('ops.fetch')
+  expect(failure.message).toContain('1-50 URLs')
+  expect(failure.message).toContain('max_ops defaults to 100')
   await expect(runScript({ ...options, code })).rejects.toMatchObject({code:'BROWSER_EXECUTE_CIRCUIT_OPEN'})
 })
 

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EXECUTE_EXPORT_MAX_CHARS } from '../../browser/execute-limits.ts'
@@ -54,7 +54,7 @@ export class ExecuteArtifacts {
     return {path,name,sha256,mime,bytes:bytes.length}
   }
 
-  save(session: string, format: Format, value: unknown, filename?: string) {
+  save(session: string, format: Format, value: unknown, filename?: string, options: { overwrite?: boolean } = {}) {
     if (filename !== undefined && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(filename) ||
       filename.includes('..') || filename.endsWith('.') ||
       /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename))) return invalid('Invalid artifact name')
@@ -73,21 +73,39 @@ export class ExecuteArtifacts {
     if (lstatSync(bucket.dir).isSymbolicLink()) return invalid('Invalid session directory.')
     const name = filename ?? randomUUID() + '.' + ({ json: 'json', csv: 'csv', text: 'txt', binary: 'bin' })[format]
     const path = join(bucket.dir, name)
+    const result = (data: Buffer) => ({
+      path, name, mime: mimeTypes[format], bytes: data.length,
+      sha256: createHash('sha256').update(data).digest('hex'),
+      sample: format === 'binary' ? data.subarray(0, 48).toString('base64')
+        : data.subarray(0, 2000).toString().split(/\r?\n/).slice(0, 20).join('\n'),
+    })
+    if (options.overwrite === true) {
+      let priorSize: number | undefined
+      try { priorSize = statSync(path).size } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      writeFileSync(path, bytes, { mode: 0o600 })
+      if (!bucket.files.includes(path)) {
+        bucket.files.push(path)
+        bucket.bytes += bytes.length
+      } else {
+        bucket.bytes += bytes.length - (priorSize ?? 0)
+      }
+      return result(bytes)
+    }
     try {
       writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new BrowserError(`文件名 ${name} 已存在，请换一个名字。`, 'BROWSER_INVALID_PARAMS')
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        const existing = readFileSync(path)
+        if (existing.equals(bytes)) return result(existing)
+        throw new BrowserError(`文件名 ${name} 已存在，请换一个名字。同名且内容相同会直接复用；内容不同请换名，或传 {overwrite:true} 覆盖。`, 'BROWSER_INVALID_PARAMS')
+      }
       throw error
     }
     bucket.files.push(path)
     bucket.bytes += bytes.length
-    return {
-      path, name, mime: mimeTypes[format], bytes: bytes.length,
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-      sample: format === 'binary' ? bytes.subarray(0, 48).toString('base64')
-        : bytes.subarray(0, 2000).toString().split(/\r?\n/).slice(0, 20).join('\n'),
-    }
+    return result(bytes)
   }
 
   release(session: string) {

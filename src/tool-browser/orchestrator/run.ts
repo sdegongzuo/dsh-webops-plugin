@@ -34,14 +34,20 @@ export function resolveStepTimeoutMs(op: string, opts: StepBudgetOpts, inputTime
   const isNav = op === 'navigate'
   const defaultTimeout = op === 'download.await' ? 15000 : isNav ? 30000 : op === 'fetch' ? 15000 : opts?.ms ? Number(opts.ms) + 1000 : 10000
   const rawTimeout = Number(opts?.timeoutMs ?? defaultTimeout)
+  const finiteTimeout = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : defaultTimeout
+  const explicitTimeout = Number(opts?.timeoutMs)
+  const hasExplicitTimeout = opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
+    && Number.isFinite(explicitTimeout) && explicitTimeout > 0
   const holdBudget = ['hold','longPress','swipe','tap'].includes(op)
     ? Math.max(0, Number(opts?.durationMs ?? 650)) + 5000
     : 0
-  if (polling || op === 'wait' || op === 'query') return Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000))
-  if (isNav) return Math.min(60000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 30000))
+  // 外层步骤预算必须留出清理/回包时间，否则操作自身刚超时就先被步骤计时器中止。
+  if (polling || op === 'wait' || op === 'query') return Math.min(31_000, Math.max(1, finiteTimeout) + 1_000)
+  if (isNav) return Math.min(61_000, Math.max(1, finiteTimeout) + 1_000)
   // 挑战页自动放行通常需 10s 以上，且 fetch 第二参才是选项；硬编码 10s 会在放行前杀掉整批结果。
-  if (op === 'fetch') return Math.min(40_000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 15_000) + 5_000)
-  return input ? Math.max(inputTimeout, holdBudget) : 10000
+  if (op === 'fetch') return Math.max(20_000, Math.min(120_000, Math.max(1, finiteTimeout) + 5_000))
+  const waitBudget = hasExplicitTimeout ? explicitTimeout + 2_000 : 0
+  return input ? Math.max(inputTimeout, holdBudget, waitBudget) : Math.max(10_000, waitBudget)
 }
 
 type Options = {
@@ -95,7 +101,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const usedOps = Math.min(steps, options.maxOps)
       const elapsedMs = Date.now() - startedAt
       return new BrowserError(
-        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_interact(action="wait") outside.`,
+        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. Batch URLs with one ops.fetch([...urls]) call (1-50 URLs per call, counts as 1 op) instead of per-URL navigate/query loops; max_ops defaults to 100 and accepts 1-100 (raise max_ops if needed). If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_interact(action="wait") outside.`,
         'BROWSER_EXECUTE_BUDGET_EXCEEDED',
       )
     }

@@ -54,24 +54,19 @@ function fieldQueryHint(key: string, value: unknown): string {
   return access
 }
 
-export interface FoldedField {
-  __folded: true
+export interface FoldedFieldMeta {
   type: string
   length: number
   preview: unknown
-  result_id: string
   query_hint: string
 }
 
-export function foldedMarker(value: unknown, resultId: string, queryHint: string): FoldedField {
-  return {
-    __folded: true,
-    type: typeOf(value),
-    length: lengthOf(value),
-    preview: previewOf(value),
-    result_id: resultId,
-    query_hint: queryHint,
-  }
+export interface FoldExecuteResult {
+  value?: unknown
+  preview?: unknown
+  folded_fields?: Record<string, FoldedFieldMeta>
+  query_hint?: string
+  folded: boolean
 }
 
 function serializedLength(value: unknown): number {
@@ -80,53 +75,66 @@ function serializedLength(value: unknown): number {
 
 export function foldExecuteValue(
   value: unknown,
-  resultId: string,
   budget = EXECUTE_RESULT_INLINE_CHARS,
-): { value: unknown; folded: boolean } {
+): FoldExecuteResult {
   if (serializedLength(value) <= budget) return { value, folded: false }
   if (Array.isArray(value) || typeof value === 'string') {
-    return { value: foldedMarker(value, resultId, 'data.slice(0, 10)'), folded: true }
+    return { folded: true, preview: previewOf(value), query_hint: 'data.slice(0, 10)' }
   }
   if (value === null || typeof value !== 'object') {
-    return { value: foldedMarker(value, resultId, 'data'), folded: true }
+    return { folded: true, preview: previewOf(value), query_hint: 'data' }
   }
   const record = value as Record<string, unknown>
   const keys = Object.keys(record)
   if (keys.length === 0) return { value, folded: false }
   const foldedKeys = new Set<string>()
-  const build = (): Record<string, unknown> => {
+  const buildView = (): Record<string, unknown> => {
     const out: Record<string, unknown> = {}
     for (const key of keys) {
-      out[key] = foldedKeys.has(key)
-        ? foldedMarker(record[key], resultId, fieldQueryHint(key, record[key]))
-        : record[key]
+      if (!foldedKeys.has(key)) out[key] = record[key]
     }
     return out
   }
   for (const key of keys) {
     if (serializedLength(record[key]) > FOLD_FIELD_CHARS) foldedKeys.add(key)
   }
-  let view = build()
+  let view = buildView()
   if (serializedLength(view) > budget) {
     const remaining = keys
       .filter(key => !foldedKeys.has(key))
       .sort((a, b) => serializedLength(record[b]) - serializedLength(record[a]))
     for (const key of remaining) {
       foldedKeys.add(key)
-      view = build()
+      view = buildView()
       if (serializedLength(view) <= budget) break
     }
   }
-  if (serializedLength(view) > budget) {
-    return { value: foldedMarker(record, resultId, 'Object.keys(data)'), folded: true }
+  const foldedFields: Record<string, FoldedFieldMeta> = {}
+  for (const key of keys) {
+    if (!foldedKeys.has(key)) continue
+    foldedFields[key] = {
+      type: typeOf(record[key]),
+      length: lengthOf(record[key]),
+      preview: previewOf(record[key]),
+      query_hint: fieldQueryHint(key, record[key]),
+    }
   }
-  return { value: view, folded: true }
+  const firstFolded = keys.find(key => foldedKeys.has(key))!
+  const result: FoldExecuteResult = {
+    folded: true,
+    preview: previewOf(record),
+    folded_fields: foldedFields,
+    query_hint: foldedFields[firstFolded]!.query_hint,
+  }
+  if (Object.keys(view).length > 0) result.value = view
+  return result
 }
 
 export function cachedQueryHint(value: unknown): string {
   if (Array.isArray(value) || typeof value === 'string') return 'data.slice(0, 10)'
   if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>
+    if (typeof record['query_hint'] === 'string') return record['query_hint']
     if (record['__folded'] === true && typeof record['query_hint'] === 'string') return record['query_hint']
     for (const key of Object.keys(record)) {
       const field = record[key]

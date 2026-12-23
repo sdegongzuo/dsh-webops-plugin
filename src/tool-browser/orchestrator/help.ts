@@ -4,15 +4,16 @@ export const quickRef = `SDK ${SDK_VERSION} · 单页很多行也省略 mode，�
 多步交互、翻页或跨多个 URL 采集时优先查 help="script"，在单次 mode="script" 内完成循环并仅返回精简 JSON；单页提取优先默认/page 模式，脚本内避免循环长时间 stableMs 等待。中断后核对已完成项，不确定是否派发的写操作不可直接重放。`
 
 export const help = {
-  script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. max_ops 60 (max 100). Resume from verified progress only. await ops methods. log(...args), checkpoint(data), signal.
+  script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. max_ops 100 (default 100, valid 1-100); each ops call counts 1. Prefer ops.fetch([...urls]) (1-50 URLs per call, still 1 op) over per-URL navigate/query loops. Resume from verified progress only. await ops methods. log(...args), checkpoint(data), signal.
 Avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for a single-page DOM read, or use webpage_interact(action="wait"); return compact JSON only.
 navigate(url | {url?, history?:"back"|"forward"|"reload", timeoutMs?}) => {epoch,url,title,navigated}
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
-fetch(urls,{transport?:"auto"|"fetch"|"tab",headers?,maxBytes?,timeoutMs?,concurrency?,readySelector?,readyText?}?) => {pages:[{url,finalUrl?,status?,ok,transport_used:"fetch"|"tab"|"tab_escalated",escalation_reason?,title?,text?,headings?,sections?,links?,json?,content_len,timings_ms:{queue,fetch_or_nav,wait,parse},error?,retryable?}],transport_used,completed,remaining,batchId}  // 只读批量：默认 L0 浏览器态内 Fetch（继承登录态），挑战/空正文单页自动升级 L1 池化标签；返回逐项结果
+fetch(urls,{transport?:"auto"|"fetch"|"tab",headers?,maxBytes?,timeoutMs?,concurrency?,readySelector?,readyText?}?) => {pages:[{url,finalUrl?,status?,ok,transport_used:"fetch"|"tab"|"tab_escalated",escalation_reason?,title?,text?,headings?,sections?,links?,json?,content_len,timings_ms:{queue,fetch_or_nav,wait,parse},error?,retryable?}],transport_used,completed,remaining,batchId}  // 只读批量：默认 L0 浏览器态内 Fetch（继承登录态），挑战/空正文单页自动升级 L1 池化标签；1-50 个 URL/次，单 URL 失败/超时只影响该项，其余项继续返回
 snapshot({regionRef?, geometry?}?) => {refs,text,epoch,geometry?}
 click(ref,{waitText?}?), hover(ref,{observe?,waitText?,timeoutMs?,regionRef?}?), drag(ref,{toRef?,deltaX?,deltaY?,fromX?,fromY?,toX?,toY?,observe?,regionRef?}?), hold(ref,{durationMs?,observe?}?), fill(ref,text), compose(ref,text,{steps?,cancel?,observe?,regionRef?}?), press(key,{ref?,waitText?}?)
 tap(ref,{observe?}?), longPress(ref,{durationMs?,observe?}?), swipe(ref,{toRef?,deltaX?,deltaY?,durationMs?,observe?}?), scroll({direction?,amount?,ref?}), wait({ms?,text?,goneRef?,stableMs?,timeoutMs?})
-state.get(key), state.set(key,value), state.delete(key), saveArtifact(name,data,format?)
+state.get(key), state.set(key,value), state.delete(key)  // 合计最多 64 个 key / 4 MB；大数组写 checkpoint 或 saveArtifact
+saveArtifact(name,data,formatOrOptions?,{overwrite?}?)  // 同名同内容幂等复用；内容不同默认报错，可传第 3 参 {overwrite:true} 覆盖
 type Filter={urlIncludes?:string,method?:string,status?:number,resourceType?:string,sinceTs?:number}
 network.recent(filter?:Filter,{limit?}?), network.waitForResponse(filter:Filter,{timeoutMs?}?)
 network.getBody(requestId,{parseJson?,saveAs?}?)
@@ -56,5 +57,5 @@ for(const url of ['https://example.com/a','https://example.com/b']){
 }
 return out`,
   query: 'result_id + code 使用同步表达式，例如 data.filter(row=>row.active).slice(0,3)。不访问页面，不能同时传 mode、offset、limit。脚本 ops.query(fn,arg) 通过第二参数传数据，函数不共享外层变量。',
-  artifact: 'export_as: json、csv（对象数组或二维数组）、text（字符串）、binary（Base64）。指定文件名时用脚本 await ops.saveArtifact("rows.csv",rows,"csv")，勿用本地 write 替代。单文件 10 MB，会话 50 MB，释放标签后清理。',
+  artifact: 'export_as: json、csv（对象数组或二维数组）、text（字符串）、binary（Base64）。指定文件名时用脚本 await ops.saveArtifact("rows.csv",rows,"csv")，勿用本地 write 替代。同名同内容幂等复用，内容不同会明确报错（可传第 4 参 {overwrite:true}）。单文件 10 MB，会话 50 MB，释放标签后清理。',
 }

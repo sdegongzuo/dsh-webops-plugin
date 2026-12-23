@@ -89,7 +89,7 @@ describe('审查反例：query 参数与静态守卫', () => {
   it('重复文件名的 saveArtifact 报参数错误而非裸 EEXIST', async () => {
     await expect(executeScript("await ops.saveArtifact('page.json',1); await ops.saveArtifact('page.json',2)"))
       .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS',
-        message: expect.stringContaining('execute_state=threw. result_state=execution_failed. 文件名 page.json 已存在，请换一个名字。\nUntrusted progress: ') })
+        message: expect.stringContaining('execute_state=threw. result_state=execution_failed. 文件名 page.json 已存在，请换一个名字。同名且内容相同会直接复用；内容不同请换名，或传 {overwrite:true} 覆盖。') })
   })
 
   it.each([

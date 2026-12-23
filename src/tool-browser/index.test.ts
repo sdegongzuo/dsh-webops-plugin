@@ -1624,12 +1624,13 @@ describe('webpage_debug / webpage_execute', () => {
     const original = Array.from({ length: 400 }, (_, id) => ({ id, text: '🌍"\\'.repeat(30) }))
     harness.executeEnvelope = { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: original }
     const first = await definition.execute({ session_id: 's1', code: 'return rows;' }, exec()) as {
-      result_id: string; chunk: string; next_offset?: number; total_chars: number; value?: unknown
+      result_id: string; chunk: string; next_offset?: number; total_chars: number; value?: unknown;
+      preview?: unknown; query_hint?: string
     }
     expect(first.result_id).toBeTruthy()
-    expect(first.value).toMatchObject({
-      __folded: true, type: 'array', length: 400, result_id: first.result_id, query_hint: 'data.slice(0, 10)',
-    })
+    expect(first.value).toBeUndefined()
+    expect(first.preview).toBeInstanceOf(Array)
+    expect(first.query_hint).toBe('data.slice(0, 10)')
     expect(first.total_chars).toBe(JSON.stringify(original).length)
     expect(validateJsonSchemaValue(definition.output.schema, first)).toEqual([])
     expect(first.chunk).toBeUndefined()
