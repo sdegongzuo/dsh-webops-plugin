@@ -1,0 +1,196 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { afterEach, describe, expect, it } from 'vitest'
+// @ts-expect-error 纯 JS 启动器无 d.ts
+import { createDevReloadController } from '../../bin/webops-mcp-dev-reload.mjs'
+
+const tempDirs: string[] = []
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+async function waitForLog(logs: string[], predicate: (line: string) => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (logs.some(predicate)) return
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw new Error('timeout waiting for log; got=' + JSON.stringify(logs))
+}
+
+function makeWorkerSource(version: string, tools: { name: string; description: string }[], delayMs = 0): string {
+  return `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    let initialized = false;
+    rl.on('line', line => {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id,
+          result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: ${JSON.stringify(version)} } }
+        }) + '\\n');
+        return;
+      }
+      if (msg.method === 'notifications/initialized') { initialized = true; return; }
+      if (msg.method === 'tools/list') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id,
+          result: { tools: ${JSON.stringify(tools)} }
+        }) + '\\n');
+        return;
+      }
+      if (msg.method === 'tools/call') {
+        const reply = () => process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id,
+          result: { version: ${JSON.stringify(version)}, initialized, arg: msg.params?.name }
+        }) + '\\n');
+        if (${delayMs} > 0) setTimeout(reply, ${delayMs});
+        else reply();
+      }
+    });
+    rl.on('close', () => process.exit(0));
+  `
+}
+
+function createHarness(entryPath: string, watchDir: string) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const logs: string[] = []
+  const lines: Record<string, unknown>[] = []
+  let buffer = ''
+  const waiters: ((msg: Record<string, unknown>) => void)[] = []
+
+  output.on('data', chunk => {
+    buffer += chunk.toString('utf8')
+    for (;;) {
+      const idx = buffer.indexOf('\n')
+      if (idx < 0) break
+      const raw = buffer.slice(0, idx).trim()
+      buffer = buffer.slice(idx + 1)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      lines.push(parsed)
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        waiters[i]!(parsed)
+      }
+    }
+  })
+
+  const waitFor = (predicate: (msg: Record<string, unknown>) => boolean, timeoutMs = 4000) => {
+    const existing = lines.find(predicate)
+    if (existing) return Promise.resolve(existing)
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = waiters.indexOf(check)
+        if (idx >= 0) waiters.splice(idx, 1)
+        reject(new Error('timeout waiting for frame; got=' + JSON.stringify(lines)))
+      }, timeoutMs)
+      const check = (msg: Record<string, unknown>) => {
+        if (!predicate(msg)) return
+        clearTimeout(timer)
+        const idx = waiters.indexOf(check)
+        if (idx >= 0) waiters.splice(idx, 1)
+        resolve(msg)
+      }
+      waiters.push(check)
+    })
+  }
+
+  const send = (frame: Record<string, unknown>) => {
+    input.write(JSON.stringify(frame) + '\n')
+  }
+
+  const controller = createDevReloadController({
+    entryPath,
+    watchDir,
+    input,
+    output,
+    debounceMs: 60,
+    handshakeTimeoutMs: 2000,
+    oldExitTimeoutMs: 500,
+    log: (msg: string) => logs.push(msg),
+  })
+  controller.start()
+
+  return { controller, send, waitFor, lines, logs, input }
+}
+
+describe('webops-mcp dev reload launcher', () => {
+  it('注入 listChanged 能力，等待在途请求完成后热切换，并重放 initialize 且发出 tools/list_changed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'webops-dev-reload-'))
+    tempDirs.push(dir)
+    const entry = join(dir, 'mcp.js')
+    writeFileSync(entry, makeWorkerSource('v1', [{ name: 't1', description: 'old' }], 120))
+
+    const h = createHarness(entry, dir)
+    try {
+      h.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })
+      const initRes = await h.waitFor(m => m['id'] === 1)
+      expect((initRes['result'] as { capabilities: { tools: { listChanged?: boolean } } }).capabilities.tools.listChanged).toBe(true)
+
+      h.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      h.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+      await h.waitFor(m => m['id'] === 2)
+
+      // 发起一个 120ms 的在途调用，并在其执行期间更新脚本并触发重载。
+      h.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'slow' } })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      writeFileSync(entry, makeWorkerSource('v2', [{ name: 't1', description: 'new' }], 0))
+      h.controller.triggerReload()
+
+      // 重载排队期间的新请求应被缓冲并最终交给 v2 处理。
+      h.send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'after' } })
+
+      const slowRes = await h.waitFor(m => m['id'] === 3)
+      expect(slowRes['result']).toMatchObject({ version: 'v1', initialized: true, arg: 'slow' })
+
+      const changed = await h.waitFor(m => m['method'] === 'notifications/tools/list_changed')
+      expect(changed['method']).toBe('notifications/tools/list_changed')
+
+      const afterRes = await h.waitFor(m => m['id'] === 4)
+      expect(afterRes['result']).toMatchObject({ version: 'v2', initialized: true, arg: 'after' })
+      expect(h.lines.filter(m => m['id'] === 1)).toHaveLength(1)
+    } finally {
+      await h.controller.shutdown()
+    }
+  })
+
+  it('新产物损坏时回退保留旧 worker，后续修复后仍可正常重载', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'webops-dev-reload-bad-'))
+    tempDirs.push(dir)
+    const entry = join(dir, 'mcp.js')
+    writeFileSync(entry, makeWorkerSource('v1', [{ name: 't1', description: 'same' }]))
+
+    const h = createHarness(entry, dir)
+    try {
+      h.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })
+      await h.waitFor(m => m['id'] === 1)
+      h.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+      await h.waitFor(m => m['id'] === 2)
+
+      // 写入语法错误的半成品产物。
+      writeFileSync(entry, 'this is not valid js {{{')
+      h.controller.triggerReload()
+      await waitForLog(h.logs, line => line.includes('reload failed; keeping previous worker'))
+
+      h.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'still-alive' } })
+      const alive = await h.waitFor(m => m['id'] === 3)
+      expect(alive['result']).toMatchObject({ version: 'v1', arg: 'still-alive' })
+
+      // 修复为相同工具定义的新版本，不应误发 tools/list_changed。
+      writeFileSync(entry, makeWorkerSource('v2', [{ name: 't1', description: 'same' }]))
+      h.controller.triggerReload()
+      await waitForLog(h.logs, line => line.includes('reloaded MCP worker (tools_changed=false)'))
+
+      h.send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'recovered' } })
+      const recovered = await h.waitFor(m => m['id'] === 4)
+      expect(recovered['result']).toMatchObject({ version: 'v2', arg: 'recovered' })
+      expect(h.lines.some(m => m['method'] === 'notifications/tools/list_changed')).toBe(false)
+    } finally {
+      await h.controller.shutdown()
+    }
+  })
+})
