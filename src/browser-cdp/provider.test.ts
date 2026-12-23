@@ -742,7 +742,10 @@ describe('CdpBrowserProvider', () => {
   it('opens a blank tab by default and enables the Page domain', async () => {
     const session = await provider.open({})
 
-    expect(session).toEqual({ id: 'tab-1', url: 'https://example.com/', title: 'Example', epoch: 0 })
+    expect(session).toEqual({
+      id: 'tab-1', url: 'https://example.com/', title: 'Example', epoch: 0,
+      navigation: { requestedUrl: 'https://example.com/', source: 'unknown', statusKnown: false },
+    })
     expect(chrome.calls.map(call => call.method)).toContain('Page.enable')
     expect(provider.sessionCount).toBe(1)
   })

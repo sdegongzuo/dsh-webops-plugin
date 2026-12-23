@@ -230,6 +230,24 @@ export interface BrowserSession {
   readonly epoch: number
   readonly dialogGeneration?: number
   readonly dialogType?: 'alert' | 'confirm' | 'prompt' | 'beforeunload' | 'unknown'
+  readonly navigation?: BrowserNavigationResponse
+}
+
+export interface BrowserNavigationRedirect {
+  readonly url: string
+  readonly status: number
+}
+
+/** 浏览器底层统一的主文档导航响应；statusKnown=false 时必须显式按状态未知处理。 */
+export interface BrowserNavigationResponse {
+  readonly requestedUrl?: string
+  readonly finalUrl?: string
+  readonly status?: number
+  readonly statusText?: string
+  readonly statusKnown: boolean
+  readonly networkError?: string
+  readonly redirects?: readonly BrowserNavigationRedirect[]
+  readonly source?: 'network' | 'performance' | 'unknown'
 }
 
 export interface BrowserRef {
@@ -797,6 +815,7 @@ export interface BrowserFetchPage {
   readonly url: string
   readonly finalUrl?: string
   readonly status?: number
+  readonly status_unknown?: boolean
   readonly ok: boolean
   readonly transport_used: 'fetch' | 'tab' | 'tab_escalated'
   readonly escalation_reason?: string
@@ -811,6 +830,7 @@ export interface BrowserFetchPage {
   readonly links?: readonly { readonly href: string; readonly text: string }[]
   readonly json?: unknown
   readonly content_len: number
+  readonly diagnostic?: string
   readonly timings_ms: {
     readonly queue: number
     readonly fetch_or_nav: number
@@ -827,6 +847,7 @@ export interface BrowserFetchResource {
   readonly url: string
   readonly finalUrl?: string
   readonly status?: number
+  readonly status_unknown?: boolean
   readonly ok: boolean
   readonly contentType?: string
   readonly text?: string
@@ -843,6 +864,9 @@ export interface BrowserFetchResult {
   readonly transport_used?: 'fetch' | 'tab' | 'mixed'
   readonly completed?: readonly string[]
   readonly remaining?: readonly string[]
+  readonly succeeded?: readonly string[]
+  readonly failed?: readonly string[]
+  readonly not_started?: readonly string[]
   readonly batchId?: string
 }
 
@@ -982,6 +1006,8 @@ export interface BrowserProvider {
   invalidateSession?(sessionId: string): void
   needsReobserve?(sessionId: string): boolean
   hasFullObservation?(sessionId: string): boolean
+  /** 当前主文档最近一次导航响应；未接入响应采集的 provider 可省略。 */
+  navigationResponse?(sessionId: string, signal?: AbortSignal): Promise<BrowserNavigationResponse | undefined>
   close(sessionId: string): Promise<void>
   dispose?(): Promise<void>
 }

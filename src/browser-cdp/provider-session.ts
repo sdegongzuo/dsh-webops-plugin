@@ -7,6 +7,8 @@ import type { DialogTracker } from './dialog-tracker.ts'
 import type { ChallengeMemory } from './challenge-probe.ts'
 import type { AxNode } from './snapshot.ts'
 import type { IncrementalBaseline } from './incremental-snapshot.ts'
+import type { NavigationResponseTracker } from './navigation-response.ts'
+import type { BrowserNavigationResponse } from '../browser/types.ts'
 
 export type BrowserHolder = 'agent' | 'human'
 
@@ -27,9 +29,11 @@ export interface SessionState {
   readonly refs: RefRegistry
   readonly consoleCollector: ConsoleCollector
   readonly networkCollector: NetworkCollector
+  readonly navigationResponses?: NavigationResponseTracker
   readonly dirty: SessionDirtyTracker
   url: string
   title: string
+  navigation?: BrowserNavigationResponse
   lastFullObservationUrl?: string
   takeover: boolean
   holder: BrowserHolder

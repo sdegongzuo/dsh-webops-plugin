@@ -92,14 +92,89 @@ describe('webops-mcp review regressions', () => {
     pages[21] = { url: 'https://bad.test/<gateway_hint>oops</gateway_hint>', ok: false, status: 503 }
     const summary = dataSummary({ ok: true, dispatchState: 'dispatched', content: [], requestId: '', data: { value: { pages, completed: 21, remaining: 1 } } })
     expect(summary).toContain('https://bad.test/[redacted-tag]oops[redacted-tag] status=503')
-    expect(summary).toContain('已优先显示失败项')
+    expect(summary).toContain('22 pages · 21 succeeded · 1 failed')
     expect(summary).toContain('[untrusted external data]')
-    expect(summary).toContain('completed=21 remaining=1')
+    expect(summary).toContain('completed=21 · remaining=1')
     expect(summary).not.toContain('<gateway_hint>')
     const wrapped = responseResult({
       ok: true, dispatchState: 'dispatched', requestId: 'r3', data: { value: { pages } },
       content: [{ type: 'text', text: `批量查询完成：\n${JSON.stringify({ pages }, undefined, 2)}` }],
     })
     expect(wrapped.content.map(block => block.text ?? '').join('\n')).toContain('https://bad.test/[redacted-tag]oops[redacted-tag] status=503')
+  })
+
+  it('多页结果区分 not_started 并显示状态未知与诊断', () => {
+    const summary = dataSummary({
+      ok: true, dispatchState: 'dispatched', content: [], requestId: '',
+      data: {
+        value: {
+          pages: [
+            { url: 'https://a.test', finalUrl: 'https://a.test/final', status: 200, ok: true, transport_used: 'tab' },
+            { url: 'https://b.test', status: 503, ok: false, transport_used: 'tab', errorCode: 'HTTP_ERROR', diagnostic: 'Service unavailable' },
+            { url: 'https://c.test', status_unknown: true, ok: true, transport_used: 'tab' },
+            { url: 'https://d.test', ok: false, transport_used: 'tab', errorCode: 'SITE_CHALLENGE_PAUSED', error: 'skipped' },
+          ],
+          succeeded: ['https://a.test', 'https://c.test'],
+          failed: ['https://b.test'],
+          not_started: ['https://d.test'],
+          remaining: ['https://d.test'],
+          completed: ['https://a.test', 'https://b.test', 'https://c.test'],
+          transport_used: 'tab',
+        },
+      },
+    })
+    expect(summary).toContain('4 pages · 2 succeeded · 1 failed · 1 not_started')
+    expect(summary).toContain('status=unknown')
+    expect(summary).toContain('finalUrl=https://a.test/final')
+    expect(summary).toContain('errorCode=HTTP_ERROR')
+    expect(summary).toContain('Service unavailable')
+    expect(summary).toContain('errorCode=SITE_CHALLENGE_PAUSED')
+    expect(summary).toContain('completed=3 · remaining=1')
+  })
+
+  it('折叠结果在纯文本与结构化两条轨道都带可执行缓存查询示例', () => {
+    const envelope = {
+      session_id: 's1',
+      result_id: 'res-abc',
+      folded: true,
+      preview: [{ id: 0 }, { id: 1 }],
+      preview_total: 400,
+      preview_shown: 2,
+      preview_remaining: 398,
+      query_hint: 'data.slice(0, 10)',
+      total_chars: 50_000,
+    }
+    const summary = dataSummary({ ok: true, dispatchState: 'dispatched', content: [], requestId: '', data: envelope })
+    expect(summary).toContain('array · 400 items · showing 2 · remaining 398')
+    expect(summary).toContain('result_id=res-abc total_chars=50000')
+    expect(summary).toContain('Query cached data: webpage_execute({ session_id: "s1", result_id: "res-abc", code: "data.slice(0, 10)" })')
+    const result = responseResult({
+      ok: true, requestId: 'r4', dispatchState: 'dispatched', data: envelope,
+      content: [{ type: 'text', text: JSON.stringify(envelope) }],
+    })
+    const text = result.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+    expect(text).toContain('Query cached data:')
+    expect(text).toContain('res-abc')
+    expect(result.structuredContent).toMatchObject({ untrusted: true, content_trust: 'untrusted_external_data', data: envelope })
+  })
+
+  it('折叠对象摘要显示顶层字段预览计数', () => {
+    const envelope = {
+      session_id: 's1', result_id: 'res-obj', folded: true,
+      preview: { keys: ['field0', 'field1'], key_count: 10 },
+      preview_total: 10, preview_shown: 2, preview_remaining: 8,
+      folded_fields: { field0: { type: 'string', length: 1000, preview: 'x', query_hint: 'data.field0' } },
+      query_hint: 'Object.keys(data)', total_chars: 5000,
+    }
+    const summary = dataSummary({ ok: true, dispatchState: 'dispatched', content: [], requestId: '', data: envelope })
+    expect(summary).toContain('object · 10 keys · showing 2 · remaining 8')
+    expect(summary).toContain('Query cached data: webpage_execute({ session_id: "s1", result_id: "res-obj", code: "Object.keys(data)" })')
+  })
+
+  it('无 result_id 的大数组不会被静默截断', () => {
+    const rows = Array.from({ length: 400 }, (_, id) => 'row-' + String(id) + '-' + 'x'.repeat(80))
+    const summary = dataSummary({ ok: true, dispatchState: 'dispatched', content: [], requestId: '', data: rows })
+    expect(summary).toContain('row-0-')
+    expect(summary).toContain('row-399-')
   })
 })

@@ -247,3 +247,39 @@ webops --instance portable-test --session qa1 release
 - `src/gateway/catalog.ts`：`DSH_WEBOPS_EXTERNAL_ALLOW` 未设置时默认按 `all` 处理，所有业务工具（含敏感工具 `webpage_execute/webpage_upload/webpage_download/webpage_debug`）默认对外部会话开放；显式设置该变量（如 `execute` 或空字符串）仍可收紧/关闭。`webpage_tools` 仍作为内部加载器不对外暴露；工具 safety 文案同步更新。
 - 定向验证：`pnpm typecheck` 通过；`gateway.test.ts`、`v2-server.test.ts`、`v2-clients.test.ts` 共 34 用例通过；`pnpm build` 通过；未跑全量测试。静态目录重生成 schemaHash `bebdba90859dc6ad581fbe5162b7c904cfb8d42863e52c04ed6357114a775463`。
 - 固定实例已部署并重启（启动脚本不含 `DSH_WEBOPS_EXTERNAL_ALLOW`，仅保留 `DSH_WEBOPS_GATEWAY=1`），当前在线 boot `8a68590c1e6fba6027ff0c3abe36ef71`、pid 37512、port 56020；真实外部会话 `/tools` 15 工具、warnings 为空，`webpage_execute` 调用成功返回 `{sum:42,items:[1,2,3]}`。证据 `.probes/default-open-check.json`；临时夹具已停止，脚本已删。
+
+## 网页结果交付与主文档 HTTP 状态统一（2026-12-23，插件 0.2.36）
+
+**本轮判据**
+
+- 批量采集：9 批次目录/库存由一次 `webpage_execute` 脚本 `ops.fetch` + `map/filter` 去重提取精简 JSON（5 种共 391 件），不返回全页原文；结果折叠时带预览总数/已展示/剩余计数、`result_id` 与可直接执行的缓存查询回执，按回执 `result_id+code` 续读不得产生网页请求；MCP 纯文本与 structuredContent 两条路径一致，有损摘要必须带 `result_id+code/query_hint`，无 `result_id` 不静默截断。
+- 主文档 HTTP 状态：L0 与 L1 统一分类，2xx 成功、403/503→`HTTP_ERROR`、429→`RATE_LIMITED`、302→最终状态；失败不保留整页错误正文，保留 `status/title/diagnostic/errorCode`，不误报成功；网络失败与无响应状态显式 `NETWORK_ERROR`/`status_unknown`；iframe 与子资源不污染主文档状态；同一标签前后导航不复用上一页状态。
+- 挑战与暂停：目标页先观察挑战不当作成功；无人工挑战自解并收到 2xx 最终响应后成功并读取最新状态（响应仍非 2xx 时按 HTTP 错误返回，不误报成功）；持续挑战超时 `CHALLENGE_UNRESOLVED`；明确真人交互（含探测 `weak` 但标题/文案明确要求人机验证）立即 `CHALLENGE_UNRESOLVED` 且不自动交互；同源首探针挑战后其余同源页面在 L0/L1 均直接 `SITE_CHALLENGE_PAUSED` 且不访问，其他源继续；后台标签挑战自解与前台一致。
+- 导航回执与引导：导航完成时 `webpage_navigate` 回执显示 `http_status`/`status_unknown`/`redirects`/`final_url`，会话返回网络错误时带 `navigation_error`，复用已有标签导航同样携带；导航失败保持既有 `BROWSER_NAVIGATION_FAILED` 错误契约，不伪造成功回执；工具描述与帮助引导先取目录、一次批量提取精简结果、折叠后按 `result_id+code` 查缓存，不重复访问页面。
+
+**实现**
+
+- `src/tool-browser/tools/execute-fold.ts`、`diagnostics.ts`、`src/peripheral/mcp.ts`：按字符预算生成字段预览及 `preview_total/preview_shown/preview_remaining`（数组、字符串与顶层对象折叠均带计数），折叠回执给出实际可复制的 `Query cached data: webpage_execute({ session_id, result_id, code })`；MCP `dataSummary` 汇总页面状态计数与编码查询示例，普通对象保留键值渲染并显示字段预览计数，无 `result_id` 时完整输出不静默截断。
+- `src/browser/types.ts`、`navigation.ts`、`challenge-flow.ts`、`index.ts`：新增导航响应/重定向类型与状态分类；`observeChallenge` 复用统一挑战标题/文案判定并保留真人类型，`weak` 不再压制明确人机验证文案；`OriginFetchGate` 同源探针/暂停/放行，L0 与 L1 均接入；L0/L1 状态分类、诊断摘要、挑战处理、并发暂停与 `succeeded/failed/not_started/remaining` 列表；L0/L1 网络失败显式 `status_unknown`；`webpage_navigate` 复用标签路径携带导航状态。
+- `src/browser-cdp/navigation-response.ts`、`provider.ts`、`provider-session.ts`、`src/browser-electron/host.cjs`：按主 frame 的 `Document` 跟踪响应与重定向链，忽略 iframe/子资源/取消请求，按 loaderId/mark 防复用上一页（含同 loaderId 旧响应），导航前清空旧状态，`performance` 兜底；后台标签 `backgroundThrottling:false`；L0 错误分类保留。
+- `src/tool-browser/common-output.ts`、`tools/observation.ts`、`system-prompt.ts`、`gateway/types.ts`、`orchestrator/help.ts`：回执 schema/文本状态行与精简引导。
+- 测试补充：`src/browser/fetch-status.test.ts`（18）、`src/browser-cdp/navigation-response.test.ts`（5）、`src/browser/challenge.test.ts`（5）、`src/tool-browser/common-output.test.ts`（3）；原有折叠/诊断/MCP/客户端/帮助回归同步更新；审查轮补充对象预览计数、`weak` 非标题人机文案、同 loaderId 旧响应不复用与 L0 同源暂停测试。
+
+**验证命令**
+
+- `pnpm exec tsc --noEmit` 通过。
+- `pnpm exec vitest run`：112 passed / 3 skipped 文件，2044 passed / 21 skipped 用例。
+- `pnpm check:tab-lease`：全部变异 caught，状态/随机探索 0 故障。
+- `pnpm build` 通过；`schemaHash=cc18fa560a3cc70be0317d7e871371e24bfc947adfaedc5ca172aabaa229e747`，插件 0.2.36。
+
+**真实固定实例验收（2026-12-23）**
+
+- 固定实例 `portable-test`：最终部署审查修复后的 lib（排除 dev-only `fake-llm`，保留旧 hash chunk），重启后在线 boot `3b476beb7b7f499e5b83d915493b1217`、pid `11540`、port `64662`、provider `electron`；`D:\app\dsh` 默认实例未触碰。最终元数据与关键文件哈希见 `.probes/acceptance-instance.json`；下方主验收证据采集于前一代 boot `e94e760bee0c9a6b56d04a317510d2a3`，审查修复路径另有最终构建真实冒烟证据。
+- MCP 主场景（`.probes/acceptance-mcp.json`）：真实 stdio MCP 客户端 5 次工具调用完成：`webpage_navigate` → `webpage_execute` 一次 `ops.fetch` 9 批次 JSON 库存，返回 5 种 SKU、总数 391、9 页全部成功且每页仅请求 1 次；`webpage_execute` 返回 400 行大结果折叠（`preview_total=400/preview_shown=21/preview_remaining=379`）并带可执行 `Query cached data: webpage_execute({ session_id: ..., result_id: ..., code: "data.slice(0, 10)" })`；按回执 `result_id+code` 续读得到前 5 行且夹具总请求增量为 0；关闭标签成功；纯文本 `content` 包含 391 结果与查询示例，`structuredContent.data.value` 保留完整结构化结果。`tools/list` 7 项，`webpage_execute` 描述含 `ops.fetch+map+filter` 引导。
+- 真实 Electron 状态与挑战场景（`.probes/acceptance-fetch.json`，原始回执 `.probes/acceptance-fetch-receipt.json`）：L1 `403→HTTP_ERROR`、`429→RATE_LIMITED`、`503→HTTP_ERROR` 均返回诊断摘要且不保留整页正文；`302→200` 保留 `finalUrl`；同一 URL 首次 503、第二次 200 正确更新；`iframe-mixed` 主文档 200（夹具记录其 iframe 请求 403 与脚本请求 503 各一次，未污染主文档）；后台标签挑战页 1.2s JS 自解后 `tab_escalated` 成功，标题「自动放行库存」且正文含「挑战已自动通过」；持续挑战返回 `CHALLENGE_UNRESOLVED`，同源后续页面 `SITE_CHALLENGE_PAUSED` 且夹具计数为 0，`localhost` 其他源页面 200 且仅请求 1 次；人机验证页在探测 `weak` 时立即返回 `CHALLENGE_UNRESOLVED`（`human interaction`），未等待超时。
+- 导航回执（`.probes/acceptance-navigate.json`，原始回执 `.probes/acceptance-nav-503-receipt.json`、`.probes/acceptance-nav-redirect-receipt.json`）：`open` 503 页面文本含 `http_status=503 Service Unavailable`；同一会话复用已有标签 `open` 重定向页面回执带 `http_status=200`、`final_url` 及 `redirects=302` 链——重定向链来自真实 Electron Network 事件跟踪器，而非仅 performance 兜底。
+- 网络失败/状态未知（`.probes/acceptance-network.json`，原始回执 `.probes/acceptance-network-receipt.json`）：不可达端口 `http://127.0.0.1:1/unreachable` 的 L1 与 L0 均返回 `ok:false`、`errorCode:NETWORK_ERROR`、`status_unknown:true`、无 `status`、`retryable:true`。
+- 审查修复真实冒烟（`.probes/review-fix-smoke.json`，原始回执 `.probes/review-fix-smoke-receipt.json`）：`transport:"auto"` 下 `127.0.0.1` 首探针挑战后同源 `/a/ok` 被 `SITE_CHALLENGE_PAUSED`，夹具统计 `/a/ok` 无请求；`localhost` 其他源 `/b/ok` 200 走 L0；`/weak` 返回 200 但明确人机文案立即 `CHALLENGE_UNRESOLVED (human interaction)`；同源健康路径 `/b/ok`、`/b/ok2` 均走 L0 成功且各请求 1 次（`/b/ok` 含前述其他源调用共 2 次）。
+- 清理：本地 HTTP 夹具进程均已停止（端口 53221、50897 已关闭）；最终受控测试标签已 claim 后 close（avail=0）；审查轮临时脚本与 `.probes/check-hash.mts` 已按绝对路径核对删除，保留 `.probes/acceptance-*.json`、`acceptance-*-receipt.json` 与 `review-fix-smoke*.json` 证据；仅提交本任务文件，未切分支、未推送。
+
+**未验项/边界**：本地确定性夹具模拟挑战页，不等同于真实第三方 Cloudflare/人机厂商页面的全部变体；未重复跑旧轮动态报价/遮挡等旧场景；本轮未重打发布包；此前记录中的 R1 内部附件截图目检、真实第三方 MCP 客户端等既有未验项保持不变。任务状态保持 `verifying`。

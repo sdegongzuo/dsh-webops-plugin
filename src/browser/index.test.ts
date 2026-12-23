@@ -1253,6 +1253,20 @@ describe('open 复用本对话已有标签（档 2）', () => {
     await browser.dispose()
   })
 
+  it('open(B) 复用并导航时回执携带主文档导航状态', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const first = await browser.open({ url: 'https://example.com/a' }, ALICE)
+    provider.navigationResponse = async () => ({
+      finalUrl: 'https://example.com/b', status: 200, statusText: 'OK', statusKnown: true, source: 'network',
+    })
+
+    const second = await browser.open({ url: 'https://example.com/b' }, ALICE)
+
+    expect(second.id).toBe(first.id)
+    expect(second.navigation).toMatchObject({ finalUrl: 'https://example.com/b', status: 200, statusKnown: true })
+    await browser.dispose()
+  })
+
   it('open(同 URL)：不重复导航，但仍激活并重拍快照（回执是这次观察到的值）', async () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/same' }, ALICE)

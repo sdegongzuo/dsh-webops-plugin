@@ -129,6 +129,9 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   logs_truncated?: boolean
   folded?: boolean
   preview?: SerializableJson
+  preview_total?: number
+  preview_shown?: number
+  preview_remaining?: number
   folded_fields?: SerializableJson
   query_hint?: string
   result_state?: 'inline' | 'cached' | 'no_return_value' | 'execution_failed'
@@ -148,6 +151,9 @@ function storeCachedExecute<T extends ExecuteOutput>(
     ...base,
     ...(folded.value !== undefined ? { value: folded.value as SerializableJson } : {}),
     ...(folded.preview !== undefined ? { preview: folded.preview as SerializableJson } : {}),
+    ...(folded.preview_total !== undefined ? { preview_total: folded.preview_total } : {}),
+    ...(folded.preview_shown !== undefined ? { preview_shown: folded.preview_shown } : {}),
+    ...(folded.preview_remaining !== undefined ? { preview_remaining: folded.preview_remaining } : {}),
     ...(folded.folded_fields !== undefined ? { folded_fields: folded.folded_fields as unknown as SerializableJson } : {}),
     ...(folded.query_hint !== undefined ? { query_hint: folded.query_hint } : {}),
     result_id, total_chars, folded: folded.folded, result_state: 'cached',
@@ -385,8 +391,10 @@ function formatExecuteOutput(value: ExecuteOutput): string {
     notes.unshift('This command navigated the page: every ref from earlier snapshots is now invalid — run webpage_snapshot again.')
   }
   if (value.truncated) notes.unshift(`The returned value reached the absolute size limit and was truncated${value.original_chars !== undefined ? ` (original_chars=${value.original_chars}, returned_chars=${value.returned_chars})` : ''}.`)
-  if (value.folded === true) notes.unshift('Large result folded by field: oversized fields are omitted from value (never replaced by a marker object); see preview/folded_fields and query cached data with result_id + code (expression over data); no page code runs again.')
+  if (value.folded === true) notes.unshift('Large result folded by field: oversized fields are omitted from value (never replaced by a marker object); see preview/folded_fields for complete entries within the preview budget and query the full cached data with result_id + code; no page code runs again.')
   const continuation = value.result_id === undefined ? '' : `result_id=${value.result_id}, offset=${value.offset}, total_chars=${value.total_chars}${value.next_offset !== undefined ? `, next_offset=${value.next_offset}. Continue with webpage_execute({session_id, result_id, offset: next_offset}); concatenate JSON chunks. No code will run again.` : '. End of cached JSON result.'}`
+  const queryHint = value.query_hint ?? cachedQueryHint(payload ?? value.schema_summary)
+  const queryExample = value.result_id === undefined ? '' : `Query cached data: webpage_execute({ session_id: ${JSON.stringify(value.session_id)}, result_id: ${JSON.stringify(value.result_id)}, code: ${JSON.stringify(queryHint)} })`
   const changed = value.page_changed === undefined ? '' : `\n${formatPageChanged(value.page_changed)}\n`
   const artifactLines = value.artifacts !== undefined && value.artifacts.length > 0
     ? ['', ...formatSavedArtifacts(value.artifacts)] : []
@@ -402,10 +410,10 @@ function formatExecuteOutput(value: ExecuteOutput): string {
       ? `${value.method} cached JSON on session_id=${value.session_id}`
       : `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
     changed,
-    ...(value.schema_summary !== undefined || (value.folded === true && value.result_id !== undefined)
+    ...(value.result_id !== undefined && (value.schema_summary !== undefined || value.folded === true)
       ? [
         `result_id=${String(value.result_id)}, total_chars=${String(value.total_chars)}. Query with result_id + code (expression over data), or read from offset=0.`,
-        `Query cached data: webpage_execute({ session_id, result_id, code: ${JSON.stringify(value.query_hint ?? cachedQueryHint(payload ?? value.schema_summary))} })`,
+        queryExample,
       ]
       : continuation !== '' ? [continuation, ''] : []),
     value.artifact !== undefined ? JSON.stringify(value.artifact) :
@@ -414,6 +422,9 @@ function formatExecuteOutput(value: ExecuteOutput): string {
         ? JSON.stringify({
           ...(value.value !== undefined ? { value: value.value } : {}),
           ...(value.preview !== undefined ? { preview: value.preview } : {}),
+          ...(value.preview_total !== undefined ? { preview_total: value.preview_total } : {}),
+          ...(value.preview_shown !== undefined ? { preview_shown: value.preview_shown } : {}),
+          ...(value.preview_remaining !== undefined ? { preview_remaining: value.preview_remaining } : {}),
           ...(value.folded_fields !== undefined ? { folded_fields: value.folded_fields } : {}),
         })
         : (rendered ?? 'null'))
@@ -528,6 +539,9 @@ const EXECUTE_OUTPUT_SCHEMA = {
     navigated: { type: 'boolean', required: true },
     value: { type: 'json' },
     preview: { type: 'json' },
+    preview_total: { type: 'integer' },
+    preview_shown: { type: 'integer' },
+    preview_remaining: { type: 'integer' },
     folded_fields: { type: 'json' },
     query_hint: { type: 'string' },
     truncated: { type: 'boolean', required: true },
@@ -854,7 +868,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'Run multi-step async JS / batch DOM & multi-URL actions（多页采集、2-hop 溯源与批量处理首选入口）：async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。单页提取优先 mode=page（大结果用result_id+code）；mode=script 用于跨动作/跨URL/多页批量（内置 ops.fetch 双通道并发：静态/API 走 L0，反爬/空壳自动升级 L1，支持 transport/readySelector/readyText/maxBytes/timeoutMs；ops.navigate/ops.wait）、页内原子循环/续传（先看 help=script），避免循环长时间 ops.wait；长文本用 webpage_snapshot(read)。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
+      'Run multi-step async JS / batch DOM & multi-URL actions（多页采集、2-hop 溯源与批量处理首选入口）：先取目录，再用一次 mode=script 内的 async 函数体完成批量读取、提取、筛选、去重并 return 普通 JSON（help=script 提供 ops.fetch+map+filter 示例）；不要直接返回全部页面原文，优先就地只返回目标字段；结果折叠/截断时按 result_id+code 查缓存，不要重复访问页面。单页提取优先 mode=page（大结果用result_id+code）；mode=script 用于跨动作/跨URL/多页批量（内置 ops.fetch 双通道并发：静态/API 走 L0，反爬/空壳自动升级 L1，支持 transport/readySelector/readyText/maxBytes/timeoutMs；ops.navigate/ops.wait）、页内原子循环/续传（先看 help=script），避免循环长时间 ops.wait；长文本用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },

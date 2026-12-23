@@ -233,57 +233,209 @@ export function structuredContentFor(response: GatewayInvokeResponse): Record<st
   }
 }
 
-export function dataSummary(response: GatewayInvokeResponse): string {
-  const root = response.data
-  const envelope = root !== null && typeof root === 'object' && !Array.isArray(root)
-    ? root as Record<string, unknown> : undefined
-  const value = envelope?.['value'] ?? root
-  const data = Array.isArray(value) && value.length > 0 && value.every(p => p && typeof p === 'object' && typeof p.url === 'string' && typeof p.ok === 'boolean')
-    ? { pages: value, completed: value.length } : value
-  if (data === null || data === undefined) return ''
-  const safe = (value: unknown): string => neutralizeGatewayHintTags(String(value))
-  const resume = envelope?.['result_id'] === undefined || data === root ? '' :
-    '\nresult_id=' + safe(envelope['result_id']) + ' query_hint=' + safe(envelope['query_hint'] ?? 'data')
-  const finish = (value: string): string => `[untrusted external data]\n${neutralizeGatewayHintTags(value)}${resume}`
-  if (typeof data !== 'object') return finish(truncateText(safe(data), 1200))
-  if (Array.isArray(data)) {
-    const selected = data.length <= 8 ? data : [...data.slice(0, 7), data[data.length - 1]]
-    const serialized = JSON.stringify(selected)
-    return finish(data.length <= 8 ? truncateText(serialized, 1200) : `array: ${data.length} items (first 7 and last)\n${truncateText(serialized, 1000)}`)
+const DELIVERY_TEXT_BUDGET = 18_000
+
+function compactJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? 'undefined'
+  } catch {
+    return '[unserializable]'
   }
-  const record = data as Record<string, unknown>
-  if (Array.isArray(record['pages'])) {
-    const pages = record['pages'] as Record<string, unknown>[]
-    const count = (value: unknown): string => Array.isArray(value) ? String(value.length) : typeof value === 'number' ? String(value) : '0'
-    const lines = [`ok=${String(response.ok)} transport_used=${String(record['transport_used'] ?? '')} completed=${count(record['completed'])} remaining=${count(record['remaining'])}`]
-    const failedPages = pages.filter(page => page !== null && typeof page === 'object'
-      && ((page as Record<string, unknown>)['ok'] === false || (page as Record<string, unknown>)['error'] !== undefined))
-    const selectedPages = pages.length <= 20
-      ? pages
-      : [...failedPages.slice(0, 20), ...pages.filter(page => !failedPages.includes(page)).slice(0, Math.max(0, 20 - failedPages.length))]
-    for (const page of selectedPages) {
-      const item = page !== null && typeof page === 'object' ? page : {}
-      lines.push(`- ${safe(item['url'] ?? '')} status=${safe(item['status'] ?? '')} transport_used=${safe(item['transport_used'] ?? '')} ok=${safe(item['ok'] ?? '')}${item['source'] === undefined ? '' : ` source=${safe(item['source'])}`}${item['error'] === undefined ? '' : ` error=${safe(item['error'])}`}${item['errorCode'] === undefined ? '' : ` errorCode=${safe(item['errorCode'])}`}${item['result_id'] === undefined ? '' : ` result_id=${safe(item['result_id'])}`}${item['content_len'] === undefined ? '' : ` content_len=${safe(item['content_len'])}`}`)
+}
+
+function clipDeliveryText(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function countField(value: unknown): string {
+  if (Array.isArray(value)) return String(value.length)
+  if (typeof value === 'number') return String(value)
+  return '0'
+}
+
+function renderGenericRows(items: readonly unknown[]): string[] {
+  const primitive = items.every(item => item === null || typeof item !== 'object')
+  if (primitive) return [compactJson(items)]
+  return items.map((item, index) => `${String(index + 1)}  ${compactJson(item)}`)
+}
+
+function renderGenericRecord(record: Record<string, unknown>): string[] {
+  const entries = Object.entries(record).filter(([, value]) => value !== undefined)
+  const lines = entries.map(([key, value]) => {
+    if (typeof value === 'string') return `${key}: ${value}`
+    if (value === null || typeof value !== 'object') return `${key}: ${String(value)}`
+    return `${key}: ${compactJson(value)}`
+  })
+  if (lines.join('\n').length <= DELIVERY_TEXT_BUDGET) return lines
+  return [compactJson(record)]
+}
+
+function renderPageRow(page: unknown): string {
+  const item = isRecord(page) ? page : {}
+  const safe = (value: unknown): string => neutralizeGatewayHintTags(String(value))
+  const status = item['status'] !== undefined
+    ? safe(item['status'])
+    : item['status_unknown'] === true ? 'unknown' : ''
+  const parts = [`- ${safe(item['url'] ?? '')}`, `status=${status}`]
+  if (typeof item['finalUrl'] === 'string' && item['finalUrl'] !== item['url']) parts.push(`finalUrl=${safe(item['finalUrl'])}`)
+  parts.push(`transport_used=${safe(item['transport_used'] ?? '')}`, `ok=${safe(item['ok'] ?? '')}`)
+  if (item['source'] !== undefined) parts.push(`source=${safe(item['source'])}`)
+  if (item['escalation_reason'] !== undefined) parts.push(`escalation_reason=${safe(item['escalation_reason'])}`)
+  if (item['errorCode'] !== undefined) parts.push(`errorCode=${safe(item['errorCode'])}`)
+  if (item['error'] !== undefined) parts.push(`error=${safe(item['error'])}`)
+  if (item['title'] !== undefined && String(item['title']).length > 0) parts.push(`title=${safe(item['title'])}`)
+  if (item['content_len'] !== undefined) parts.push(`content_len=${safe(item['content_len'])}`)
+  const previewSource = typeof item['text'] === 'string' && item['text'].length > 0
+    ? item['text']
+    : typeof item['diagnostic'] === 'string' && item['diagnostic'].length > 0 ? item['diagnostic'] : undefined
+  if (previewSource !== undefined) {
+    const preview = clipDeliveryText(previewSource.replace(/\s+/gu, ' ').trim(), 120)
+    if (preview.length > 0) parts.push(`preview=${neutralizeGatewayHintTags(JSON.stringify(preview))}`)
+  }
+  return parts.join(' ')
+}
+
+function renderPagesSummary(source: Record<string, unknown>, previewPages: readonly unknown[] | undefined, total: number, shown: number, remaining: number): string[] {
+  const safe = (value: unknown): string => neutralizeGatewayHintTags(String(value))
+  const pages = Array.isArray(source['pages']) ? source['pages'] : undefined
+  const allPages = previewPages ?? pages ?? []
+  const succeededCount = Array.isArray(source['succeeded']) ? source['succeeded'].length : pages !== undefined ? pages.filter(page => isRecord(page) && page['ok'] === true).length : allPages.filter(page => isRecord(page) && page['ok'] === true).length
+  const failedCount = Array.isArray(source['failed']) ? source['failed'].length : pages !== undefined ? pages.filter(page => isRecord(page) && page['ok'] === false).length : allPages.filter(page => isRecord(page) && page['ok'] === false).length
+  const notStartedCount = Array.isArray(source['not_started']) ? source['not_started'].length : Array.isArray(source['remaining']) ? source['remaining'].length : Math.max(0, remaining)
+  const header = [
+    `${String(total)} pages`,
+    `${String(succeededCount)} succeeded`,
+    `${String(failedCount)} failed`,
+    ...(notStartedCount > 0 ? [`${String(notStartedCount)} not_started`] : []),
+    ...(source['transport_used'] !== undefined ? [`transport_used=${safe(source['transport_used'])}`] : []),
+    ...(source['completed'] !== undefined ? [`completed=${countField(source['completed'])}`] : []),
+    ...(source['remaining'] !== undefined ? [`remaining=${countField(source['remaining'])}`] : []),
+  ].join(' · ')
+  const lines = [header]
+  for (const page of allPages) lines.push(renderPageRow(page))
+  if (shown < total) lines.push(`… showing ${String(shown)} of ${String(total)} entries; ${String(Math.max(0, total - shown))} remaining; use result_id + code to query the rest.`)
+  return lines
+}
+
+function renderFoldedFieldsSummary(value: Record<string, unknown> | undefined, foldedFields: Record<string, unknown>, preview: unknown, total?: number, shown?: number, remaining?: number): string[] | undefined {
+  const pagesField = isRecord(foldedFields['pages']) ? foldedFields['pages'] : undefined
+  if (pagesField !== undefined || (value !== undefined && Array.isArray(value['pages']))) {
+    const source: Record<string, unknown> = { ...(value ?? {}) }
+    if (pagesField !== undefined) {
+      source['pages'] = pagesField['preview']
+      const fieldTotal = typeof pagesField['length'] === 'number' ? pagesField['length'] : Array.isArray(pagesField['preview']) ? pagesField['preview'].length : 0
+      const items = Array.isArray(pagesField['preview']) ? pagesField['preview'] : []
+      const fieldShown = typeof pagesField['shown'] === 'number' ? pagesField['shown'] : items.length
+      const fieldRemaining = typeof pagesField['remaining'] === 'number' ? pagesField['remaining'] : Math.max(0, fieldTotal - fieldShown)
+      for (const key of ['succeeded', 'failed', 'remaining', 'not_started', 'completed']) {
+        if (source[key] === undefined && isRecord(foldedFields[key]) && typeof foldedFields[key]['length'] === 'number') {
+          source[key] = new Array(Math.max(0, Number(foldedFields[key]['length']))).fill(null)
+        }
+      }
+      return renderPagesSummary(source, items, fieldTotal, fieldShown, fieldRemaining)
     }
-    if (pages.length > 20) lines.push(`… 共 ${String(pages.length)} 项；已优先显示失败项`)
-    return finish(lines.join('\n'))
+    const pages = Array.isArray(value?.['pages']) ? value['pages'] : []
+    return renderPagesSummary(value ?? {}, pages, pages.length, pages.length, 0)
+  }
+  if (Array.isArray(preview) && total !== undefined) {
+    const lines = [`array · ${String(total)} items${shown !== undefined ? ` · showing ${String(shown)}` : ''}${remaining !== undefined && remaining > 0 ? ` · remaining ${String(remaining)}` : ''}`]
+    for (let i = 0; i < preview.length; i++) lines.push(`${String(i + 1)}  ${compactJson(preview[i])}`)
+    return lines
+  }
+  if (typeof preview === 'string' && foldedFields !== undefined && Object.keys(foldedFields).length === 0) {
+    return [`string · ${String(total ?? preview.length)} chars${remaining !== undefined && remaining > 0 ? ` · showing ${String(shown ?? preview.length)} · remaining ${String(remaining)}` : ''}`, compactJson(preview)]
+  }
+  if (preview !== undefined && !Array.isArray(preview) && (value === undefined || value === null) && Object.keys(foldedFields).length === 0) {
+    return [compactJson(preview)]
   }
   const lines: string[] = []
-  for (const [key, value] of Object.entries(record)) {
-    if (value === undefined) continue
-    if (typeof value === 'string') {
-      lines.push(`${safe(key)}: ${value.length <= 200 ? safe(value) : `${safe(value.slice(0, 180))}… (${String(value.length)} chars)`}`)
-    } else if (Array.isArray(value)) {
-      lines.push(`${key}: ${value.length <= 4 ? truncateText(JSON.stringify(value), 300) : `[${String(value.length)} items]`}`)
-    } else if (value !== null && typeof value === 'object') {
-      const text = JSON.stringify(value)
-      lines.push(`${key}: ${text.length <= 300 ? text : `${text.slice(0, 280)}…`}`)
-    } else {
-      lines.push(`${key}: ${String(value)}`)
-    }
-    if (lines.length >= 24) { lines.push('…'); break }
+  if (preview !== undefined && !Array.isArray(preview) && total !== undefined) {
+    lines.push(`object · ${String(total)} keys${shown !== undefined ? ` · showing ${String(shown)}` : ''}${remaining !== undefined && remaining > 0 ? ` · remaining ${String(remaining)}` : ''}`)
   }
-  return finish(lines.join('\n'))
+  if (value !== undefined) {
+    const pretty = JSON.stringify(value, undefined, 2)
+    lines.push(...(pretty.length <= 4_000 ? pretty.split('\n') : [compactJson(value)]))
+  }
+  for (const [field, rawMeta] of Object.entries(foldedFields)) {
+    if (!isRecord(rawMeta)) continue
+    const meta = rawMeta
+    const length = typeof meta['length'] === 'number' ? meta['length'] : 0
+    const fieldPreview = meta['preview']
+    if (Array.isArray(fieldPreview)) {
+      const fieldShown = typeof meta['shown'] === 'number' ? meta['shown'] : fieldPreview.length
+      const fieldRemaining = typeof meta['remaining'] === 'number' ? meta['remaining'] : Math.max(0, length - fieldShown)
+      lines.push(`${field}: ${String(length)} item(s) · showing ${String(fieldShown)}${fieldRemaining > 0 ? ` · remaining ${String(fieldRemaining)}` : ''}`)
+      for (let i = 0; i < fieldPreview.length; i++) lines.push(`${String(i + 1)}  ${compactJson(fieldPreview[i])}`)
+    } else if (meta['type'] === 'string') {
+      lines.push(`${field}: ${String(length)} char(s) · ${compactJson(fieldPreview)}`)
+    } else {
+      lines.push(`${field}: ${compactJson(fieldPreview)} (${String(length)} entry/entries)`)
+    }
+  }
+  return lines
+}
+
+export function dataSummary(response: GatewayInvokeResponse): string {
+  const root = response.data
+  const envelope = isRecord(root) ? root : undefined
+  const resultId = typeof envelope?.['result_id'] === 'string' ? envelope['result_id'] : undefined
+  const queryHint = typeof envelope?.['query_hint'] === 'string' ? envelope['query_hint'] : undefined
+  const sessionId = typeof envelope?.['session_id'] === 'string' ? envelope['session_id'] : undefined
+  const folded = envelope?.['folded'] === true
+  const value = envelope?.['value'] ?? root
+  if (value === null || value === undefined) return ''
+  const lines: string[] = []
+  if (folded) {
+    const foldedFields = isRecord(envelope?.['folded_fields']) ? envelope['folded_fields'] : {}
+    const preview = envelope?.['preview']
+    const total = typeof envelope?.['preview_total'] === 'number' ? envelope['preview_total'] : undefined
+    const shown = typeof envelope?.['preview_shown'] === 'number' ? envelope['preview_shown'] : undefined
+    const remaining = typeof envelope?.['preview_remaining'] === 'number' ? envelope['preview_remaining'] : undefined
+    const foldedLines = renderFoldedFieldsSummary(isRecord(value) ? value : undefined, foldedFields, preview, total, shown, remaining)
+    if (foldedLines !== undefined) lines.push(...foldedLines)
+    else if (preview !== undefined) lines.push(compactJson(preview))
+  } else if (Array.isArray(value) && value.length > 0 && value.every(page => isRecord(page) && typeof page['url'] === 'string' && typeof page['ok'] === 'boolean')) {
+    lines.push(...renderPagesSummary({ pages: value, completed: value.length }, value, value.length, value.length, 0))
+  } else if (isRecord(value) && Array.isArray(value['pages'])) {
+    const pages = value['pages']
+    lines.push(...renderPagesSummary(value, pages, pages.length, pages.length, 0))
+  } else if (Array.isArray(value)) {
+    const rows = renderGenericRows(value)
+    const body = rows.join('\n')
+    const complete = body.length <= DELIVERY_TEXT_BUDGET || resultId === undefined
+    if (!complete) {
+      lines.push(`array · ${String(value.length)} items`)
+      let used = 0
+      let shownCount = 0
+      for (const row of rows) {
+        if (shownCount > 0 && used + row.length + 1 > DELIVERY_TEXT_BUDGET) break
+        lines.push(row)
+        used += row.length + 1
+        shownCount += 1
+      }
+      if (shownCount < rows.length) lines.push(`… showing ${String(shownCount)} of ${String(rows.length)} entries; ${String(rows.length - shownCount)} remaining`)
+    } else {
+      if (value.length > 1 && !value.every(item => item === null || typeof item !== 'object')) lines.push(`array · ${String(value.length)} items`)
+      lines.push(...rows)
+    }
+  } else if (isRecord(value)) {
+    lines.push(...renderGenericRecord(value))
+  } else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    lines.push(typeof value === 'string' ? value : String(value))
+  } else {
+    lines.push(compactJson(value))
+  }
+  if (resultId !== undefined) {
+    const totalChars = typeof envelope?.['total_chars'] === 'number' ? ` total_chars=${String(envelope['total_chars'])}` : ''
+    const hint = queryHint ?? (Array.isArray(envelope?.['preview']) ? 'data.slice(0, 10)' : 'Object.keys(data)')
+    lines.push(`result_id=${neutralizeGatewayHintTags(resultId)}${totalChars}`)
+    lines.push(`Query cached data: webpage_execute({ session_id: ${JSON.stringify(sessionId ?? '<session_id>')}, result_id: ${JSON.stringify(resultId)}, code: ${JSON.stringify(hint)} })`)
+  }
+  return `[untrusted external data]\n${neutralizeGatewayHintTags(lines.join('\n'))}`
 }
 
 export function responseResult(response: GatewayInvokeResponse): {

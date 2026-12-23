@@ -13,6 +13,7 @@ import {
   type BrowserSession,
   BrowserError,
   type BrowserNavigateRequest,
+  type BrowserNavigationResponse,
   type BrowserObserveRequest,
   type BrowserObservation,
   type BrowserRevalidateRequest,
@@ -68,10 +69,14 @@ import {
   type WindowInputRevokedFact,
   noteDocumentChange,
   type NavigationHistoryResult,
+  type FrameTreeResult,
+  type EvaluateResult,
   type BrowserHolder,
   type HitTestOutcome,
 } from './provider-session.ts'
 import { PageNavigation } from './page-navigation.ts'
+import { NavigationResponseTracker } from './navigation-response.ts'
+import { navigationUnknown } from '../browser/navigation.ts'
 import { PageObservation } from './page-observation.ts'
 import { PageNodes } from './page-nodes.ts'
 import { PageExecution } from './page-execution.ts'
@@ -267,6 +272,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       }),
       consoleCollector: new ConsoleCollector(connection),
       networkCollector: new NetworkCollector(connection),
+      navigationResponses: new NavigationResponseTracker(connection),
       dirty: new SessionDirtyTracker(connection, target.url, {
         onDocumentChanged: report => {
           this.stateRegistry.reportExternalRewrite(target.id, PAGE_DOCUMENT_STATE_KEY, report)
@@ -285,6 +291,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     connection.onClose(() => {
       if (this.sessions.get(session.targetId) !== session) return
       this.sessions.delete(session.targetId)
+      session.navigationResponses?.dispose()
       this.stateRegistry.forget(session.targetId)
       this.metrics.forget(session.targetId)
     })
@@ -294,13 +301,16 @@ export class CdpBrowserProvider implements BrowserProvider {
       for (const domain of ['Runtime.enable', 'Log.enable', 'Network.enable']) {
         await connection.send(domain, {}, { signal, timeoutMs: this.config.commandTimeoutMs }).catch(() => undefined)
       }
+      await this.readFrameIdentity(session, signal)
       session.dirty.expectSelfNavigation()
+      const mark = session.navigationResponses?.mark() ?? 0
       await this.navigation.navigateTo(connection, url, session.url, signal)
       const meta = await this.navigation.readPageMeta(connection, signal)
       if (meta !== undefined) {
         session.url = meta.url
         session.title = meta.title
       }
+      session.navigation = await this.readNavigationResponse(session, signal, mark)
       session.dirty.reset()
     } catch (error: unknown) {
       if (signal?.aborted) throw error
@@ -331,6 +341,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       }),
       consoleCollector: new ConsoleCollector(connection),
       networkCollector: new NetworkCollector(connection),
+      navigationResponses: new NavigationResponseTracker(connection),
       dirty: new SessionDirtyTracker(connection, target.url, {
         onDocumentChanged: report => {
           this.stateRegistry.reportExternalRewrite(target.id, PAGE_DOCUMENT_STATE_KEY, report)
@@ -351,6 +362,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     for (const domain of ['Runtime.enable', 'Log.enable', 'Network.enable']) {
       await connection.send(domain, {}, { signal, timeoutMs: this.config.commandTimeoutMs }).catch(() => undefined)
     }
+    await this.readFrameIdentity(session, signal)
     this.sessions.set(session.targetId, session)
     connection.onClose(() => {
       if (this.sessions.get(session.targetId) !== session) return
@@ -360,6 +372,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     })
     try {
       session.dirty.expectSelfNavigation()
+      const mark = session.navigationResponses?.mark() ?? 0
       await this.navigation.waitForDocument(connection, signal, this.config.navigationTimeoutMs).catch(error => {
         if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') return false
         throw error
@@ -369,6 +382,7 @@ export class CdpBrowserProvider implements BrowserProvider {
         session.url = meta.url
         session.title = meta.title
       }
+      session.navigation = await this.readNavigationResponse(session, signal, mark)
       session.dirty.reset()
       beforeAdopt?.()
     } catch (error) {
@@ -379,6 +393,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       }
       session.consoleCollector.dispose()
       session.networkCollector.dispose()
+      session.navigationResponses?.dispose()
       session.dirty.dispose()
       releaseFrameWatch(session)
       connection.close()
@@ -467,6 +482,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
     const previousUrl = session.url
     session.dirty.expectSelfNavigation()
+    await this.readFrameIdentity(session, signal)
+    const mark = session.navigationResponses?.mark() ?? 0
+    delete session.navigation
     const target = wantsUrl ? validateTargetUrl(request.url as string) : request.history as string
     const loaded = wantsHistory
       ? await this.navigateHistory(session, request.history as 'back' | 'forward' | 'reload', previousUrl, signal)
@@ -489,8 +507,70 @@ export class CdpBrowserProvider implements BrowserProvider {
       )
     }
     if (session.title.length === 0) await this.navigation.settleDocument(session, signal)
+    session.navigation = await this.readNavigationResponse(session, signal, mark)
     session.dirty.reset()
     return this.toSession(session)
+  }
+
+  private async readFrameIdentity(session: SessionState, signal?: AbortSignal): Promise<{ id?: string; loaderId?: string } | undefined> {
+    try {
+      const tree = await session.connection.send<FrameTreeResult>('Page.getFrameTree', {}, {
+        signal, timeoutMs: this.config.commandTimeoutMs,
+      })
+      const frame = tree.frameTree?.frame
+      if (typeof frame?.id === 'string' && frame.id.length > 0) session.navigationResponses?.setMainFrameId(frame.id)
+      return frame
+    } catch (error: unknown) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+      return undefined
+    }
+  }
+
+  private async readPerformanceNavigation(session: SessionState, signal?: AbortSignal): Promise<BrowserNavigationResponse | undefined> {
+    try {
+      const evaluated = await session.connection.send<EvaluateResult>('Runtime.evaluate', {
+        expression: `(() => {
+          const entry = performance.getEntriesByType('navigation')[0]
+          if (!entry) return null
+          return {
+            url: typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : String(location.href),
+            status: typeof entry.responseStatus === 'number' ? entry.responseStatus : 0
+          }
+        })()`,
+        returnByValue: true,
+      }, { signal, timeoutMs: Math.min(this.config.commandTimeoutMs, 3_000) })
+      const value = evaluated.result?.value
+      if (value === null || typeof value !== 'object') return undefined
+      const { url, status } = value as { url?: unknown; status?: unknown }
+      if (typeof status !== 'number' || !Number.isFinite(status) || status <= 0) return undefined
+      return {
+        ...(typeof url === 'string' && url.length > 0 ? { finalUrl: url } : {}),
+        status,
+        statusKnown: true,
+        source: 'performance',
+      }
+    } catch (error: unknown) {
+      if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
+      return undefined
+    }
+  }
+
+  private async readNavigationResponse(session: SessionState, signal?: AbortSignal, mark?: number): Promise<BrowserNavigationResponse> {
+    const frame = await this.readFrameIdentity(session, signal)
+    const tracked = session.navigationResponses?.lookupByLoader(frame?.loaderId, mark)
+    if (tracked !== undefined) return tracked
+    if (mark !== undefined) {
+      const after = session.navigationResponses?.lookupAfter(mark, session.url)
+      if (after !== undefined) return after
+    }
+    const performance = await this.readPerformanceNavigation(session, signal)
+    if (performance !== undefined) return performance
+    return navigationUnknown(session.url)
+  }
+
+  async navigationResponse(sessionId: string, signal?: AbortSignal): Promise<BrowserNavigationResponse | undefined> {
+    const session = this.require(sessionId)
+    return await this.readNavigationResponse(session, signal)
   }
 
   private async navigateHistory(
@@ -612,6 +692,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     this.metrics.forget(sessionId)
     session.consoleCollector.dispose()
     session.networkCollector.dispose()
+    session.navigationResponses?.dispose()
     session.dirty.dispose()
     releaseFrameWatch(session)
     session.connection.close()
@@ -994,7 +1075,7 @@ export class CdpBrowserProvider implements BrowserProvider {
           const loaded = await session.connection.send<{ resource?: { success?: boolean; netError?: number; httpStatusCode?: number; stream?: string; headers?: Record<string,string> } }>(
             'Network.loadNetworkResource', { frameId, url, options: { disableCache: false, includeCredentials: true } }, { signal, timeoutMs })
           const resource = loaded.resource
-          if (resource?.stream === undefined) return { url, ok: false, error: `Network resource load failed (${resource?.netError ?? 'unknown'})`, errorCode: 'L0_FETCH_FAILED' }
+          if (resource?.stream === undefined) return { url, ok: false, status_unknown: true, error: `Network resource load failed (${resource?.netError ?? 'unknown'})`, errorCode: 'NETWORK_ERROR' }
           handle = resource.stream
           let bytes = 0
           let retainedBytes = 0
@@ -1019,9 +1100,16 @@ export class CdpBrowserProvider implements BrowserProvider {
           const contentType = headers['content-type'] ?? ''
           const body = Buffer.concat(kept)
           const textual = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
-          const status = resource.httpStatusCode ?? 200
-          return { url, status, ok: status >= 200 && status < 300, contentType, ...(textual ? { text: body.toString('utf8') } : { base64: body.toString('base64') }), bytes, truncated: bytes > maxBytes, headers }
-        } catch (error) { return { url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'L0_FETCH_FAILED' }
+          const status = typeof resource.httpStatusCode === 'number' && Number.isFinite(resource.httpStatusCode) ? resource.httpStatusCode : undefined
+          return {
+            url,
+            ...(status !== undefined ? { status } : { status_unknown: true }),
+            ok: status !== undefined ? status >= 200 && status < 300 : resource.success === true,
+            contentType,
+            ...(textual ? { text: body.toString('utf8') } : { base64: body.toString('base64') }),
+            bytes, truncated: bytes > maxBytes, headers,
+          }
+        } catch (error) { return { url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'NETWORK_ERROR' }
         } finally { if (handle !== undefined) await session.connection.send('IO.close', { handle }, { timeoutMs: 1_000 }).catch(() => undefined) }
       }))
     } catch (error) { return request.urls.map(url => ({ url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'L0_FETCH_FAILED' })) }
@@ -1036,6 +1124,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     const results = await Promise.allSettled(sessions.map(async (session) => {
       session.consoleCollector.dispose()
       session.networkCollector.dispose()
+      session.navigationResponses?.dispose()
       session.dirty.dispose()
       session.connection.close()
       await this.transport.closeTarget(session.targetId)
@@ -1216,6 +1305,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       title: session.title,
       epoch: session.refs.currentEpoch,
       ...dialog === undefined ? {} : { dialogGeneration: dialog.generation, dialogType: dialog.type },
+      ...session.navigation === undefined ? {} : { navigation: session.navigation },
     }
   }
 

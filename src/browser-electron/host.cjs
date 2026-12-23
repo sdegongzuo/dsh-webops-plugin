@@ -1072,7 +1072,7 @@ async function fetchDownload(webContents, url) {
 function attachTabView(entry, window) {
   const id = entry.id
   const view = new WebContentsView({
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false },
   })
   view.setVisible(false)
   window.contentView.addChildView(view, 0)
@@ -1770,9 +1770,10 @@ async function handle(command) {
             bytes: buffer.length, truncated, headers: selected,
             ...(textLike ? { text: body.toString('utf8') } : { base64: body.toString('base64') }),
           }
-        } catch (error) {
-          return { url, ok: false, error: String(error?.message ?? error), errorCode: 'L0_FETCH_FAILED' }
-        }
+          } catch (error) {
+            const message = String(error?.message ?? error)
+            return { url, ok: false, error: message, errorCode: /unsupported URL scheme/i.test(message) ? 'L0_FETCH_FAILED' : 'NETWORK_ERROR' }
+          }
       }))
       clearTimeout(timer)
       send({ type: 'fetched', id: command.id, results })

@@ -12,6 +12,12 @@ export interface SessionOutput {
   dialog_generation?: number
   dialog_type?: string
   quick_ref?: string
+  final_url?: string
+  http_status?: number
+  http_status_text?: string
+  status_unknown?: boolean
+  navigation_error?: string
+  redirects?: { url: string; status: number }[]
 }
 
 export interface PageChangedOutput {
@@ -34,7 +40,30 @@ export function toSessionOutput(session: BrowserSession): SessionOutput {
       dialog_generation: session.dialogGeneration,
       dialog_type: session.dialogType,
     },
+    ...session.navigation === undefined ? {} : {
+      ...session.navigation.finalUrl === undefined ? {} : { final_url: session.navigation.finalUrl },
+      ...session.navigation.status === undefined ? {} : { http_status: session.navigation.status },
+      ...session.navigation.statusText === undefined ? {} : { http_status_text: session.navigation.statusText },
+      ...session.navigation.statusKnown ? {} : { status_unknown: true },
+      ...session.navigation.networkError === undefined ? {} : { navigation_error: session.navigation.networkError },
+      ...session.navigation.redirects === undefined || session.navigation.redirects.length === 0 ? {}
+        : { redirects: session.navigation.redirects.map(redirect => ({ url: redirect.url, status: redirect.status })) },
+    },
   }
+}
+
+export function formatNavigationStatus(session: SessionOutput): string {
+  const parts: string[] = []
+  if (session.http_status !== undefined) {
+    parts.push(`http_status=${String(session.http_status)}${session.http_status_text !== undefined ? ` ${session.http_status_text}` : ''}`)
+  } else if (session.status_unknown === true) {
+    parts.push('http_status=unknown (response status was not observed)')
+  }
+  if (session.navigation_error !== undefined) parts.push(`navigation_error=${session.navigation_error}`)
+  if (session.redirects !== undefined && session.redirects.length > 0) {
+    parts.push(`redirects=${session.redirects.map(redirect => `${String(redirect.status)} ${redirect.url}`).join(' -> ')}`)
+  }
+  return parts.length === 0 ? '' : parts.join(' · ')
 }
 
 export function formatSessionOutput(session: SessionOutput): string {
@@ -45,7 +74,8 @@ export function formatSessionOutput(session: SessionOutput): string {
     ? ''
     : `\njavascript_dialog generation=${session.dialog_generation} type=${session.dialog_type ?? 'unknown'}. Use webpage_debug(action="dialog"). The page message is not included here.`
   const unlockedBlock = session.quick_ref ? '\n' + session.quick_ref : ''
-  return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}${unlockedBlock}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
+  const status = formatNavigationStatus(session)
+  return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}${status.length > 0 ? `\n${status}` : ''}${unlockedBlock}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
 }
 
 export type TabOutput = {
@@ -477,6 +507,22 @@ export const SESSION_OUTPUT_SCHEMA = {
     dialog_generation: { type: 'integer' },
     dialog_type: { type: 'string' },
     quick_ref: { type: 'string' },
+    final_url: { type: 'string' },
+    http_status: { type: 'integer' },
+    http_status_text: { type: 'string' },
+    status_unknown: { type: 'boolean' },
+    navigation_error: { type: 'string' },
+    redirects: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          url: { type: 'string', required: true },
+          status: { type: 'integer', required: true },
+        },
+      },
+    },
   },
 } as const
 

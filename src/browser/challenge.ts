@@ -1,5 +1,5 @@
 const CHALLENGE_TEXT_LIMIT = 8000
-const CHALLENGE_TEXT_PATTERN = /正在进行安全验证|安全服务防护恶意自动程序|安全验证码|百度安全验证|SourceVerifyCode|此验证码用于确认|请完成(?:安全|滑块)?验证|\b(?:verify you are human|i am not a robot|cf-chl|challenge-platform|verify yourself)\b|sorry, you have been blocked/iu
+const CHALLENGE_TEXT_PATTERN = /正在进行安全验证|安全服务防护恶意自动程序|安全验证码|百度安全验证|SourceVerifyCode|此验证码用于确认|请完成(?:人机|安全|滑块)?验证|\b(?:verify you are human|i am not a robot|cf-chl|challenge-platform|verify yourself)\b|sorry, you have been blocked/iu
 const CHALLENGE_TITLE_PATTERN = /^(?:请稍候|(?:百度|搜狗|神马)?安全验证|人机验证|安全验证码|(?:recaptcha|hcaptcha)(?: check)?|just a moment|verify yourself|attention required)(?:[\s….!！|｜-]*|\s*[|｜-]\s*cloudflare)$/iu
 
 export function isChallengeText(text: string | undefined): boolean {

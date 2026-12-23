@@ -10,7 +10,6 @@ import { registerExecute } from './diagnostics.ts'
 const SESSION_ID = 's1'
 const OWNER = 'diagnostics-test-owner'
 const TIP = 'Tip: batch multi-step loops in one script; use mode="page" or dedicated tools for single steps.'
-const QUERY_EXAMPLE = 'Query cached data: webpage_execute({ session_id, result_id, code: "data.slice(0, 10)" })'
 
 interface ArtifactRecord { path: string; name: string; mime: string; bytes: number; sha256: string }
 interface ExecuteView {
@@ -33,6 +32,7 @@ function mount() {
   let tool!: ToolDefinition
   let releaseLease: ((providerId: string, sessionId: string) => void) | undefined
   let executeValue: unknown = 2
+  let executeCalls = 0
   let trigger: { dispatched?: boolean } | undefined
   const browser = {
     assertHeld: () => 7,
@@ -57,10 +57,13 @@ function mount() {
       if (trigger !== undefined) trigger.dispatched = true
       return { kind: 'mutation', sessionId: SESSION_ID, action: 'click', epoch: 1, url: 'https://example.org/', title: 'Example', navigated: false, satisfied: true }
     },
-    execute: async () => ({
-      kind: 'execute', sessionId: SESSION_ID, method: 'Runtime.evaluate', epoch: 1, url: 'https://example.org/', title: 'Example', navigated: false, leaseGeneration: 7,
-      value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: executeValue },
-    }),
+    execute: async () => {
+      executeCalls += 1
+      return {
+        kind: 'execute', sessionId: SESSION_ID, method: 'Runtime.evaluate', epoch: 1, url: 'https://example.org/', title: 'Example', navigated: false, leaseGeneration: 7,
+        value: { __dsh_webpage_execute_result_v1__: 1, has_value: true, value: executeValue },
+      }
+    },
   }
   registerExecute(
     { browser, tools: { register(definition: ToolDefinition) { tool = definition } }, effect() {} } as unknown as Context,
@@ -69,6 +72,7 @@ function mount() {
   return {
     tool,
     setExecuteValue(value: unknown) { executeValue = value },
+    executeCalls() { return executeCalls },
     release() { releaseLease?.('fake-provider', SESSION_ID) },
   }
 }
@@ -249,8 +253,39 @@ it('首包 result_id 的文本回执附一行可抄的缓存查询示例', async
     expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
     const text = renderOutputText(fixture.tool, output)
     expect(text).toContain(`result_id=${String(output.result_id)}`)
-    expect(text).toContain(QUERY_EXAMPLE)
+    expect(text).toContain(`Query cached data: webpage_execute({ session_id: "${SESSION_ID}", result_id: "${String(output.result_id)}", code: "data.slice(0, 10)" })`)
     expect(text).not.toContain(TIP)
+  } finally { fixture.release() }
+})
+
+it('9 条精简批量结果完整内联，不需要 result_id，文本包含全部条目', async () => {
+  const fixture = mount()
+  try {
+    const rows = Array.from({ length: 9 }, (_, id) => ({ store: `门店${String(id + 1)}`, sku: `SKU-${String(id + 1)}`, stock: id + 1 }))
+    fixture.setExecuteValue(rows)
+    const output = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, exec()) as unknown as ExecuteView
+    expect(output.folded).toBeUndefined()
+    expect(output.result_id).toBeUndefined()
+    expect(output.value).toEqual(rows)
+    expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
+    const text = renderOutputText(fixture.tool, output)
+    for (const row of rows) expect(text).toContain(row.store)
+    expect(text).not.toContain('Query cached data:')
+  } finally { fixture.release() }
+})
+
+it('折叠后可按回执 result_id+code 查询缓存，且不再触发页面执行', async () => {
+  const fixture = mount()
+  try {
+    const rows = Array.from({ length: 400 }, (_, id) => ({ id, text: '🌍"\\'.repeat(30) }))
+    fixture.setExecuteValue(rows)
+    const first = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, exec()) as unknown as ExecuteView
+    expect(first.result_id).toBeTruthy()
+    expect(fixture.executeCalls()).toBe(1)
+    const queried = await fixture.tool.execute({ session_id: SESSION_ID, result_id: first.result_id, code: 'data.slice(0, 2)' }, exec()) as unknown as ExecuteView
+    expect(queried.value).toEqual(rows.slice(0, 2))
+    expect(fixture.executeCalls()).toBe(1)
+    expect(validateJsonSchemaValue(fixture.tool.output.schema, queried)).toEqual([])
   } finally { fixture.release() }
 })
 

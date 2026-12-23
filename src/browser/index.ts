@@ -9,6 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseFetchBody, parseSnapshotFetchBody } from './fetch-parse.ts'
 import { validateFetchUrls, validateFetchHeaders, clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
 import { isChallengePage, isChallengeSnapshot } from './challenge.ts'
+import { observeChallenge, OriginFetchGate } from './challenge-flow.ts'
+import { classifyNavigationStatus } from './navigation.ts'
 import type { TabLeaseReleaseListener } from './lease.ts'
 import type {
   BrowserCaller,
@@ -32,6 +34,7 @@ import type {
   BrowserMutationRequest,
   BrowserMutationResult,
   BrowserNavigateRequest,
+  BrowserNavigationResponse,
   BrowserNetworkRequest,
   BrowserNetworkResult,
   BrowserObservation,
@@ -140,6 +143,7 @@ export type {
   BrowserMutationRequest,
   BrowserMutationResult,
   BrowserNavigateRequest,
+  BrowserNavigationResponse,
   BrowserNetworkEntry,
   BrowserNetworkRequest,
   BrowserNetworkResult,
@@ -218,8 +222,16 @@ function fetchEscalationReason(page: BrowserFetchPage, method: BrowserFetchReque
   if (isChallengePage({ title: page.title, text: page.text })) {
     return page.status === undefined ? 'challenge' : `http_${page.status}_challenge`
   }
+  if (page.status_unknown !== true && page.status !== undefined && (page.status < 200 || page.status >= 300)) return undefined
   if (method !== 'HEAD' && page.json === undefined && page.base64 === undefined && page.content_len < 120) return 'empty_content'
   return undefined
+}
+
+function failureDiagnostic(text: string | undefined, limit = 500): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const normalized = text.replace(/\s+/gu, ' ').trim()
+  if (normalized.length === 0) return undefined
+  return normalized.length <= limit ? normalized : `${normalized.slice(0, limit - 1)}…`
 }
 
 function looksLikeUnreadySnapshot(snapshot: BrowserSnapshot): boolean {
@@ -509,7 +521,11 @@ export class BrowserRuntime extends Service {
           await provider.tabs({ kind: 'activate', sessionId: tab.sessionId }, signal)
           const snapshot = await provider.observe({ kind: 'snapshot', sessionId: tab.sessionId }, signal, owner.executionBatch)
           if (snapshot.kind !== 'snapshot') throw new BrowserError('reused tab did not return a snapshot', 'BROWSER_PROTOCOL_ERROR')
-          return { id: tab.sessionId, url: snapshot.url, title: snapshot.title, epoch: snapshot.epoch }
+          const navigation = await this.readExistingNavigation(provider, tab.sessionId, signal)
+          return {
+            id: tab.sessionId, url: snapshot.url, title: snapshot.title, epoch: snapshot.epoch,
+            ...(navigation === undefined ? {} : { navigation }),
+          }
         }, signal)
       } catch (error) {
         try {
@@ -544,14 +560,21 @@ export class BrowserRuntime extends Service {
     const sessionId = chosen.targetId
     try {
       const current = byId.get(sessionId)?.url
+      let navigation: BrowserSession['navigation']
       if (current === undefined || normalizedUrl(current) !== target) {
-        await this.navigate({ sessionId, url: target }, owner, signal)
+        const navigated = await this.navigate({ sessionId, url: target }, owner, signal)
+        navigation = navigated.navigation ?? await this.readExistingNavigation(provider, sessionId, signal)
+      } else {
+        navigation = await this.readExistingNavigation(provider, sessionId, signal)
       }
       return await this.withLease(sessionId, owner, async () => {
         await provider.tabs({ kind: 'activate', sessionId }, signal)
         const snapshot = await provider.observe({ kind: 'snapshot', sessionId }, signal, owner.executionBatch)
         if (snapshot.kind !== 'snapshot') throw new BrowserError('reused tab did not return a snapshot', 'BROWSER_PROTOCOL_ERROR')
-        return { id: sessionId, url: snapshot.url, title: snapshot.title, epoch: snapshot.epoch }
+        return {
+          id: sessionId, url: snapshot.url, title: snapshot.title, epoch: snapshot.epoch,
+          ...(navigation === undefined ? {} : { navigation }),
+        }
       }, signal)
     } catch (error) {
       if (isReuseRace(error)) return undefined
@@ -562,6 +585,20 @@ export class BrowserRuntime extends Service {
   private underHumanControl(provider: BrowserProvider, sessionId: string): boolean {
     if (provider.refRecoveryState === undefined) return false
     return provider.refRecoveryState(sessionId) === undefined
+  }
+
+  private async readExistingNavigation(
+    provider: BrowserProvider,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<BrowserSession['navigation']> {
+    if (provider.navigationResponse === undefined) return undefined
+    try {
+      return await provider.navigationResponse(sessionId, signal)
+    } catch (error: unknown) {
+      if (signal?.aborted === true) throw error
+      return undefined
+    }
   }
 
   private async createAndRegister(
@@ -1132,6 +1169,8 @@ export class BrowserRuntime extends Service {
       })
       try {
         const l0QueuedAt = Date.now()
+        const l0Gate = new OriginFetchGate()
+        const skippedPages = new Map<number, { message: string; errorCode: string }>()
         if (transport !== 'tab') {
           if (provider.fetchL0 === undefined) {
             for (let i = 0; i < urls.length; i++) {
@@ -1149,7 +1188,19 @@ export class BrowserRuntime extends Service {
                 const started = Date.now()
                 const queue = started - l0QueuedAt
                 const pageSig = perPageSignal(effectiveSignal, timeoutMs)
+                const origin = new URL(url).origin
+                let originGateHeld = false
+                let originHealthy = true
                 try {
+                  const gateResult = await l0Gate.acquire(origin, (promise, waitSignal) => abortable(promise, waitSignal), pageSig.signal)
+                  if (gateResult === 'paused') {
+                    skippedPages.set(index, {
+                      message: `skipped: earlier request on ${origin} hit an unresolved challenge; not executed`,
+                      errorCode: 'SITE_CHALLENGE_PAUSED',
+                    })
+                    continue
+                  }
+                  originGateHeld = gateResult === 'probe'
                   request.onDispatch?.()
                   const resources = await abortable(
                     provider.fetchL0!({ ...request, urls: [url], maxBytes, timeoutMs }, pageSig.signal),
@@ -1157,18 +1208,19 @@ export class BrowserRuntime extends Service {
                   )
                   if (effectiveSignal.aborted) break
                   if (pageSig.timedOut()) {
-                    pages[index] = failurePage(url, 'fetch', `timeout after ${timeoutMs}ms`, { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, { errorCode: 'FETCH_TIMEOUT' })
+                    pages[index] = failurePage(url, 'fetch', `timeout after ${timeoutMs}ms`, { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, { errorCode: 'FETCH_TIMEOUT', status_unknown: true })
                     continue
                   }
                   const resource = resources[0]
                   if (resource === undefined) {
-                    pages[index] = failurePage(url, 'fetch', 'L0 fetch returned no result', { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, { errorCode: 'L0_FETCH_FAILED' })
+                    pages[index] = failurePage(url, 'fetch', 'L0 fetch returned no result', { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, { errorCode: 'L0_FETCH_FAILED', status_unknown: true })
                     continue
                   }
                   if (resource.error !== undefined) {
                     pages[index] = failurePage(url, 'fetch', resource.error, { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, {
                       ...(resource.status !== undefined ? { status: resource.status } : {}),
-                      ...(resource.errorCode !== undefined ? { errorCode: resource.errorCode } : {}),
+                      ...(resource.status === undefined || resource.status_unknown === true ? { status_unknown: true } : {}),
+                      errorCode: resource.errorCode ?? 'L0_FETCH_FAILED',
                     })
                     continue
                   }
@@ -1183,6 +1235,7 @@ export class BrowserRuntime extends Service {
                     url,
                     ...(resource.finalUrl !== undefined ? { finalUrl: resource.finalUrl } : {}),
                     ...(resource.status !== undefined ? { status: resource.status } : {}),
+                    ...(resource.status_unknown === true ? { status_unknown: true } : {}),
                     ok: resource.ok,
                     transport_used: 'fetch',
                     ...(parsed?.title !== undefined ? { title: parsed.title } : {}),
@@ -1197,18 +1250,49 @@ export class BrowserRuntime extends Service {
                     content_len: parsed?.content_len ?? resource.bytes ?? 0,
                     timings_ms: { queue, fetch_or_nav: fetchMs, wait: 0, parse: parseMs },
                   }
-                  const challenge = fetchEscalationReason(base, request.method)?.endsWith('challenge')
-                  pages[index] = challenge && transport === 'fetch'
-                    ? failurePage(url, 'fetch', 'challenge page remained unresolved', base.timings_ms,
-                      { errorCode: 'CHALLENGE_UNRESOLVED', ...(base.status === undefined ? {} : { status: base.status }) })
-                    : base
+                  const diagnostic = failureDiagnostic(base.text)
+                  const statusOutcome = classifyNavigationStatus(resource.status)
+                  const pageWithUnknown = resource.status === undefined && resource.status_unknown !== true
+                    ? { ...base, status_unknown: true } : base
+                  const challengeReason = fetchEscalationReason(pageWithUnknown, request.method)
+                  if (challengeReason !== undefined && challengeReason.endsWith('challenge')) {
+                    originHealthy = false
+                    l0Gate.pause(origin)
+                    pages[index] = transport === 'fetch'
+                      ? failurePage(url, 'fetch', 'challenge page remained unresolved', base.timings_ms, {
+                        errorCode: 'CHALLENGE_UNRESOLVED',
+                        ...(base.status === undefined ? { status_unknown: true } : { status: base.status }),
+                        ...(base.title !== undefined ? { title: base.title } : {}),
+                        ...(diagnostic !== undefined ? { diagnostic } : {}),
+                      })
+                      : pageWithUnknown
+                  } else if (!statusOutcome.ok && !statusOutcome.statusUnknown) {
+                    pages[index] = failurePage(url, 'fetch', statusOutcome.error ?? 'HTTP error', base.timings_ms, {
+                      errorCode: statusOutcome.errorCode ?? 'HTTP_ERROR',
+                      retryable: statusOutcome.retryable === true,
+                      ...(base.status === undefined ? {} : { status: base.status }),
+                      ...(base.title !== undefined ? { title: base.title } : {}),
+                      ...(diagnostic !== undefined ? { diagnostic } : {}),
+                    })
+                  } else if (statusOutcome.statusUnknown) {
+                    pages[index] = resource.ok
+                      ? { ...pageWithUnknown, status_unknown: true }
+                      : failurePage(url, 'fetch', statusOutcome.error ?? 'HTTP status could not be observed', base.timings_ms, {
+                        errorCode: 'HTTP_STATUS_UNKNOWN', retryable: true, status_unknown: true,
+                        ...(base.title !== undefined ? { title: base.title } : {}),
+                        ...(diagnostic !== undefined ? { diagnostic } : {}),
+                      })
+                  } else {
+                    pages[index] = pageWithUnknown
+                  }
                 } catch (error) {
                   if (effectiveSignal.aborted) break
                   pages[index] = failurePage(url, 'fetch',
                     pageSig.timedOut() ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
                     { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
-                    { errorCode: pageSig.timedOut() ? 'FETCH_TIMEOUT' : 'L0_FETCH_FAILED' })
+                    { errorCode: pageSig.timedOut() ? 'FETCH_TIMEOUT' : 'L0_FETCH_FAILED', status_unknown: true })
                 } finally {
+                  if (originGateHeld) l0Gate.release(origin, originHealthy)
                   pageSig.cleanup()
                   publish()
                 }
@@ -1257,6 +1341,7 @@ export class BrowserRuntime extends Service {
             }
           } else {
             const queuedAt = Date.now()
+            const gate = new OriginFetchGate()
             let cursor = 0
             await Promise.all(Array.from({ length: workerCount }, async () => {
               let tabId: string | undefined
@@ -1271,7 +1356,19 @@ export class BrowserRuntime extends Service {
                   const started = Date.now()
                   const queue = started - queuedAt
                   const pageSig = perPageSignal(effectiveSignal, timeoutMs)
+                  const origin = new URL(url).origin
+                  let ownerProbe = false
+                  let originHealthy = true
                   try {
+                    const gateResult = await gate.acquire(origin, (promise, waitSignal) => abortable(promise, waitSignal), pageSig.signal)
+                    if (gateResult === 'paused') {
+                      skippedPages.set(index, {
+                        message: `skipped: earlier request on ${origin} hit an unresolved challenge; not executed`,
+                        errorCode: 'SITE_CHALLENGE_PAUSED',
+                      })
+                      continue
+                    }
+                    ownerProbe = gateResult === 'probe'
                     if (tabId === undefined) {
                       request.onDispatch?.()
                       const opened = await this.createAndRegister(provider, ownerId,
@@ -1288,6 +1385,10 @@ export class BrowserRuntime extends Service {
                     const timedOut = pageSig.timedOut()
                     const challengeUnresolved = error instanceof BrowserError
                       && error.code === 'BROWSER_CHALLENGE_UNRESOLVED'
+                    if (challengeUnresolved) {
+                      originHealthy = false
+                      gate.pause(origin)
+                    }
                     pages[index] = failurePage(url, task.escalated ? 'tab_escalated' : 'tab',
                       challengeUnresolved ? error.message
                         : timedOut ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
@@ -1297,8 +1398,11 @@ export class BrowserRuntime extends Service {
                         errorCode: challengeUnresolved ? 'CHALLENGE_UNRESOLVED'
                           : timedOut ? 'FETCH_TIMEOUT'
                             : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
+                        ...(error instanceof BrowserError && error.status !== undefined ? { status: error.status } : {}),
+                        ...(error instanceof BrowserError && error.status !== undefined ? {} : { status_unknown: true }),
                       })
                   } finally {
+                    if (ownerProbe) gate.release(origin, originHealthy)
                     pageSig.cleanup()
                     publish()
                   }
@@ -1313,20 +1417,27 @@ export class BrowserRuntime extends Service {
         }
         const completed: string[] = []
         const remaining: string[] = []
+        const succeeded: string[] = []
+        const failed: string[] = []
+        const notStarted: string[] = []
         const finalPages: BrowserFetchPage[] = []
         const upgradeByIndex = new Map(upgrade.map(task => [task.index, task]))
         for (let i = 0; i < urls.length; i++) {
           const page = pages[i]
           if (page !== undefined) {
             completed.push(urls[i]!)
+            if (page.ok) succeeded.push(urls[i]!)
+            else failed.push(urls[i]!)
             finalPages.push(page)
           } else {
             const task = upgradeByIndex.get(i)
             remaining.push(urls[i]!)
+            notStarted.push(urls[i]!)
+            const skipped = skippedPages.get(i)
             finalPages.push(failurePage(urls[i]!, task?.escalated === true ? 'tab_escalated' : transport === 'tab' ? 'tab' : 'fetch',
-              effectiveSignal.aborted ? 'cancelled or batch budget exhausted before this page completed' : 'not started',
+              skipped?.message ?? (effectiveSignal.aborted ? 'cancelled or batch budget exhausted before this page completed' : 'not started'),
               { ...zeroTimings }, {
-                errorCode: effectiveSignal.aborted ? 'FETCH_CANCELLED' : 'FETCH_NOT_STARTED',
+                errorCode: skipped?.errorCode ?? (effectiveSignal.aborted ? 'FETCH_CANCELLED' : 'FETCH_NOT_STARTED'),
                 ...(task?.reason !== undefined ? { escalation_reason: task.reason } : {}),
               }))
           }
@@ -1339,6 +1450,9 @@ export class BrowserRuntime extends Service {
           transport_used: usedFetch && usedTab ? 'mixed' : usedTab ? 'tab' : 'fetch',
           completed,
           remaining,
+          succeeded,
+          failed,
+          not_started: notStarted,
           batchId,
         }
         request.onProgress?.(result)
@@ -1366,29 +1480,102 @@ export class BrowserRuntime extends Service {
     const transportUsed = escalated ? 'tab_escalated' : 'tab'
     const extra = reason !== undefined ? { escalation_reason: reason } : {}
     const navStarted = Date.now()
-    await abortable(provider.navigate({ sessionId: tabId, url }, signal, owner.executionBatch), signal)
+    let session: BrowserSession
+    try {
+      session = await abortable(provider.navigate({ sessionId: tabId, url }, signal, owner.executionBatch), signal)
+    } catch (error) {
+      if (signal.aborted) throw error
+      if (error instanceof BrowserError && error.code === 'BROWSER_NAVIGATION_FAILED') {
+        return {
+          url, ok: false, transport_used: transportUsed, ...extra,
+          status_unknown: true, error: error.message, errorCode: 'NETWORK_ERROR', retryable: true,
+          content_len: 0, timings_ms: { queue: queueMs, fetch_or_nav: Date.now() - navStarted, wait: 0, parse: 0 },
+        }
+      }
+      throw error
+    }
     const navMs = Date.now() - navStarted
     const waitStarted = Date.now()
+    let navigation: BrowserNavigationResponse | undefined = session.navigation
     let snapshot: BrowserSnapshot | undefined
     let ready = false
     let lastError: string | undefined
     let challengeObserved = false
+    let humanKinds: string[] = []
+    const readNavigation = async (): Promise<BrowserNavigationResponse | undefined> => {
+      if (provider.navigationResponse === undefined) return navigation
+      try {
+        const latest = await abortable(provider.navigationResponse(tabId, signal), signal)
+        if (latest !== undefined) navigation = latest
+      } catch (error) {
+        if (signal.aborted) throw error
+      }
+      return navigation
+    }
+    const currentStatus = () => {
+      const status = navigation?.statusKnown === true && navigation.status !== undefined ? navigation.status : undefined
+      return {
+        ...(status !== undefined ? { status } : {}),
+        ...(navigation?.statusText !== undefined ? { statusText: navigation.statusText } : {}),
+        outcome: classifyNavigationStatus(status, navigation?.statusText),
+      }
+    }
+    const failure = (message: string, errorCode: string, extraFields: Partial<BrowserFetchPage> = {}): BrowserFetchPage => ({
+      url,
+      ...(navigation?.finalUrl !== undefined ? { finalUrl: navigation.finalUrl }
+        : snapshot?.url !== undefined ? { finalUrl: snapshot.url } : {}),
+      ok: false,
+      transport_used: transportUsed,
+      ...extra,
+      error: message,
+      errorCode,
+      retryable: true,
+      content_len: 0,
+      timings_ms: { queue: queueMs, fetch_or_nav: navMs, wait: Date.now() - waitStarted, parse: 0 },
+      ...extraFields,
+    })
     try {
-      while (!ready) {
+      if (navigation?.networkError !== undefined) {
+        return failure(`network error: ${navigation.networkError}`, 'NETWORK_ERROR', { status_unknown: true })
+      }
+      for (;;) {
         signal.throwIfAborted()
-        if (request.readySelector !== undefined) {
-          ready = await this.selectorReady(provider, tabId, request.readySelector, signal, owner)
-          if (!ready) lastError = `readySelector "${request.readySelector}" not found`
+        const observation = await abortable(
+          provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
+          signal,
+        )
+        if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
+        snapshot = observation
+        const challenge = observeChallenge(observation)
+        if (challenge.challenge) {
+          challengeObserved = true
+          if (challenge.kinds.length > 0) humanKinds = [...challenge.kinds]
+        }
+        await readNavigation()
+        const statusInfo = currentStatus()
+        const statusField = statusInfo.status === undefined ? { status_unknown: true } : { status: statusInfo.status }
+        if (challenge.challenge && challenge.humanRequired) {
+          throw new BrowserError(`challenge requires human interaction (${challenge.kinds.join(',') || 'interactive'}); skipped without interaction`, 'BROWSER_CHALLENGE_UNRESOLVED', {
+            ...(statusInfo.status !== undefined ? { status: statusInfo.status } : {}),
+          })
+        }
+        if (challenge.challenge) {
+          ready = false
+          lastError = 'challenge page still requires verification'
+        } else if (!statusInfo.outcome.ok && !statusInfo.outcome.statusUnknown) {
+          const diagnostic = failureDiagnostic(observation.outline)
+          return failure(statusInfo.outcome.error ?? 'HTTP error', statusInfo.outcome.errorCode ?? 'HTTP_ERROR', {
+            ...statusField,
+            retryable: statusInfo.outcome.retryable === true,
+            ...(observation.title.length > 0 ? { title: observation.title } : {}),
+            ...(diagnostic !== undefined ? { diagnostic } : {}),
+          })
         } else {
-          const observation = await abortable(
-            provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
-            signal,
-          )
-          if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
-          snapshot = observation
-          if (isChallengeSnapshot(observation)) challengeObserved = true
           const text = observation.outline ?? ''
-          if (request.readyText !== undefined) {
+          if (request.readySelector !== undefined) {
+            ready = await this.selectorReady(provider, tabId, request.readySelector, signal, owner)
+            if (!ready) lastError = `readySelector "${request.readySelector}" not found`
+          } else if (request.readyText !== undefined) {
             ready = text.includes(request.readyText)
             if (!ready) lastError = `readyText "${request.readyText}" not found`
           } else {
@@ -1402,12 +1589,16 @@ export class BrowserRuntime extends Service {
         await delay(Math.min(150, Math.max(10, timeoutMs - elapsed)), undefined, { signal }).catch(() => undefined)
       }
     } catch (error) {
-      if (challengeObserved && snapshot !== undefined && isChallengeSnapshot(snapshot)) {
-        throw new BrowserError(`challenge page remained unresolved after ${timeoutMs}ms`, 'BROWSER_CHALLENGE_UNRESOLVED')
+      if (error instanceof BrowserError && error.code === 'BROWSER_CHALLENGE_UNRESOLVED') throw error
+      if (challengeObserved && snapshot !== undefined && observeChallenge(snapshot).challenge) {
+        const statusInfo = currentStatus()
+        throw new BrowserError(`challenge page remained unresolved after ${timeoutMs}ms${humanKinds.length > 0 ? ` (kinds=${humanKinds.join(',')})` : ''}; the page was not reloaded automatically`, 'BROWSER_CHALLENGE_UNRESOLVED', {
+          ...(statusInfo.status !== undefined ? { status: statusInfo.status } : {}),
+        })
       }
       throw error
     }
-    if (request.readySelector !== undefined) {
+    if (request.readySelector !== undefined && ready) {
       // selectorReady 查的是实时 DOM，早先的观察可能还是空壳；就绪后必须重新取一份快照。
       const fresh = await abortable(
         provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
@@ -1417,11 +1608,29 @@ export class BrowserRuntime extends Service {
       snapshot = fresh
     }
     const waitMs = Date.now() - waitStarted
-    if (snapshot !== undefined && isChallengeSnapshot(snapshot)) {
-      throw new BrowserError(`challenge page remained unresolved after ${timeoutMs}ms`, 'BROWSER_CHALLENGE_UNRESOLVED')
+    if (snapshot !== undefined) {
+      const challenge = observeChallenge(snapshot)
+      if (challenge.challenge) {
+        const statusInfo = currentStatus()
+        throw new BrowserError(`challenge page remained unresolved after ${timeoutMs}ms${challenge.kinds.length > 0 ? ` (kinds=${challenge.kinds.join(',')})` : ''}; the page was not reloaded automatically`, 'BROWSER_CHALLENGE_UNRESOLVED', {
+          ...(statusInfo.status !== undefined ? { status: statusInfo.status } : {}),
+        })
+      }
     }
     if (!ready) {
       throw new BrowserError(`L1 wait timed out after ${timeoutMs}ms: ${lastError ?? 'content not ready'}`, 'BROWSER_NAVIGATION_FAILED')
+    }
+    await readNavigation()
+    const statusInfo = currentStatus()
+    const statusField = statusInfo.status === undefined ? { status_unknown: true } : { status: statusInfo.status }
+    if (!statusInfo.outcome.ok && !statusInfo.outcome.statusUnknown) {
+      const diagnostic = failureDiagnostic(snapshot?.outline)
+      return failure(statusInfo.outcome.error ?? 'HTTP error', statusInfo.outcome.errorCode ?? 'HTTP_ERROR', {
+        ...statusField,
+        retryable: statusInfo.outcome.retryable === true,
+        ...(snapshot?.title !== undefined && snapshot.title.length > 0 ? { title: snapshot.title } : {}),
+        ...(diagnostic !== undefined ? { diagnostic } : {}),
+      })
     }
     const parseStarted = Date.now()
     const rawText = snapshot?.outline ?? ''
@@ -1431,10 +1640,11 @@ export class BrowserRuntime extends Service {
     const parseMs = Date.now() - parseStarted
     return {
       url,
-      finalUrl: snapshot?.url ?? url,
+      finalUrl: navigation?.finalUrl ?? snapshot?.url ?? url,
       ok: true,
       transport_used: transportUsed,
       ...extra,
+      ...statusField,
       ...(snapshot?.title !== undefined ? { title: snapshot.title } : {}),
       contentType: 'text/html',
       text: parsed.text,

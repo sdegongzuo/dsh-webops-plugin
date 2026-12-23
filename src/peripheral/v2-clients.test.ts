@@ -369,7 +369,8 @@ describe('MCP 外围 v2 协议', () => {
       expect(text).toContain('transport_used=fetch')
       expect(text).toContain('status=403')
       expect(text).toContain('errorCode=HTTP_403')
-      expect(text).not.toContain('PAGE-CONTENT-PAGE-CONTENT')
+      expect(text).toContain('preview="PAGE-CONTENT-')
+      expect(text).not.toContain('PAGE-CONTENT-'.repeat(20))
       expect(text.length).toBeLessThan(2000)
       const structured = call.result?.['structuredContent'] as Record<string, unknown>
       expect(structured).toMatchObject({ ok: true, untrusted: true, content_trust: 'untrusted_external_data' })

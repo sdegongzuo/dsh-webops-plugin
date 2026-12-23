@@ -31,6 +31,7 @@ it('帮助示例依次采集、保存和关闭子标签',async()=>{
   const clicks:number[]=[], saved:unknown[]=[], closed:number[]=[]
   const ops={
     navigate:async(url:string)=>clicks.push(url.length),
+    fetch:async(urls:string[])=>({pages:urls.map(url=>({url,finalUrl:url,ok:true,status:200,title:'T',text:'body'}))}),
     query:async()=>({url:'https://example.com',title:'T'}),
     snapshot:()=>({refs}),click:(ref:number)=>clicks.push(ref),
     network:{waitForResponse:()=>({requestId:clicks.length}),getBody:(id:number)=>({json:[id]})},
@@ -47,5 +48,17 @@ it('帮助示例依次采集、保存和关闭子标签',async()=>{
   expect(saved).toEqual([[0,1,2]])
   expect(await run(popup!)).toEqual([1,2,3,4,5])
   expect(closed).toEqual([1,2,3,4,5])
-  expect(await run(multiUrl!)).toEqual([{url:'https://example.com',title:'T'},{url:'https://example.com',title:'T'}])
+  expect(await run(multiUrl!)).toEqual({succeeded:2,failed:[],rows:[
+    {url:'https://example.com/a',title:'T',excerpt:'body'},
+    {url:'https://example.com/b',title:'T',excerpt:'body'},
+  ]})
+})
+
+it('help.script 批量示例直接演示 fetch+map+filter 精简返回',()=>{
+  expect(help.script).toContain('batch fetch + map + filter')
+  expect(help.script).toContain('await ops.fetch(')
+  expect(help.script).toContain('pages.filter(')
+  expect(help.script).toContain('status_unknown')
+  expect(help.script).toContain('not_started')
+  expect(help.script).toContain('Do NOT return full page text')
 })

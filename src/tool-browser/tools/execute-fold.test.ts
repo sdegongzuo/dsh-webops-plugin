@@ -32,7 +32,21 @@ describe('执行结果折叠稳定契约', () => {
       type: 'array', length: 50, query_hint: 'data.value.slice(0, 10)',
     })
     expect(folded.query_hint).toBe('data.value.slice(0, 10)')
+    expect(folded.preview_total).toBe(3)
+    expect(folded.preview_shown).toBe(3)
+    expect(folded.preview_remaining).toBe(0)
     expect(JSON.stringify(folded)).not.toContain('__folded')
+  })
+
+  it('对象折叠给出顶层预览计数并保持与 preview 键数一致', () => {
+    const input = Object.fromEntries(Array.from({ length: 10 }, (_, id) => [`field${String(id)}`, 'x'.repeat(400)]))
+    const folded = foldExecuteValue(input, 200)
+    expect(folded.folded).toBe(true)
+    expect(folded.preview).toMatchObject({ key_count: 10 })
+    expect((folded.preview as { keys: string[] }).keys).toHaveLength(8)
+    expect(folded.preview_total).toBe(10)
+    expect(folded.preview_shown).toBe(8)
+    expect(folded.preview_remaining).toBe(2)
   })
 
   it('所有字段都超限时省略 value 并保留字段元数据', () => {
@@ -41,5 +55,52 @@ describe('执行结果折叠稳定契约', () => {
     expect(folded.value).toBeUndefined()
     expect(Object.keys(folded.folded_fields ?? {})).toEqual(['payload', 'extra'])
     expect(folded.preview).toMatchObject({ keys: ['payload', 'extra'], key_count: 2 })
+  })
+
+  it('9 条精简批量结果在预算内完整内联，不折叠也不丢字段', () => {
+    const rows = Array.from({ length: 9 }, (_, id) => ({
+      store: `门店${String(id + 1)}`, sku: `SKU-${String(id + 1)}`, stock: id + 1, price: 19.9,
+    }))
+    const folded = foldExecuteValue(rows)
+    expect(folded.folded).toBe(false)
+    expect(folded.value).toEqual(rows)
+    expect(folded.preview).toBeUndefined()
+  })
+
+  it('超预算数组按字符预算返回完整预览条目与 shown/remaining', () => {
+    const rows = Array.from({ length: 400 }, (_, id) => ({ id, text: 'x'.repeat(80) }))
+    const folded = foldExecuteValue(rows)
+    expect(folded.folded).toBe(true)
+    expect(folded.value).toBeUndefined()
+    expect(folded.preview_total).toBe(400)
+    expect(folded.preview_shown).toBe((folded.preview as unknown[]).length)
+    expect(Number(folded.preview_shown)).toBeGreaterThan(0)
+    expect(Number(folded.preview_shown)).toBeLessThan(400)
+    expect(folded.preview_remaining).toBe(400 - Number(folded.preview_shown))
+    expect(Object.keys((folded.preview as Record<string, unknown>[])[0]!)).toEqual(['id', 'text'])
+    const previewChars = JSON.stringify(folded.preview).length
+    expect(previewChars).toBeLessThanOrEqual(1800 + 500)
+  })
+
+  it('对象字段数组折叠时给出该字段的 shown/remaining 与可用查询提示', () => {
+    const input = { rows: Array.from({ length: 50 }, (_, id) => ({ id, text: 'q'.repeat(400) })), count: 50 }
+    const folded = foldExecuteValue(input)
+    expect(folded.folded).toBe(true)
+    expect(folded.folded_fields?.rows).toMatchObject({
+      length: 50, query_hint: 'data.rows.slice(0, 10)',
+    })
+    expect(folded.folded_fields?.rows?.preview).toBeInstanceOf(Array)
+    expect(folded.folded_fields?.rows?.shown).toBe((folded.folded_fields?.rows?.preview as unknown[]).length)
+    expect(folded.folded_fields?.rows?.remaining).toBe(50 - Number(folded.folded_fields?.rows?.shown))
+  })
+
+  it('超长字符串折叠时 shown/remaining 只统计实际字符', () => {
+    const value = 'a'.repeat(1000)
+    const folded = foldExecuteValue(value, 100)
+    expect(folded.folded).toBe(true)
+    expect(folded.preview).toBe('a'.repeat(400) + '…')
+    expect(folded.preview_total).toBe(1000)
+    expect(folded.preview_shown).toBe(400)
+    expect(folded.preview_remaining).toBe(600)
   })
 })

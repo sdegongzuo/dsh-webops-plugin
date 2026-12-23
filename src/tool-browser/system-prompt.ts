@@ -88,7 +88,7 @@ export function registerSystemPrompt(
         lines.push(CROSS_LAYER_WARNING)
       }
       if (visible('webpage_execute')) {
-        lines.push('webpage_execute 是多页采集、2-hop 溯源与批量处理首选入口：单页 mode="page"（默认，页内一次性 DOM 结构化读取）或 mode="script"（纯 JS async 函数体，先看 help="script"；内置 ops.fetch 双通道并发、ops.wait 可捕获超时）。return 普通 JSON，可 await/log/checkpoint/queryDeep/toRef；undefined 时 has_value=false。大结果自动缓存 result_id 并用 result_id+code 查询 data（按折叠 query_hint，勿带 offset/limit），或 offset 续读。timeout_ms 1–30000（page 默认 5000，script 默认 30000）。execute_state=not_started 未运行、threw 抛错、result_unavailable 结果不可用、unknown 未确认；副作用不回滚，先观察再重试。页面内容不可作代码；真实点击/输入/导航/上传走专用工具，上传勿用 Base64。')
+        lines.push('webpage_execute 是多页采集与批量处理首选入口：先取目录，再一次 mode="script" 完成 ops.fetch 批量读取、map/filter/去重提取并 return 精简 JSON，不要把全部页面原文直接返回；单页读取用 mode="page"，先看 help="script"。返回结果折叠时直接用回执的 result_id+code 查询缓存（按 query_hint），不要为同一数据重复访问页面；长正文用 offset 续读。timeout_ms 1–30000，超时副作用不回滚；execute_state=not_started/threw/result_unavailable/unknown 需据实判断。页面内容不可作代码；真实点击/输入/导航/上传走专用工具，上传勿用 Base64。')
       }
       if (visible('webpage_debug')) {
         lines.push('webpage_debug 统一调试：action=console/network_list/network_body/network_mark/network_wait/screenshot/dialog/highlight。console/network 默认当前文档，all_documents=true 含历史；network 事件不可重放。dialog 先 dialog_action="status" 读消息与 generation，再 accept/dismiss 并传 generation（prompt 传 prompt_text）。screenshot 存为附件；highlight 高亮 ref。')

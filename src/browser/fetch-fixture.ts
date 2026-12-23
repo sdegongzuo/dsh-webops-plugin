@@ -8,6 +8,7 @@ import type {
   BrowserFetchResource,
   BrowserMutationRequest,
   BrowserNavigateRequest,
+  BrowserNavigationResponse,
   BrowserObserveRequest,
   BrowserOpenRequest,
   BrowserProvider,
@@ -25,6 +26,7 @@ interface FetchProvider extends BrowserProvider {
   navigated: string[]
   observed: string[]
   snapshots: Map<string, string>
+  navigationResponse: (sessionId: string) => Promise<BrowserNavigationResponse | undefined>
   active: number
   peak: number
 }
@@ -36,7 +38,7 @@ function makeProvider(): FetchProvider {
   const navigated: string[] = []
   const observed: string[] = []
   const snapshots = new Map<string, string>()
-  const sessions = new Map<string, { url: string }>()
+  const sessions = new Map<string, { url: string; navigation?: BrowserNavigationResponse }>()
   const provider: FetchProvider = {
     id: 'cdp',
     opened, closed, navigated, observed, snapshots,
@@ -55,9 +57,12 @@ function makeProvider(): FetchProvider {
     },
     navigate: async (request: BrowserNavigateRequest) => {
       navigated.push(request.sessionId + ':' + (request.url ?? ''))
-      sessions.set(request.sessionId, { url: request.url ?? PAGE.url })
-      return { id: request.sessionId, url: request.url ?? PAGE.url, title: PAGE.title, epoch: 1 }
+      const targetUrl = request.url ?? PAGE.url
+      const navigation: BrowserNavigationResponse = { finalUrl: targetUrl, status: 200, statusKnown: true, source: 'network' }
+      sessions.set(request.sessionId, { url: targetUrl, navigation })
+      return { id: request.sessionId, url: targetUrl, title: PAGE.title, epoch: 1, navigation }
     },
+    navigationResponse: async sessionId => sessions.get(sessionId)?.navigation,
     observe: async (request: BrowserObserveRequest) => {
       observed.push(request.sessionId)
       const current = sessions.get(request.sessionId)?.url ?? PAGE.url
