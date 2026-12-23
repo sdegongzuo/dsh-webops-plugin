@@ -780,6 +780,7 @@ function sendNavState() {
   }
   if (isInternalTab(entry)) {
     tabBar.webContents.send('dsh-nav-state', {
+      tabId: entry.id,
       url: entry.isHistoryTab ? HISTORY_TAB_URL : GATEWAY_TAB_URL,
       canGoBack: false,
       canForward: false,
@@ -790,7 +791,9 @@ function sendNavState() {
   const wc = entry.view.webContents
   const url = wc.getURL()
   tabBar.webContents.send('dsh-nav-state', {
-    url,
+    tabId: entry.id,
+    url: entry.pendingUrl ?? url,
+    loading: entry.pendingUrl !== undefined,
     canGoBack: wc.canGoBack(),
     canForward: wc.canGoForward(),
     canDownloadVideo: Boolean(classifyVideoPage(url)),
@@ -884,7 +887,9 @@ function handleNav(action, url) {
   else if (action === 'navigate') {
     const target = normalizeAddress(url)
     if (target === '') return
-    void wc.loadURL(target)
+    void wc.loadURL(target).catch(() => {
+      if (!wc.isDestroyed() && !wc.isLoadingMainFrame()) sendNavState()
+    })
   } else return
   setTimeout(() => {
     if (!tabs.has(entry.id)) return
@@ -1124,14 +1129,31 @@ function attachTabView(entry, window) {
     sendTabBar()
     if (!view.webContents.isDestroyed()) browserHistory?.updateTitle(view.webContents.getURL(), title)
   })
-  view.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame && id === activeTabId) clearAction() })
+  function trackNavigation(event, url, _inPlace, isMainFrame) {
+    if (!(event.isMainFrame ?? isMainFrame) || entry.view !== view) return
+    entry.pendingUrl = event.url ?? url
+    if (id === activeTabId) sendNavState()
+  }
+  view.webContents.on('did-start-navigation', (event, url, inPlace, isMainFrame) => {
+    if ((event.isMainFrame ?? isMainFrame) && id === activeTabId) clearAction()
+    trackNavigation(event, url, inPlace, isMainFrame)
+  })
+  view.webContents.on('did-redirect-navigation', trackNavigation)
+  view.webContents.on('did-stop-loading', () => {
+    if (entry.view !== view || entry.pendingUrl === undefined || view.webContents.isLoadingMainFrame()) return
+    entry.pendingUrl = undefined
+    if (id === activeTabId) sendNavState()
+  })
   view.webContents.on('did-navigate', (_event, url) => {
+    entry.pendingUrl = undefined
     sendTabBar()
     browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
   })
-  view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+  view.webContents.on('did-navigate-in-page', (event, url, isMainFrame) => {
+    if (!(event.isMainFrame ?? isMainFrame)) return
+    entry.pendingUrl = undefined
     sendTabBar()
-    if (isMainFrame) browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
+    browserHistory?.recordVisit({ url: event.url ?? url, title: view.webContents.getTitle(), actor: entry.holder })
   })
   view.webContents.on('did-finish-load', () => {
     sendTabBar()

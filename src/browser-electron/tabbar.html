@@ -177,6 +177,7 @@
     <button id="back" title="后退">←</button>
     <button id="forward" title="前进">→</button>
     <button id="reload" title="刷新">⟳</button>
+    <span id="nav-loading" hidden>正在加载</span>
     <input id="url" type="text" spellcheck="false" placeholder="输入网址，回车跳转" />
     <button id="download-video" type="button" disabled hidden>保存视频</button>
     <span class="nav-sep" aria-hidden="true"></span>
@@ -271,9 +272,12 @@
   window.dshTabBar?.onTabs(render)
 
   let lastNavState = { url: '', canGoBack: false, canForward: false }
+  let editingUrl = false
   window.dshTabBar?.onNavState((state) => {
+    if (state.tabId !== lastNavState.tabId) editingUrl = false
     lastNavState = state
-    if (document.activeElement !== urlInput) urlInput.value = state.url
+    document.getElementById('nav-loading').hidden = !state.loading
+    if (!editingUrl && urlInput.value !== state.url) urlInput.value = state.url
     navBack.disabled = !state.canGoBack
     navForward.disabled = !state.canForward
     downloadVideo.disabled = !state.canDownloadVideo
@@ -299,13 +303,13 @@
     requestSuggest(urlInput.value === lastNavState.url ? '' : urlInput.value)
   })
   urlInput.addEventListener('input', () => {
+    editingUrl = true
     requestSuggest(urlInput.value)
   })
   urlInput.addEventListener('blur', () => {
+    editingUrl = false
     window.dshTabBar?.urlSuggest('close')
-    if (document.activeElement !== urlInput && urlInput.value !== lastNavState.url) {
-      urlInput.value = lastNavState.url
-    }
+    urlInput.value = lastNavState.url
   })
 
   const controlButton = document.getElementById('control')
@@ -416,8 +420,10 @@
     const raw = urlInput.value.trim()
     if (raw === '') return
     const target = raw.includes('://') ? raw : `https://${raw}`
-    window.dshTabBar?.nav('navigate', target)
+    editingUrl = false
     urlInput.blur()
+    urlInput.value = target
+    window.dshTabBar?.nav('navigate', target)
   })
   navBack.addEventListener('click', () => { window.dshTabBar?.nav('back') })
   navForward.addEventListener('click', () => { window.dshTabBar?.nav('forward') })
