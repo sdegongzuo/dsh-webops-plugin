@@ -297,4 +297,40 @@ describe('L0 状态分类与列表区分', () => {
     expect(result.not_started).toEqual(['https://a.example.org/b'])
     await browser.dispose()
   })
+
+  it('L0 403 挑战页升级 L1 后原地解除挑战，保留正文并返回 ok:true', async () => {
+    const { browser, provider, main } = await mountBrowser()
+    const latest = new Map<string, BrowserNavigationResponse>()
+    provider.l0 = async request => request.urls.map(url => ({
+      url, ok: false, status: 403, ...HTML('Just a moment...', 'Verify you are human'),
+    }))
+    provider.navigate = async request => {
+      const nav: BrowserNavigationResponse = { finalUrl: request.url ?? PAGE.url, status: 403, statusKnown: true, source: 'network' }
+      latest.set(request.sessionId, nav)
+      return { id: request.sessionId, url: nav.finalUrl!, title: 'Challenge', epoch: 1, navigation: nav }
+    }
+    provider.navigationResponse = async sessionId => latest.get(sessionId)
+    let checks = 0
+    provider.observe = async request => {
+      checks += 1
+      const resolved = checks >= 2
+      return {
+        kind: 'snapshot' as const, sessionId: request.sessionId, epoch: 1,
+        url: 'https://challenge.example.org/doc',
+        title: resolved ? 'Challenge Resolved' : 'Just a moment...',
+        outline: resolved ? `CHALLENGE-READY-OK ${'正文内容'.repeat(40)}` : 'Verify you are human',
+        refs: [], truncated: false, outlineLines: 1,
+      }
+    }
+    const result = await browser.fetch({
+      sessionId: main.id, urls: ['https://challenge.example.org/doc'], transport: 'auto', timeoutMs: 3000,
+    }, CALLER)
+    expect(result.pages[0]).toMatchObject({
+      ok: true, status: 403, transport_used: 'tab_escalated', escalation_reason: 'http_403_challenge',
+    })
+    expect(result.pages[0]?.text).toContain('CHALLENGE-READY-OK')
+    expect(result.succeeded).toEqual(['https://challenge.example.org/doc'])
+    expect(result.failed).toEqual([])
+    await browser.dispose()
+  })
 })

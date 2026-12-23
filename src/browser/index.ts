@@ -1593,10 +1593,11 @@ export class BrowserRuntime extends Service {
             ...(statusInfo.status !== undefined ? { status: statusInfo.status } : {}),
           })
         }
+        const resolvedChallengeStatus = escalated && challengeObserved && (statusInfo.status === 403 || statusInfo.status === 503)
         if (challenge.challenge) {
           ready = false
           lastError = 'challenge page still requires verification'
-        } else if (!statusInfo.outcome.ok && !statusInfo.outcome.statusUnknown) {
+        } else if (!statusInfo.outcome.ok && !statusInfo.outcome.statusUnknown && !resolvedChallengeStatus) {
           const diagnostic = failureDiagnostic(observation.outline)
           return failure(statusInfo.outcome.error ?? 'HTTP error', statusInfo.outcome.errorCode ?? 'HTTP_ERROR', {
             ...statusField,
@@ -1657,7 +1658,8 @@ export class BrowserRuntime extends Service {
     await readNavigation()
     const statusInfo = currentStatus()
     const statusField = statusInfo.status === undefined ? { status_unknown: true } : { status: statusInfo.status }
-    if (!statusInfo.outcome.ok && !statusInfo.outcome.statusUnknown) {
+    const resolvedChallengeStatus = escalated && challengeObserved && (statusInfo.status === 403 || statusInfo.status === 503)
+    if (!statusInfo.outcome.ok && !statusInfo.outcome.statusUnknown && !resolvedChallengeStatus) {
       const diagnostic = failureDiagnostic(snapshot?.outline)
       return failure(statusInfo.outcome.error ?? 'HTTP error', statusInfo.outcome.errorCode ?? 'HTTP_ERROR', {
         ...statusField,

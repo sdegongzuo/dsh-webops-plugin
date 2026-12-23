@@ -969,7 +969,12 @@ export class ScriptSessions {
         assertHeld()
         update(outcome)
         if (outcome.snapshot) rememberBrowserSnapshot(this.cache, outcome.snapshot)
-        if (outcome.satisfied === false) return invalid('Wait condition not met')
+        if (outcome.satisfied === false) {
+          if (op === 'wait') {
+            throw new BrowserError('Step timeout: wait', 'STEP_TIMEOUT' as BrowserError['code'])
+          }
+          return invalid('Wait condition not met')
+        }
         return { epoch: outcome.epoch, navigated: outcome.navigated }
       },
     }).finally(async () => {

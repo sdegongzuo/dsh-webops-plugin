@@ -312,8 +312,16 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       last = signature
       if ((!polling || code) && same >= (code ? 3 : 5) && (code || op !== 'wait'))
         throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
-      finishStep({ value, error: previousError?.message, code,
-        ...(previousError === undefined || checkpointForRecovery() === undefined ? {} : { details: { checkpoint: checkpointForRecovery() } }) })
+      const isStepTimeout = (code as string | undefined) === 'STEP_TIMEOUT'
+      const stepDetails = isStepTimeout
+        ? { op, elapsedMs: Date.now() - started, retryable: true, ...(op === 'fetch' && checkpointForRecovery() !== undefined ? { checkpoint: checkpointForRecovery() } : {}) }
+        : (previousError === undefined || checkpointForRecovery() === undefined ? undefined : { checkpoint: checkpointForRecovery() })
+      finishStep({
+        value,
+        error: isStepTimeout ? 'Step timeout: ' + op : previousError?.message,
+        code,
+        ...(stepDetails === undefined ? {} : { details: stepDetails }),
+      })
     }
     worker.on('message', raw => {
       if (ArrayBuffer.isView(raw)) { saved = raw as Uint16Array; return }

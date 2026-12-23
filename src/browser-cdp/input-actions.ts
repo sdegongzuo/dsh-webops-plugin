@@ -41,16 +41,35 @@ async function readVisibilityState(env: InputActionEnv, session: SessionState, s
   }
 }
 
+const INPUT_FRAME_WAIT_TIMEOUT_MS = 5_000
+const INPUT_FRAME_FALLBACK_MS = 250
+
 export async function waitForInputFrames(env: InputActionEnv, session: SessionState, signal?: AbortSignal): Promise<void> {
-  const evaluated = await session.connection.send<EvaluateResult>(
-    'Runtime.evaluate',
-    {
-      expression: 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
-      awaitPromise: true,
-      returnByValue: true,
-    },
-    { signal, timeoutMs: env.commandTimeoutMs },
-  )
+  // Windows Electron 窗口在 visible 但失焦/被遮挡时，即使 backgroundThrottling=false 也可能暂停 rAF；
+  // 若无兜底定时器，Runtime.evaluate 会挂满 30s 并把 inFlight 留在 WindowInputQueue 中导致队列永久 BLOCKED。
+  const expression = `new Promise(resolve => {
+    let done = false;
+    const finish = value => { if (!done) { done = true; clearTimeout(timer); resolve(value); } };
+    const timer = setTimeout(() => finish(!document.hidden), ${String(INPUT_FRAME_FALLBACK_MS)});
+    requestAnimationFrame(() => requestAnimationFrame(() => finish(!document.hidden)));
+  })`
+  let evaluated: EvaluateResult
+  try {
+    evaluated = await session.connection.send<EvaluateResult>(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      { signal, timeoutMs: Math.min(env.commandTimeoutMs, INPUT_FRAME_WAIT_TIMEOUT_MS) },
+    )
+  } catch (error: unknown) {
+    if (error instanceof BrowserError && error.code === 'BROWSER_CDP_COMMAND_TIMEOUT') {
+      throw new BrowserError(error.message, error.code, { actionSent: 'false', retry: 'reobserve' })
+    }
+    throw error
+  }
   if (extractEvaluateException(evaluated) !== undefined || evaluated.result?.value !== true) {
     throw new BrowserError(
       'the visible page did not confirm input frame readiness; no mouse event was dispatched',

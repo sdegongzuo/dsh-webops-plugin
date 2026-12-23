@@ -4353,15 +4353,24 @@ describe('CdpBrowserProvider 窗口输入权（并发网页操作方案 §4）',
     expect(chrome.windowInputReleases).toContain(chrome.windowInputGranted.at(-1)?.ticketId)
   })
 
-  it('等帧不落定：按原调用的命令预算收手，零鼠标副作用', async () => {
+  it('等帧不落定：按原调用的命令预算收手，零鼠标副作用，actionSent=false', async () => {
     provider = new AdoptableProvider({ navigationTimeoutMs: 200, commandTimeoutMs: 200 }, chrome.transport())
     const { sessionId, ref } = await openWithRef()
     chrome.hangInputFrames = true
     const before = chrome.calls.length
     const started = Date.now()
 
-    await expect(provider.mutate({ kind: 'click', sessionId, ref })).rejects.toThrow(/within 200 ms/)
+    await expect(provider.mutate({ kind: 'click', sessionId, ref })).rejects.toMatchObject({
+      code: 'BROWSER_CDP_COMMAND_TIMEOUT',
+      actionSent: 'false',
+      message: expect.stringMatching(/within 200 ms/),
+    })
     expect(Date.now() - started).toBeLessThan(3_000)
+    const frames = chrome.calls.slice(before).filter(call => call.method === 'Runtime.evaluate'
+      && String(call.params['expression']).includes('requestAnimationFrame'))
+    expect(frames).toHaveLength(1)
+    expect(String(frames[0]?.params['expression'])).toContain('setTimeout')
+    expect(String(frames[0]?.params['expression'])).toContain('document.hidden')
     expect(chrome.calls.slice(before).filter(call => call.method.startsWith('Input.'))).toHaveLength(0)
     expect(chrome.windowInputReleases).toContain(chrome.windowInputGranted.at(-1)?.ticketId)
   })

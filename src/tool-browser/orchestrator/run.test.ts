@@ -359,3 +359,40 @@ it('单步 wait 超时可被 .catch() 捕获并继续后续步骤，整批预算
   ` }).catch(error => error)
   expect(budgetFailure).toMatchObject({ code: 'BROWSER_EXECUTE_BUDGET_EXCEEDED' })
 })
+
+it('ops.wait 内层未满足抛出的 STEP_TIMEOUT 同样带 op/retryable/elapsedMs 且可捕获', async () => {
+  const result = await runScript({ ...options, timeout: 4000, code: `
+    let caught
+    try { await ops.wait({ text: 'missing', timeoutMs: 100 }) } catch (error) {
+      caught = { code: error.code, op: error.op, retryable: error.retryable, hasElapsed: typeof error.elapsedMs === 'number' }
+    }
+    return { caught }
+  `, async call(op) {
+    if (op === 'wait') throw new BrowserError('Step timeout: wait', 'STEP_TIMEOUT' as BrowserError['code'])
+    return 'ok'
+  } })
+  expect(JSON.parse(result.text!)).toEqual({ caught: { code: 'STEP_TIMEOUT', op: 'wait', retryable: true, hasElapsed: true } })
+  expect(result.trace).toContainEqual(expect.objectContaining({ op: 'wait', ok: false, err_code: 'STEP_TIMEOUT' }))
+})
+
+it('沙箱内可用纯 JS URL / URLSearchParams，且无法经 constructor.constructor 逃逸', async () => {
+  const result = await runScript({ ...options, code: `
+    const u = new URL('/items/42?a=1&b=two', 'https://example.com/dir/page');
+    u.searchParams.set('c', '3');
+    let escaped = false;
+    try {
+      escaped = Boolean(u.constructor.constructor('return typeof process')());
+    } catch (e) {
+      escaped = false;
+    }
+    return { href: u.toString(), path: u.pathname, host: u.hostname, a: u.searchParams.get('a'), c: u.searchParams.get('c'), escaped };
+  ` })
+  expect(JSON.parse(result.text!)).toEqual({
+    href: 'https://example.com/items/42?a=1&b=two&c=3',
+    path: '/items/42',
+    host: 'example.com',
+    a: '1',
+    c: '3',
+    escaped: false,
+  })
+})
