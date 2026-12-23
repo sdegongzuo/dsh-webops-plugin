@@ -13,6 +13,7 @@ const ASSETS = [
   ['src/browser-electron/action-overlay.html', 'lib/browser-electron/action-overlay.html'],
   ['src/browser-electron/child-environment.cjs', 'lib/browser-electron/child-environment.cjs'],
   ['src/browser-electron/host.cjs', 'lib/browser-electron/host.cjs'],
+  ['src/browser-electron/user-agent.cjs', 'lib/browser-electron/user-agent.cjs'],
   ['src/browser-electron/host-idle.cjs', 'lib/browser-electron/host-idle.cjs'],
   ['src/browser-electron/memory-pressure.cjs', 'lib/browser-electron/memory-pressure.cjs'],
   ['src/browser-electron/tab-sleeper.cjs', 'lib/browser-electron/tab-sleeper.cjs'],

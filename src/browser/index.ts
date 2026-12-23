@@ -223,9 +223,13 @@ function fetchEscalationReason(page: BrowserFetchPage, method: BrowserFetchReque
   return undefined
 }
 
+const SNAPSHOT_CHALLENGE_PATTERN = /正在进行安全验证|安全服务防护恶意自动程序|请稍候|安全验证码|\bjust a moment\b|verify you are human/iu
+
 function looksLikeUnreadySnapshot(snapshot: BrowserSnapshot): boolean {
   const text = snapshot.outline ?? ''
   if (text.trim().length === 0) return true
+  // 挑战页正文非空但尚未放行；误判为就绪会把验证文案当正文提前返回。
+  if (SNAPSHOT_CHALLENGE_PATTERN.test(text.slice(0, 4000))) return true
   return /<script\b/iu.test(text) && text.replace(/<script[\s\S]*?<\/script>/giu, '').replace(/<[^>]+>/gu, '').trim().length < 80
 }
 

@@ -19,6 +19,7 @@ const { selectTabsToSleep } = require('./tab-sleeper.cjs')
 const net = require('node:net')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { buildChromeUserAgent } = require('./user-agent.cjs')
 
 let persistenceFlushStarted = false
 let persistenceFlushComplete = false
@@ -112,6 +113,9 @@ const TAB_BAR_FILE = path.join(__dirname, 'tabbar.html')
 const DOWNLOAD_PANEL_FILE = path.join(__dirname, 'video-download-panel.html')
 const DEVTOOLS_SETTLE_TIMEOUT_MS = 3000
 const CDP_COMMAND_TIMEOUT_MS = 30000
+const HOST_USER_AGENT = process.versions.chrome === undefined ? undefined : buildChromeUserAgent(process.versions.chrome)
+
+if (HOST_USER_AGENT !== undefined) app.userAgentFallback = HOST_USER_AGENT
 
 function shouldBlockPageInput(holder, input) {
   return holder === 'agent' && (input?.type === 'keyDown' || input?.type === 'char')
@@ -1935,6 +1939,8 @@ app.on('window-all-closed', () => {
 })
 
 app.whenReady().then(() => {
+  // session 级同时覆盖标签页导航与 L0 session.defaultSession.fetch，避免 cf_clearance 因 UA 不一致失效。
+  if (HOST_USER_AGENT !== undefined) session.defaultSession.setUserAgent(HOST_USER_AGENT)
   announce('host-ready')
   getHistoryController()
   gatewayHost = createGatewayHost({

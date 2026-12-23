@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
 import { BrowserError } from '../../browser/types.ts'
 import { scriptInput } from '../../browser/script-input.ts'
-import { runScript } from './run.ts'
+import { resolveStepTimeoutMs, runScript } from './run.ts'
 
 const options = { timeout: 2000, maxOps: 40, assertHeld() {}, async call() { return 1 } }
 
@@ -46,6 +46,21 @@ it('timeoutMs 非正数报 BROWSER_INVALID_PARAMS，覆盖轮询与 ops.wait',as
       .rejects.toMatchObject({code:'BROWSER_INVALID_PARAMS'})
   }
   expect(calls).toEqual([])
+})
+
+it('fetch 单步预算按第二参 timeoutMs 计算并保留放行余量，不受默认 10s 截断', () => {
+  expect(resolveStepTimeoutMs('fetch', undefined, 1000)).toBe(20_000)
+  expect(resolveStepTimeoutMs('fetch', { timeoutMs: 20_000 }, 1000)).toBe(25_000)
+  expect(resolveStepTimeoutMs('fetch', { timeoutMs: 60_000 }, 1000)).toBe(40_000)
+  expect(resolveStepTimeoutMs('query', { timeoutMs: 12_000 }, 1000)).toBe(12_000)
+})
+
+it('ops.fetch 的 timeoutMs 取第二参并拒绝非正值', async () => {
+  let fetched = false
+  await expect(runScript({ ...options, code: "return ops.fetch(['https://example.com'], { timeoutMs: 0 })",
+    async call() { fetched = true; return 1 },
+  })).rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
+  expect(fetched).toBe(false)
 })
 
 it('下载触发抛错时即使取消失败也保留原始异常',async()=>{

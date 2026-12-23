@@ -26,6 +26,24 @@ function stepSignature(op: string, args: unknown[], value: unknown): string {
   return createHash('sha256').update(input).digest('hex')
 }
 
+type StepBudgetOpts = { timeoutMs?: number | null; ms?: number | null; durationMs?: number | null } | undefined
+
+export function resolveStepTimeoutMs(op: string, opts: StepBudgetOpts, inputTimeout: number): number {
+  const input = ['click','fill','compose','press','hover','drag','hold','tap','longPress','swipe'].includes(op)
+  const polling = op === 'network.waitForResponse' || op === 'popup.await' || op === 'download.await'
+  const isNav = op === 'navigate'
+  const defaultTimeout = op === 'download.await' ? 15000 : isNav ? 30000 : op === 'fetch' ? 15000 : opts?.ms ? Number(opts.ms) + 1000 : 10000
+  const rawTimeout = Number(opts?.timeoutMs ?? defaultTimeout)
+  const holdBudget = ['hold','longPress','swipe','tap'].includes(op)
+    ? Math.max(0, Number(opts?.durationMs ?? 650)) + 5000
+    : 0
+  if (polling || op === 'wait' || op === 'query') return Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000))
+  if (isNav) return Math.min(60000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 30000))
+  // 挑战页自动放行通常需 10s 以上，且 fetch 第二参才是选项；硬编码 10s 会在放行前砍掉整批结果。
+  if (op === 'fetch') return Math.min(40_000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 15_000) + 5_000)
+  return input ? Math.max(inputTimeout, holdBudget) : 10000
+}
+
 type Options = {
   code: string
   timeout: number
@@ -181,22 +199,12 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       options.assertHeld()
       if (input) lastWrite = Date.now()
       const polling = op === 'network.waitForResponse' || op === 'popup.await' || op === 'download.await'
-      const isNav = op === 'navigate'
-      const opts = polling ? args[1] : op === 'query' ? args[2] : args[0]
+      const opts = polling ? args[1] : op === 'query' ? args[2] : op === 'fetch' ? args[1] : args[0]
       if (opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
         && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0))
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
-      const defaultTimeout = op === 'download.await' ? 15000 : isNav ? 30000 : opts?.ms ? Number(opts.ms) + 1000 : 10000
-      const rawTimeout = Number(opts?.timeoutMs ?? defaultTimeout)
-      const holdBudget = ['hold','longPress','swipe','tap'].includes(op)
-        ? Math.max(0, Number(opts?.durationMs ?? 650)) + 5000
-        : 0
-      const timeout = polling || op === 'wait' || op === 'query'
-        ? Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000))
-        : isNav
-          ? Math.min(60000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 30000))
-          : input ? Math.max(inputTimeout, holdBudget) : 10000
+      const timeout = resolveStepTimeoutMs(op, opts, inputTimeout)
       let value: unknown
       const stepController = new AbortController()
       const relayAbort = () => stepController.abort(controller.signal.reason)

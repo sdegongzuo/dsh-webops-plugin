@@ -155,6 +155,33 @@ describe('ops.fetch 双通道并发引擎', () => {
     await browser.dispose()
   })
 
+  it('L1 遇到 CF 安全验证页时不当作就绪，等放行后再返回正文', async () => {
+    const { browser, provider, main } = await mount()
+    provider.l0 = async request => request.urls.map(url => ({
+      url, ok: false, status: 403, contentType: 'text/html',
+      text: '<html><body>' + 'x'.repeat(200) + '</body></html>', bytes: 240,
+    }))
+    let polls = 0
+    provider.observe = async (request) => {
+      polls += 1
+      const current = (request as { sessionId: string }).sessionId
+      const ready = polls >= 3
+      return {
+        kind: 'snapshot' as const, sessionId: current, epoch: 1,
+        url: 'https://challenge.example.org/book', title: ready ? '《蛊魔》紫楼著' : '请稍候…',
+        outline: ready ? '《蛊魔》紫楼著 第一章 屠夫之子 ' + '正文'.repeat(40) : '# 站点\n\n## 正在进行安全验证\n本网站使用安全服务防护恶意自动程序。',
+        refs: [], truncated: false, outlineLines: 3,
+      }
+    }
+    const result = await browser.fetch({
+      sessionId: main.id, urls: ['https://challenge.example.org/book'], transport: 'tab', timeoutMs: 5000,
+    }, CALLER)
+    expect(polls).toBeGreaterThanOrEqual(3)
+    expect(result.pages[0]).toMatchObject({ ok: true, title: '《蛊魔》紫楼著' })
+    expect(result.pages[0]?.text).toContain('第一章 屠夫之子')
+    await browser.dispose()
+  })
+
   it('L1 并发受上限约束、标签在批次内复用并全部关闭', async () => {
     const { browser, provider, main } = await mount()
     const urls = Array.from({ length: 5 }, (_, index) => 'https://example.com/p' + index)
