@@ -1261,7 +1261,8 @@ describe('webpage_debug / webpage_execute', () => {
       await ops.click(ref)
       return await ops.state.get('ref')
     ` }, exec())
-    expect(output).toMatchObject({ sdk_version: '2.4', value: 'e1', checkpoint: { ref: 'e1' }, quick_ref: expect.any(String) })
+    expect(output).toMatchObject({ sdk_version: '2.4', value: 'e1', checkpoint: { ref: 'e1' } })
+    expect(output).not.toHaveProperty('quick_ref')
     expect(validateJsonSchemaValue(definition.output.schema, output)).toEqual([])
     expect(harness.browserCalls.map(c=>c.method)).toEqual(['execute','mutate'])
   })
@@ -3553,6 +3554,31 @@ describe('AC-28 view=content 契约与输出', () => {
     expect(manySnapshot?.outline_lines).toBe(80)
   })
 
+  it('webpage_navigate view=content 按整份回执预算截断，计入标题、headings 与失败请求头尾开销', async () => {
+    const harness = mount()
+    const body = Array.from({ length: 200 }, (_, i) => `第${String(i)}段内容：${'中'.repeat(40)}`).join('\n')
+    harness.snapshotResponse = {
+      ...SNAPSHOT,
+      view: 'content',
+      headings: Array.from({ length: 12 }, (_, i) => `## 章节标题${String(i)} 很长的标题文本`),
+      outline: body,
+      totalChars: body.length,
+      refs: [],
+      outlineLines: 200,
+      truncated: false,
+    }
+    const args = { url: 'https://example.com/article', view: 'content' as const }
+    const value = await tool(harness, 'webpage_navigate').execute(args, exec())
+    const rendered = renderText(harness, 'webpage_navigate', args, value)
+    expect(rendered.length).toBeLessThanOrEqual(6_000)
+    expect(rendered).toContain('First-screen preview: showing')
+
+    const mcpExec = { ...exec(), maxInlineChars: 4_000 } as unknown as ToolRunContext
+    const mcpValue = await tool(harness, 'webpage_navigate').execute(args, mcpExec)
+    const mcpRendered = renderText(harness, 'webpage_navigate', args, mcpValue)
+    expect(mcpRendered.length).toBeLessThanOrEqual(4_000)
+  })
+
   it('整页 content 视图与 section content 视图查询都标注 content_view', async () => {
     const harness = mount()
     const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
@@ -3933,5 +3959,25 @@ describe('AC-28 view=content 契约与输出', () => {
     const second = tracker.shortenBlocks('o1', [{ type: 'text', text: `ok2\n${SHORT_UNTRUSTED_NOTICE}` }])
     expect(first).toBeUndefined()
     expect(second?.[0]?.text).toBe('ok2')
+  })
+
+  it('formatNetworkRequests 与 formatRuntimeErrors 压缩超长统计查询 URL', async () => {
+    const { formatNetworkRequests, formatRuntimeErrors } = await import('./tools/observation.ts')
+    const longUrl = `https://aizhantj.com/tjpv/?cc=1&${'k=1234567890&'.repeat(20)}end=1`
+    const shortUrl = 'https://example.com/api/items?page=2&size=20'
+    const netText = formatNetworkRequests([
+      { request_id: 'r1', method: 'GET', status: 200, url: longUrl },
+      { request_id: 'r2', method: 'GET', status: 200, url: shortUrl },
+    ], 'navigation')
+    expect(netText).toContain('https://aizhantj.com/tjpv/?')
+    expect(netText).toContain('…')
+    expect(netText).not.toContain('end=1')
+    expect(netText).toContain(shortUrl)
+
+    const errText = formatRuntimeErrors(undefined, [
+      { request_id: 'r3', method: 'GET', status: 404, url: longUrl },
+    ])
+    expect(errText).toContain('…')
+    expect(errText).not.toContain('end=1')
   })
 })

@@ -337,7 +337,9 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const artifact = code ? undefined : savedArtifact(op, value)
       if (artifact) {
         progress.artifacts ??= []
-        if (!progress.artifacts.some(item => item.path === artifact.path)) progress.artifacts.push(artifact)
+        const existingIndex = progress.artifacts.findIndex(item => item.path === artifact.path)
+        if (existingIndex === -1) progress.artifacts.push(artifact)
+        else progress.artifacts[existingIndex] = artifact
       }
       progress.trace.push({ ...(tab ? {tab} : {}), step: stepNumber, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
       if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }

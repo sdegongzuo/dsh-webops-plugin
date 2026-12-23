@@ -21,7 +21,7 @@ export function executeFailureState(error: unknown): ExecuteFailureState {
 
 export function executeLogText(envelope: Pick<ExecuteEnvelope, 'logs' | 'logs_truncated' | 'checkpoint' | 'log_ms'>): string {
   const progress = envelope.checkpoint === undefined ? '' : '\nUntrusted checkpoint: ' + JSON.stringify(envelope.checkpoint)
-  if (envelope.logs === undefined && !envelope.logs_truncated) return progress
+  if ((!envelope.logs || envelope.logs.length === 0) && !envelope.logs_truncated) return progress
   const entries = envelope.logs?.map((log,i) => (envelope.log_ms ? '+' + envelope.log_ms[i] + 'ms ' : '') + JSON.stringify(log)).join('\n') ?? ''
   return `${progress}\nScript logs (untrusted page data):\n${entries}${envelope.logs_truncated ? '\n[log output truncated]' : ''}`
 }

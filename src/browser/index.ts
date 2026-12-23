@@ -311,6 +311,11 @@ export class BrowserRuntime extends Service {
   private readonly maxOwnedTabs: number
   private readonly maxIdleTabs: number
   private readonly pendingOpens = new Map<string, number>()
+  private readonly tabEgress = new Map<string, string>()
+
+  private tabEgressKey(providerId: string, sessionId: string): string {
+    return `${providerId}\0${sessionId}`
+  }
 
   private openReservationKey(providerId: string, ownerId: string): string {
     return `${providerId}:${ownerId}`
@@ -639,6 +644,8 @@ export class BrowserRuntime extends Service {
     try {
       releaseSlot()
       if (createdId !== session.id) this.lease.register(provider.id, session.id, ownerId)
+      if (session.egress !== undefined) this.tabEgress.set(this.tabEgressKey(provider.id, session.id), session.egress)
+      else this.tabEgress.delete(this.tabEgressKey(provider.id, session.id))
     } catch (error: unknown) {
       await provider.close(session.id).catch(() => undefined)
       throw error
@@ -1129,6 +1136,10 @@ export class BrowserRuntime extends Service {
     signal?: AbortSignal,
   ): Promise<BrowserFetchResult> {
     return this.withLease(request.sessionId, caller, async (provider, ownerId, owner) => {
+      const effectiveEgress = request.egress ?? this.tabEgress.get(this.tabEgressKey(provider.id, request.sessionId))
+      const fetchRequest = effectiveEgress !== undefined && request.egress === undefined
+        ? { ...request, egress: effectiveEgress }
+        : request
       const urls = validateFetchUrls(request.urls)
       validateFetchHeaders(request.headers)
       const requiresL0 = !!Object.keys(request.headers ?? {}).length || request.method === 'HEAD'
@@ -1203,7 +1214,7 @@ export class BrowserRuntime extends Service {
                   originGateHeld = gateResult === 'probe'
                   request.onDispatch?.()
                   const resources = await abortable(
-                    provider.fetchL0!({ ...request, urls: [url], maxBytes, timeoutMs }, pageSig.signal),
+                    provider.fetchL0!({ ...fetchRequest, urls: [url], maxBytes, timeoutMs }, pageSig.signal),
                     pageSig.signal,
                   )
                   if (effectiveSignal.aborted) break
@@ -1244,6 +1255,7 @@ export class BrowserRuntime extends Service {
                     ...(parsed?.title !== undefined ? { title: parsed.title } : {}),
                     ...(resource.contentType !== undefined ? { contentType: resource.contentType } : {}),
                     ...(parsed !== undefined ? { text: parsed.text } : {}),
+                    ...(parsed?.main_text !== undefined ? { main_text: parsed.main_text } : {}),
                     ...(resource.base64 !== undefined ? { base64: resource.base64 } : {}),
                     ...(resource.bytes !== undefined ? { bytes: resource.bytes } : {}),
                     ...(resource.truncated !== undefined ? { truncated: resource.truncated } : {}),
@@ -1382,7 +1394,7 @@ export class BrowserRuntime extends Service {
                       continue
                     }
                     ownerProbe = gateResult === 'probe'
-                    if (tabId !== undefined && request.egress === undefined && tabOrigin !== origin) {
+                    if (tabId !== undefined && fetchRequest.egress === undefined && tabOrigin !== origin) {
                       const previous = tabId
                       tabId = undefined
                       tabOrigin = undefined
@@ -1395,7 +1407,7 @@ export class BrowserRuntime extends Service {
                         {
                           url: 'about:blank',
                           background: true,
-                          ...(request.egress !== undefined ? { egress: request.egress } : { egressTargetUrl: url }),
+                          ...(fetchRequest.egress !== undefined ? { egress: fetchRequest.egress } : { egressTargetUrl: url }),
                         }, pageSig.signal)
                       tabId = opened.id
                       tabOrigin = origin
@@ -1737,6 +1749,7 @@ export class BrowserRuntime extends Service {
     const generation = this.lease.beginClose(provider.id, sessionId, owner.ownerId)
     try {
       await provider.close(sessionId)
+      this.tabEgress.delete(this.tabEgressKey(provider.id, sessionId))
       this.lease.finishClose(provider.id, sessionId, owner.ownerId, generation)
     } catch (error) {
       this.lease.abortClose(provider.id, sessionId, generation)

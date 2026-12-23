@@ -87,6 +87,7 @@ export async function executeSharedTool(input: {
     height?: number
   }>
   readonly imagePolicy?: 'path' | 'image' | 'both'
+  readonly maxInlineChars?: number
   readonly recordStore?: unknown
   readonly onProgress?: (progress: { readonly checkpoint?: unknown }) => void
 }): Promise<AdapterResult> {
@@ -99,6 +100,7 @@ export async function executeSharedTool(input: {
     signal,
     token,
     gatewayManaged: true,
+    ...(input.maxInlineChars === undefined ? {} : { maxInlineChars: input.maxInlineChars }),
     ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
     ...(input.recordStore === undefined ? {} : { webopsRecordStore: input.recordStore }),
     ...(saveImage === undefined ? {} : { saveImage }),

@@ -388,6 +388,7 @@ export class GatewayClient {
     args: Record<string, unknown>
     screenshotPolicy?: 'path' | 'image' | 'both'
     asyncMode?: 'auto' | 'sync'
+    maxInlineChars?: number
     signal?: AbortSignal
   }): Promise<GatewayInvokeResponse | GatewayTaskHandle> {
     const raw = await httpJson<unknown>({
@@ -401,6 +402,7 @@ export class GatewayClient {
         args: input.args,
         ...(input.screenshotPolicy === undefined ? {} : { screenshotPolicy: input.screenshotPolicy }),
         ...(input.asyncMode === undefined ? {} : { asyncMode: input.asyncMode }),
+        ...(input.maxInlineChars === undefined ? {} : { maxInlineChars: input.maxInlineChars }),
       },
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })

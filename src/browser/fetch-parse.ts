@@ -4,6 +4,7 @@ export interface FetchLink { readonly href: string; readonly text: string }
 export interface ParsedFetchBody {
   readonly title?: string
   readonly text: string
+  readonly main_text?: string
   readonly headings: readonly FetchHeading[]
   readonly sections: Record<string, string>
   readonly links: readonly FetchLink[]
@@ -11,8 +12,22 @@ export interface ParsedFetchBody {
   readonly content_len: number
 }
 
+const MAX_FETCH_LINKS = 500
+const MIN_MAIN_TEXT_CHARS = 100
+const MAX_MAIN_TEXT_RATIO = 0.9
+const MAX_PRUNE_DEPTH = 24
+const CONTAINER_TAGS = new Set([
+  'main', 'article', 'div', 'section', 'header', 'footer', 'nav', 'aside', 'form', 'ul', 'ol', 'dl', 'table', 'p',
+])
+const DROP_TAGS = new Set(['nav', 'footer', 'aside', 'form'])
+const DROP_ROLES = new Set(['navigation', 'banner', 'contentinfo', 'complementary'])
+const LIST_TAGS = new Set(['ul', 'ol', 'dl', 'table'])
+const LANDMARK_CHROME_RE = /(?:^|[\s_-])(?:nav|navbar|breadcrumb|crumb|footer|copyright|sidebar|aside|menu|toolbar|share|pagination|pager)(?:$|[\s_-])/iu
+
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'",
+  larr: '←', rarr: '→', laquo: '«', raquo: '»', lsaquo: '‹', rsaquo: '›',
+  middot: '·', bull: '•', ndash: '–', mdash: '—', hellip: '…', copy: '©',
 }
 
 export function decodeEntities(input: string): string {
@@ -37,6 +52,195 @@ function cleanHtml(html: string): string {
   return html
     .replace(/<!--[\s\S]*?-->/gu, ' ')
     .replace(/<(script|style|noscript|template|svg|nav)\b[^>]*>[\s\S]*?<\/\1>/giu, ' ')
+}
+
+const SEP_PUNCT_RE = /[>|/·•—–←→«»‹›,，、:：;；\s]+/gu
+
+function linkStats(fragment: string): { textLen: number; contentLen: number; linkTextLen: number; linkCount: number; linkDensity: number } {
+  const text = stripTags(fragment)
+  const textLen = text.length
+  if (textLen === 0) return { textLen: 0, contentLen: 0, linkTextLen: 0, linkCount: 0, linkDensity: 1 }
+  const contentLen = text.replace(SEP_PUNCT_RE, '').length
+  let linkTextLen = 0
+  let linkCount = 0
+  for (const match of fragment.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/giu)) {
+    linkTextLen += stripTags(match[1] ?? '').replace(SEP_PUNCT_RE, '').length
+    linkCount += 1
+  }
+  const denom = Math.max(1, contentLen)
+  return { textLen, contentLen, linkTextLen, linkCount, linkDensity: Math.min(1, linkTextLen / denom) }
+}
+
+function stripBaseNoise(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/gu, ' ')
+    .replace(/<(script|style|noscript|template|svg)\b[^>]*>[\s\S]*?<\/\1>/giu, ' ')
+}
+
+function attrValue(attrs: string, name: string): string {
+  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'iu').exec(attrs)
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').trim()
+}
+
+function isDroppedLandmark(attrs: string): boolean {
+  if (attrValue(attrs, 'aria-hidden').toLowerCase() === 'true') return true
+  const role = attrValue(attrs, 'role').toLowerCase()
+  return role !== '' && DROP_ROLES.has(role)
+}
+
+function matchesChromeLandmark(attrs: string): boolean {
+  const id = attrValue(attrs, 'id')
+  const cls = attrValue(attrs, 'class')
+  return (id !== '' && LANDMARK_CHROME_RE.test(id)) || (cls !== '' && LANDMARK_CHROME_RE.test(cls))
+}
+
+interface TopBlock {
+  readonly kind: 'raw' | 'element'
+  readonly tag?: string
+  readonly attrs?: string
+  readonly content: string
+}
+
+function splitTopLevelContainers(html: string): TopBlock[] {
+  const blocks: TopBlock[] = []
+  const tagPattern = /<(\/?)(main|article|div|section|header|footer|nav|aside|form|ul|ol|dl|table|p)\b([^>]*)>/giu
+  let cursor = 0
+  let depth = 0
+  let startTag = ''
+  let startAttrs = ''
+  let innerStart = 0
+  for (const match of html.matchAll(tagPattern)) {
+    const isClose = match[1] === '/'
+    const tag = (match[2] ?? '').toLowerCase()
+    const attrs = match[3] ?? ''
+    const idx = match.index ?? 0
+    const endIdx = idx + match[0].length
+    if (!CONTAINER_TAGS.has(tag)) continue
+    if (!isClose && attrs.trimEnd().endsWith('/')) continue
+    if (depth === 0) {
+      if (isClose) continue
+      if (idx > cursor) blocks.push({ kind: 'raw', content: html.slice(cursor, idx) })
+      depth = 1
+      startTag = tag
+      startAttrs = attrs
+      innerStart = endIdx
+      continue
+    }
+    if (!isClose) {
+      if (tag === startTag) depth += 1
+    } else if (tag === startTag) {
+      depth -= 1
+      if (depth === 0) {
+        blocks.push({ kind: 'element', tag: startTag, attrs: startAttrs, content: html.slice(innerStart, idx) })
+        cursor = endIdx
+      }
+    }
+  }
+  if (depth > 0) {
+    blocks.push({ kind: 'element', tag: startTag, attrs: startAttrs, content: html.slice(innerStart) })
+  } else if (cursor < html.length) {
+    blocks.push({ kind: 'raw', content: html.slice(cursor) })
+  }
+  return blocks
+}
+
+function isLinkStrip(fragment: string): boolean {
+  const { linkCount, linkDensity } = linkStats(fragment)
+  return (linkCount >= 2 && linkDensity >= 0.5) || (linkCount >= 1 && linkDensity >= 0.85)
+}
+
+// 通用结构化去噪：按容器层级递归剥离站点 chrome（导航/页脚/侧栏/高链接密度区），
+// 而非只选单个最高分 div，避免同时丢失同级标题与低链接密度元数据块。
+function pruneChromeHtml(html: string, depth = 0): string {
+  if (depth >= MAX_PRUNE_DEPTH) return html
+  const blocks = splitTopLevelContainers(html)
+  const kept: string[] = []
+  for (const block of blocks) {
+    if (block.kind === 'raw') {
+      if (!isLinkStrip(block.content)) kept.push(block.content)
+      continue
+    }
+    const tag = block.tag!
+    const attrs = block.attrs ?? ''
+    if (DROP_TAGS.has(tag) || isDroppedLandmark(attrs)) continue
+    const stats = linkStats(block.content)
+    if (stats.textLen === 0) continue
+    if (tag === 'header') {
+      if (stats.linkCount >= 3 || (stats.linkCount >= 2 && stats.linkDensity >= 0.4)) continue
+      kept.push(block.content)
+      continue
+    }
+    if (LIST_TAGS.has(tag)) {
+      if (stats.linkCount >= 3 && stats.linkDensity >= 0.5) continue
+      kept.push(block.content)
+      continue
+    }
+    if (tag === 'p') {
+      if (stats.linkCount >= 2 && stats.linkDensity >= 0.7) continue
+      kept.push(block.content)
+      continue
+    }
+    if (matchesChromeLandmark(attrs) && !/<h1\b/iu.test(block.content) && stats.contentLen - stats.linkTextLen < 300) {
+      continue
+    }
+    const children = splitTopLevelContainers(block.content)
+    const hasChildContainer = children.some(child => child.kind === 'element')
+    if (!hasChildContainer) {
+      if (isLinkStrip(block.content)) continue
+      kept.push(block.content)
+      continue
+    }
+    const pruned = pruneChromeHtml(block.content, depth + 1)
+    if (pruned.trim().length > 0) kept.push(pruned)
+  }
+  return kept.join('\n')
+}
+
+function pickSemanticRoot(bodyHtml: string): string | undefined {
+  let best: string | undefined
+  let bestScore = 0
+  const stack: { tag: string; start: number }[] = []
+  for (const match of bodyHtml.matchAll(/<(\/?)(main|article)\b([^>]*)>/giu)) {
+    const isClose = match[1] === '/'
+    const tag = (match[2] ?? '').toLowerCase()
+    const attrs = match[3] ?? ''
+    if (!isClose) {
+      if (attrs.trimEnd().endsWith('/')) continue
+      stack.push({ tag, start: (match.index ?? 0) + match[0].length })
+      continue
+    }
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (stack[i]!.tag !== tag) continue
+      const entry = stack[i]!
+      stack.length = i
+      const fragment = bodyHtml.slice(entry.start, match.index ?? entry.start)
+      const { textLen, linkTextLen, linkCount, linkDensity } = linkStats(fragment)
+      if (textLen < 120 || linkDensity >= 0.7) break
+      const score = textLen - linkTextLen * 3 - linkCount * 20
+      if (score > bestScore) {
+        bestScore = score
+        best = fragment
+      }
+      break
+    }
+  }
+  return best
+}
+
+function extractMainText(rawHtml: string, fullTextLen: number): string | undefined {
+  const cleaned = stripBaseNoise(rawHtml)
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/iu.exec(cleaned)
+  const bodyHtml = bodyMatch?.[1] ?? cleaned
+  const semanticRoot = pickSemanticRoot(bodyHtml)
+  const pruned = stripTags(pruneChromeHtml(semanticRoot ?? bodyHtml))
+  const best = pruned.length >= MIN_MAIN_TEXT_CHARS || semanticRoot === undefined
+    ? pruned
+    : stripTags(pruneChromeHtml(bodyHtml))
+  const savedChars = fullTextLen - best.length
+  if (best.length < MIN_MAIN_TEXT_CHARS || (best.length >= fullTextLen * MAX_MAIN_TEXT_RATIO && savedChars < 150)) {
+    return undefined
+  }
+  return best
 }
 
 function looksJson(text: string): boolean {
@@ -92,7 +296,7 @@ export function parseSnapshotFetchBody(raw: string, headingLines: readonly strin
     if (seenLinks.has(key)) continue
     seenLinks.add(key)
     links.push({ href, text: linkText })
-    if (links.length >= 200) break
+    if (links.length >= MAX_FETCH_LINKS) break
   }
   return { text, headings, sections, links, content_len: text.length }
 }
@@ -122,7 +326,7 @@ export function parseFetchBody(raw: string, contentType: string, baseUrl: string
     let resolved = href
     try { resolved = new URL(href, baseUrl).href } catch {  }
     const text = stripTags(match[2] ?? '')
-    if (text.length > 0 && links.length < 200) links.push({ href: resolved, text })
+    if (text.length > 0 && links.length < MAX_FETCH_LINKS) links.push({ href: resolved, text })
   }
   const cleaned = cleanHtml(raw)
   const headings: FetchHeading[] = []
@@ -149,9 +353,12 @@ export function parseFetchBody(raw: string, contentType: string, baseUrl: string
       }
     }
   }
+  const mainText = extractMainText(raw, text.length)
   return {
     ...(title !== undefined && title.length > 0 ? { title } : {}),
-    text, headings, sections, links,
+    text,
+    ...(mainText !== undefined ? { main_text: mainText } : {}),
+    headings, sections, links,
     content_len: text.length,
   }
 }

@@ -230,8 +230,10 @@ function truncateText(text: string, limit: number): string {
 function removeStructuredDataDuplicate(text: string, data: unknown): string {
   if (data === undefined) return text
   const candidates: unknown[] = [data]
-  if (data !== null && typeof data === 'object' && !Array.isArray(data)
-    && (data as Record<string, unknown>)['value'] !== undefined) candidates.push((data as Record<string, unknown>)['value'])
+  const isFoldedEnvelope = isRecord(data) && data['folded'] === true
+  if (!isFoldedEnvelope && isRecord(data) && data['value'] !== undefined) {
+    candidates.push(data['value'])
+  }
   let cleaned = text
   for (const candidate of candidates) {
     for (const space of [undefined, 2] as const) {
@@ -239,7 +241,12 @@ function removeStructuredDataDuplicate(text: string, data: unknown): string {
       try { encoded = JSON.stringify(candidate, undefined, space) } catch { continue }
       if (encoded === undefined || !candidate || typeof candidate !== 'object') continue
       const block = neutralizeGatewayHintTags(encoded)
-      if (cleaned.includes(block)) cleaned = cleaned.replace(block, '')
+      const index = cleaned.indexOf(block)
+      if (index === -1) continue
+      // 不挖空外层 JSON 对象的字段值（例如 {"value":<block>,...} 会变成非法 JSON {"value":,...}）。
+      const before = index > 0 ? cleaned[index - 1] : ''
+      if (before === ':' || before === ',' || before === '[') continue
+      cleaned = cleaned.slice(0, index) + cleaned.slice(index + block.length)
     }
   }
   return cleaned === text ? text : cleaned.trim()
@@ -263,6 +270,15 @@ export function structuredContentFor(response: GatewayInvokeResponse): Record<st
 }
 
 const DELIVERY_TEXT_BUDGET = 18_000
+export const DEFAULT_MCP_MAX_INLINE_CHARS = 6_900
+
+export function resolveMcpMaxInlineChars(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env['WEBOPS_MCP_MAX_INLINE_CHARS']
+  if (raw === undefined || raw.trim() === '') return DEFAULT_MCP_MAX_INLINE_CHARS
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1_000) return DEFAULT_MCP_MAX_INLINE_CHARS
+  return parsed
+}
 
 function compactJson(value: unknown): string {
   try {
@@ -274,6 +290,25 @@ function compactJson(value: unknown): string {
 
 function clipDeliveryText(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`
+}
+
+const FETCH_BATCH_KEYS = new Set([
+  'pages',
+  'transport_used',
+  'completed',
+  'remaining',
+  'succeeded',
+  'failed',
+  'not_started',
+  'batchId',
+  'channel',
+])
+
+function isFetchBatchRecord(value: Record<string, unknown>): boolean {
+  const pages = value['pages']
+  if (!Array.isArray(pages)) return false
+  if (!pages.every(page => isRecord(page) && typeof page['url'] === 'string' && typeof page['ok'] === 'boolean')) return false
+  return Object.keys(value).every(key => FETCH_BATCH_KEYS.has(key))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -311,7 +346,8 @@ function renderPageRow(page: unknown): string {
     : item['status_unknown'] === true ? 'unknown' : ''
   const parts = [`- ${safe(item['url'] ?? '')}`, `status=${status}`]
   if (typeof item['finalUrl'] === 'string' && item['finalUrl'] !== item['url']) parts.push(`finalUrl=${safe(item['finalUrl'])}`)
-  parts.push(`transport_used=${safe(item['transport_used'] ?? '')}`, `ok=${safe(item['ok'] ?? '')}`)
+  if (item['transport_used'] !== undefined && String(item['transport_used']).length > 0) parts.push(`transport_used=${safe(item['transport_used'])}`)
+  parts.push(`ok=${safe(item['ok'] ?? '')}`)
   if (item['source'] !== undefined) parts.push(`source=${safe(item['source'])}`)
   if (item['escalation_reason'] !== undefined) parts.push(`escalation_reason=${safe(item['escalation_reason'])}`)
   if (item['errorCode'] !== undefined) parts.push(`errorCode=${safe(item['errorCode'])}`)
@@ -408,7 +444,7 @@ function renderFoldedFieldsSummary(value: Record<string, unknown> | undefined, f
   return lines
 }
 
-export function dataSummary(response: GatewayInvokeResponse): string {
+export function dataSummary(response: GatewayInvokeResponse, budget = DELIVERY_TEXT_BUDGET): string {
   const root = response.data
   const envelope = isRecord(root) ? root : undefined
   const resultId = typeof envelope?.['result_id'] === 'string' ? envelope['result_id'] : undefined
@@ -429,19 +465,19 @@ export function dataSummary(response: GatewayInvokeResponse): string {
     else if (preview !== undefined) lines.push(compactJson(preview))
   } else if (Array.isArray(value) && value.length > 0 && value.every(page => isRecord(page) && typeof page['url'] === 'string' && typeof page['ok'] === 'boolean')) {
     lines.push(...renderPagesSummary({ pages: value, completed: value.length }, value, value.length, value.length, 0))
-  } else if (isRecord(value) && Array.isArray(value['pages'])) {
-    const pages = value['pages']
+  } else if (isRecord(value) && isFetchBatchRecord(value)) {
+    const pages = value['pages'] as unknown[]
     lines.push(...renderPagesSummary(value, pages, pages.length, pages.length, 0))
   } else if (Array.isArray(value)) {
     const rows = renderGenericRows(value)
     const body = rows.join('\n')
-    const complete = body.length <= DELIVERY_TEXT_BUDGET || resultId === undefined
+    const complete = body.length <= budget || resultId === undefined
     if (!complete) {
       lines.push(`array · ${String(value.length)} items`)
       let used = 0
       let shownCount = 0
       for (const row of rows) {
-        if (shownCount > 0 && used + row.length + 1 > DELIVERY_TEXT_BUDGET) break
+        if (shownCount > 0 && used + row.length + 1 > budget) break
         lines.push(row)
         used += row.length + 1
         shownCount += 1
@@ -467,7 +503,7 @@ export function dataSummary(response: GatewayInvokeResponse): string {
   return `[untrusted external data]\n${neutralizeGatewayHintTags(lines.join('\n'))}`
 }
 
-export function responseResult(response: GatewayInvokeResponse): {
+export function responseResult(response: GatewayInvokeResponse, maxInlineChars = resolveMcpMaxInlineChars()): {
   content: { type: string; text?: string; data?: string; mimeType?: string }[]
   isError: boolean
   structuredContent: Record<string, unknown>
@@ -478,7 +514,7 @@ export function responseResult(response: GatewayInvokeResponse): {
   if (response.data === undefined) return { ...base, structuredContent }
   // 数据已进入 structuredContent：JSON 回执文本轨改留摘要，避免完整 JSON 双份注入；
   // 工具自带的人类可读回执（快照/导航/操作等）原样保留，确保纯文本客户端仍能读到 refs 与正文。
-  const summary = dataSummary(response)
+  const summary = dataSummary(response, maxInlineChars)
   const rawRendered = cleanedResponseTexts(response, true).join('\n')
   const rendered = removeStructuredDataDuplicate(rawRendered, response.data)
   const renderedIsJson = /^\s*[\[{]/u.test(rendered) && (() => {
@@ -489,7 +525,22 @@ export function responseResult(response: GatewayInvokeResponse): {
     : (summary.length > 0 ? summary : rendered)
   const primaryText = primary && !primary.includes('[untrusted external data]') ? '[untrusted external data]\n' + primary : primary
   const warningBlocks = base.content.filter(block => block.type === 'text' && (block.text ?? '').startsWith('派发状态：'))
-  const artifactBlocks = base.content.filter(block => block.type === 'text' && ((block.text ?? '').startsWith('artifact: ') || (block.text ?? '').startsWith('图像产物不可读：')))
+  const hasSavedArtifactsSection = primaryText.includes('Artifacts saved by this script (')
+  const artifactBlocks = base.content.filter((block) => {
+    if (block.type !== 'text') return false
+    const text = block.text ?? ''
+    if (text.startsWith('图像产物不可读：')) return true
+    if (!text.startsWith('artifact: ')) return false
+    if (!hasSavedArtifactsSection) return true
+    // 仅当主文本的 Artifacts saved 清单已包含该精确路径时去重，避免前缀碰撞或漏报其他来源的产物。
+    const pathMatch = /^artifact: (.+) \([^(),]+, \d+ bytes\)$/u.exec(text)
+    const exactPath = pathMatch?.[1]
+    return exactPath === undefined || (
+      !primaryText.includes(`- ${exactPath} (`)
+      && !primaryText.includes(`- ${exactPath}\n`)
+      && !primaryText.endsWith(`- ${exactPath}`)
+    )
+  })
   const nonText = base.content.filter(block => block.type !== 'text')
   const hintBlock = (response.hints ?? []).length > 0 ? formatGatewayHintBlock(response.hints ?? []) : undefined
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = [
@@ -518,6 +569,7 @@ function taskHandleResult(handle: GatewayTaskHandle): McpContentResult {
 export async function runMcp(): Promise<void> {
   const env = process.env
   const targetInstance = env['WEBOPS_INSTANCE'] ?? env['WEBOPS_DEFAULT_INSTANCE']
+  const maxInlineChars = resolveMcpMaxInlineChars(env)
   let client: GatewayClient | undefined
   let session: ActiveSession | undefined
   let online = false
@@ -1070,7 +1122,7 @@ export async function runMcp(): Promise<void> {
       const sessionId = (finalValue.data as Record<string, unknown>)['session_id']
       if (typeof sessionId === 'string') activeSession.lastTab = sessionId
     }
-    const { content, isError, structuredContent } = responseResult(finalValue)
+    const { content, isError, structuredContent } = responseResult(finalValue, maxInlineChars)
     writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ content, isError, structuredContent }) })
   }
 
@@ -1102,6 +1154,7 @@ export async function runMcp(): Promise<void> {
         args: rawArgs,
         screenshotPolicy: 'image',
         asyncMode: negotiatedCapabilities.tasks ? 'auto' : 'sync',
+        maxInlineChars,
         signal: controller.signal,
       })
       if (isTaskHandle(rawResponse)) {
@@ -1213,7 +1266,7 @@ export async function runMcp(): Promise<void> {
       }
       const result = view.result
       if (result !== undefined && result.ok !== undefined) {
-        const { content, isError, structuredContent } = responseResult(result)
+        const { content, isError, structuredContent } = responseResult(result, maxInlineChars)
         const progress = view.status === 'completed' ? undefined : view.progress
         if (progress?.checkpoint !== undefined) {
           content.push({ type: 'text', text: '[untrusted external data]\nprogress=' + neutralizeGatewayHintTags(JSON.stringify(progress.checkpoint)) })

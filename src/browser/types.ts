@@ -828,6 +828,7 @@ export interface BrowserFetchPage {
   readonly title?: string
   readonly contentType?: string
   readonly text?: string
+  readonly main_text?: string
   readonly base64?: string
   readonly bytes?: number
   readonly truncated?: boolean

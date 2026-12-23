@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
   SESSION_OUTPUT_SCHEMA,
+  compactNetworkUrl,
   formatSessionOutput,
   formatNavigationStatus,
   type NoticeTracker,
@@ -31,7 +32,7 @@ export { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, to
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
 const NAVIGATE_PREVIEW_OUTLINE_LINES = 160
 const NAVIGATE_PREVIEW_OUTLINE_CHARS = 8_000
-const NAVIGATE_PREVIEW_CONTENT_CHARS = 6_000
+const NAVIGATE_PREVIEW_CONTENT_CHARS = 3_200
 const NAVIGATION_NETWORK_LIMIT = 20
 const ACTION_NETWORK_LIMIT = 50
 const MAX_NETWORK_SUMMARY_ITEMS = 5
@@ -201,7 +202,7 @@ export function formatNetworkRequests(
     ? 'Recent API requests after navigation (newest first; request_id works with webpage_debug action="network_body" for JSON/body):'
     : 'Recent API requests observed after action (newest first; timing correlation only, not proof of causation; request_id works with webpage_debug action="network_body" for JSON/body):'
   return `\n\n${heading}\n`
-    + requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${r.url}`).join('\n')
+    + requests.map(r => `- request_id=${r.request_id}${r.method ? ' ' + r.method : ''}${r.status !== undefined ? ' ' + r.status : ''}${r.mime_type ? ' ' + r.mime_type : ''} ${compactNetworkUrl(r.url)}`).join('\n')
 }
 
 export function formatRuntimeErrors(
@@ -221,7 +222,7 @@ export function formatRuntimeErrors(
   if (hasFailed) {
     lines.push('failed_requests:')
     for (const req of failedRequests) {
-      lines.push(`- request_id=${req.request_id}${req.method ? ' ' + req.method : ''}${req.status !== undefined ? ' ' + String(req.status) : ''}${req.error_text ? ' failed:' + req.error_text : ''} ${req.url}`)
+      lines.push(`- request_id=${req.request_id}${req.method ? ' ' + req.method : ''}${req.status !== undefined ? ' ' + String(req.status) : ''}${req.error_text ? ' failed:' + req.error_text : ''} ${compactNetworkUrl(req.url)}`)
     }
     lines.push('(use webpage_debug(action="network_body", request_id=...) for redacted request/response details)')
   }
@@ -433,13 +434,40 @@ function withObservedSession<T extends { session_id: string; url: string; title:
   }
 }
 
+function fitNavigatePreview(
+  base: Parameters<typeof formatSessionOutput>[0],
+  snapshot: import('../snapshot-output.ts').SnapshotOutput,
+  extras: Omit<NavigateObservation, 'snapshot'>,
+  options: { readonly maxLines?: number; readonly totalBudget: number },
+): import('../snapshot-output.ts').SnapshotOutput {
+  const totalBudget = Math.max(0, Math.floor(options.totalBudget))
+  const fullLength = formatNavigateOutput(withObservedSession(base, { ...extras, snapshot })).length
+  if (fullLength <= totalBudget) return snapshot
+  const previewOpts = (maxChars: number) => ({
+    ...(options.maxLines !== undefined ? { maxLines: options.maxLines } : {}),
+    maxChars,
+  })
+  const emptyPreview = previewSnapshotOutput(snapshot, previewOpts(0))
+  const overhead = formatNavigateOutput(withObservedSession(base, { ...extras, snapshot: emptyPreview })).length
+  let bodyBudget = Math.max(0, totalBudget - overhead)
+  let preview = previewSnapshotOutput(snapshot, previewOpts(bodyBudget))
+  const actualLength = formatNavigateOutput(withObservedSession(base, { ...extras, snapshot: preview })).length
+  if (actualLength > totalBudget && bodyBudget > 0) {
+    // offset/controls_shown 位数变化可能带来数个字符偏差，再收紧一次确保整份回执落在预算内。
+    bodyBudget = Math.max(0, bodyBudget - (actualLength - totalBudget))
+    preview = previewSnapshotOutput(snapshot, previewOpts(bodyBudget))
+  }
+  return preview
+}
+
 async function observeFirstScreen(
   ctx: Context,
   cache: SnapshotCache,
   sessionId: string,
-  exec: NavigateExecContext,
+  exec: NavigateExecContext & { readonly maxInlineChars?: unknown },
   networkSummary: boolean,
   consoleSummary: boolean,
+  base: Parameters<typeof formatSessionOutput>[0],
   observeView?: 'outline' | 'content',
   observeSection?: string,
 ): Promise<NavigateObservation> {
@@ -458,9 +486,6 @@ async function observeFirstScreen(
     const snapshot = observeView === 'content'
       ? rememberContentSnapshot(cache, waited.snapshot)
       : rememberBrowserSnapshot(cache, waited.snapshot)
-    const preview = previewSnapshotOutput(snapshot, observeView === 'content'
-      ? { maxChars: NAVIGATE_PREVIEW_CONTENT_CHARS }
-      : { maxLines: NAVIGATE_PREVIEW_OUTLINE_LINES, maxChars: NAVIGATE_PREVIEW_OUTLINE_CHARS })
     let networkRequests: NavigateObservation['network_requests']
     let failedRequests: NavigateObservation['failed_requests']
     if (networkSummary) {
@@ -481,11 +506,22 @@ async function observeFirstScreen(
         if (exec.signal?.aborted === true) throw error
       }
     }
-    return {
-      snapshot: preview,
+    const extras: Omit<NavigateObservation, 'snapshot'> = {
       ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
       ...pageErrors !== undefined ? { page_errors: pageErrors } : {},
       ...failedRequests !== undefined ? { failed_requests: failedRequests } : {},
+    }
+    const channelBudget = typeof exec.maxInlineChars === 'number' && Number.isFinite(exec.maxInlineChars) && exec.maxInlineChars >= 1_000
+      ? Math.floor(exec.maxInlineChars) - 120
+      : undefined
+    const defaultBudget = observeView === 'content' ? NAVIGATE_PREVIEW_CONTENT_CHARS : NAVIGATE_PREVIEW_OUTLINE_CHARS
+    const preview = fitNavigatePreview(base, snapshot, extras, {
+      ...(observeView === 'content' ? {} : { maxLines: NAVIGATE_PREVIEW_OUTLINE_LINES }),
+      totalBudget: channelBudget !== undefined ? Math.min(defaultBudget, Math.max(500, channelBudget)) : defaultBudget,
+    })
+    return {
+      snapshot: preview,
+      ...extras,
     }
   } catch (error: unknown) {
     if (exec.signal?.aborted === true) throw error
@@ -669,7 +705,7 @@ export function registerNavigate(
         const card = teach?.(callerOf(exec)?.ownerId, false, 'navigate')
         const base = { ...toSessionOutput(session), ...(card ? { quick_ref: card } : {}) }
         if (!observe) return base as never
-        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)) as never
+        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)) as never
       }
       if (egress !== undefined) {
         throw new BrowserError(
@@ -693,7 +729,7 @@ export function registerNavigate(
       cache.delete(session.id)
       const base = toSessionOutput(session)
       if (!observe) return base as never
-      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)
+      const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)
       return withObservedSession(base, observed) as never
     },
     presentCall: args => {

@@ -125,8 +125,11 @@ export function foldExecuteValue(
   budget = EXECUTE_RESULT_INLINE_CHARS,
 ): FoldExecuteResult {
   if (serializedLength(value) <= budget) return { value, folded: false }
+  const arrayBudget = budget < EXECUTE_RESULT_INLINE_CHARS
+    ? Math.min(PREVIEW_BUDGET_CHARS, Math.max(400, Math.floor(budget * 0.45)))
+    : PREVIEW_BUDGET_CHARS
   if (Array.isArray(value)) {
-    const preview = previewArray(value)
+    const preview = previewArray(value, arrayBudget)
     return {
       folded: true,
       preview: preview.items,
@@ -177,10 +180,13 @@ export function foldExecuteValue(
     }
   }
   const foldedFields: Record<string, FoldedFieldMeta> = {}
-  for (const key of keys) {
-    if (!foldedKeys.has(key)) continue
+  const foldedKeysList = keys.filter(key => foldedKeys.has(key))
+  const perFieldArrayBudget = budget < EXECUTE_RESULT_INLINE_CHARS
+    ? Math.max(300, Math.floor(arrayBudget / Math.max(1, foldedKeysList.length)))
+    : PREVIEW_BUDGET_CHARS
+  for (const key of foldedKeysList) {
     const field = record[key]
-    const arrayPreview = Array.isArray(field) ? previewArray(field) : undefined
+    const arrayPreview = Array.isArray(field) ? previewArray(field, perFieldArrayBudget) : undefined
     foldedFields[key] = {
       type: typeOf(field),
       length: lengthOf(field),

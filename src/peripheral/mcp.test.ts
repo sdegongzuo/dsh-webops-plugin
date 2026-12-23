@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appendGatewayNotice, dataSummary, detectGatewayMismatch, normalizeToolCallArguments, responseResult, singleFlight, stripRedundantUntrustedNotice } from './mcp.ts'
+import { appendGatewayNotice, dataSummary, DEFAULT_MCP_MAX_INLINE_CHARS, detectGatewayMismatch, normalizeToolCallArguments, resolveMcpMaxInlineChars, responseResult, singleFlight, stripRedundantUntrustedNotice } from './mcp.ts'
 import { toolMcpDescription } from './schema.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 import { SHORT_UNTRUSTED_NOTICE } from '../tool-browser/common-output.ts'
@@ -195,5 +195,120 @@ describe('webops-mcp review regressions', () => {
     const summary = dataSummary({ ok: true, dispatchState: 'dispatched', content: [], requestId: '', data: rows })
     expect(summary).toContain('row-0-')
     expect(summary).toContain('row-399-')
+  })
+
+  it('脚本返回对象含 pages 数组及其他顶层字段时保留全部字段，不误判为 fetch 批次摘要', () => {
+    const custom = {
+      wall_ms: 1919,
+      byStatus: { '200': 9, '404': 3 },
+      dedupTitles: ['Example Domain'],
+      pages: [{ url: 'https://example.com/?b=1', ok: true, status: 200 }],
+    }
+    const summary = dataSummary({ ok: true, dispatchState: 'dispatched', content: [], requestId: '', data: { value: custom } })
+    expect(summary).toContain('wall_ms')
+    expect(summary).toContain('1919')
+    expect(summary).toContain('byStatus')
+    expect(summary).toContain('dedupTitles')
+    expect(summary).not.toContain('1 pages · 1 succeeded')
+  })
+
+  it('折叠回执经 responseResult 去重后不会挖空外层 JSON 生成非法 {"value":,...}', () => {
+    const envelope = {
+      session_id: 's1',
+      result_id: 'res-fold',
+      folded: true,
+      value: { case: 'fold-test', count: 120 },
+      preview: { keys: ['case', 'count', 'items'], key_count: 3 },
+      preview_total: 3,
+      preview_shown: 3,
+      preview_remaining: 0,
+      folded_fields: { items: { type: 'array', length: 120, shown: 2, remaining: 118, preview: [{ id: 1 }, { id: 2 }] } },
+      query_hint: 'data.items.slice(0, 10)',
+      total_chars: 20_205,
+    }
+    const wrapped = responseResult({
+      ok: true,
+      requestId: 'r-fold',
+      dispatchState: 'dispatched',
+      data: envelope,
+      content: [{ type: 'text', text: JSON.stringify(envelope) }],
+    })
+    const joined = wrapped.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+    expect(joined).not.toContain('{"value":,')
+    expect(joined).toContain('result_id=res-fold total_chars=20205')
+    expect(joined).toContain('items: 120 item(s) · showing 2 · remaining 118')
+  })
+
+  it('resolveMcpMaxInlineChars 默认 6900 且支持 env 覆盖与非法值回退', () => {
+    expect(DEFAULT_MCP_MAX_INLINE_CHARS).toBe(6_900)
+    expect(resolveMcpMaxInlineChars({})).toBe(DEFAULT_MCP_MAX_INLINE_CHARS)
+    expect(resolveMcpMaxInlineChars({ WEBOPS_MCP_MAX_INLINE_CHARS: '4800' })).toBe(4800)
+    expect(resolveMcpMaxInlineChars({ WEBOPS_MCP_MAX_INLINE_CHARS: '500' })).toBe(DEFAULT_MCP_MAX_INLINE_CHARS)
+    expect(resolveMcpMaxInlineChars({ WEBOPS_MCP_MAX_INLINE_CHARS: 'abc' })).toBe(DEFAULT_MCP_MAX_INLINE_CHARS)
+  })
+
+  it('dataSummary 渲染自定义 pages 行时省略空 transport_used=', () => {
+    const out = dataSummary({
+      ok: true,
+      requestId: 'r-pages',
+      dispatchState: 'dispatched',
+      data: {
+        value: {
+          pages: [
+            { url: 'https://example.com/a', ok: true, status: 200 },
+            { url: 'https://example.com/b', ok: true, status: 200, transport_used: 'fetch' },
+          ],
+        },
+      },
+    })
+    expect(out).not.toContain('transport_used= ')
+    expect(out).not.toMatch(/transport_used=(?:\s|$)/u)
+    expect(out).toContain('transport_used=fetch')
+  })
+
+  it('responseResult 在 Artifacts saved 已列精确路径时去掉重复 artifact 行，保留前缀相似、不可读警告和 structuredContent', () => {
+    const savedPath = 'D:\\Temp\\webops-artifacts\\s1\\report.json'
+    const otherPath = 'D:\\Temp\\webops-artifacts\\s1\\report.json.bak'
+    const wrapped = responseResult({
+      ok: true,
+      requestId: 'r-art',
+      dispatchState: 'dispatched',
+      data: { value: { ok: true } },
+      artifacts: [
+        { path: savedPath, name: 'report.json', mime: 'application/json', bytes: 128, sha256: 'a'.repeat(64) },
+        { path: otherPath, name: 'report.json.bak', mime: 'application/octet-stream', bytes: 64, sha256: 'b'.repeat(64) },
+      ],
+      content: [
+        {
+          type: 'text',
+          text: [
+            'script on session_id=t1 (at https://example.com/, ref epoch 0)',
+            '',
+            'Artifacts saved by this script (1):',
+            `- ${savedPath} (name=report.json, mime=application/json, bytes=128, sha256=${'a'.repeat(64)})`,
+            '',
+            JSON.stringify({ ok: true }),
+          ].join('\n'),
+        },
+        { type: 'text', text: '图像产物不可读：D:\\Temp\\webops-artifacts\\s1\\broken.png' },
+      ],
+    })
+    const texts = wrapped.content.filter(block => block.type === 'text').map(block => block.text ?? '')
+    expect(texts.some(t => t.startsWith(`artifact: ${savedPath} (`))).toBe(false)
+    expect(texts.some(t => t.startsWith(`artifact: ${otherPath} (`))).toBe(true)
+    expect(texts).toContain('图像产物不可读：D:\\Temp\\webops-artifacts\\s1\\broken.png')
+    expect((wrapped.structuredContent['artifacts'] as unknown[]).length).toBe(2)
+
+    const nonScript = responseResult({
+      ok: true,
+      requestId: 'r-art-2',
+      dispatchState: 'dispatched',
+      data: { value: { ok: true } },
+      artifacts: [
+        { path: savedPath, name: 'report.json', mime: 'application/json', bytes: 128, sha256: 'a'.repeat(64) },
+      ],
+      content: [{ type: 'text', text: 'done' }],
+    })
+    expect(nonScript.content.some(block => (block.text ?? '').startsWith(`artifact: ${savedPath} (`))).toBe(true)
   })
 })

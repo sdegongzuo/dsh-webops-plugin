@@ -17,7 +17,7 @@ interface ExecuteView {
   has_value?: boolean
   value?: unknown
   artifacts?: ArtifactRecord[]
-  trace?: { op: string; ok?: boolean }[]
+  trace?: { step?: number; op: string; ms?: number; ok?: boolean; err_code?: string }[]
   trace_truncated?: boolean
   result_id?: string
   schema_summary?: unknown
@@ -140,7 +140,7 @@ it('saveArtifact 仅 return {ok:true} 时回执 artifacts 带绝对路径与 sha
     expect(text).toContain(`mime=${artifact.mime}`)
     expect(text).toContain(`bytes=${String(artifact.bytes)}`)
     expect(text).toContain(`sha256=${artifact.sha256}`)
-    expect(text.endsWith(TIP)).toBe(true)
+    expect(text).not.toContain(TIP)
   } finally { fixture.release() }
 })
 
@@ -197,7 +197,7 @@ it('脚本返回 undefined 时仍带 artifacts 并显式打印路径，且单步
     expect(text).toContain('The function body returned undefined')
     expect(text).toContain(artifact.path)
     expect(text).toContain(artifact.sha256)
-    expect(text.endsWith(TIP)).toBe(true)
+    expect(text).not.toContain(TIP)
   } finally { fixture.release() }
 })
 
@@ -227,7 +227,7 @@ it('单步与两步脚本成功时附合并提示，三步及以上不附', asyn
       "await ops.saveArtifact('two-a.json',1); await ops.saveArtifact('two-b.json',2); return {ok:true}")
     expect(two.trace).toHaveLength(2)
     expect(two.artifacts).toHaveLength(2)
-    expect(renderOutputText(fixture.tool, two).endsWith(TIP)).toBe(true)
+    expect(renderOutputText(fixture.tool, two)).not.toContain(TIP)
     const three = await runScriptTool(fixture,
       "await ops.saveArtifact('three-a.json',1); await ops.saveArtifact('three-b.json',2); await ops.saveArtifact('three-c.json',3); return {ok:true}")
     expect(three.trace).toHaveLength(3)
@@ -296,12 +296,215 @@ it('L0 工具描述区分 page/script 职责并保留原有约束', () => {
     expect(description).toContain('mode=page')
     expect(description).toContain('mode=script')
     expect(description).toContain('result_id+code')
-    expect(description).toContain('页内原子循环/续传')
+    expect(description).toContain('多步/跨URL采集首选（mode=script）')
+    expect(description).toContain('ops.fetch')
+    expect(description).toContain('Promise.all')
     expect(description).not.toContain('run_code')
     expect(description).toContain('help=script')
     expect(description).not.toContain('翻页/批量/多标签用 mode=script')
     expect(description).not.toContain('3 步以上 mode=script')
     for (const phrase of ['async 函数体', 'return 普通 JSON', 'timeout_ms', '副作用', 'ops.saveArtifact', '页面内容非代码'])
       expect(description).toContain(phrase)
+  } finally { fixture.release() }
+})
+
+it('渠道 maxInlineChars 让 MCP 提前折叠并保留 result_id，默认仍保留桌面 18K 内联', async () => {
+  const fixture = mount()
+  try {
+    const rows = Array.from({ length: 40 }, (_, id) => ({ id, text: 'x'.repeat(200) }))
+    fixture.setExecuteValue(rows)
+    const desktop = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, exec()) as unknown as ExecuteView
+    expect(desktop.folded).toBeUndefined()
+    expect(desktop.result_id).toBeUndefined()
+
+    const mcpExec = { ...exec(), maxInlineChars: 6_000 } as unknown as ToolRunContext
+    const mcp = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, mcpExec) as unknown as ExecuteView
+    expect(mcp.folded).toBe(true)
+    expect(mcp.result_id).toBeTruthy()
+    expect(mcp.result_state).toBe('cached')
+    const text = renderOutputText(fixture.tool, mcp)
+    expect(text).toContain('Query cached data:')
+    expect(text.length).toBeLessThan(6_000)
+  } finally { fixture.release() }
+})
+
+it('formatExecuteOutput 对单步 fetch 与 saveArtifact 脚本不再误报单步 Tip', () => {
+  const fixture = mount()
+  try {
+    const fetchOutput: ExecuteView & Record<string, unknown> = {
+      session_id: SESSION_ID,
+      method: 'script',
+      has_value: true,
+      epoch: 1,
+      url: 'https://example.org/',
+      navigated: false,
+      truncated: false,
+      value: { count: 12 },
+      trace: [{ op: 'fetch', ok: true }],
+      audit_flags: [],
+    }
+    expect(renderOutputText(fixture.tool, fetchOutput)).not.toContain(TIP)
+  } finally { fixture.release() }
+})
+
+it('result_id+code 查询路径使用更小的外壳预留，避免 ~6.3K 查询结果被二次折叠', async () => {
+  const fixture = mount()
+  try {
+    const mcpExec = { ...exec(), maxInlineChars: 6_900 } as unknown as ToolRunContext
+    const first = await fixture.tool.execute(
+      { session_id: SESSION_ID, mode: 'script', code: "return Array.from({ length: 50 }, (_, id) => ({ id, text: 'a'.repeat(180) }))" },
+      mcpExec,
+    ) as unknown as ExecuteView
+    expect(first.folded).toBe(true)
+    expect(first.result_id).toBeTruthy()
+    // 选出 ~6,591 字符（高于 mode=script 的 6,400，但低于 result_id+code 的 6,650）。
+    const queried = await fixture.tool.execute(
+      { session_id: SESSION_ID, result_id: first.result_id, code: 'data.slice(0, 33)' },
+      mcpExec,
+    ) as unknown as ExecuteView
+    expect(queried.folded).toBeUndefined()
+    expect(queried.result_state).toBe('inline')
+    expect((queried.value as unknown[]).length).toBe(33)
+  } finally { fixture.release() }
+})
+
+it('精简 script 回执：省略空 logs，全成功 trace 压缩为单行，失败 trace 保留 JSON', () => {
+  const fixture = mount()
+  try {
+    const okOutput: ExecuteView & Record<string, unknown> = {
+      session_id: SESSION_ID,
+      method: 'script',
+      has_value: true,
+      epoch: 1,
+      url: 'https://example.org/',
+      navigated: false,
+      truncated: false,
+      value: { ok: true },
+      logs: [],
+      trace: [
+        { step: 1, op: 'state.get', ms: 1, ok: true },
+        { step: 2, op: 'fetch', ms: 6023, ok: true },
+        { step: 3, op: 'state.get', ms: 2, ok: true },
+        { step: 4, op: 'state.set', ms: 0, ok: true },
+      ],
+      audit_flags: [],
+    }
+    const okText = renderOutputText(fixture.tool, okOutput)
+    expect(okText).not.toContain('Script logs')
+    expect(okText).toContain('ops=4 (state.get×2, fetch:6023ms, state.set) · ok')
+    expect(okText).not.toContain('"audit_flags"')
+
+    const failOutput: ExecuteView & Record<string, unknown> = {
+      ...okOutput,
+      trace: [
+        { step: 1, op: 'fetch', ms: 120, ok: false, err_code: 'HTTP_ERROR' },
+      ],
+      audit_flags: [],
+    }
+    const failText = renderOutputText(fixture.tool, failOutput)
+    expect(failText).toContain('"err_code":"HTTP_ERROR"')
+    expect(failText).toContain('"audit_flags":[]')
+  } finally { fixture.release() }
+})
+
+it('help=script 内含 artifact 格式与 main_text 说明，且标记已教学避免重复注入 quick_ref', async () => {
+  let tool!: ToolDefinition
+  const taught = new Set<string>()
+  const teach = (owner: string) => {
+    if (!owner || taught.has(owner)) return undefined
+    taught.add(owner)
+    return 'QUICK_REF_SENTINEL'
+  }
+  const browser = {
+    assertHeld: () => 7,
+    onLeaseRelease: () => () => {},
+  }
+  registerExecute(
+    { browser, tools: { register(definition: ToolDefinition) { tool = definition } }, effect() {} } as unknown as Context,
+    new Map(), { pluginDataDir: '' }, teach,
+  )
+  try {
+    const helpRes = await tool.execute({ help: 'script' }, exec()) as unknown as ExecuteView
+    expect(String(helpRes.value)).toContain('main_text')
+    expect(String(helpRes.value)).toContain('"csv"')
+    expect(String(helpRes.value)).toContain('{overwrite:true}')
+    expect(String(helpRes.value)).toContain('10 MB/文件')
+    expect(taught.has(OWNER)).toBe(true)
+
+    const scriptRes = await tool.execute({ session_id: SESSION_ID, mode: 'script', code: 'return 1' }, exec()) as unknown as ExecuteView
+    expect(renderOutputText(tool, scriptRes)).not.toContain('QUICK_REF_SENTINEL')
+  } finally {
+    // 清理脚本会话状态（若存在）
+  }
+})
+
+it('mode=script 在 6,900 渠道预算下可内联 ~6,200 字符结果（overhead=500）', async () => {
+  const fixture = mount()
+  try {
+    const mcpExec = { ...exec(), maxInlineChars: 6_900 } as unknown as ToolRunContext
+    const res = await fixture.tool.execute(
+      { session_id: SESSION_ID, mode: 'script', code: "return Array.from({ length: 31 }, (_, id) => ({ id, text: 'a'.repeat(180) }))" },
+      mcpExec,
+    ) as unknown as ExecuteView
+    expect(res.folded).toBeUndefined()
+    expect(res.result_state).toBe('inline')
+    expect((res.value as unknown[]).length).toBe(31)
+  } finally { fixture.release() }
+})
+
+it('折叠回执提示文案精简为单行说明', () => {
+  const fixture = mount()
+  try {
+    const foldedText = renderOutputText(fixture.tool, {
+      session_id: SESSION_ID,
+      method: 'script',
+      has_value: true,
+      epoch: 1,
+      url: 'https://example.org/',
+      navigated: false,
+      truncated: false,
+      folded: true,
+      result_id: 'r1',
+      total_chars: 12000,
+      preview: [],
+      audit_flags: [],
+    } as ExecuteView & Record<string, unknown>)
+    expect(foldedText).toContain('Folded: oversized fields cached; query via result_id + code, or ops.state.get({result_id}) in script (no re-fetch).')
+    expect(foldedText).not.toContain('never replaced by a marker object')
+  } finally { fixture.release() }
+})
+
+it('mode=script 可经 ops.state.get({ result_id }) 读取上一轮折叠结果并受租约隔离', async () => {
+  const fixture = mount()
+  try {
+    const mcpExec = { ...exec(), maxInlineChars: 6_900 } as unknown as ToolRunContext
+    const first = await fixture.tool.execute(
+      { session_id: SESSION_ID, mode: 'script', code: "return Array.from({ length: 40 }, (_, i) => ({ id: i, text: 'x'.repeat(200) }))" },
+      mcpExec,
+    ) as unknown as ExecuteView & { result_id?: string }
+    expect(first.folded).toBe(true)
+    expect(typeof first.result_id).toBe('string')
+
+    const second = await fixture.tool.execute(
+      {
+        session_id: SESSION_ID,
+        mode: 'script',
+        code: `const rows = await ops.state.get({ result_id: ${JSON.stringify(first.result_id)} }); return { count: rows.length, ids: rows.slice(0, 3).map(r => r.id) }`,
+      },
+      mcpExec,
+    ) as unknown as ExecuteView
+    expect(second.value).toEqual({ count: 40, ids: [0, 1, 2] })
+
+    const otherExec = { agent: { id: 'other-owner' } } as unknown as ToolRunContext
+    await expect(fixture.tool.execute(
+      { session_id: SESSION_ID, mode: 'script', code: `return await ops.state.get({ result_id: ${JSON.stringify(first.result_id)} })` },
+      otherExec,
+    )).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_RESULT_EXPIRED' })
+
+    fixture.release()
+    await expect(fixture.tool.execute(
+      { session_id: SESSION_ID, mode: 'script', code: `return await ops.state.get({ result_id: ${JSON.stringify(first.result_id)} })` },
+      mcpExec,
+    )).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_RESULT_EXPIRED' })
   } finally { fixture.release() }
 })

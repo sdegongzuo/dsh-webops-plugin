@@ -290,6 +290,28 @@ it('超过 50 步 trace 截断时 artifacts 仍完整保留', async () => {
   expect(result.artifacts?.map(item => item.name)).toEqual(Array.from({ length: 51 }, (_, i) => `f${i}.json`))
 })
 
+it('ops.saveArtifact 覆盖同名文件时更新回执元数据而非保留首次写入', async () => {
+  let count = 0
+  const result = await runScript({ ...options,
+    code: `
+      await ops.saveArtifact('summary.json', { v: 1 })
+      await ops.saveArtifact('summary.json', { v: 2, extra: true }, { overwrite: true })
+      return { ok: true }
+    `,
+    async call(op) {
+      if (op === 'saveArtifact') {
+        count += 1
+        return count === 1
+          ? saved('summary.json', { bytes: 7, sha256: 'sha-v1', sample: '{"v":1}' })
+          : saved('summary.json', { bytes: 20, sha256: 'sha-v2', sample: '{"v":2,"extra":true}' })
+      }
+      return 1
+    },
+  })
+  expect(result.artifacts).toHaveLength(1)
+  expect(result.artifacts?.[0]).toMatchObject({ name: 'summary.json', bytes: 20, sha256: 'sha-v2' })
+})
+
 it('用户代码可声明 const log，既有 log() 调用保持兼容', async () => {
   const local = await runScript({ ...options, code: "const log = []; log.push('local'); return log" })
   expect(local.text).toBe('["local"]')

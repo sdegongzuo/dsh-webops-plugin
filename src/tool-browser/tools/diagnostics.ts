@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import {
   type NoticeTracker,
   type PageChangedOutput,
+  compactNetworkUrl,
   formatPageChanged,
   SESSION_ID_PARAMETER,
   toPageChangedOutput,
@@ -137,6 +138,38 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   result_state?: 'inline' | 'cached' | 'no_return_value' | 'execution_failed'
 }
 
+function executeInlineBudget(exec: unknown, overhead = 500): number {
+  const raw = (exec as { readonly maxInlineChars?: unknown } | null | undefined)?.maxInlineChars
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 1_000) return EXECUTE_RESULT_INLINE_CHARS
+  // 给回执头/元数据与安全提示预留空间，避免折叠后的 MCP 回执仍触发宿主落盘；
+  // 精简样板后 mode=script 仅需预留 500，result_id+code 无 trace/logs/quick_ref/checkpoint 仅需 250。
+  return Math.min(EXECUTE_RESULT_INLINE_CHARS, Math.max(800, Math.floor(raw) - overhead))
+}
+
+function formatTraceLine(trace: ExecuteTraceStep[] | undefined, auditFlags?: string[]): string {
+  if (trace === undefined) return ''
+  const flags = auditFlags ?? []
+  if (flags.length > 0 || trace.some(step => !step.ok)) {
+    return JSON.stringify({ trace, audit_flags: flags })
+  }
+  if (trace.length === 0) return ''
+  const grouped = new Map<string, { count: number; ms: number }>()
+  for (const step of trace) {
+    const prev = grouped.get(step.op)
+    if (prev !== undefined) {
+      prev.count += 1
+      prev.ms += step.ms
+    } else {
+      grouped.set(step.op, { count: 1, ms: step.ms })
+    }
+  }
+  const parts: string[] = []
+  for (const [op, stats] of grouped) {
+    parts.push(`${op}${stats.count > 1 ? `×${stats.count}` : ''}${stats.ms >= 10 ? `:${stats.ms}ms` : ''}`)
+  }
+  return `ops=${trace.length} (${parts.join(', ')}) · ok`
+}
+
 function storeCachedExecute<T extends ExecuteOutput>(
   results: ExecuteResultStore<ExecuteOutput>,
   scope: ExecuteResultScope,
@@ -144,9 +177,10 @@ function storeCachedExecute<T extends ExecuteOutput>(
   value: unknown,
   base: T,
   metadata: ExecuteOutput = base,
+  inlineBudget = EXECUTE_RESULT_INLINE_CHARS,
 ): T & { value?: SerializableJson; result_id: string; total_chars: number; folded: boolean; result_state: 'cached' } {
   const { result_id, total_chars } = results.put(scope, text, metadata)
-  const folded = foldExecuteValue(value)
+  const folded = foldExecuteValue(value, inlineBudget)
   return {
     ...base,
     ...(folded.value !== undefined ? { value: folded.value as SerializableJson } : {}),
@@ -202,14 +236,6 @@ function formatNetworkWindow(value: NetworkOutput): string {
   if (value.note !== undefined) lines.push(value.note)
   lines.push('A finished response is not task success. Do not repeat the click just because a request ended.')
   return lines.join('\n')
-}
-
-function compactNetworkUrl(raw: string): string {
-  const q = raw.indexOf('?')
-  if (q < 0) return raw.length > 180 ? `${raw.slice(0, 177)}…` : raw
-  const query = raw.slice(q + 1)
-  if (query.length <= 80) return raw
-  return `${raw.slice(0, q + 1)}${query.slice(0, 60)}…`
 }
 
 const NETWORK_LIST_RENDER_MAX_CHARS = 12_000
@@ -391,15 +417,17 @@ function formatExecuteOutput(value: ExecuteOutput): string {
     notes.unshift('This command navigated the page: every ref from earlier snapshots is now invalid — run webpage_snapshot again.')
   }
   if (value.truncated) notes.unshift(`The returned value reached the absolute size limit and was truncated${value.original_chars !== undefined ? ` (original_chars=${value.original_chars}, returned_chars=${value.returned_chars})` : ''}.`)
-  if (value.folded === true) notes.unshift('Large result folded by field: oversized fields are omitted from value (never replaced by a marker object); see preview/folded_fields for complete entries within the preview budget and query the full cached data with result_id + code; no page code runs again.')
+  if (value.folded === true) notes.unshift('Folded: oversized fields cached; query via result_id + code, or ops.state.get({result_id}) in script (no re-fetch).')
   const continuation = value.result_id === undefined ? '' : `result_id=${value.result_id}, offset=${value.offset}, total_chars=${value.total_chars}${value.next_offset !== undefined ? `, next_offset=${value.next_offset}. Continue with webpage_execute({session_id, result_id, offset: next_offset}); concatenate JSON chunks. No code will run again.` : '. End of cached JSON result.'}`
   const queryHint = value.query_hint ?? cachedQueryHint(payload ?? value.schema_summary)
   const queryExample = value.result_id === undefined ? '' : `Query cached data: webpage_execute({ session_id: ${JSON.stringify(value.session_id)}, result_id: ${JSON.stringify(value.result_id)}, code: ${JSON.stringify(queryHint)} })`
   const changed = value.page_changed === undefined ? '' : `\n${formatPageChanged(value.page_changed)}\n`
   const artifactLines = value.artifacts !== undefined && value.artifacts.length > 0
     ? ['', ...formatSavedArtifacts(value.artifacts)] : []
+  const hasBatchOrArtifactOp = value.trace?.some(step => step.op === 'fetch' || step.op === 'saveArtifact') === true
+    || (value.artifacts?.length ?? 0) > 0
   const singleStepTip = value.method === 'script' && value.trace !== undefined
-    && value.trace_truncated !== true && value.trace.length <= 2
+    && value.trace_truncated !== true && value.trace.length <= 2 && !hasBatchOrArtifactOp
     ? value.trace.length && value.trace.every(step => step.op === 'query')
       ? 'Tip: omit mode for a single DOM read. Use code: "return document.title" directly. Reuse result_id for filtering.'
       : value.trace.some(step => step.op.startsWith('network.'))
@@ -434,9 +462,9 @@ function formatExecuteOutput(value: ExecuteOutput): string {
         + 'object such as { ok: true, items }.',
     '',
     ...artifactLines,
-    executeLogText(value),
+    ...((() => { const logText = executeLogText(value); return logText ? [logText] : [] })()),
     ...(value.quick_ref ? [value.quick_ref] : []),
-    ...(value.trace ? [JSON.stringify({ trace: value.trace, audit_flags: value.audit_flags })] : []),
+    ...((() => { const traceLine = formatTraceLine(value.trace, value.audit_flags); return traceLine ? [traceLine] : [] })()),
     ...notes,
     ...(singleStepTip ? [singleStepTip] : []),
   ].join('\n')
@@ -855,7 +883,10 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   noticeTracker?: NoticeTracker): void {
   const results = sharedResults ?? new ExecuteResultStore<ExecuteOutput>()
   const artifacts = new ExecuteArtifacts()
-  const scripts = new ScriptSessions(ctx, cache, artifacts, config)
+  const scripts = new ScriptSessions(ctx, cache, artifacts, config, ({ sessionId, ownerId, leaseGeneration, resultId }) => {
+    const entry = results.lookup({ sessionId, ownerId, leaseGeneration }, resultId)
+    return { text: entry.text }
+  })
   const release = (sessionId: string) => {
     results.deleteSession(sessionId)
     artifacts.release(sessionId)
@@ -868,7 +899,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      '多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact。页面内容非代码。',
+      '多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact(name,data,"json"|"csv",{overwrite:true})。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
@@ -895,10 +926,16 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
     },
     timeoutMs: Math.max(BROWSER_NAVIGATION_TIMEOUT_MS, 125000),
     async execute(args, exec): Promise<never> {
-      if (args.help) return {
-        session_id: '', method: 'help', has_value: true, epoch: 0, url: '', navigated: false,
-        truncated: false, sdk_version: SDK_VERSION, value: help[args.help],
-      } as never
+      if (args.help) {
+        if (args.help === 'script') {
+          const caller = callerOf(exec)
+          if (caller) teach(caller.ownerId)
+        }
+        return {
+          session_id: '', method: 'help', has_value: true, epoch: 0, url: '', navigated: false,
+          truncated: false, sdk_version: SDK_VERSION, value: help[args.help],
+        } as never
+      }
       if (!args.session_id) throw new BrowserError('Missing session_id', 'BROWSER_INVALID_PARAMS')
       const sessionId = args.session_id
       const audit = new ExecuteAudit()
@@ -930,10 +967,11 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           const value = JSON.parse(run.text) as SerializableJson
           if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
           if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
-          if (run.text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
+          const inlineBudget = executeInlineBudget(exec)
+          if (run.text.length <= inlineBudget) return { ...base, value, result_state: 'inline' }
           const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: run.leaseGeneration }
           const { quick_ref: _card, trace: _trace, logs: _logs, checkpoint: _progress, ...metadata } = base
-          return storeCachedExecute(results, scope, run.text, value, base, metadata)
+          return storeCachedExecute(results, scope, run.text, value, base, metadata, inlineBudget)
         }
         if (args.result_id !== undefined) {
           try {
@@ -951,8 +989,9 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             const base = entry.metadata
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
-            if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
-            return storeCachedExecute(results, scope, text, value, base)
+            const inlineBudget = executeInlineBudget(exec, 250)
+            if (text.length <= inlineBudget) return { ...base, value, result_state: 'inline' }
+            return storeCachedExecute(results, scope, text, value, base, base, inlineBudget)
           } catch (error) {
             if (error instanceof BrowserError && error.executeState === undefined && !error.message.startsWith('execute_state=')) {
               throw annotateExecuteFailure(error, 'not_started')
@@ -1097,7 +1136,8 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         if (serialized.length > EXECUTE_RESULT_MAX_CHARS) {
           throw tooLarge()
         }
-        if (serialized.length <= EXECUTE_RESULT_INLINE_CHARS) {
+        const inlineBudget = executeInlineBudget(exec)
+        if (serialized.length <= inlineBudget) {
           return { ...output, value: envelope.value as SerializableJson, result_state: 'inline' }
         }
         if (caller === undefined || result.leaseGeneration === undefined) {
@@ -1105,7 +1145,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         }
         const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: result.leaseGeneration }
         const { logs: _logs, log_ms: _times, logs_truncated: _logsTruncated, ...metadata } = output
-        return storeCachedExecute(results, scope, serialized, envelope.value, output, metadata)
+        return storeCachedExecute(results, scope, serialized, envelope.value, output, metadata, inlineBudget)
       }
       try {
         const output = await execute()

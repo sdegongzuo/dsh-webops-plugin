@@ -471,6 +471,14 @@ export const SESSION_ID_PARAMETER = {
   required: true,
 } as const
 
+export function compactNetworkUrl(raw: string): string {
+  const q = raw.indexOf('?')
+  if (q < 0) return raw.length > 180 ? `${raw.slice(0, 177)}…` : raw
+  const query = raw.slice(q + 1)
+  if (query.length <= 80) return raw
+  return `${raw.slice(0, q + 1)}${query.slice(0, 60)}…`
+}
+
 export const REF_ITEM_SCHEMA = {
   type: 'object',
   additionalProperties: false,

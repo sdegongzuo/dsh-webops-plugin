@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CALLER, PAGE, mount } from './fetch-fixture.ts'
 import { clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
+import { parseFetchBody } from './fetch-parse.ts'
 
 describe('ops.fetch 双通道并发引擎', () => {
   it('自定义请求头不会被 L1 静默丢弃，敏感头在派发前拒绝', async () => {
@@ -245,5 +246,154 @@ describe('ops.fetch 双通道并发引擎', () => {
     expect(result.pages.every(page => page.ok === false)).toBe(true)
     expect(provider.closed.sort()).toEqual(provider.opened.sort())
     await browser.dispose()
+  })
+
+  it('在指定 egress 的标签内调用 fetch 时，L0 和 L1 默认继承该标签的 egress', async () => {
+    const { browser, provider } = await mount()
+    const seenL0Egress: (string | undefined)[] = []
+    const seenOpenEgress: (string | undefined)[] = []
+    const originalOpen = provider.open
+    provider.open = async (request) => {
+      seenOpenEgress.push(request.egress)
+      const session = await originalOpen(request)
+      return request.egress === undefined ? session : { ...session, egress: request.egress }
+    }
+    provider.l0 = async (request) => {
+      seenL0Egress.push(request.egress)
+      return request.urls.map(url => ({
+        url, finalUrl: url, status: 200, ok: true, contentType: 'text/html',
+        text: '<title>OK</title><p>' + 'x'.repeat(200) + '</p>',
+        bytes: 220, truncated: false,
+        ...(request.egress !== undefined ? { egress: request.egress } : {}),
+      }))
+    }
+
+    const directTab = await browser.open({ url: 'https://direct.example/', newTab: true, egress: 'direct' }, CALLER)
+    const l0Result = await browser.fetch({
+      sessionId: directTab.id, urls: ['https://direct.example/a', 'https://other.example/b'], transport: 'fetch',
+    }, CALLER)
+    expect(seenL0Egress).toEqual(['direct', 'direct'])
+    expect(l0Result.pages.every(page => page.ok && page.egress === 'direct')).toBe(true)
+
+    const l1Result = await browser.fetch({
+      sessionId: directTab.id, urls: ['https://direct.example/a', 'https://other.example/b'], transport: 'tab', concurrency: 1,
+    }, CALLER)
+    expect(seenOpenEgress).toEqual(['direct', 'direct'])
+    expect(l1Result.pages.every(page => page.ok && page.egress === 'direct')).toBe(true)
+    await browser.dispose()
+  })
+
+  it('parseFetchBody 通用提取 main_text 剥离导航与页脚噪声，纯正文不冗余返回', () => {
+    const prose = '这是一段足够长的正文内容，用来验证通用主内容提取能够跳过顶部导航、侧边栏、页脚与相关链接列表，同时完整保留章节正文。'.repeat(6)
+    const noisyHtml = [
+      '<html><head><title>测试页</title></head><body>',
+      '<header><a href="/">首页</a> <a href="/rank">排行榜</a></header>',
+      '<nav><a href="/a">分类一</a> <a href="/b">分类二</a></nav>',
+      '<div class="wrapper">',
+      `<div class="article-body"><h1>第1章</h1><p>${prose}</p></div>`,
+      '<aside><a href="/r1">推荐一</a> <a href="/r2">推荐二</a></aside>',
+      '</div>',
+      '<footer><p>版权所有 示例站点 备案号 1234567890 联系我们 声明</p><a href="/about">关于</a></footer>',
+      '</body></html>',
+    ].join('')
+    const parsed = parseFetchBody(noisyHtml, 'text/html', 'https://example.com/ch1')
+    expect(parsed.text).toContain('首页')
+    expect(parsed.text).toContain('版权所有')
+    expect(parsed.main_text).toBeDefined()
+    expect(parsed.main_text).toContain('这是一段足够长的正文内容')
+    expect(parsed.main_text).not.toContain('排行榜')
+    expect(parsed.main_text).not.toContain('版权所有')
+    expect(parsed.main_text).not.toContain('推荐一')
+    expect(parsed.main_text!.length).toBeLessThan(parsed.text.length * 0.9)
+
+    const cleanHtml = `<html><body><main><p>${prose}</p></main></body></html>`
+    const cleanParsed = parseFetchBody(cleanHtml, 'text/html', 'https://example.com/clean')
+    expect(cleanParsed.main_text).toBeUndefined()
+
+    const longProse = '长章节正文段落内容，用来模拟真实长文页面外层包裹了导航与页脚但整体链接比例仍然较低的情况。'.repeat(80)
+    const wrappedHtml = [
+      '<html><body><div id="wrapper">',
+      '<div class="nav"><a href="/1">首页导航</a><a href="/2">分类列表一</a><a href="/3">分类列表二</a><a href="/4">分类列表三</a><a href="/5">完本排行榜</a><a href="/6">我的书架</a></div>',
+      '<div class="box_con">',
+      '<div class="recommend">推荐阅读：<a href="/r1">推荐书籍一</a><a href="/r2">推荐书籍二</a><a href="/r3">推荐书籍三</a><a href="/r4">推荐书籍四</a><a href="/r5">推荐书籍五</a></div>',
+      `<div id="content">${longProse}</div>`,
+      '</div>',
+      '<div class="footer"><a href="/f1">页脚链接一</a><a href="/f2">页脚链接二</a><a href="/f3">页脚链接三</a><a href="/f4">页脚链接四</a><p>本站所有内容均为示例转载作品，仅供测试通用主内容提取。Copyright Example Site All Rights Reserved.</p></div>',
+      '</div></body></html>',
+    ].join('')
+    const wrappedParsed = parseFetchBody(wrappedHtml, 'text/html', 'https://example.com/long')
+    expect(wrappedParsed.main_text).toBeDefined()
+    expect(wrappedParsed.main_text).toContain('长章节正文段落内容')
+    expect(wrappedParsed.main_text).not.toContain('首页导航')
+    expect(wrappedParsed.main_text).not.toContain('推荐书籍一')
+    expect(wrappedParsed.main_text).not.toContain('Copyright Example Site')
+  })
+
+  it('parseFetchBody 通用提取保留标题与元数据块，剥离导航、目录列表与页脚', () => {
+    // 1. 文章内含 <header> 标题/署名/日期，站点顶部 <header> 为多链接导航栏。
+    const articleHtml = [
+      '<html><body>',
+      '<header><a href="/">首页</a><a href="/news">要闻</a><a href="/tech">科技</a><a href="/about">关于</a></header>',
+      '<article>',
+      '<header><h1>通用主内容提取测试</h1><p>作者：张三 · 2026-12-24</p></header>',
+      `<p>${'这是正文段落内容，验证文章内部标题与署名头不会被全局删除。'.repeat(6)}</p>`,
+      '<aside><a href="/r1">延伸一</a><a href="/r2">延伸二</a></aside>',
+      '</article>',
+      '<footer>版权所有 示例站点</footer>',
+      '</body></html>',
+    ].join('')
+    const article = parseFetchBody(articleHtml, 'text/html', 'https://example.com/article')
+    expect(article.main_text).toContain('通用主内容提取测试')
+    expect(article.main_text).toContain('作者：张三')
+    expect(article.main_text).toContain('这是正文段落内容')
+    expect(article.main_text).not.toContain('要闻')
+    expect(article.main_text).not.toContain('延伸一')
+    expect(article.main_text).not.toContain('版权所有')
+
+    // 2. 详情型页面：低链接密度元数据块 + 描述正文 + 高链接密度列表块，应保留前两者并剥离后者。
+    const tocItems = Array.from({ length: 40 }, (_, i) => `<dd><a href="/item/${i}">条目链接 ${i}</a></dd>`).join('')
+    const detailHtml = [
+      '<html><body><div class="shell">',
+      '<div class="nav"><a href="/">首页</a><a href="/cat1">分类一</a><a href="/cat2">分类二</a><a href="/cat3">分类三</a></div>',
+      '<div class="detail-top">',
+      '<div class="meta"><h1>示例条目名称</h1><p>作者：<a href="/author/1">李四</a></p><p>状态：已更新</p><p>更新：2026-12-24 00:00:00</p><p>最新：<a href="/item/39">第 39 项</a></p></div>',
+      `<div class="summary"><p>${'这是一段简短的条目简介正文，没有嵌套链接，不应因为链接惩罚而挤掉同级元数据块。'.repeat(3)}</p></div>`,
+      '</div>',
+      `<div class="toc"><dl>${tocItems}</dl></div>`,
+      '<div class="footer"><p>示例底部声明 Copyright 2026</p></div>',
+      '</div></body></html>',
+    ].join('')
+    const detail = parseFetchBody(detailHtml, 'text/html', 'https://example.com/detail')
+    expect(detail.main_text).toBeDefined()
+    expect(detail.main_text).toContain('示例条目名称')
+    expect(detail.main_text).toContain('作者： 李四')
+    expect(detail.main_text).toContain('状态：已更新')
+    expect(detail.main_text).toContain('2026-12-24 00:00:00')
+    expect(detail.main_text).toContain('这是一段简短的条目简介正文')
+    expect(detail.main_text).not.toContain('分类二')
+    expect(detail.main_text).not.toContain('条目链接 20')
+    expect(detail.main_text).not.toContain('Copyright 2026')
+
+    // 3. 含箭头实体与分隔符的翻页条/面包屑会被通用 linkDensity（去分隔符后）剔除。
+    const pagedHtml = [
+      '<html><body><div class="container">',
+      '<div class="pager"><a href="/p1">上一页</a> &larr; <a href="/idx">返回目录</a> &rarr; <a href="/p3">下一页</a></div>',
+      `<div class="body"><p>${'这是一段完整且独立的阅读正文内容，应当完整保留在主内容输出中。'.repeat(5)}</p></div>`,
+      '<div class="pager"><a href="/p1">上一页</a> | <a href="/idx">返回目录</a> | <a href="/p3">下一页</a></div>',
+      '</div></body></html>',
+    ].join('')
+    const paged = parseFetchBody(pagedHtml, 'text/html', 'https://example.com/p2')
+    expect(paged.main_text).toBeDefined()
+    expect(paged.main_text).toContain('完整且独立的阅读正文内容')
+    expect(paged.main_text).not.toContain('返回目录')
+    expect(paged.main_text).not.toContain('&larr;')
+  })
+
+  it('parseFetchBody 支持提取超过 200 个链接（上限 500）', () => {
+    const linksHtml = Array.from({ length: 520 }, (_, i) => `<a href="/c/${i}">第${i}章</a>`).join('')
+    const parsed = parseFetchBody(`<html><body>${linksHtml}</body></html>`, 'text/html', 'https://example.com/book')
+    expect(parsed.links).toHaveLength(500)
+    expect(parsed.links[0]).toEqual({ href: 'https://example.com/c/0', text: '第0章' })
+    expect(parsed.links[499]).toEqual({ href: 'https://example.com/c/499', text: '第499章' })
   })
 })

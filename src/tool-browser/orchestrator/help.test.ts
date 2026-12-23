@@ -13,52 +13,70 @@ it('首次速查优先复用导航回执并避免重放，脚本示例按需提�
 
 it('help.script 列出新增原子交互与快照几何能力',()=>{
   expect(SDK_VERSION).toBe('2.4')
-  for (const name of ['navigate(', 'hover(', 'drag(', 'hold(', 'tap(', 'longPress(', 'swipe(', 'compose(', 'geometry']) {
+  for (const name of ['navigate(', 'hover', 'drag', 'hold', 'tap', 'longPress', 'swipe', 'compose', 'geometry']) {
     expect(help.script).toContain(name)
   }
 })
 
-it('help.script 首行要求多页与弹窗循环在单次脚本调用内完成',()=>{
+it('help.script 首行要求单次批处理并明示独立 Worker、类型契约与跨轮状态复用', () => {
   const lines = help.script.split('\n')
-  expect(lines[0]).toContain('Put the full multi-page/popup loop in ONE script call; do not split 1 query per script')
   expect(lines[0]).toContain(`SDK ${SDK_VERSION}`)
-  expect(lines.filter(line=>line.includes('ONE script call'))).toHaveLength(1)
+  expect(lines[0]).toContain('ONE script call')
+  expect(lines[0]).toContain('Fresh Worker per call')
+  expect(lines[0]).toContain('ops.state')
+  expect(lines.filter(line => line.includes('ONE script call'))).toHaveLength(1)
+  expect(help.script).toContain('headings?:{level,text}[]')
+  expect(help.script).toContain('links?:{href,text}[]')
+  expect(help.script).toContain('state.get(key|{result_id})')
+  expect(help.script).toContain('BROWSER_EXECUTE_RESULT_EXPIRED')
+  expect(help.script).toContain('links 最多 500')
 })
 
-it('帮助示例依次采集、保存和关闭子标签',async()=>{
-  const [,network,popup,multiUrl]=help.script.split(/\n\n|\n(?=\/\/ Next)/)
-  const refs=['Next',...Array(5).fill('Detail')].map((name,ref)=>({name,ref}))
-  const clicks:number[]=[], saved:unknown[]=[], closed:number[]=[]
-  const ops={
-    navigate:async(url:string)=>clicks.push(url.length),
-    fetch:async(urls:string[])=>({pages:urls.map(url=>({url,finalUrl:url,ok:true,status:200,title:'T',text:'body'}))}),
-    query:async()=>({url:'https://example.com',title:'T'}),
-    snapshot:()=>({refs}),click:(ref:number)=>clicks.push(ref),
-    network:{waitForResponse:()=>({requestId:clicks.length}),getBody:(id:number)=>({json:[id]})},
-    saveArtifact:(path:string,rows:unknown)=>{saved.push(rows);return {path}},
-    waitForPopup:(trigger:()=>void)=>{trigger();return {sessionId:clicks.at(-1)}},
-    withTab:async(id:number,read:(tab:unknown)=>unknown,opts:{closeAfter:boolean})=>{
-      const result=await read({query:()=>id})
-      if(opts.closeAfter) closed.push(id)
-      return result
-    },
-  }
-  const run=(code:string)=>runInNewContext('(async()=>{'+code+'})()', {ops,checkpoint:()=>{}})
-  expect(await run(network!)).toEqual({file:{path:'rows.json'},count:3})
-  expect(saved).toEqual([[0,1,2]])
-  expect(await run(popup!)).toEqual([1,2,3,4,5])
-  expect(closed).toEqual([1,2,3,4,5])
-  expect(await run(multiUrl!)).toEqual({succeeded:2,failed:[],rows:[
-    {url:'https://example.com/a',title:'T',excerpt:'body'},
-    {url:'https://example.com/b',title:'T',excerpt:'body'},
-  ]})
-})
-
-it('help.script 批量示例直接演示 fetch+map+filter 精简返回',()=>{
-  expect(help.script).toContain('batch fetch + map + filter')
+it('help.script 跨轮复用与批量示例可编译且直接演示 ops.state 与 fetch+map+filter', async () => {
   expect(help.script).toContain('await ops.fetch(')
   expect(help.script).toContain('pages.filter(')
-  expect(help.script).toContain('status_unknown')
-  expect(help.script).toContain('not_started')
-  expect(help.script).toContain('Do NOT return full page text')
+  expect(help.script).toContain('p.main_text??p.text')
+  expect(help.script).toContain('await ops.state.set("source"')
+  expect(help.script).toContain('await ops.state.get("source")')
+  expect(help.query).toContain('ops.state.get({result_id})')
+
+  const store = new Map<string, unknown>()
+  const ops = {
+    fetch: async (urls: string[]) => ({
+      pages: urls.map(url => ({
+        url, finalUrl: url, ok: true, status: 200, title: 'T', text: 'full', main_text: 'clean',
+        links: [{ href: url + '/1', text: 'L1' }, { href: url + '/1', text: 'L1dup' }],
+      })),
+    }),
+    state: {
+      set: async (k: string, v: unknown) => { store.set(k, v) },
+      get: async (k: string) => store.get(k),
+    },
+  }
+  const multiIdx = help.script.indexOf('const {pages}=await ops.fetch(')
+  const reuseIdx = help.script.indexOf('// Reuse across calls')
+  const multiCode = help.script.slice(multiIdx, reuseIdx).trim()
+  const out = await runInNewContext('(async()=>{' + multiCode + '})()', {
+    ops,
+    urls: ['https://example.com/a', 'https://example.com/b'],
+  })
+  expect(out).toEqual({
+    ok: 2,
+    failed: [],
+    rows: [
+      { url: 'https://example.com/a', title: 'T', excerpt: 'clean' },
+      { url: 'https://example.com/b', title: 'T', excerpt: 'clean' },
+    ],
+  })
+
+  const call1 = 'await ops.state.set("source",pages.map(({url,ok,status,links=[]})=>({url,ok,status,links}))); return {count:pages.length,sample:pages[0]?.links.slice(0,3)}'
+  const call2 = 'const src=await ops.state.get("source"); if(!src) return {missing:"source"}; return src.map(p=>({url:p.url,uniqueLinks:new Set(p.links.map(l=>l.href)).size}))'
+  const pages = (await ops.fetch(['https://example.com/a'])).pages
+  expect(await runInNewContext('(async()=>{' + call1 + '})()', { ops, pages })).toEqual({
+    count: 1,
+    sample: pages[0]!.links,
+  })
+  expect(await runInNewContext('(async()=>{' + call2 + '})()', { ops })).toEqual([
+    { url: 'https://example.com/a', uniqueLinks: 1 },
+  ])
 })

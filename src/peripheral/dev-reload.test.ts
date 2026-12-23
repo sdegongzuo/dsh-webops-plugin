@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -189,6 +189,37 @@ describe('webops-mcp dev reload launcher', () => {
       const recovered = await h.waitFor(m => m['id'] === 4)
       expect(recovered['result']).toMatchObject({ version: 'v2', arg: 'recovered' })
       expect(h.lines.some(m => m['method'] === 'notifications/tools/list_changed')).toBe(false)
+    } finally {
+      await h.controller.shutdown()
+    }
+  })
+
+  it('监视目录被删除重建后仍能通过父目录监听与调用前指纹复核自动重载', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'webops-dev-reload-recreate-'))
+    tempDirs.push(root)
+    const dir = join(root, 'lib')
+    mkdirSync(dir)
+    const entry = join(dir, 'mcp.js')
+    writeFileSync(entry, makeWorkerSource('v1', [{ name: 't1', description: 'same' }]))
+
+    const h = createHarness(entry, dir)
+    try {
+      h.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })
+      await h.waitFor(m => m['id'] === 1)
+      h.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+      await h.waitFor(m => m['id'] === 2)
+
+      // 模拟 tsdown 构建清理：删除整个 lib 目录并重建写入 v2。
+      rmSync(dir, { recursive: true, force: true })
+      await new Promise(resolve => setTimeout(resolve, 40))
+      mkdirSync(dir)
+      writeFileSync(entry, makeWorkerSource('v2', [{ name: 't1', description: 'same' }]))
+
+      await waitForLog(h.logs, line => line.includes('reloaded MCP worker (tools_changed=false)'))
+
+      h.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'after-recreate' } })
+      const res = await h.waitFor(m => m['id'] === 3)
+      expect(res['result']).toMatchObject({ version: 'v2', arg: 'after-recreate' })
     } finally {
       await h.controller.shutdown()
     }

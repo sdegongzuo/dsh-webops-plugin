@@ -115,6 +115,7 @@ interface PendingElicitation {
   readonly tool: string
   readonly args: Record<string, unknown>
   readonly screenshotPolicy: 'path' | 'image' | 'both'
+  readonly maxInlineChars?: number
   readonly caps: GatewayClientCapabilities
   readonly asyncMode: 'auto' | 'sync'
   readonly kind: GatewayElicitationKind
@@ -900,6 +901,11 @@ export class GatewayServer {
       if (screenshotPolicy !== undefined && screenshotPolicy !== 'path' && screenshotPolicy !== 'image' && screenshotPolicy !== 'both') {
         return this.sendError(res, 400, 'GATEWAY_INVALID_POLICY', 'screenshotPolicy 无效')
       }
+      const rawMaxInlineChars = body['maxInlineChars']
+      if (rawMaxInlineChars !== undefined && (typeof rawMaxInlineChars !== 'number' || !Number.isInteger(rawMaxInlineChars) || rawMaxInlineChars < 1_000)) {
+        return this.sendError(res, 400, 'GATEWAY_INVALID_POLICY', 'maxInlineChars 必须为 >= 1000 的整数')
+      }
+      const maxInlineChars = rawMaxInlineChars as number | undefined
       const prior = session.recent.get(requestId)
       if (prior !== undefined) {
         const response = await prior
@@ -914,6 +920,7 @@ export class GatewayServer {
             tool,
             args: argsRecord,
             screenshotPolicy: screenshotPolicy ?? 'both',
+            ...(maxInlineChars === undefined ? {} : { maxInlineChars }),
             caps: effectiveCaps,
             asyncMode,
             kind: 'tool_approval',
@@ -943,6 +950,7 @@ export class GatewayServer {
         args: argsRecord,
         controller,
         screenshotPolicy: screenshotPolicy ?? 'both',
+        ...(maxInlineChars === undefined ? {} : { maxInlineChars }),
         caps: effectiveCaps,
         asyncMode,
         startedAt,
@@ -1034,6 +1042,7 @@ export class GatewayServer {
     readonly args: Record<string, unknown>
     readonly controller: AbortController
     readonly screenshotPolicy: 'path' | 'image' | 'both'
+    readonly maxInlineChars?: number
     readonly caps: GatewayClientCapabilities
     readonly asyncMode: 'auto' | 'sync'
     readonly startedAt: number
@@ -1055,6 +1064,7 @@ export class GatewayServer {
         latestProgress = progress
         if (promotedTaskId !== undefined) this.tasks.updateProgress(promotedTaskId, progress)
       },
+      input.maxInlineChars,
     ).then(response => input.finalize === undefined ? response : input.finalize(response))
     if (input.asyncMode !== 'auto') return corePromise
     return (async () => {
@@ -1096,6 +1106,7 @@ export class GatewayServer {
     caps: GatewayClientCapabilities,
     asyncMode: 'auto' | 'sync',
     onProgress?: (progress: { readonly checkpoint?: unknown }) => void,
+    maxInlineChars?: number,
   ): Promise<GatewayInvokeResponse> {
     const definition = this.options.definitions.get(tool)
     if (definition === undefined) {
@@ -1134,6 +1145,7 @@ export class GatewayServer {
         signal: controller.signal,
         ...(onProgress === undefined ? {} : { onProgress }),
         imagePolicy: screenshotPolicy,
+        ...(maxInlineChars === undefined ? {} : { maxInlineChars }),
         recordStore: this.records,
         ...(tool === 'webpage_screenshot' || (tool === 'webpage_debug' && args['action'] === 'screenshot') ? {
           saveImage: async (image: { data: Uint8Array; mediaType: string; name?: string }) => {
@@ -1349,6 +1361,7 @@ export class GatewayServer {
     readonly tool: string
     readonly args: Record<string, unknown>
     readonly screenshotPolicy: 'path' | 'image' | 'both'
+    readonly maxInlineChars?: number
     readonly caps: GatewayClientCapabilities
     readonly asyncMode: 'auto' | 'sync'
     readonly kind: GatewayElicitationKind
@@ -1390,6 +1403,7 @@ export class GatewayServer {
       tool: input.tool,
       args: input.args,
       screenshotPolicy: input.screenshotPolicy,
+      ...(input.maxInlineChars === undefined ? {} : { maxInlineChars: input.maxInlineChars }),
       caps: input.caps,
       asyncMode: input.asyncMode,
       kind: input.kind,
@@ -1530,6 +1544,7 @@ export class GatewayServer {
           args: pending.args,
           controller,
           screenshotPolicy: pending.screenshotPolicy,
+          ...(pending.maxInlineChars === undefined ? {} : { maxInlineChars: pending.maxInlineChars }),
           caps: pending.caps,
           asyncMode: pending.asyncMode,
           startedAt: Date.now(),
@@ -1566,6 +1581,7 @@ export class GatewayServer {
         args: pending.args,
         controller,
         screenshotPolicy: pending.screenshotPolicy,
+        ...(pending.maxInlineChars === undefined ? {} : { maxInlineChars: pending.maxInlineChars }),
         caps: pending.caps,
         asyncMode: pending.asyncMode,
         startedAt: Date.now(),

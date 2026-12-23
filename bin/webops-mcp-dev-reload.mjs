@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, statSync, watch } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
@@ -108,6 +108,7 @@ export function createDevReloadController(options = {}) {
   let waitingLogged = false
   let debounceTimer = undefined
   let watcher = undefined
+  let parentWatcher = undefined
   let inputRl = undefined
   const inFlightClientIds = new Set()
   const toolsListRequestIds = new Set()
@@ -344,6 +345,28 @@ export function createDevReloadController(options = {}) {
     debounceTimer.unref?.()
   }
 
+  const closeDirWatcher = () => {
+    try { watcher?.close() } catch { }
+    watcher = undefined
+  }
+
+  const attachDirWatcher = () => {
+    if (shuttingDown || watcher || !existsSync(watchDir)) return
+    try {
+      watcher = watch(watchDir, { persistent: false }, (_eventType, filename) => {
+        if (filename && !String(filename).endsWith('.js') && !String(filename).endsWith('.mjs')) return
+        scheduleReload()
+      })
+      watcher.on('error', error => {
+        log(`watch error: ${error instanceof Error ? error.message : String(error)}`)
+        closeDirWatcher()
+      })
+    } catch (error) {
+      log(`watch unavailable on ${watchDir}: ${error instanceof Error ? error.message : String(error)}`)
+      closeDirWatcher()
+    }
+  }
+
   const start = () => {
     activeFingerprint = computeDirFingerprint(watchDir)
     active = spawnWorker()
@@ -353,8 +376,8 @@ export function createDevReloadController(options = {}) {
     inputRl = createInterface({ input, crlfDelay: Infinity })
     inputRl.on('line', line => {
       if (shuttingDown) return
+      const frame = tryParseJson(line)
       if (swapping || reloadPending) {
-        const frame = tryParseJson(line)
         // 正在 drain 的旧请求仍需接收取消通知，避免宿主取消后死等超时。
         if (!swapping && active && frame?.method === 'notifications/cancelled' && inFlightClientIds.has(frame.params?.requestId)) {
           sendToChild(active, line)
@@ -363,20 +386,44 @@ export function createDevReloadController(options = {}) {
         bufferedHostLines.push(line)
         return
       }
+      // Windows 构建清理会重建目录使 fs.watch 偶发失灵；空闲收到调用前做一次轻量指纹复核兜底。
+      if (inFlightClientIds.size === 0 && (frame?.method === 'tools/call' || frame?.method === 'tools/list')) {
+        const fp = computeDirFingerprint(watchDir)
+        if (active && existsSync(entryPath) && fp !== undefined && fp !== activeFingerprint) {
+          bufferedHostLines.push(line)
+          reloadPending = true
+          maybeSwap()
+          return
+        }
+      }
       forwardHostLine(line)
     })
     inputRl.on('close', () => { void shutdown() })
 
-    try {
-      watcher = watch(watchDir, { persistent: false }, (_eventType, filename) => {
-        if (filename && !String(filename).endsWith('.js') && !String(filename).endsWith('.mjs')) return
-        scheduleReload()
-      })
-      watcher.on('error', error => {
-        log(`watch error: ${error instanceof Error ? error.message : String(error)}`)
-      })
-    } catch (error) {
-      log(`watch unavailable on ${watchDir}: ${error instanceof Error ? error.message : String(error)}`)
+    attachDirWatcher()
+    const parentDir = dirname(watchDir)
+    const watchBase = basename(watchDir).toLowerCase()
+    if (parentDir && parentDir !== watchDir && existsSync(parentDir)) {
+      try {
+        parentWatcher = watch(parentDir, { persistent: false }, (eventType, filename) => {
+          if (filename && String(filename).toLowerCase() !== watchBase) return
+          if (!existsSync(watchDir)) {
+            closeDirWatcher()
+            return
+          }
+          // 目录被删除重建后旧目录 watcher 句柄会失效，rename 或句柄缺失时重新挂载。
+          if (!watcher || eventType === 'rename') {
+            closeDirWatcher()
+            attachDirWatcher()
+          }
+          scheduleReload()
+        })
+        parentWatcher.on('error', error => {
+          log(`parent watch error: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      } catch (error) {
+        log(`parent watch unavailable on ${parentDir}: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
     log(`watching ${watchDir} (debounce=${debounceMs}ms)`)
   }
@@ -385,7 +432,9 @@ export function createDevReloadController(options = {}) {
     if (shuttingDown) return
     shuttingDown = true
     if (debounceTimer) clearTimeout(debounceTimer)
-    try { watcher?.close() } catch { }
+    closeDirWatcher()
+    try { parentWatcher?.close() } catch { }
+    parentWatcher = undefined
     try { inputRl?.close() } catch { }
     const child = active
     const rl = activeRl

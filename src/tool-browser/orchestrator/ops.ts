@@ -11,6 +11,7 @@ import { compileFailure, createExecuteMarker, unwrapExecuteEnvelope, wrapExecute
 import type { Config } from '../config.ts'
 import { validateTargetUrl } from '../../browser-cdp/url-policy.ts'
 import { validateFetchUrls } from '../../browser/fetch-types.ts'
+import { EXECUTE_RESULT_MAX_CHARS } from '../../browser/execute-limits.ts'
 import type { BrowserFetchResult } from '../../browser/types.ts'
 import type { ExecuteAudit } from './audit.ts'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -600,11 +601,33 @@ function mutation(sessionId: string, op: string, [a,b,c]: unknown[]): BrowserMut
   }
 }
 
+// 单次与单轮脚本累计读取 result_id 缓存值的 UTF-8 字节上限，避免多个大缓存一次性灌入 64 MiB 老生代 Worker。
+const RESULT_REF_READ_MAX_BYTES = 1_000_000
+const RESULT_REF_TOTAL_READ_MAX_BYTES = 2_000_000
+
+export type ScriptResultResolver = (ref: {
+  readonly sessionId: string
+  readonly ownerId: string
+  readonly leaseGeneration: string
+  readonly resultId: string
+}) => { readonly text: string }
+
+function resultRefId(value: unknown): string {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return invalid('ops.state.get expects a string key or { result_id: string }')
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record)
+  const raw = record['result_id']
+  if (keys.length !== 1 || keys[0] !== 'result_id' || typeof raw !== 'string' || raw.length === 0 || raw.trim() !== raw)
+    return invalid('ops.state.get expects a string key or { result_id: string }')
+  return raw
+}
+
 export class ScriptSessions {
   private readonly states = new Map<string, Map<string, unknown>>()
   private readonly steps = new Map<string, number>()
   constructor(private readonly ctx: Context, private readonly cache: SnapshotCache, private readonly files: ExecuteArtifacts,
-    private readonly config: Config) {}
+    private readonly config: Config, private readonly resolveResult?: ScriptResultResolver) {}
 
   release(session: string) {
     this.states.delete(session)
@@ -648,6 +671,7 @@ export class ScriptSessions {
     const scopes = new Map([[main,root]])
     const fetchBatchPrefix = `script:${sessionId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
     let fetchSeq = 0
+    let resultRefReadBytes = 0
     const assertHeld = () => {
       for (const scope of scopes.values()) scope.check()
     }
@@ -882,7 +906,34 @@ export class ScriptSessions {
           update({ epoch: session.epoch, url: session.url, title: session.title, navigated: true })
           return { epoch: session.epoch, url: session.url, title: session.title, navigated: true }
         }
-        if (op === 'state.get') return state.get(string(a))
+        if (op === 'state.get') {
+          if (typeof a === 'string') return state.get(a)
+          const resultId = resultRefId(a)
+          assertHeld()
+          if (!this.resolveResult)
+            throw new BrowserError('execute_state=not_started. This result_id lookup is unavailable in the current execution context.', 'BROWSER_EXECUTE_RESULT_EXPIRED')
+          const { text } = this.resolveResult({ sessionId: main, ownerId: caller.ownerId, leaseGeneration: root.generation, resultId })
+          const rawBytes = Buffer.byteLength(text, 'utf8')
+          const overLimit = () => new BrowserError(
+            `Result reference read exceeded budget (bytes=${rawBytes}, max_single=${RESULT_REF_READ_MAX_BYTES}, max_total=${RESULT_REF_TOTAL_READ_MAX_BYTES}, max_chars=${EXECUTE_RESULT_MAX_CHARS}). Project first with webpage_execute({ session_id: ${JSON.stringify(main)}, result_id: ${JSON.stringify(resultId)}, code: "..." }) instead of reading the whole cached value.`,
+            'BROWSER_EXECUTE_BUDGET_EXCEEDED',
+          )
+          if (text.length > EXECUTE_RESULT_MAX_CHARS || rawBytes > RESULT_REF_READ_MAX_BYTES || resultRefReadBytes + rawBytes > RESULT_REF_TOTAL_READ_MAX_BYTES)
+            throw overLimit()
+          let parsed: unknown
+          try { parsed = JSON.parse(text) } catch {
+            throw new BrowserError('Cached result is not valid JSON', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+          }
+          const canonical = JSON.stringify(parsed)
+          if (canonical === undefined)
+            throw new BrowserError('Cached result is not serializable JSON', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+          const accountedBytes = Math.max(rawBytes, Buffer.byteLength(canonical, 'utf8'))
+          if (accountedBytes > RESULT_REF_READ_MAX_BYTES || resultRefReadBytes + accountedBytes > RESULT_REF_TOTAL_READ_MAX_BYTES)
+            throw overLimit()
+          resultRefReadBytes += accountedBytes
+          assertHeld()
+          return parsed
+        }
         if (op === 'state.delete') return state.delete(string(a))
         if (op === 'state.set') {
           const next = new Map(state).set(string(a), b)

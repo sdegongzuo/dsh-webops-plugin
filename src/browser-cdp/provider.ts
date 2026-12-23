@@ -1069,13 +1069,14 @@ export class CdpBrowserProvider implements BrowserProvider {
     const maxBytes = clampFetchMaxBytes(request.maxBytes)
     const timeoutMs = clampFetchTimeoutMs(request.timeoutMs)
     if (this.transport.fetchResources !== undefined) {
+      const egress = request.egress ?? this.sessions.get(request.sessionId)?.egress
       return await this.transport.fetchResources({
         urls: request.urls,
         ...(request.headers !== undefined ? { headers: request.headers } : {}),
         maxBytes,
         timeoutMs,
         ...(request.method !== undefined ? { method: request.method } : {}),
-        ...(request.egress !== undefined ? { egress: request.egress } : {}),
+        ...(egress !== undefined ? { egress } : {}),
       }, signal)
     }
     if (request.egress !== undefined) {
