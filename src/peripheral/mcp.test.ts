@@ -45,12 +45,31 @@ describe('webops-mcp review regressions', () => {
     expect(stripRedundantUntrustedNotice(shortSample)).toBe('fill done.')
   })
 
-  it('detectGatewayMismatch 识别版本与 schemaHash 偏差', () => {
+  it('detectGatewayMismatch 识别版本与 schemaHash 偏差，纯文案变化不刷屏', () => {
     expect(detectGatewayMismatch({ localSchemaHash: 'aaa', remoteSchemaHash: 'aaa', localVersion: '0.2.36', remoteVersion: '0.2.36' })).toBeUndefined()
     expect(detectGatewayMismatch({ localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222', localVersion: '0.2.36', remoteVersion: '0.2.37' }))
       .toContain('版本不一致')
     expect(detectGatewayMismatch({ localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222' }))
       .toContain('schemaHash 不一致')
+
+    const localTools = [{ name: 't1', description: 'new desc', parameters: { type: 'object', properties: { url: { type: 'string', description: '新说明' } } } }]
+    const sameContractTools = [{ name: 't1', description: 'old desc', parameters: { type: 'object', properties: { url: { type: 'string', description: '旧说明' } } } }]
+    const changedContractTools = [{ name: 't1', description: 'old desc', parameters: { type: 'object', properties: { url: { type: 'string' }, egress: { type: 'string' } } } }]
+    expect(detectGatewayMismatch({
+      localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222',
+      localVersion: '0.2.36', remoteVersion: '0.2.36',
+      localTools, remoteTools: sameContractTools,
+    })).toBeUndefined()
+    expect(detectGatewayMismatch({
+      localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222',
+      localVersion: '0.2.36', remoteVersion: '0.2.36',
+      localTools, remoteTools: changedContractTools,
+    })).toContain('schemaHash 不一致')
+    expect(detectGatewayMismatch({
+      localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222',
+      localVersion: '0.2.36', remoteVersion: '0.2.37',
+      localTools, remoteTools: sameContractTools,
+    })).toContain('版本不一致')
   })
 
   it('appendGatewayNotice 在每条回执追加提醒且不修改原对象', () => {

@@ -113,18 +113,47 @@ export function stripRedundantUntrustedNotice(text: string): string {
     .trimEnd()
 }
 
+function stripSchemaDescriptions(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripSchemaDescriptions)
+  if (value === null || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(value).sort()) {
+    if (key === 'description') continue
+    out[key] = stripSchemaDescriptions((value as Record<string, unknown>)[key])
+  }
+  return out
+}
+
+function toolContractSignature(tools: readonly { readonly name: string; readonly parameters?: unknown }[]): string {
+  const normalized = [...tools]
+    .map(tool => ({
+      name: tool.name,
+      inputSchema: stripSchemaDescriptions(toolInputSchema(tool as GatewayCatalogView['tools'][number])),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  return JSON.stringify(normalized)
+}
+
 export function detectGatewayMismatch(input: {
   readonly localSchemaHash: string
   readonly remoteSchemaHash?: string
   readonly localVersion?: string
   readonly remoteVersion?: string
+  readonly localTools?: readonly { readonly name: string; readonly parameters?: unknown }[]
+  readonly remoteTools?: readonly { readonly name: string; readonly parameters?: unknown }[]
 }): string | undefined {
   const diffs: string[] = []
   if (input.localVersion !== undefined && input.remoteVersion !== undefined && input.localVersion !== input.remoteVersion) {
     diffs.push(`版本不一致（MCP=${input.localVersion}，网关=${input.remoteVersion}）`)
   }
   if (input.remoteSchemaHash !== undefined && input.remoteSchemaHash !== input.localSchemaHash) {
-    diffs.push(`schemaHash 不一致（MCP=${input.localSchemaHash.slice(0, 8)}，网关=${input.remoteSchemaHash.slice(0, 8)}）`)
+    // 仅文案（description/guidance）变化时不影响工具调用契约，避免每条回执刷屏提示重启。
+    const contractMatches = input.localTools !== undefined
+      && input.remoteTools !== undefined
+      && toolContractSignature(input.localTools) === toolContractSignature(input.remoteTools)
+    if (!contractMatches) {
+      diffs.push(`schemaHash 不一致（MCP=${input.localSchemaHash.slice(0, 8)}，网关=${input.remoteSchemaHash.slice(0, 8)}）`)
+    }
   }
   if (diffs.length === 0) return undefined
   return `检测到 WebOps MCP 与目标网关存在${diffs.join('，')}；如刚部署更新，请重启 MCP 宿主或目标实例后重试。`
@@ -574,6 +603,8 @@ export async function runMcp(): Promise<void> {
         remoteSchemaHash: remoteCatalog.schemaHash ?? next.file.schemaHash,
         ...(LOCAL_PLUGIN_VERSION === undefined ? {} : { localVersion: LOCAL_PLUGIN_VERSION }),
         remoteVersion: next.file.pluginVersion,
+        localTools: STATIC_CATALOG.tools,
+        remoteTools: remoteCatalog.tools,
       })
       if (mismatch !== undefined) {
         mismatchNoticePending = mismatch
