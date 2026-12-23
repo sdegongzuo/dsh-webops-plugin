@@ -83,9 +83,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh-attachment": "^0.3.0-rc.4",
-    "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.4",
-    "@deepseek-ai/dsh-tools": "^0.3.0-rc.4",
+    "@deepseek-ai/dsh-attachment": "^0.3.0-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.5",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.5",
     "@deepseek-ai/schemastery": "^3.20.0"
   },
   "devDependencies": {

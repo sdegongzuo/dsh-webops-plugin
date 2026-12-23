@@ -31,8 +31,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 22a53e17f6b 对应 tag dsh-v0.3.0-rc.4。
-  HARNESS_REF: ${{ inputs.harness_ref || '22a53e17f6b4c38096bfa655da76c46f2f9887b3' }}
+  # 42235f1263a 对应 tag dsh-v0.3.0-rc.5。
+  HARNESS_REF: ${{ inputs.harness_ref || '42235f1263a2e7bd2e07617d27f498dcbb77a261' }}
   TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
