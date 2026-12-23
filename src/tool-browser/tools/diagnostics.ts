@@ -137,7 +137,7 @@ function storeCachedExecute<T extends ExecuteOutput>(
   text: string,
   value: unknown,
   base: T,
-  metadata: ExecuteOutput,
+  metadata: ExecuteOutput = base,
 ): T & { value: SerializableJson; result_id: string; total_chars: number; folded: boolean; result_state: 'cached' } {
   const { result_id, total_chars } = results.put(scope, text, metadata)
   const folded = foldExecuteValue(value, result_id)
@@ -915,7 +915,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
-            return storeCachedExecute(results, scope, text, value, base, base)
+            return storeCachedExecute(results, scope, text, value, base)
           } catch (error) {
             if (error instanceof BrowserError && !error.message.startsWith('execute_state=')) {
               throw annotateExecuteFailure(error, 'not_started')

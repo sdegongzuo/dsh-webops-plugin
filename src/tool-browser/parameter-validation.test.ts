@@ -76,18 +76,18 @@ describe('网页工具统一参数边界', () => {
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', region_ref: 'e2' }, 'region_ref'],
     ['webpage_wait', { session_id: 's1', text: 'x', region_ref: ' ' }, 'region_ref'],
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: true, observe_ref: 'e2' }, 'observe_ref'],
-    ['webpage_snapshot', { session_id: 's1', max_lines: 1.5 }, 'max_lines'],
-    ['webpage_snapshot', { session_id: 's1', region_box: { x: 0, y: 0, width: 10, height: 10, extra: 1 } }, 'region_box.extra'],
+    ['webpage_snapshot', { session_id: 's1', region: { x: 0, y: 0, width: -1, height: 10 } }, 'region.width'],
+    ['webpage_snapshot', { session_id: 's1', region: { x: 0, y: 0, width: 10, height: 10, extra: 1 } }, 'region'],
     ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: Infinity }, 'delta_y'],
     ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: NaN }, 'delta_y'],
     ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: '中' }, 'ASCII'],
     ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: '🙂' }, 'ASCII'],
     ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: '\x7f' }, 'ASCII'],
     ['webpage_mouse', { session_id: ' ', action: 'click', ref: 'e1' }, 'session_id'],
-    ['webpage_find', { session_id: 's1', query: '[', regex: true }, '正则'],
-    ['webpage_find', { session_id: 's1', query: 'x', read: { observation_id: 1, line: 0, offset: 0 } }, 'full_text'],
-    ['webpage_find', { session_id: 's1', query: 'x', full_text: true, read: { observation_id: 1, line: 0, offset: -1 } }, 'read.offset'],
-    ['webpage_find', { session_id: 's1', query: 'x', full_text: true, read: { observation_id: 1, line: 0, offset: 0, unexpected: true } }, 'read.unexpected'],
+    ['webpage_snapshot', { session_id: 's1', query: '/[/i' }, '正则'],
+    ['webpage_snapshot', { session_id: 's1', query: 'x', read: { observation_id: 1, line: -1, offset: 0 } }, 'read.line'],
+    ['webpage_snapshot', { session_id: 's1', query: 'x', read: { observation_id: 1, line: 0, offset: -1 } }, 'read.offset'],
+    ['webpage_snapshot', { session_id: 's1', query: 'x', read: { observation_id: 1, line: 0, offset: 0, unexpected: true } }, 'read.unexpected'],
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: 'yes', timeout_ms: 200 }, 'boolean'],
     ['webpage_mouse', { session_id: 's1', action: 'drag', from_x: 0.138, from_y: 0.703, delta_x: 2, delta_y: 0 }, 'action=drag 必须提供 ref'],
     ['webpage_mouse', { session_id: 's1', action: 'click' }, 'action=click 必须提供 ref'],
@@ -125,7 +125,7 @@ describe('网页工具统一参数边界', () => {
     ['webpage_mouse', { session_id: 's1', action: 'click', ref: 'e1', observe: true, timeout_ms: 200 }],
     ['webpage_input', { session_id: 's1', action: 'press', ref: 'e1', key: 'Enter', observe: true, timeout_ms: 200 }],
     ['webpage_wait', { session_id: 's1', text: '完成', region_ref: 'e2' }],
-    ['webpage_snapshot', { session_id: 's1', region_ref: 'e1', region_viewport: false }],
+    ['webpage_snapshot', { session_id: 's1', region: 'e1' }],
     ['webpage_screenshot', { session_id: 's1', ref: 'e1', full_page: false }],
     ['webpage_debug', { session_id: 's1', action: 'console', text: '' }],
     ['webpage_debug', { session_id: 's1', action: 'network_list', url: '' }],
@@ -144,7 +144,7 @@ describe('网页工具统一参数边界', () => {
     ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', value: '你好', steps: ['ni', 'nihao'], cancel: true }],
     ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', steps: ['ni', 'nihao'], cancel: true }],
     ['webpage_input', { session_id: 's1', action: 'compose', ref: 'e1', steps: ['ni'], cancel: true, value: '' }],
-    ['webpage_snapshot', { session_id: 's1', geometry: true }],
+    ['webpage_snapshot', { session_id: 's1', region: { x: 0, y: 0, width: 10, height: 10 } }],
   ] as const)('%s 合法边界保持可派发，服务异常不改写为参数错误', async (name, args) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
@@ -170,12 +170,12 @@ describe('网页工具统一参数边界', () => {
   })
 })
 
-describe('region_tail 参数契约（会话 07e69431）', () => {
+describe('region 参数契约', () => {
   it.each([
     ['webpage_wait', { session_id: 's1', text: 'x', region_tail: true, region_ref: 'e2' }, 'region_tail'],
-    ['webpage_snapshot', { session_id: 's1', region_tail: true, region_viewport: true }, '互斥'],
-    ['webpage_snapshot', { session_id: 's1', region_tail: true, region_ref: 'e2' }, '互斥'],
-    ['webpage_snapshot', { session_id: 's1', region_tail: true, max_lines: 801 }, 'max_lines'],
+    ['webpage_snapshot', { session_id: 's1', region: 'tail', view: 'content' }, 'region'],
+    ['webpage_snapshot', { session_id: 's1', region: '   ' }, '非空'],
+    ['webpage_snapshot', { session_id: 's1', region: { x: 0, y: 0, width: 0, height: 10 } }, 'region.width'],
   ] as const)('%s 拒绝互相矛盾的尾部读取参数 %s', async (name, args, hint) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
@@ -185,9 +185,9 @@ describe('region_tail 参数契约（会话 07e69431）', () => {
 
   it.each([
     ['webpage_wait', { session_id: 's1', text: '本轮完成', region_tail: true }],
-    ['webpage_snapshot', { session_id: 's1', region_tail: true }],
-    ['webpage_snapshot', { session_id: 's1', region_tail: true, max_lines: 800 }],
-    ['webpage_snapshot', { session_id: 's1', region_tail: true, max_lines: 1 }],
+    ['webpage_snapshot', { session_id: 's1', region: 'tail' }],
+    ['webpage_snapshot', { session_id: 's1', region: 'viewport' }],
+    ['webpage_snapshot', { session_id: 's1', region: { x: 0, y: 0, width: 10, height: 10 } }],
   ] as const)('%s 合法尾部读取可派发', async (name, args) => {
     const h = mount()
     await expect(h.execute(name, args)).rejects.toBe(h.sentinel)
@@ -244,10 +244,10 @@ describe('AC-28 view/section 参数契约', () => {
     ['webpage_navigate', { url: 'https://example.com', section: '   ' }, '非空'],
     ['webpage_snapshot', { session_id: 's1', view: 'outline', section: '运行' }, 'view="outline"'],
     ['webpage_snapshot', { session_id: 's1', section: '  ' }, '非空'],
-    ['webpage_snapshot', { session_id: 's1', view: 'content', region_ref: 'e1' }, 'region_ref'],
-    ['webpage_snapshot', { session_id: 's1', view: 'content', region_viewport: true }, 'region_viewport'],
-    ['webpage_snapshot', { session_id: 's1', view: 'content', region_tail: true }, 'region_tail'],
-    ['webpage_snapshot', { session_id: 's1', view: 'content', region_box: { x: 0, y: 0, width: 10, height: 10 } }, 'region_box'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region: 'e1' }, 'region'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region: 'viewport' }, 'region'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region: 'tail' }, 'region'],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', region: { x: 0, y: 0, width: 10, height: 10 } }, 'region'],
     ['webpage_snapshot', { session_id: 's1', view: 'content', incremental: true }, 'incremental'],
     ['webpage_snapshot', { session_id: 's1', view: 'content', full: true }, 'full'],
   ] as const)('%s 拒绝非法 view/section 组合 %s', async (name, args, hint) => {
@@ -262,8 +262,8 @@ describe('AC-28 view/section 参数契约', () => {
     ['webpage_navigate', { url: 'https://example.com', section: '运行' }],
     ['webpage_snapshot', { session_id: 's1', view: 'content' }],
     ['webpage_snapshot', { session_id: 's1', section: '运行' }],
-    ['webpage_snapshot', { session_id: 's1', view: 'content', max_lines: 200 }],
-    ['webpage_snapshot', { session_id: 's1', section: '运行', max_lines: 200 }],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', section: '运行' }],
+    ['webpage_snapshot', { session_id: 's1', view: 'content', read: { offset: 0, limit: 100 } }],
     ['webpage_snapshot', { session_id: 's1', view: 'outline' }],
   ] as const)('%s 合法 view/section 参数放行', async (name, args) => {
     const h = mount()
@@ -311,17 +311,17 @@ describe('参数自纠正与缓存续读契约', () => {
     expect(h.dispatched).toEqual([])
   })
 
-  it('execute page+max_ops 与 snapshot content+region_ref 给出替代做法', async () => {
+  it('execute page+max_ops 与 snapshot content+region 给出替代做法', async () => {
     const h = mount()
     await expect(h.execute('webpage_execute', { session_id: 's1', code: 'return 1', max_ops: 2 }))
       .rejects.toThrow(/mode="script"/)
-    await expect(h.execute('webpage_snapshot', { session_id: 's1', view: 'content', region_ref: 'e1' }))
+    await expect(h.execute('webpage_snapshot', { session_id: 's1', view: 'content', region: 'e1' }))
       .rejects.toThrow(/section="<标题>"|read:\{observation_id,offset,limit\}/)
     expect(h.dispatched).toEqual([])
   })
 
   it.each([
-    ['read 与其他参数同用', { session_id: 's1', region_ref: 'e1', read: { observation_id: 1, offset: 0, limit: 100 } }, 'read 续读不能与 region_ref 同用'],
+    ['read 与其他参数同用', { session_id: 's1', region: 'e1', read: { observation_id: 1, offset: 0, limit: 100 } }, 'read 续读不能与 region 同用'],
     ['read.offset 为负', { session_id: 's1', read: { offset: -1 } }, 'read.offset'],
     ['read.limit 过大', { session_id: 's1', read: { limit: 8001 } }, 'read.limit'],
     ['read.observation_id 非法', { session_id: 's1', read: { observation_id: 0 } }, 'read.observation_id'],

@@ -519,13 +519,13 @@ describe('ops.fetch 脚本入口', () => {
     } finally { files.release('s1') }
   })
 
-  it('参数校验失败与 wait 未派发时 action_sent=false，真实动作后抛错 action_sent=true', async () => {
+  it('参数校验失败时 action_sent=false，真实派发（含 wait）后抛错 action_sent=true', async () => {
     const invalidError = await executeScript("await ops.fetch([])").catch(error => error)
     expect(invalidError).toMatchObject({ actionSent: 'false', dispatchState: 'not_dispatched' })
     const waitError = await executeScript("await ops.wait({ text: 'x', timeoutMs: 100 })", {
       mutate: async () => { throw new Error('wait timeout') },
     }).catch(error => error)
-    expect(waitError).toMatchObject({ actionSent: 'false', dispatchState: 'not_dispatched' })
+    expect(waitError).toMatchObject({ actionSent: 'true' })
     const sentError = await executeScript("await ops.click('e1'); throw new Error('after click')").catch(error => error)
     expect(sentError).toMatchObject({ actionSent: 'true' })
   })

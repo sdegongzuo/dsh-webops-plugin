@@ -11,7 +11,7 @@ import { registerExecute, type ExecuteOutput } from './tools/diagnostics.ts'
 import { ExecuteResultStore } from './tools/execute-result-store.ts'
 import { registerUnifiedSnapshot, registerUnifiedInteract, registerUnifiedDebug, registerUnifiedFile } from './tools/unified.ts'
 import { registerSystemPrompt } from './system-prompt.ts'
-import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure, webpageToolName } from './disclosure.ts'
+import { HOST_WEB_FETCH_TOOLS, mountToolDisclosure } from './disclosure.ts'
 import { callerOf } from './tool-runtime.ts'
 import { createNoticeTracker } from './common-output.ts'
 import { noteLoaded } from '../debug.ts'
@@ -133,10 +133,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   registerSystemPrompt(ctx, disclosure, { webFetchHidden: hideHostTools.includes('web_fetch') })
 
   if (enabled.open || enabled.navigate) {
-    registerNavigate(toolCtx, snapshotCache, disclosure, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach, noticeTracker)
+    registerNavigate(toolCtx, snapshotCache, { open: enabled.open, navigate: enabled.navigate, networkSummary: enabled.network, consoleSummary: enabled.console }, teach, noticeTracker)
   }
   if (enabled.snapshot || enabled.find || enabled.element || enabled.wait) registerUnifiedSnapshot(toolCtx, snapshotCache, noticeTracker)
-  if (enabled.tabs) registerTabs(toolCtx, snapshotCache, disclosure, noticeTracker)
+  if (enabled.tabs) registerTabs(toolCtx, snapshotCache, noticeTracker)
   if (enabled.click || enabled.hover || enabled.drag || enabled.hold || enabled.touch || enabled.fill || enabled.compose || enabled.press || enabled.scroll) {
     registerUnifiedInteract(toolCtx, snapshotCache, {
       click: enabled.click, hover: enabled.hover, drag: enabled.drag, hold: enabled.hold, touch: enabled.touch,

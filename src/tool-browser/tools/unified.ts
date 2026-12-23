@@ -117,8 +117,14 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
   const wait = need(defs, 'webpage_wait')
 
   const waitKeys = SNAPSHOT_WAIT_FIELDS
-  const snapshotKeys = ['session_id', 'max_lines', 'region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry', 'view', 'section', 'read'] as const
-  const findKeys = ['session_id', 'query', 'regex', 'limit', 'scope', 'full_text', 'read'] as const
+  const snapshotKeys = ['session_id', 'view', 'section', 'read'] as const
+  const queryRegex = (query: string): { pattern: string; regex: boolean } | undefined => {
+    const match = /^\/([\s\S]+)\/([a-z]*)$/u.exec(query)
+    if (match === null) return undefined
+    const flags = match[2] ?? ''
+    if (flags !== '' && flags !== 'i') return undefined
+    return { pattern: match[1]!, regex: true }
+  }
 
   const toSnapshotArgs = (args: AnyArgs): AnyArgs => {
     const out = pick(args, snapshotKeys)
@@ -144,15 +150,18 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
     if (args['inspect_ref'] !== undefined) {
       return { def: element, routed: {
         session_id: args['session_id'], ref: args['inspect_ref'],
-        ...pick(args, ['scroll', 'highlight']),
       } }
     }
     if (args['query'] !== undefined) {
-      const read = args['read'] !== undefined && typeof args['read'] === 'object'
-        ? pick(args['read'] as AnyArgs, ['observation_id', 'line', 'offset'])
-        : undefined
+      const rawQuery = typeof args['query'] === 'string' ? args['query'] : ''
+      const parsed = queryRegex(rawQuery)
+      const readArgs = args['read'] !== undefined && typeof args['read'] === 'object' ? args['read'] as AnyArgs : undefined
+      const read = readArgs === undefined ? undefined : pick(readArgs, ['observation_id', 'line', 'offset'])
       return { def: find, routed: {
-        ...pick(args, findKeys.filter(key => key !== 'read')),
+        session_id: args['session_id'],
+        query: parsed?.pattern ?? rawQuery,
+        ...(parsed?.regex === true ? { regex: true } : {}),
+        ...(readArgs?.['limit'] !== undefined ? { limit: readArgs['limit'] } : {}),
         ...(read !== undefined && read['line'] !== undefined ? { read } : {}),
       } }
     }
@@ -226,8 +235,9 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
     timeoutMs: Math.max(BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS),
     async execute(args, exec) {
       const raw = args as AnyArgs
-      if (typeof raw['query'] === 'string' && raw['regex'] === true) {
-        try { new RegExp(raw['query'], 'i') } catch (error) {
+      const parsedQuery = typeof raw['query'] === 'string' ? queryRegex(raw['query']) : undefined
+      if (parsedQuery !== undefined) {
+        try { new RegExp(parsedQuery.pattern, 'i') } catch (error) {
           throw new BrowserError(`webpage_snapshot 参数无效：query 不是合法的正则表达式：${(error as Error).message}。未派发任何页面操作。`, 'BROWSER_INVALID_PARAMS',
             { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
         }

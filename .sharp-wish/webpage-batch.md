@@ -49,23 +49,29 @@ ops.fetch(
     readySelector?: string;               // 仅 L1 生效：命中即结束等待
     readyText?: string;                   // 仅 L1 生效：命中即结束等待
   }
-): Promise<Array<{
-  url: string;
-  ok: boolean;
-  status?: number;
-  transport_used: "fetch" | "tab" | "tab_escalated";
-  escalation_reason?: string;
-  title?: string;
-  text?: string;                          // 去 script/style/nav 后的干净正文
-  headings?: Array<{ level: number; text: string }>;
-  sections?: Record<string, string>;      // 按标题切片的段落文本，便于 JS 直接过滤
-  links?: Array<{ href: string; text: string }>;
-  json?: unknown;                         // application/json 响应直接解析
-  content_len: number;
-  timings_ms: { queue: number; fetch_or_nav: number; wait: number; parse: number };
-  error?: string;
-  retryable?: boolean;
-}>>
+): Promise<{
+  pages: Array<{
+    url: string;
+    ok: boolean;
+    status?: number;
+    transport_used: "fetch" | "tab" | "tab_escalated";
+    escalation_reason?: string;
+    title?: string;
+    text?: string;                          // 去 script/style/nav 后的干净正文
+    headings?: Array<{ level: number; text: string }>;
+    sections?: Record<string, string>;      // 按标题切片的段落文本，便于 JS 直接过滤
+    links?: Array<{ href: string; text: string }>;
+    json?: unknown;                         // application/json 响应直接解析
+    content_len: number;
+    timings_ms: { queue: number; fetch_or_nav: number; wait: number; parse: number };
+    error?: string;
+    retryable?: boolean;
+  }>;
+  transport_used: "fetch" | "tab" | "mixed";
+  completed: string[];                      // 已完成 URL，按输入顺序
+  remaining: string[];                      // 超时/取消时未完成 URL
+  batchId?: string;                         // L1 自建标签批次标识
+}>
 ```
 
 - **L0 浏览器态内 Fetch**：在受控浏览器会话上下文内发起并发请求，天然继承该会话的 `HttpOnly` Cookie、登录态、代理与浏览器指纹，遵守与 Tab 相同的域名白名单、权限、预算、审计与不可信内容边界；零 Tab 分配、零租约占用。
@@ -92,7 +98,7 @@ DSH 原生直调与纯 MCP 同步统一为以下 **7 个正交工具**（全量�
      section?: string;
      region?: string | "viewport" | "tail" | { x: number; y: number; width: number; height: number };
      query?: string;          // 搜内存缓存（支持 /regex/i）；无缓存时静默懒拍再搜，零 BROWSER_SNAPSHOT_REQUIRED
-     read?: { observation_id?: number; start_line?: number; end_line?: number; offset?: number; limit?: number };
+   read?: { observation_id?: number; start_line?: number; end_line?: number; offset?: number; limit?: number; line?: number };
      inspect_ref?: string;    // 查实时 DOM 几何/可见性/遮挡状态（替代原 webpage_element）
      wait?: { text?: string; ref_state?: string; url?: string; until?: "stable"; time_ms?: number; timeout_ms?: number };
    }
@@ -103,7 +109,7 @@ DSH 原生直调与纯 MCP 同步统一为以下 **7 个正交工具**（全量�
 6. **`webpage_debug`**：截图 + console + network + dialog + 视觉高亮（`highlight`）。
 7. **`webpage_file`**：上传 + 下载。
 
-- **MCP 低税与长任务协议**：复用[任务接口](https://www.google.com/search?q=..%2Fsrc%2Fperipheral%2Fmcp.ts%23L849)，精简工具描述与初始化指引；返回 `structuredContent` 时，文本 `content` 仅保留极简摘要或按客户端能力协商，严禁将完整大 JSON 在 `text` 与 `structuredContent` 重复注入；网页数据始终标注为不可信外部数据。有 `tasks` 能力时接入 `tasks/get`/`tasks/cancel`/`tasks/result`，断连或网关重启后旧句柄失效且跨会话隔离。
+- **MCP 低税与长任务协议**：复用[任务接口](https://www.google.com/search?q=..%2Fsrc%2Fperipheral%2Fmcp.ts%23L849)，精简工具描述与初始化指引；返回 `structuredContent` 时，JSON 形态回执的文本 `content` 仅保留极简摘要或按客户端能力协商，严禁将完整大 JSON 在 `text` 与 `structuredContent` 重复注入；工具自带的人类可读回执（如快照 outline/refs）保留原文，并保留派发状态警示、产物与提示块；网页数据始终标注为不可信外部数据。有 `tasks` 能力时接入 `tasks/get`/`tasks/cancel`/`tasks/result`，断连或网关重启后旧句柄失效且跨会话隔离。
 
 ### 5. P1 轻量被动因果取证（+ 按需 `ops.expandAll`）
 - **被动因果观测窗**：在 `webpage_interact` 写动作前后开启短时窗口，仅被动订阅已有 CDP 事件（HTTP `status >= 400`、`Network.loadingFailed`、`console.error`、`Runtime.exceptionThrown`）。**正常时 0 输出（0 Token）**，异常时自动附着精简 `causal_evidence`（最多 5 条摘要）。

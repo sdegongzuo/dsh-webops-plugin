@@ -91,7 +91,7 @@ dsh --profile <你的 profile 名> --dump-config
 [dsh-webops-plugin] webpage-tools: registered open, navigate, snapshot, screenshot, ...
 ```
 
-注册日志只列启用的操作短名。默认 18 项操作，加上 `webpage_tools` 加载入口共 19 项。对话按阶段展开，初始只看到 open、tabs、execute 和加载入口。
+注册日志只列启用的能力短名。默认注册 7 个统一网页工具（`webpage_navigate`、`webpage_snapshot`、`webpage_interact`、`webpage_execute`、`webpage_tabs`、`webpage_debug`、`webpage_file`），全部常驻可见，无加载入口与分阶段披露。
 
 ## 五、选 provider
 

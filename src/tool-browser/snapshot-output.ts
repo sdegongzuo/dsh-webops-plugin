@@ -180,7 +180,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     ? 'Actionable controls carry [ref=eN]; headings carry read-only [anchor=eN] (actions require a control ref, never a heading anchor; valid only for this epoch).'
     : currentFullSnapshotAttached
       ? `${String(controls)} control [ref=eN] are current; [anchor=eN] are read-only (actions require a control ref, never a heading anchor; valid only for this epoch). Use them directly.`
-      : `${String(controls)} control [ref=eN]; [anchor=eN] are read-only (actions require a control ref, never a heading anchor; valid only for this epoch). Use known refs directly; raise max_lines (${String(DEFAULT_SNAPSHOT_LIMITS.maxLines)}) only if truncated.`
+      : `${String(controls)} control [ref=eN]; [anchor=eN] are read-only (actions require a control ref, never a heading anchor; valid only for this epoch). Use known refs directly; if truncated, read more with webpage_snapshot(read={observation_id,start_line,end_line}) or narrow with region/section.`
   const notes = [
     refRule,
     UNTRUSTED_PAGE_CONTENT_NOTICE,
@@ -192,7 +192,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       notes.unshift(
         `First-screen preview: showing ${String(snapshot.preview.shown_lines)} of ${String(snapshot.preview.total_lines)} outline lines `
         + `(${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars) to keep this receipt small. `
-        + 'The full observation is cached: use webpage_snapshot(query=...) to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
+        + 'The full observation is cached: use webpage_snapshot(query=...) to search it, or read more with read={observation_id,start_line,end_line} / region.'
         + (snapshot.preview.total_lines > 300 && snapshot.observation_id !== undefined
           ? ` For a long page jump by line: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, start_line, end_line}}) (total_lines=${String(snapshot.preview.total_lines)}).`
           : '')
@@ -207,14 +207,14 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
         : ` ${String(snapshot.dropped_elements)} further element(s) were not emitted`
       notes.unshift(
         `The outline was truncated${lines};${dropped === '' ? '' : dropped} — the refs above cover only the emitted part. `
-        + `Re-run webpage_snapshot with a larger max_lines (up to ${String(MAX_SNAPSHOT_LINES)}) if you need the rest, `
-        + 'or use webpage_snapshot(query=...) to search the part that was emitted.',
+        + 'Read the cached outline by line with webpage_snapshot(read={observation_id,start_line,end_line}), '
+        + 'or use webpage_snapshot(query=...) to search the emitted part.',
       )
   }
   if (snapshot.outside_region !== undefined) {
     notes.unshift(
       `${String(snapshot.outside_region)} referenceable outline item(s), including controls and read-only anchors, sit outside this region. `
-      + 'Other known region_refs remain usable; take a full snapshot only when the needed location is unknown.',
+      + 'Other known regions/refs remain usable; take a full snapshot only when the needed location is unknown.',
     )
   }
   if (snapshot.folded_repeats !== undefined) {
@@ -245,7 +245,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   }
   if (snapshot.scope === 'viewport') {
     notes.unshift(
-      'VIEWPORT READ: CURRENT viewport (changes on scroll; may omit reply tail). Use region_tail=true or a result-area region_ref for the reply.',
+      'VIEWPORT READ: CURRENT viewport (changes on scroll; may omit reply tail). Use region="tail" or a result-area region for the reply.',
     )
   }
   if (snapshot.incremental_mode === 'diff') {
@@ -267,14 +267,14 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     notes.unshift(
       `TAIL BOUNDED READ: last ${String(snapshot.tail_lines ?? 0)} outline lines (${String(snapshot.tail_omitted_lines ?? 0)} earlier lines omitted — that is NOT full-page truncation). `
       + 'Document tail, not a viewport: scrolling does not change which lines are read, and new reply text appends here. '
-      + 'Bounded preview, not verbatim or complete text (text_complete=false); use webpage_snapshot(query=..., full_text=true) for exact text, or region_ref/full snapshot if absent.',
+      + 'Bounded preview, not verbatim or complete text (text_complete=false); use webpage_snapshot(query=...) plus read for exact cached text, or region/full snapshot if absent.',
     )
     if (snapshot.truncated || snapshot.scope_reason === 'tail_source_truncated') {
       notes.unshift(
         'TAIL SOURCE TRUNCATED: the internal outline source still hit its depth/character budget, so the TRUE end of '
         + 'the document may be missing from this tail. dropped_elements here counts SOURCE nodes, not tail output rows; '
-        + 'raising max_lines (the tail budget, 1-800) will NOT recover them. Read a known result area with region_ref '
-        + 'or take a full snapshot with a larger max_lines, and report the reply as not verified.',
+        + 'narrowing or increasing the tail budget will NOT recover them. Read a known result area with region '
+        + 'or take a full snapshot, and report the reply as not verified.',
       )
     }
   }
@@ -307,7 +307,6 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
     dialog_generation: { type: 'integer' },
     dialog_type: { type: 'string' },
     quick_ref: { type: 'string' },
-    unlocked_tools: { type: 'array', items: { type: 'string' } },
     observation_id: { type: 'integer' },
     scope: { type: 'string' },
     scope_reason: { type: 'string' },

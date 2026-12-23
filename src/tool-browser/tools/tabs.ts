@@ -1,11 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { type NoticeTracker, type TabOutput, toTabOutput, formatUnlockedBaseTools, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
+import { type NoticeTracker, type TabOutput, toTabOutput, SHORT_UNTRUSTED_NOTICE } from '../common-output.ts'
 import { UNTRUSTED_PAGE_CONTENT_NOTICE, BROWSER_OBSERVE_TIMEOUT_MS } from '../config.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { SNAPSHOT_BRIEF_SCHEMA, type SnapshotOutput, formatSnapshotOutput, rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { BrowserTabsRequest } from '../../browser/index.ts'
-import type { ToolDisclosure } from '../disclosure.ts'
 import { getActiveRecordStore } from '../../gateway/record-store.ts'
 import { BrowserError } from '../../browser/index.ts'
 
@@ -16,7 +15,6 @@ interface TabsOutput {
   close_errors?: string[]
   tabs: TabOutput[]
   handoff_code?: string
-  unlocked_tools?: string[]
   snapshot_cached?: boolean
   full_snapshot_cached?: boolean
   snapshot?: SnapshotOutput
@@ -93,7 +91,7 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
     const findHint = value.full_snapshot_cached === true
       ? 'webpage_snapshot(query=..., scope="full" for the whole page)'
       : 'webpage_snapshot(query=...)'
-    notes.push(`Cached snapshot exists on session_id=${value.session_id ?? ''} (if the page has not changed, use ${findHint} or webpage_snapshot(region_ref=...) instead of re-running a full webpage_snapshot).`)
+      notes.push(`Cached snapshot exists on session_id=${value.session_id ?? ''} (if the page has not changed, use ${findHint} or webpage_snapshot(region=...) instead of re-running a full webpage_snapshot).`)
   }
   if (value.action === 'claim') {
     if (value.snapshot !== undefined) {
@@ -130,8 +128,6 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
   if (value.close_errors !== undefined && value.close_errors.length > 0) {
     notes.push(`Failed to close: ${value.close_errors.join('; ')}`)
   }
-  const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
-  if (unlocked.length > 0) notes.push(unlocked)
   if (value.action === 'list') {
     notes.push(SHORT_UNTRUSTED_NOTICE)
   } else if (value.action !== 'close' && value.action !== 'release' && value.action !== 'handoff') {
@@ -152,7 +148,7 @@ const TABS_OUTPUT_SCHEMA = {
   },
 } as const
 
-export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: ToolDisclosure, noticeTracker?: NoticeTracker): void {
+export function registerTabs(ctx: Context, cache: SnapshotCache, noticeTracker?: NoticeTracker): void {
   ctx.tools.register(defineTool({
     name: 'webpage_tabs',
     description:
@@ -289,7 +285,6 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
       const snapshot = result.action === 'claim' && result.snapshot !== undefined
         ? rememberBrowserSnapshot(cache, result.snapshot)
         : undefined
-      const unlocked = result.action === 'claim' ? disclosure?.markOpened(exec.agent) : undefined
       const cachedEntry = result.action === 'activate' && result.sessionId !== undefined
         ? cache.get(result.sessionId)
         : undefined
@@ -300,7 +295,6 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, disclosure?: To
         ...result.sessionId !== undefined ? { session_id: result.sessionId } : {},
         tabs: result.tabs.map(toTabOutput),
         ...result.handoffCode !== undefined ? { handoff_code: result.handoffCode } : {},
-        ...unlocked !== undefined && unlocked.length > 0 ? { unlocked_tools: [...unlocked] } : {},
         ...snapshotCached ? { snapshot_cached: true } : {},
         ...fullSnapshotCached ? { full_snapshot_cached: true } : {},
         ...snapshot !== undefined ? { snapshot } : {},

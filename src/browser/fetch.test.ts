@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import BrowserRuntime from './index.ts'
+import { clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
 import type {
   BrowserCaller,
   BrowserFetchRequest,
@@ -236,6 +237,43 @@ describe('ops.fetch 双通道并发引擎', () => {
       content_len: '# 标题\n正文内容\n## 子节\n子节内容'.length,
     })
     await browser.dispose()
+  })
+
+  it('L1 解析正文 Markdown 链接并按页面 URL 解析相对地址、去重限流', async () => {
+    const { browser, provider, main } = await mount()
+    provider.observe = async (request) => ({
+      kind: 'snapshot' as const, sessionId: (request as { sessionId: string }).sessionId, epoch: 1,
+      url: 'https://example.com/docs/page', title: '文档',
+      outline: [
+        '# 标题',
+        '[文档](guide/intro) 与 [文档](guide/intro)',
+        '[外链](https://other.example/x "标题")',
+        '[锚点](#top) [脚本](javascript:void(0))',
+      ].join('\n'),
+      headings: ['# 标题'],
+      refs: [], truncated: false, outlineLines: 4,
+    })
+    const result = await browser.fetch({
+      sessionId: main.id, urls: ['https://example.com/docs/page'], transport: 'tab',
+    }, CALLER)
+    expect(result.pages[0]).toMatchObject({
+      ok: true,
+      transport_used: 'tab',
+      links: [
+        { href: 'https://example.com/docs/guide/intro', text: '文档' },
+        { href: 'https://other.example/x', text: '外链' },
+      ],
+    })
+    await browser.dispose()
+  })
+
+  it('抓取限幅对 NaN/Infinity 回退默认值，与宿主侧一致', () => {
+    expect(clampFetchMaxBytes(Number.NaN)).toBe(500_000)
+    expect(clampFetchMaxBytes(Number.POSITIVE_INFINITY)).toBe(500_000)
+    expect(clampFetchTimeoutMs(Number.NaN)).toBe(15_000)
+    expect(clampFetchConcurrency(Number.NaN, 6)).toBe(6)
+    expect(clampFetchMaxBytes(2_000_000)).toBe(2_000_000)
+    expect(clampFetchTimeoutMs(30_000)).toBe(30_000)
   })
 
   it('L1 并发与 open 共享 maxOwnedTabs 预留，容量为 0 时返回 BROWSER_TOO_MANY_TABS', async () => {

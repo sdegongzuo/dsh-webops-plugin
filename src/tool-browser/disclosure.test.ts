@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { apply, type Config } from './index.ts'
-import { DISCLOSURE_PROJECTION_KEY, type SessionProjectionRegistryLike } from './disclosure-projection.ts'
 
 const SESSION = { id: 's1', url: 'https://example.com/', title: 'Example', epoch: 4 }
 const SEVEN = [
@@ -14,24 +13,6 @@ interface Agent {
   readonly id: string
   readonly ctx: unknown
   readonly session: unknown
-}
-
-class FakeProjections implements SessionProjectionRegistryLike {
-  readonly definitions = new Map<string, Parameters<SessionProjectionRegistryLike['register']>[0]>()
-  readonly disposals: string[] = []
-  failRead = false
-  register(definition: Parameters<SessionProjectionRegistryLike['register']>[0]): () => void {
-    this.definitions.set(definition.key, definition)
-    return () => {
-      this.disposals.push(definition.key)
-      this.definitions.delete(definition.key)
-    }
-  }
-  commit(): void {}
-  stateOf(): unknown {
-    if (this.failRead) throw new Error('投影缓存行损坏（桩）')
-    return undefined
-  }
 }
 
 interface TestBed {
@@ -48,13 +29,11 @@ interface TestBed {
   prompt(agent: Agent): string
   run(agent: Agent, toolName: string, args: Record<string, unknown>): Promise<unknown>
   unload(): void
-  projections: FakeProjections | null
 }
 
 function mount(
   config: Config = {},
   preExisting: readonly string[] = [],
-  projections: FakeProjections | null = new FakeProjections(),
   hostTools: readonly string[] = ['web_fetch'],
   ptcMode = false,
 ): TestBed {
@@ -94,7 +73,7 @@ function mount(
     return agent
   }
   const bed: TestBed = {
-    tools, hidden, restrictCalls, disposals, warnings, failRestrict: false, projections,
+    tools, hidden, restrictCalls, disposals, warnings, failRestrict: false,
     createAgent(id: string): Agent {
       const agent = record(id)
       agents.push(agent)
@@ -177,7 +156,6 @@ function mount(
     },
     get: (key: string) => {
       if (key === 'agents') return { list: () => agents }
-      if (key === 'sessionProjections') return projections ?? undefined
       return undefined
     },
     logger: { warn: (message: string) => { warnings.push(message) } },
@@ -213,7 +191,7 @@ describe('统一 7 工具常驻：无二级懒加载', () => {
   })
 
   it('宿主没有 web_fetch 时留痕，且不牵连网页工具', () => {
-    const bed = mount({}, [], new FakeProjections(), [])
+    const bed = mount({}, [], [])
     const alice = bed.createAgent('alice')
     expect(bed.warnings.some(message => message.includes('host tool mask failed'))).toBe(true)
     expect(bed.visible(alice)).toEqual(SEVEN)
@@ -243,7 +221,7 @@ describe('统一 7 工具常驻：无二级懒加载', () => {
   })
 
   it('PTC 模式下同样全量可见且提示不要求下一轮解锁', () => {
-    const bed = mount({}, [], new FakeProjections(), ['web_fetch'], true)
+    const bed = mount({}, [], ['web_fetch'], true)
     const alice = bed.createAgent('alice')
     expect(bed.visible(alice)).toEqual(SEVEN)
     const prompt = bed.prompt(alice)
@@ -256,13 +234,11 @@ describe('统一 7 工具常驻：无二级懒加载', () => {
     expect(bed.restrictCalls.filter(call => call.agent === 'legacy' && call.deny.includes('web_fetch'))).toHaveLength(1)
   })
 
-  it('插件卸载释放宿主屏蔽与投影注册', () => {
+  it('插件卸载释放宿主屏蔽', () => {
     const bed = mount()
     const alice = bed.createAgent('alice')
-    expect(bed.projections?.definitions.has(DISCLOSURE_PROJECTION_KEY)).toBe(true)
     bed.unload()
     expect(bed.hostVisible(alice)).toEqual(['web_fetch'])
-    expect(bed.projections?.disposals).toContain(DISCLOSURE_PROJECTION_KEY)
   })
 
   it('配置关闭部分能力时不注册对应统一工具', () => {
@@ -270,14 +246,6 @@ describe('统一 7 工具常驻：无二级懒加载', () => {
     expect(bed.tools.has('webpage_snapshot')).toBe(false)
     expect(bed.tools.has('webpage_navigate')).toBe(true)
     expect(bed.tools.has('webpage_tabs')).toBe(true)
-  })
-
-  it('投影读取失败只留痕，不阻断对话创建与全量可见', () => {
-    const projections = new FakeProjections()
-    projections.failRead = true
-    const bed = mount({}, [], projections)
-    const alice = bed.createAgent('alice')
-    expect(bed.visible(alice)).toEqual(SEVEN)
   })
 
   it('对话销毁释放该对话的宿主工具屏蔽', () => {

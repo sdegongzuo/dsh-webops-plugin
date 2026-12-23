@@ -12,23 +12,6 @@ export interface SessionOutput {
   dialog_generation?: number
   dialog_type?: string
   quick_ref?: string
-  unlocked_tools?: string[]
-}
-
-const BASE_TOOL_SIGNATURES: Readonly<Record<string, string>> = Object.freeze({
-  webpage_navigate: 'webpage_navigate({session_id?, url?, history?, new_tab?, observe?, view?, section?}) — open/reuse/navigate',
-  webpage_snapshot: 'webpage_snapshot({session_id, view?, section?, region?, query?, read?, inspect_ref?, wait?}) — accessibility outline & refs / cached read',
-  webpage_interact: 'webpage_interact({session_id, action, ref?, ...}) — unified click/hover/drag/hold/touch/fill/compose/press/scroll/wait',
-  webpage_tabs: 'webpage_tabs({action, session_id?, session_ids?, ...}) — manage owned tabs',
-  webpage_debug: 'webpage_debug({session_id, action, ...}) — console, network, screenshot, dialog',
-  webpage_file: 'webpage_file({session_id, action, ...}) — upload and download',
-  webpage_execute: 'webpage_execute({session_id, code?, mode?, result_id?, offset?, limit?, export_as?, help?}) — page DOM reads or script loops; help="script" 查看 SDK。',
-})
-
-export function formatUnlockedBaseTools(unlocked?: readonly string[]): string {
-  if (unlocked === undefined || unlocked.length === 0) return ''
-  const rows = unlocked.map(name => `- ${BASE_TOOL_SIGNATURES[name] ?? name}`)
-  return `Basic webpage tools unlocked (callable from your next request):\n${rows.join('\n')}`
 }
 
 export interface PageChangedOutput {
@@ -41,7 +24,7 @@ export interface PageChangedOutput {
   at?: number
 }
 
-export function toSessionOutput(session: BrowserSession, unlockedTools?: readonly string[]): SessionOutput {
+export function toSessionOutput(session: BrowserSession): SessionOutput {
   return {
     session_id: session.id,
     url: session.url,
@@ -51,7 +34,6 @@ export function toSessionOutput(session: BrowserSession, unlockedTools?: readonl
       dialog_generation: session.dialogGeneration,
       dialog_type: session.dialogType,
     },
-    ...unlockedTools !== undefined && unlockedTools.length > 0 ? { unlocked_tools: [...unlockedTools] } : {},
   }
 }
 
@@ -62,8 +44,7 @@ export function formatSessionOutput(session: SessionOutput): string {
   const dialog = session.dialog_generation === undefined
     ? ''
     : `\njavascript_dialog generation=${session.dialog_generation} type=${session.dialog_type ?? 'unknown'}. Use webpage_debug(action="dialog"). The page message is not included here.`
-  const unlocked = formatUnlockedBaseTools(session.unlocked_tools)
-  const unlockedBlock = (unlocked.length > 0 ? `\n\n${unlocked}` : '') + (session.quick_ref ? '\n' + session.quick_ref : '')
+  const unlockedBlock = session.quick_ref ? '\n' + session.quick_ref : ''
   return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}${unlockedBlock}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
 }
 
@@ -197,8 +178,8 @@ export function formatCompletionOutput(value: CompletionOutput): string {
       + `truncated=${String(value.truncated)}, text_complete=${String(value.text_complete)}.`,
   ]
   lines.push(value.completion === 'verified'
-    ? 'Outline is a bounded preview, not verbatim text; use webpage_snapshot(query=..., full_text=true) for exact text.'
-    : 'Do NOT infer a complete answer from a truncated outline. Check with region_tail=true or region_ref; webpage_snapshot(query=..., full_text=true) returns verbatim text.')
+      ? 'Outline is a bounded preview, not verbatim text; use webpage_snapshot(query=...) and read for exact cached text.'
+      : 'Do NOT infer a complete answer from a truncated outline. Check with region="tail" or a known region; webpage_snapshot(query=...) plus read returns cached text.')
   return lines.join(' ')
 }
 
@@ -267,7 +248,7 @@ function formatNoNavigation(value: MutationOutput): string {
   }
   return `\nThe click did NOT navigate — ${who}. `
     + 'If expecting generated text, use webpage_snapshot(wait={text:...}) for this reply. Otherwise inspect with '
-    + 'webpage_snapshot(region_viewport=true) for a dialog or menu; use a full snapshot only if local '
+      + 'webpage_snapshot(region="viewport") for a dialog or menu; use a full snapshot only if local '
     + 'observation cannot recover the structure. Check console/network only after observation.'
 }
 
@@ -402,7 +383,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
         + (snapshotAttached
           ? ` A ${snapshotName} is attached with current refs; continue using them directly.`
           : !value.navigated && (value.page_changed?.navigated ?? 0) === 0
-          ? ' If needed, read updated text with webpage_snapshot(region_viewport=true) for a visible fragment, or region_ref covering the CURRENT reply; verify its tail before claiming a complete answer.'
+      ? ' If needed, read updated text with webpage_snapshot(region="viewport") for a visible fragment, or a region covering the CURRENT reply; verify its tail before claiming a complete answer.'
           : '')
       : `\nThe awaited condition did NOT become true before the timeout; decide whether to continue waiting or give up.${waitSignals}`
         + (snapshotAttached ? ` A ${snapshotName} is attached with the current page and usable refs.` : '')
@@ -496,7 +477,6 @@ export const SESSION_OUTPUT_SCHEMA = {
     dialog_generation: { type: 'integer' },
     dialog_type: { type: 'string' },
     quick_ref: { type: 'string' },
-    unlocked_tools: { type: 'array', items: { type: 'string' } },
   },
 } as const
 

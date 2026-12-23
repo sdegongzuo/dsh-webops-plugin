@@ -21,16 +21,24 @@ export function translateLegacyArgs(toolName: string, args: Record<string, unkno
     return { session_id, wait }
   }
   if (toolName === 'webpage_find') {
-    const { session_id, query, regex, limit, scope, full_text, read } = args
+    const { session_id, query, regex, limit, read } = args
     const known = new Set(['session_id', 'query', 'regex', 'limit', 'scope', 'full_text', 'read'])
     const extra = Object.fromEntries(Object.entries(args).filter(([key]) => !known.has(key)))
-    return { ...extra, session_id, query, ...(regex !== undefined ? { regex } : {}), ...(limit !== undefined ? { limit } : {}), ...(scope !== undefined ? { scope } : {}), ...(full_text !== undefined ? { full_text } : {}), ...(read !== undefined ? { read } : {}) }
+    const readArgs = read !== null && typeof read === 'object' ? { ...read as Record<string, unknown> } : {}
+    if (limit !== undefined) readArgs['limit'] = limit
+    const queryValue = regex === true ? `/${String(query)}/i` : query
+    return {
+      ...extra,
+      session_id,
+      query: queryValue,
+      ...(Object.keys(readArgs).length > 0 ? { read: readArgs } : {}),
+    }
   }
   if (toolName === 'webpage_element') {
-    const { session_id, ref, highlight, scroll } = args
+    const { session_id, ref } = args
     const known = new Set(['session_id', 'ref', 'highlight', 'scroll'])
     const extra = Object.fromEntries(Object.entries(args).filter(([key]) => !known.has(key)))
-    return { ...extra, session_id, inspect_ref: ref, ...(highlight !== undefined ? { highlight } : {}), ...(scroll !== undefined ? { scroll } : {}) }
+    return { ...extra, session_id, inspect_ref: ref }
   }
   if (toolName === 'webpage_screenshot') {
     const known = new Set(['session_id', 'ref', 'full_page', 'marks'])

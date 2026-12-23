@@ -381,6 +381,64 @@ describe('MCP 外围 v2 协议', () => {
     }
   })
 
+  it('快照的人类可读文本保留 outline 与 refs，structuredContent 保留完整数据', async () => {
+    const outline = '- button "提交" [ref=e1]\n- text "正文内容，不能被摘要截断"'
+    const refs = [{ ref: 'e1', role: 'button', name: '提交' }]
+    const data = {
+      session_id: 'tab-1', url: 'https://example.com/', title: 'Example', epoch: 1,
+      outline, refs, truncated: false, outline_lines: 2,
+    }
+    const definition = {
+      ...makeDefinition('webpage_snapshot', async () => data),
+      output: {
+        render: () => [{ type: 'text', text: `Snapshot of https://example.com/\n${outline}\n1 actionable control [ref=eN]` }],
+      },
+    } as unknown as ToolDefinition
+    const ctx = await startServer('all', { webpage_snapshot: definition })
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18', clientInfo: { name: 'plain-client', version: '1.0' }, capabilities: {},
+      })
+      expect(init.error).toBeUndefined()
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
+      const text = textOf(call.result)
+      expect(text).toContain(outline)
+      expect(text).toContain('[ref=e1]')
+      expect(text).toContain('1 actionable control')
+      expect(text).not.toContain('[2 items]')
+      const structured = call.result?.['structuredContent'] as Record<string, unknown>
+      expect(structured['data']).toEqual(data)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('工具异常且派发状态未知时文本轨保留 unknown 警示与错误信息', async () => {
+    const ctx = await startServer('all', {
+      webpage_snapshot: makeDefinition('webpage_snapshot', async () => { throw new Error('连接中断') }),
+    })
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18', clientInfo: { name: 'plain-client', version: '1.0' }, capabilities: {},
+      })
+      expect(init.error).toBeUndefined()
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
+      const text = textOf(call.result)
+      expect(text).toContain('派发状态：unknown')
+      expect(text).toContain('连接中断')
+      const structured = call.result?.['structuredContent'] as Record<string, unknown>
+      expect(structured['dispatch_state']).toBe('unknown')
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
   it('任务句柄跨会话隔离，且网关重启后旧句柄失效不重放', async () => {
     const ctx = await startServer('all')
     const proc = new McpProc(ctx.env)

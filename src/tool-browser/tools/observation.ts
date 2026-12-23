@@ -3,7 +3,6 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
   SESSION_OUTPUT_SCHEMA,
   formatSessionOutput,
-  formatUnlockedBaseTools,
   type NoticeTracker,
   toSessionOutput,
   SESSION_ID_PARAMETER,
@@ -16,7 +15,6 @@ import { BrowserError } from '../../browser/index.ts'
 import type { BrowserConsoleEntry, BrowserConsoleResult, BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS } from '../snapshot-cache.ts'
-import type { ToolDisclosure } from '../disclosure.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
 import {
   formatSnapshotOutput,
@@ -404,8 +402,7 @@ function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] &
     const dialog = value.dialog_generation === undefined
       ? ''
       : `javascript_dialog generation=${value.dialog_generation} type=${value.dialog_type ?? 'unknown'}. Use webpage_debug(action="dialog"). The page message is not included here.`
-    const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
-    const prelude = [dialog, unlocked, value.quick_ref ?? ''].filter(part => part.length > 0).join('\n\n')
+    const prelude = [dialog, value.quick_ref ?? ''].filter(part => part.length > 0).join('\n\n')
     const network = formatNetworkRequests(value.network_requests, 'navigation')
     const errors = formatRuntimeErrors(value.page_errors, value.failed_requests)
     return `${prelude.length > 0 ? `${prelude}\n\n` : ''}First-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`
@@ -583,7 +580,6 @@ const ATTACHMENT_SCHEMA = {
 export function registerNavigate(
   ctx: Context,
   cache: SnapshotCache,
-  disclosure?: ToolDisclosure,
   enabled: { open: boolean; navigate: boolean; networkSummary?: boolean; consoleSummary?: boolean } = { open: true, navigate: true },
   teach?: (owner?: string, error?: boolean, source?: 'navigate' | 'execute') => string | undefined,
   noticeTracker?: NoticeTracker,
@@ -653,10 +649,9 @@ export function registerNavigate(
           callerOf(exec),
           exec.signal,
         )
-        const unlocked = disclosure?.markOpened(exec.agent)
         cache.delete(session.id)
         const card = teach?.(callerOf(exec)?.ownerId, false, 'navigate')
-        const base = { ...toSessionOutput(session, unlocked), ...(card ? { quick_ref: card } : {}) }
+        const base = { ...toSessionOutput(session), ...(card ? { quick_ref: card } : {}) }
         if (!observe) return base as never
         return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)) as never
       }
@@ -672,9 +667,8 @@ export function registerNavigate(
         ...url !== undefined ? { url } : {},
         ...history !== undefined ? { history: history as 'back' | 'forward' | 'reload' } : {},
       }, callerOf(exec), exec.signal)
-      const unlocked = disclosure?.markOpened(exec.agent)
       cache.delete(session.id)
-      const base = toSessionOutput(session, unlocked)
+      const base = toSessionOutput(session)
       if (!observe) return base as never
       const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)
       return withObservedSession(base, observed) as never
@@ -826,7 +820,9 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
           const endsWithNewline = returned.endsWith('\n')
           const actualEndLine = midLine
             ? startLine
-            : endsWithNewline ? startLine + newlineCount - 1 : startLine + newlineCount
+            : endsWithNewline && sliceEnd === total && totalLines > startLine + newlineCount - 1
+              ? totalLines
+              : endsWithNewline ? startLine + newlineCount - 1 : startLine + newlineCount
           end = sliceEnd
           limit = Math.max(1, end - rangeEnd)
           lineRange = {

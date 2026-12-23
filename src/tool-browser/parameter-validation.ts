@@ -170,10 +170,9 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       }
       break
     case 'webpage_snapshot': {
-      nonEmpty('session_id', 'region_ref', 'section')
-      range('max_lines', 1, MAX_SNAPSHOT_LINES)
+      nonEmpty('session_id', 'section', 'region')
       if (args.read !== undefined && args.read !== null && typeof args.read === 'object') {
-        const conflicts = ['max_lines', 'region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry', 'section']
+        const conflicts = ['region', 'section']
           .filter(field => args[field] !== undefined)
         if (conflicts.length > 0) {
           errors.push(`read 续读不能与 ${conflicts.join(', ')} 同用；只需 session_id 和 read:{observation_id,offset,limit}`)
@@ -197,6 +196,10 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
             errors.push(`read.${field} 必须是大于 0 的整数`)
           }
         }
+        if (read['line'] !== undefined
+          && (typeof read['line'] !== 'number' || !Number.isSafeInteger(read['line']) || read['line'] < 0)) {
+          errors.push('read.line 必须是非负整数')
+        }
         if (read['start_line'] !== undefined && read['end_line'] !== undefined
           && typeof read['start_line'] === 'number' && typeof read['end_line'] === 'number'
           && read['start_line'] > read['end_line']) {
@@ -210,26 +213,18 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       if (args.view === 'outline' && args.section !== undefined) {
         errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
       }
-      if (args.view === 'content' || args.section !== undefined) {
-        const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry']
-          .filter(field => args[field] !== undefined)
-        if (conflicts.length > 0) {
-          errors.push(`view="content" / section 不能与 ${conflicts.join(', ')} 同用；请用 section="<标题>" 分节读取，或 read:{observation_id,offset,limit} 续读缓存`)
-        }
+      if ((args.view === 'content' || args.section !== undefined) && args.region !== undefined) {
+        errors.push('view="content" / section 不能与 region 同用；请用 section="<标题>" 分节读取，或 read:{observation_id,offset,limit} 续读缓存')
       }
-      if ([args.region_ref !== undefined, args.region_viewport === true, args.region_tail === true, args.region_box !== undefined].filter(Boolean).length > 1) {
-        errors.push('region_ref、region_viewport=true、region_tail=true、region_box 互斥；只能提供其中一个')
-      }
-      if (args.region_tail === true) range('max_lines', 1, MAX_TAIL_LINES)
-      if (args.region_box !== undefined && args.region_box !== null && typeof args.region_box === 'object') {
-        const box = args.region_box as Record<string, unknown>
+      if (args.region !== undefined && args.region !== null && typeof args.region === 'object') {
+        const box = args.region as Record<string, unknown>
         for (const field of ['x', 'y', 'width', 'height']) {
           const value = box[field]
-          if (typeof value !== 'number' || !Number.isFinite(value)) errors.push(`region_box.${field} 必须是有限数值`)
+          if (typeof value !== 'number' || !Number.isFinite(value)) errors.push(`region.${field} 必须是有限数值`)
         }
         for (const field of ['width', 'height']) {
           const value = box[field]
-          if (typeof value === 'number' && value <= 0) errors.push(`region_box.${field} 必须大于 0`)
+          if (typeof value === 'number' && value <= 0) errors.push(`region.${field} 必须大于 0`)
         }
       }
       break

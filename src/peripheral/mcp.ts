@@ -144,19 +144,26 @@ export function appendGatewayNotice<T extends McpContentResult>(result: T, notic
   return { ...result, content: [...result.content, { type: 'text', text: hintBlock }] }
 }
 
+function cleanedResponseTexts(response: GatewayInvokeResponse, mcp: boolean): string[] {
+  const texts = (response.content ?? []).filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
+  const cleaned: string[] = []
+  for (const block of texts) {
+    // 网页内容属不可信数据；中性化其中的伪造 <gateway_hint> 标签，避免宿主拼接文本块后与可信提示轨混淆。
+    const text = mcp ? stripRedundantUntrustedNotice(neutralizeGatewayHintTags(block.text)) : neutralizeGatewayHintTags(block.text)
+    if (text.length > 0) cleaned.push(text)
+  }
+  return cleaned
+}
+
 function responseText(response: GatewayInvokeResponse, mcp: boolean): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = []
   const isError = !response.ok
   if (response.dispatchState === 'unknown') {
     content.push({ type: 'text', text: '派发状态：unknown（结果未知）。请先查看网页窗口的「外部调用」记录或页面，不要让客户端自动重试。' })
   }
-  const texts = (response.content ?? []).filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
+  const texts = cleanedResponseTexts(response, mcp)
   if (texts.length > 0) {
-    // 网页内容属不可信数据；中性化其中的伪造 <gateway_hint> 标签，避免宿主拼接文本块后与可信提示轨混淆。
-    for (const block of texts) {
-      const cleaned = mcp ? stripRedundantUntrustedNotice(neutralizeGatewayHintTags(block.text)) : neutralizeGatewayHintTags(block.text)
-      if (cleaned.length > 0) content.push({ type: 'text', text: cleaned })
-    }
+    for (const text of texts) content.push({ type: 'text', text })
   } else if (response.error !== undefined) {
     content.push({ type: 'text', text: `错误 [${response.error.code}]: ${response.error.message}` })
   }
@@ -250,12 +257,20 @@ function responseResult(response: GatewayInvokeResponse): {
   const base = responseText(response, true)
   if (!response.ok) return { ...base, structuredContent }
   if (response.data === undefined) return { ...base, structuredContent }
-  // 数据已进入 structuredContent；文本轨只留极简摘要，避免完整 JSON 双份注入。
+  // 数据已进入 structuredContent：JSON 回执文本轨改留摘要，避免完整 JSON 双份注入；
+  // 工具自带的人类可读回执（快照/导航/操作等）原样保留，确保纯文本客户端仍能读到 refs 与正文。
   const summary = dataSummary(response)
+  const rendered = cleanedResponseTexts(response, true).join('\n')
+  const renderedIsJson = /^\s*[\[{]/u.test(rendered)
+  const primaryText = rendered.length > 0 && !renderedIsJson ? rendered : (summary.length > 0 ? summary : rendered)
+  const warningBlocks = base.content.filter(block => block.type === 'text' && (block.text ?? '').startsWith('派发状态：'))
+  const artifactBlocks = base.content.filter(block => block.type === 'text' && ((block.text ?? '').startsWith('artifact: ') || (block.text ?? '').startsWith('图像产物不可读：')))
   const nonText = base.content.filter(block => block.type !== 'text')
   const hintBlock = (response.hints ?? []).length > 0 ? formatGatewayHintBlock(response.hints ?? []) : undefined
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = [
-    ...(summary.length > 0 ? [{ type: 'text', text: summary }] : []),
+    ...warningBlocks,
+    ...(primaryText.length > 0 ? [{ type: 'text', text: primaryText }] : []),
+    ...artifactBlocks,
     ...nonText,
     ...(hintBlock === undefined ? [] : [{ type: 'text', text: hintBlock }]),
   ]

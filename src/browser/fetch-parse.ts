@@ -44,10 +44,14 @@ function looksJson(text: string): boolean {
   return (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))
 }
 
-export function parseSnapshotFetchBody(raw: string, headingLines: readonly string[] | undefined): ParsedFetchBody {
+export function parseSnapshotFetchBody(raw: string, headingLines: readonly string[] | undefined, baseUrl?: string): ParsedFetchBody {
   const text = raw.trim()
   const headings: FetchHeading[] = []
   const seen = new Set<string>()
+  const parseHeadingLine = (line: string): { level: number; text: string } | undefined => {
+    const match = /^(#{1,6})\s+(.+)$/u.exec(line.trim())
+    return match === null ? undefined : { level: match[1]!.length, text: match[2]!.trim() }
+  }
   const addHeading = (level: number, headingText: string) => {
     const clean = headingText.trim()
     if (!clean || seen.has(level + ':' + clean) || headings.length >= 100) return
@@ -55,17 +59,17 @@ export function parseSnapshotFetchBody(raw: string, headingLines: readonly strin
     headings.push({ level, text: clean })
   }
   for (const line of headingLines ?? []) {
-    const match = /^(#{1,6})\s+(.+)$/u.exec(line.trim())
-    if (match !== null) addHeading(match[1]!.length, match[2]!)
+    const heading = parseHeadingLine(line)
+    if (heading !== undefined) addHeading(heading.level, heading.text)
     else if (line.trim().length > 0) addHeading(1, line)
   }
   const sections: Record<string, string> = {}
   let current = ''
   for (const line of text.split('\n')) {
-    const match = /^(#{1,6})\s+(.+)$/u.exec(line.trim())
-    if (match !== null) {
-      addHeading(match[1]!.length, match[2]!)
-      current = match[2]!.trim()
+    const heading = parseHeadingLine(line)
+    if (heading !== undefined) {
+      addHeading(heading.level, heading.text)
+      current = heading.text
       if (sections[current] === undefined) sections[current] = ''
       continue
     }
@@ -74,7 +78,23 @@ export function parseSnapshotFetchBody(raw: string, headingLines: readonly strin
     if (piece.length === 0) continue
     sections[current] = sections[current] ? sections[current] + '\n' + piece : piece
   }
-  return { text, headings, sections, links: [], content_len: text.length }
+  const links: FetchLink[] = []
+  const seenLinks = new Set<string>()
+  for (const match of text.matchAll(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu)) {
+    const linkText = decodeEntities(match[1] ?? '').trim()
+    const rawHref = (match[2] ?? '').trim()
+    if (!linkText || !rawHref || rawHref.startsWith('#') || rawHref.toLowerCase().startsWith('javascript:')) continue
+    let href = rawHref
+    if (baseUrl !== undefined) {
+      try { href = new URL(rawHref, baseUrl).href } catch {  }
+    }
+    const key = href + '\n' + linkText
+    if (seenLinks.has(key)) continue
+    seenLinks.add(key)
+    links.push({ href, text: linkText })
+    if (links.length >= 200) break
+  }
+  return { text, headings, sections, links, content_len: text.length }
 }
 
 export function parseFetchBody(raw: string, contentType: string, baseUrl: string): ParsedFetchBody {
