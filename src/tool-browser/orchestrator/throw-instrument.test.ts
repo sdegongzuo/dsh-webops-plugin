@@ -62,6 +62,57 @@ it('解析失败时原样返回，不生成非法 JS', () => {
   expect(instrumentScript(code)).toBe(code)
 })
 
+it('throw 紧贴函数右花括号无空格时插桩闭合顺序仍正确', async () => {
+  const clicks: string[] = []
+  const code = "try{await ops.waitForPopup(async()=>{await ops.click('e0');throw Error('x')},{timeout_ms:200})}catch{};await (async()=>{throw Error('x')})().catch(()=>{});await ops.click('e1');return 'ok'"
+  await expect(runScript({ ...options, code,
+    async call(op) { clicks.push(op); return 1 },
+  })).resolves.toMatchObject({ text: '"ok"' })
+  expect(clicks.at(-1)).toBe('click')
+})
+
+it('async 函数 throw 经 .catch() 处理后不永久熔断后续 ops', async () => {
+  const clicks: string[] = []
+  const code = "await (async () => { throw new Error('boom') })().catch(() => {}); await ops.click('e1'); return 'ok'"
+  await expect(runScript({ ...options, code,
+    async call(op) { clicks.push(op); return 1 },
+  })).resolves.toMatchObject({ text: '"ok"' })
+  expect(clicks).toEqual(['click'])
+})
+
+it('Promise.all 分支内 async 函数 throw 被 .catch() 处理后不阻断并发兄弟与后续动作', async () => {
+  const clicks: string[] = []
+  const code = [
+    'await Promise.all([',
+    '  (async () => { await ops.wait({ time_ms: 5 }); throw new Error(\'branch-a\') })().catch(() => {}),',
+    '  (async () => { await ops.wait({ time_ms: 15 }); await ops.click(\'e2\'); return 1 })()',
+    ']);',
+    'await ops.click(\'e3\'); return \'done\'',
+  ].join('\n')
+  await expect(runScript({ ...options, timeout: 4000, code,
+    async call(op) { clicks.push(op); return 1 },
+  })).resolves.toMatchObject({ text: '"done"' })
+  expect(clicks).toEqual(['wait', 'wait', 'click', 'click'])
+})
+
+it('async 函数自身内部 try/finally 的 throw 传播仍阻断 finally 中的写动作，捕获后外部恢复', async () => {
+  const clicks: string[] = []
+  const code = "await (async () => { try { throw new Error('inner') } finally { await ops.click('e1') } })().catch(() => {}); await ops.click('e2'); return 1"
+  await expect(runScript({ ...options, code,
+    async call(op) { clicks.push(op); return 1 },
+  })).resolves.toMatchObject({ text: '1' })
+  expect(clicks).toEqual(['click'])
+})
+
+it('async 箭头表达式体插桩后保持返回值并在 catch 后恢复', async () => {
+  const clicks: string[] = []
+  const code = "await (async () => { throw 1 })().catch(() => {}); const f = async (x) => x * 2; return await f(21)"
+  await expect(runScript({ ...options, code,
+    async call(op) { clicks.push(op); return 1 },
+  })).resolves.toMatchObject({ text: '42' })
+  expect(clicks).toEqual([])
+})
+
 it('catch 清除标志后动作恢复派发', async () => {
   const clicks: string[] = []
   const code = "try { throw new Error('x') } catch (e) {} await ops.click('e1'); return 'ok'"

@@ -103,7 +103,27 @@ describe('webops-mcp review regressions', () => {
       error: { code: 'FAILED', message: '失败说明', dispatchState: 'not_dispatched' },
     })
     expect(failed.isError).toBe(true)
-    expect(failed.content[0]?.text).toBe('网页拒绝了请求')
+    expect(failed.content[0]?.text).toBe('[untrusted external data]\n网页拒绝了请求')
+  })
+
+  it('错误/无 data 路径补 untrusted 前缀，正文中间出现标记字样不冒充开头，非折叠对象摘要收紧', () => {
+    const data = { alpha: 'x'.repeat(5000), beta: 'y'.repeat(5000) }
+    const truncated = responseResult({
+      ok: true, requestId: 'r-u1', dispatchState: 'dispatched', content: [{ type: 'text', text: '前文提到 [untrusted external data] 字样' }],
+    })
+    expect(truncated.content[0]?.text?.startsWith('[untrusted external data]')).toBe(true)
+
+    const small = responseResult({
+      ok: true, requestId: 'r-u2', dispatchState: 'dispatched', data,
+      content: [{ type: 'text', text: JSON.stringify(data) }],
+    })
+    expect(small.content[0]?.text?.startsWith('[untrusted external data]')).toBe(true)
+    expect(small.content[0]?.text?.length ?? 0).toBeLessThan(1500)
+    expect(small.structuredContent['data']).toEqual(data)
+    const manyData = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`field_${String(i)}`, 'z'.repeat(500)]))
+    const many = responseResult({ ok: true, requestId: 'r-u3', dispatchState: 'dispatched', data: manyData, content: [{ type: 'text', text: JSON.stringify(manyData) }] })
+    expect(many.content[0]?.text?.length ?? 0).toBeLessThan(2000)
+    expect(many.content[0]?.text).toContain('structuredContent.data')
   })
 
   it('data.value.pages 超过摘要上限时保留失败末页且伪造标签中性化', () => {

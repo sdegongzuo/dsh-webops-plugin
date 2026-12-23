@@ -199,7 +199,7 @@ export async function performFill(
   signal?: AbortSignal,
 ): Promise<BrowserMutationResult> {
   const beforeUrl = session.url
-  env.assertInteractive(session.refs.resolve(ref), 'webpage_input action=fill')
+  env.assertInteractive(session.refs.resolve(ref), 'webpage_interact action=fill')
   let objectId: string | undefined
   let inputKind: 'value' | 'select' | 'contenteditable' | undefined
   let targetWarning: string | undefined
@@ -230,7 +230,7 @@ export async function performFill(
         : undefined
       if (filled === 'select-miss') {
         throw new BrowserError(
-          'webpage_input action=fill did not change the dropdown: no option value or label matched the requested text. '
+          'webpage_interact action=fill did not change the dropdown: no option value or label matched the requested text. '
           + 'Existing options were left intact and nothing was written. Choose a value or label from the latest snapshot.',
           'BROWSER_OPTION_NOT_FOUND',
           { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve' },
@@ -280,10 +280,10 @@ export async function performCompose(
   signal?: AbortSignal,
 ): Promise<BrowserMutationResult> {
   const beforeUrl = session.url
-  env.assertInteractive(session.refs.resolve(ref), 'webpage_input action=compose')
+  env.assertInteractive(session.refs.resolve(ref), 'webpage_interact action=compose')
   if (value.length === 0) {
     throw new BrowserError(
-      'webpage_input action=compose needs a non-empty value; nothing was focused or typed.',
+      'webpage_interact action=compose needs a non-empty value; nothing was focused or typed.',
       'BROWSER_PROTOCOL_ERROR',
       { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
     )
@@ -294,7 +294,7 @@ export async function performCompose(
       ? 'steps must contain 1 to 32 non-empty strings'
       : 'steps plus the final value must contain at most 32 candidates'
     throw new BrowserError(
-      `webpage_input action=compose ${detail}; nothing was focused or typed.`,
+      `webpage_interact action=compose ${detail}; nothing was focused or typed.`,
       'BROWSER_PROTOCOL_ERROR',
       { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
     )
@@ -338,7 +338,7 @@ export async function performCompose(
                 ? 'the control does not support caret placement for cancel'
                 : 'the target does not accept text'
         throw new BrowserError(
-          `webpage_input action=compose was not dispatched: ${reason}. The current value was left unchanged, and no composition or input event was sent.`,
+          `webpage_interact action=compose was not dispatched: ${reason}. The current value was left unchanged, and no composition or input event was sent.`,
           'BROWSER_FILL_REJECTED',
           { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
         )
@@ -408,7 +408,7 @@ export async function performPress(
 ): Promise<BrowserMutationResult> {
   const beforeUrl = session.url
   describeKey(key)
-  env.assertInteractive(session.refs.resolve(ref), 'webpage_input action=press')
+  env.assertInteractive(session.refs.resolve(ref), 'webpage_interact action=press')
   let objectId: string | undefined
   try {
     const lease = await env.acquireWindowInput(session.targetId, signal)
@@ -463,7 +463,7 @@ export async function performScroll(
   const dx = typeof deltaX === 'number' && Number.isFinite(deltaX) ? deltaX : 0
   const dy = typeof deltaY === 'number' && Number.isFinite(deltaY) ? deltaY : 0
   if (dx === 0 && dy === 0) {
-    throw new BrowserError('webpage_mouse action=scroll needs a non-zero deltaX or deltaY', 'BROWSER_PROTOCOL_ERROR')
+    throw new BrowserError('webpage_interact action=scroll needs a non-zero deltaX or deltaY', 'BROWSER_PROTOCOL_ERROR')
   }
   const lease = await env.acquireWindowInput(session.targetId, signal)
   try {

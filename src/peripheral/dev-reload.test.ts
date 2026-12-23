@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -55,7 +55,7 @@ function makeWorkerSource(version: string, tools: { name: string; description: s
   `
 }
 
-function createHarness(entryPath: string, watchDir: string) {
+function createHarness(entryPath: string, watchDir: string, overrides: Record<string, unknown> = {}) {
   const input = new PassThrough()
   const output = new PassThrough()
   const logs: string[] = []
@@ -112,6 +112,7 @@ function createHarness(entryPath: string, watchDir: string) {
     handshakeTimeoutMs: 2000,
     oldExitTimeoutMs: 500,
     log: (msg: string) => logs.push(msg),
+    ...overrides,
   })
   controller.start()
 
@@ -154,6 +155,93 @@ describe('webops-mcp dev reload launcher', () => {
       expect(afterRes['result']).toMatchObject({ version: 'v2', initialized: true, arg: 'after' })
       expect(h.lines.filter(m => m['id'] === 1)).toHaveLength(1)
     } finally {
+      await h.controller.shutdown()
+    }
+  })
+
+  it('active worker 意外退出时给在途宿主请求回 -32603 错误帧', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'webops-dev-reload-crash-'))
+    tempDirs.push(dir)
+    const entry = join(dir, 'mcp.js')
+    writeFileSync(entry, `
+      const readline = require('node:readline');
+      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'm', version: '1' } } }) + '\\n');
+          return;
+        }
+        if (msg.method === 'tools/list') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } }) + '\\n');
+          return;
+        }
+        if (msg.method === 'tools/call') {
+          if (msg.params && msg.params.name === 'crash') setTimeout(() => process.exit(7), 50);
+          else process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n');
+        }
+      });
+    `)
+    const h = createHarness(entry, dir)
+    try {
+      h.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })
+      await h.waitFor(m => m['id'] === 1)
+      h.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      h.send({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'crash' } })
+      h.send({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'crash' } })
+      const r10 = await h.waitFor(m => m['id'] === 10 && m['error'] !== undefined, 6000)
+      const r11 = await h.waitFor(m => m['id'] === 11 && m['error'] !== undefined, 6000)
+      expect((r10['error'] as { code: number }).code).toBe(-32603)
+      expect((r11['error'] as { code: number }).code).toBe(-32603)
+      expect(h.controller.getState().inFlight).toBe(0)
+      // 等启动器完成崩溃后的自动重拉，避免临时入口先被 afterEach 删除产生后台报错。
+      await new Promise(resolve => setTimeout(resolve, 400))
+    } finally {
+      await h.controller.shutdown()
+    }
+  })
+
+  it('candidate 握手探测期间 shutdown 会终止候选进程，不留下孤儿进程', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'webops-dev-reload-orphan-'))
+    tempDirs.push(dir)
+    const entry = join(dir, 'mcp.js')
+    const pidFile = join(dir, 'candidate.pid')
+    writeFileSync(entry, makeWorkerSource('v1', [{ name: 't1', description: 'old' }]))
+    const h = createHarness(entry, dir, { handshakeTimeoutMs: 15_000 })
+    let candidatePid: number | undefined
+    const isAlive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true } catch { return false }
+    }
+    try {
+      h.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })
+      await h.waitFor(m => m['id'] === 1)
+      h.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+
+      writeFileSync(entry, `
+        const fs = require('node:fs');
+        fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+        setInterval(() => {}, 1000);
+      `)
+      h.controller.triggerReload()
+      const pidDeadline = Date.now() + 5000
+      while (!existsSync(pidFile) && Date.now() < pidDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 30))
+      }
+      expect(existsSync(pidFile)).toBe(true)
+      candidatePid = Number(readFileSync(pidFile, 'utf8').trim())
+      expect(isAlive(candidatePid)).toBe(true)
+
+      await h.controller.shutdown()
+      const exitDeadline = Date.now() + 5000
+      while (isAlive(candidatePid) && Date.now() < exitDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      expect(isAlive(candidatePid)).toBe(false)
+      candidatePid = undefined
+    } finally {
+      if (candidatePid !== undefined && isAlive(candidatePid)) {
+        try { process.kill(candidatePid, 'SIGKILL') } catch {}
+      }
       await h.controller.shutdown()
     }
   })

@@ -40,6 +40,15 @@ describe('被动因果取证窗口', () => {
     expect(evidence[3]?.summary).toContain('TypeError')
   })
 
+  it('网络条目 ts 为 NaN 或缺失时不穿透时间窗，起点边界值保留', () => {
+    const evidence = buildCausalEvidence([], [
+      { ts: Number.NaN, url: 'https://nan.example/api', status: 500, phase: 'finished' },
+      { ts: 1999, url: 'https://old.example/api', status: 500, phase: 'finished' },
+      { ts: 2000, url: 'https://edge.example/api', status: 500, phase: 'finished' },
+    ], 2000)
+    expect(evidence.map(item => item.url)).toEqual(['https://edge.example/api'])
+  })
+
   it('重复异常去重且窗口起点之前的旧事件不误报', () => {
     const evidence = buildCausalEvidence(
       [

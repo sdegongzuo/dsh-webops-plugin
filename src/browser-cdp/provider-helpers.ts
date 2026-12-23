@@ -12,7 +12,7 @@ export function rejectFill(kind: unknown): BrowserError {
         ? 'the text is longer than the control maxlength (UTF-16 code units)'
         : 'the target does not accept text'
   return new BrowserError(
-    `webpage_input action=fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
+    `webpage_interact action=fill was not dispatched: ${reason}. The current value was left unchanged, and no input or change event was sent.`,
     'BROWSER_FILL_REJECTED',
     { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
   )

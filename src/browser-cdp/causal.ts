@@ -25,7 +25,7 @@ export function buildCausalEvidence(
 ): BrowserCausalEvidence[] {
   const items: BrowserCausalEvidence[] = []
   for (const entry of networkEntries) {
-    if (entry.ts === undefined || entry.ts < since) continue
+    if (entry.ts === undefined || !(entry.ts >= since)) continue
     if (typeof entry.status === 'number' && entry.status >= 400) {
       items.push({
         type: 'http_error',

@@ -327,15 +327,21 @@ function renderGenericRows(items: readonly unknown[]): string[] {
   return items.map((item, index) => `${String(index + 1)}  ${compactJson(item)}`)
 }
 
-function renderGenericRecord(record: Record<string, unknown>): string[] {
+function renderGenericRecord(record: Record<string, unknown>, budget = DELIVERY_TEXT_BUDGET): string[] {
   const entries = Object.entries(record).filter(([, value]) => value !== undefined)
-  const lines = entries.map(([key, value]) => {
-    if (typeof value === 'string') return `${key}: ${value}`
-    if (value === null || typeof value !== 'object') return `${key}: ${String(value)}`
-    return `${key}: ${compactJson(value)}`
-  })
-  if (lines.join('\n').length <= DELIVERY_TEXT_BUDGET) return lines
-  return [compactJson(record)]
+  // 数据已完整进入 structuredContent.data，文本轨只留受限摘要，避免小结果也双份全量输出。
+  const limit = Math.max(200, Math.min(budget, 2_000))
+  const lines: string[] = [`object · ${String(entries.length)} keys`]
+  for (const [key, value] of entries) {
+    const raw = typeof value === 'string' ? value : value === null || typeof value !== 'object' ? String(value) : compactJson(value)
+    const line = `${key}: ${clipDeliveryText(raw, 200)}`
+    if (lines.length > 1 && lines.join('\n').length + line.length + 1 > limit) {
+      lines.push(`… ${String(entries.length - (lines.length - 1))} more field(s) in structuredContent.data`)
+      break
+    }
+    lines.push(line)
+  }
+  return lines
 }
 
 function renderPageRow(page: unknown): string {
@@ -435,6 +441,8 @@ function renderFoldedFieldsSummary(value: Record<string, unknown> | undefined, f
       const fieldRemaining = typeof meta['remaining'] === 'number' ? meta['remaining'] : Math.max(0, length - fieldShown)
       lines.push(`${field}: ${String(length)} item(s) · showing ${String(fieldShown)}${fieldRemaining > 0 ? ` · remaining ${String(fieldRemaining)}` : ''}`)
       for (let i = 0; i < fieldPreview.length; i++) lines.push(`${String(i + 1)}  ${compactJson(fieldPreview[i])}`)
+    } else if (fieldPreview === undefined) {
+      lines.push(`${field}: ${String(length)} ${meta['type'] === 'string' ? 'char(s)' : 'entry/entries'}`)
     } else if (meta['type'] === 'string') {
       lines.push(`${field}: ${String(length)} char(s) · ${compactJson(fieldPreview)}`)
     } else {
@@ -488,7 +496,7 @@ export function dataSummary(response: GatewayInvokeResponse, budget = DELIVERY_T
       lines.push(...rows)
     }
   } else if (isRecord(value)) {
-    lines.push(...renderGenericRecord(value))
+    lines.push(...renderGenericRecord(value, budget))
   } else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
     lines.push(typeof value === 'string' ? value : String(value))
   } else {
@@ -510,8 +518,19 @@ export function responseResult(response: GatewayInvokeResponse, maxInlineChars =
 } {
   const structuredContent = structuredContentFor(response)
   const base = responseText(response, true)
-  if (!response.ok) return { ...base, structuredContent }
-  if (response.data === undefined) return { ...base, structuredContent }
+  if (!response.ok || response.data === undefined) {
+    // cleanedResponseTexts 已剥掉原有 untrusted 提示；只要回执含文本内容就补回边界标记。
+    const hasSourceText = (response.content ?? []).some(block => block.type === 'text' && (block.text ?? '').trim().length > 0)
+    if (!hasSourceText) return { ...base, structuredContent }
+    const textIndices = base.content.map((block, index) => block.type === 'text' && (block.text ?? '').trim().length > 0 ? index : -1).filter(index => index !== -1)
+    const target = textIndices.find(index => !(base.content[index]!.text ?? '').startsWith('派发状态：')) ?? textIndices[0]
+    if (target === undefined) return { ...base, structuredContent }
+    const content = base.content.slice()
+    const chosen = content[target]!
+    const text = chosen.text ?? ''
+    content[target] = { ...chosen, text: text.startsWith('[untrusted external data]') ? text : '[untrusted external data]\n' + text }
+    return { ...base, content, structuredContent }
+  }
   // 数据已进入 structuredContent：JSON 回执文本轨改留摘要，避免完整 JSON 双份注入；
   // 工具自带的人类可读回执（快照/导航/操作等）原样保留，确保纯文本客户端仍能读到 refs 与正文。
   const summary = dataSummary(response, maxInlineChars)
@@ -523,7 +542,7 @@ export function responseResult(response: GatewayInvokeResponse, maxInlineChars =
   const primary = rendered.length > 0 && !renderedIsJson
     ? rendered + (rawRendered === rendered || summary.length === 0 ? '' : `\n${summary}`)
     : (summary.length > 0 ? summary : rendered)
-  const primaryText = primary && !primary.includes('[untrusted external data]') ? '[untrusted external data]\n' + primary : primary
+  const primaryText = primary.length > 0 && !primary.startsWith('[untrusted external data]') ? '[untrusted external data]\n' + primary : primary
   const warningBlocks = base.content.filter(block => block.type === 'text' && (block.text ?? '').startsWith('派发状态：'))
   const hasSavedArtifactsSection = primaryText.includes('Artifacts saved by this script (')
   const artifactBlocks = base.content.filter((block) => {
@@ -675,6 +694,10 @@ export async function runMcp(): Promise<void> {
       online = true
       if (lastBootId !== undefined && lastBootId !== next.file.bootId) {
         lastCursor = undefined
+        // 网关重启后旧任务句柄失效：停掉全部旧轮询器并清空本地缓存，避免 tasks/result 命中重启前的结果。
+        for (const entry of [...tasks.values()]) finalizeTaskEntry(entry)
+        tasks.clear()
+        notifiedTasks.clear()
       }
       lastBootId = next.file.bootId
       if (session !== undefined && session.bootId !== next.file.bootId) clearSession()
@@ -889,7 +912,11 @@ export async function runMcp(): Promise<void> {
       entry.polling = true
       void (async () => {
         try {
-          if (client === undefined || session === undefined) return
+          if (client !== activeClient || session === undefined
+            || session.sessionId !== activeSession.sessionId || session.bootId !== activeSession.bootId) {
+            finalizeTaskEntry(entry)
+            return
+          }
           const view = await activeClient.getTask(activeSession.token, taskId, AbortSignal.timeout(4000))
           entry.view = view
           if (view.status !== 'working') {
@@ -908,6 +935,10 @@ export async function runMcp(): Promise<void> {
               errorCode: error.code,
               errorMessage: error.message,
             }
+            finalizeTaskEntry(entry)
+          } else if (error instanceof GatewayClientError
+            && (error.code === 'GATEWAY_OFFLINE' || error.code === 'GATEWAY_UNAUTHORIZED' || error.code === 'GATEWAY_TRANSPORT_ERROR')) {
+            // 连接断开或鉴权失效时不保留永久空转的定时器；后续查询由 tasks/get、tasks/result 按需触发。
             finalizeTaskEntry(entry)
           }
         } finally {

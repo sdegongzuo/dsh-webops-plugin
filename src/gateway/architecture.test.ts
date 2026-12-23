@@ -17,7 +17,8 @@ import {
 import { GatewayRecordStore } from './record-store.ts'
 import { loadStoredSession, saveStoredSession, updateStoredLastTabAsync } from './session-store.ts'
 import { GatewayTaskStore } from './task-store.ts'
-import { toJsonSchema } from '../peripheral/schema.ts'
+import { toJsonSchema, toolInputSchema } from '../peripheral/schema.ts'
+import { STATIC_CATALOG } from './static-catalog.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -217,5 +218,46 @@ describe('architecture modules & root-cause fixes', () => {
     }) as { properties: Record<string, Record<string, unknown>> }
     expect(schema.properties['limit']).toEqual({ type: 'integer', minimum: 1, maximum: 150, default: 50 })
     expect(schema.properties['name']).toEqual({ type: 'string', minLength: 1, maxLength: 64 })
+  })
+
+  it('toJsonSchema 合并对象级 required 数组并递归转换 oneOf/anyOf', () => {
+    const schema = toJsonSchema({
+      type: 'object',
+      required: ['a', 'b'],
+      properties: {
+        a: { type: 'string', required: true },
+        b: { type: 'string' },
+        c: { type: 'string' },
+        box: {
+          type: 'object',
+          required: ['x'],
+          properties: { x: { type: 'number' }, y: { type: 'number' } },
+        },
+      },
+      oneOf: [{ type: 'string' }, { type: 'object', required: ['k'], properties: { k: { type: 'integer', required: true } } }],
+      anyOf: [{ type: 'null' }, { type: 'number' }],
+    }) as { required: string[]; properties: Record<string, Record<string, unknown>>; oneOf: Record<string, unknown>[]; anyOf: unknown[] }
+    expect(schema.required).toEqual(['a', 'b'])
+    expect((schema.properties['box'] as { required: string[] }).required).toEqual(['x'])
+    expect(schema.oneOf[0]).toEqual({ type: 'string' })
+    expect((schema.oneOf[1] as { required: string[] }).required).toEqual(['k'])
+    expect(schema.anyOf).toEqual([{ type: 'null' }, { type: 'number' }])
+  })
+
+  it('MCP toolInputSchema 不丢失 STATIC_CATALOG 中各工具的顶层 required 与 region oneOf', () => {
+    for (const tool of STATIC_CATALOG.tools) {
+      const params = tool.parameters as Record<string, unknown>
+      const inputSchema = toolInputSchema(tool)
+      if (Array.isArray(params['required'])) {
+        expect(inputSchema['required'], tool.name).toEqual(params['required'])
+      }
+    }
+    const snapshot = STATIC_CATALOG.tools.find(tool => tool.name === 'webpage_snapshot')!
+    const snapshotSchema = toolInputSchema(snapshot) as { properties: Record<string, { oneOf?: unknown[] }> }
+    expect(snapshotSchema.properties['region']?.oneOf).toHaveLength(2)
+    for (const name of ['webpage_snapshot', 'webpage_interact', 'webpage_tabs', 'webpage_debug', 'webpage_file']) {
+      const tool = STATIC_CATALOG.tools.find(item => item.name === name)!
+      expect(Array.isArray(toolInputSchema(tool)['required']), name).toBe(true)
+    }
   })
 })

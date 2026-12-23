@@ -363,7 +363,7 @@ function argsObject(argsRaw: string): Record<string, unknown> | undefined {
   return parsed as Record<string, unknown>
 }
 
-function stringArg(argsRaw: string, key: 'session_id' | 'action'): string | undefined {
+function stringArg(argsRaw: string, key: 'session_id' | 'action' | 'dialog_action'): string | undefined {
   const value = argsObject(argsRaw)?.[key]
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
@@ -380,6 +380,7 @@ const SESSION_ID_IS_TARGET_TOOLS: ReadonlySet<string> = new Set([
   'webpage_element',
   'webpage_locate',
   'webpage_debug',
+  'webpage_file',
   'webpage_console',
   'webpage_network',
   'webpage_screenshot',
@@ -398,15 +399,16 @@ function laterSuccessesOf(call: BrowserCall, sessionCalls: readonly BrowserCall[
   const start = sessionCalls.indexOf(call)
   if (start < 0) return []
   const failedTab = tabOfArgs(call.argsRaw)
-  const action = ['webpage_mouse', 'webpage_input', 'webpage_debug', 'webpage_tabs'].includes(call.toolName)
+  const action = ['webpage_mouse', 'webpage_input', 'webpage_interact', 'webpage_file', 'webpage_debug', 'webpage_tabs'].includes(call.toolName)
     ? stringArg(call.argsRaw, 'action') : undefined
   const blocked = errorCodeOf(call.resultText) === 'BROWSER_JAVASCRIPT_DIALOG'
   const later: LaterSuccess[] = []
   for (let cursor = start + 1; cursor < sessionCalls.length; cursor += 1) {
     const candidate = sessionCalls[cursor]
     if (candidate === undefined || !candidate.settled || candidate.isError) continue
-    if (blocked && candidate.toolName === 'webpage_dialog') {
-      const resolution = stringArg(candidate.argsRaw, 'action')
+    if (blocked && (candidate.toolName === 'webpage_debug' || candidate.toolName === 'webpage_dialog')) {
+      if (candidate.toolName === 'webpage_debug' && stringArg(candidate.argsRaw, 'action') !== 'dialog') continue
+      const resolution = stringArg(candidate.argsRaw, 'dialog_action') ?? stringArg(candidate.argsRaw, 'action')
       if (failedTab !== undefined && successTabOf(candidate) === failedTab
         && (resolution === 'accept' || resolution === 'dismiss')) {
         later.push({ sequence: cursor + 1, call: candidate, handledDialog: true })

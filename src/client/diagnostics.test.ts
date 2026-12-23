@@ -53,6 +53,24 @@ describe('后续进展与最近轨迹', () => {
     expect(buildFailuresDiagnostic(calls, input(calls))).not.toContain('##### ')
   })
 
+  it('弹框识别统一工具的 dialog action，后续成功认 webpage_interact 与 webpage_file', () => {
+    const failure = { ...click, resultText: 'Error: [BROWSER_JAVASCRIPT_DIALOG] blocked' }
+    const dbg = (dialog_action: string, session_id?: string) => ({
+      ...ok, toolName: 'webpage_debug', argsRaw: JSON.stringify({ action: 'dialog', dialog_action, session_id }),
+    })
+    const nonDialogDebug = { ...ok, toolName: 'webpage_debug', argsRaw: JSON.stringify({ action: 'console', dialog_action: 'accept', session_id: 't1' }) }
+    const calls = [failure, nonDialogDebug, dbg('status', 't1'), dbg('accept', 't2'), dbg('accept', 't1')]
+    const text = buildFailuresDiagnostic(calls, input(calls))
+    expect(text).toContain('弹框已由后续调用处理')
+    expect(text).toContain('##### 5. webpage_debug')
+
+    const fileCall = { ...ok, toolName: 'webpage_file', argsRaw: JSON.stringify({ action: 'status', session_id: 't1' }) }
+    const interactCall = { ...ok, toolName: 'webpage_interact', argsRaw: JSON.stringify({ action: 'click', ref: 'e1', session_id: 't1' }) }
+    const fileFail = { ...click, toolName: 'webpage_file', argsRaw: JSON.stringify({ action: 'listen', session_id: 't1' }), resultText: 'Error: timeout' }
+    expect(buildFailuresDiagnostic([fileFail, fileCall], input([fileFail, fileCall]))).not.toContain('##### 1.')
+    expect(buildFailuresDiagnostic([click, interactCall], input([click, interactCall]))).not.toContain('##### 1.')
+  })
+
   it('五份长快照保留头尾并限制体积，失败原文仍完整', () => {
     const failure = call({ toolName: 'webpage_snapshot', resultText: '[BROWSER_STALE_REF] ' + '错'.repeat(2200)
       + '\ndispatch_state=not_dispatched\nRecovery: 原文' })

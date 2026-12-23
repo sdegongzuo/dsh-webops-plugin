@@ -167,7 +167,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
         query: parsed?.pattern ?? rawQuery,
         ...(parsed?.regex === true ? { regex: true } : {}),
         ...(readArgs?.['limit'] !== undefined ? { limit: readArgs['limit'] } : {}),
-        ...(read !== undefined && read['line'] !== undefined ? { read } : {}),
+        ...(read !== undefined && read['line'] !== undefined ? { full_text: true, read } : {}),
       } }
     }
     return { def: snapshot, routed: toSnapshotArgs(args) }
@@ -348,7 +348,7 @@ export function registerUnifiedInteract(
       }
       const action = typeof raw['action'] === 'string' ? raw['action'] : undefined
       const writeAction = action !== undefined && ['click', 'fill', 'select', 'press', 'compose', 'drag', 'hold', 'tap', 'long_press', 'swipe'].includes(action)
-      const startedAt = Date.now() - 25
+      const startedAt = Date.now()
       const result = await run(chosen.def, chosen.routed, exec, 'webpage_interact')
       if (!writeAction) return result as never
       const browser = ctx.browser as unknown as { causalEvidence?: unknown } | undefined

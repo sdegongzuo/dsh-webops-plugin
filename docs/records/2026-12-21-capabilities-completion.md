@@ -10,7 +10,7 @@
 - **工具层**：新增 `webpage_touch`（tap/long_press/swipe）；`webpage_mouse` 新增 `hold`/`duration_ms`；`webpage_input` 新增 `compose`；`webpage_snapshot` 新增 `geometry=true`；新增配置键 `hold`/`touch`/`compose`（默认 true）；统一参数校验、输出文案、系统提示（能力矩阵、合成事件 isTrusted=false、阻塞停止规则、dialog status→accept/dismiss、截图超时回退）同步更新；工具总数 15→16，披露基础组加入 `webpage_touch`。
 - **观察与可靠性**：动作后局部观察遇到小尺寸 menu/listbox/dialog/alertdialog/alert/tooltip、`dialog[open]`、`aria-modal`、`:popover-open`、body 顶层高 z-index 交互 portal 时回退全页 `scope_reason=global_overlay`；显式区域快照不触发该守卫。`locateInMainViewport` 为 iframe 内 ref 加上父 iframe content 原点，几何返回主视口 CSS px 框（最多 32 项，单项失败跳过，未传 geometry 无额外逐 ref 往返）。截图增加独立 10 秒超时（可配 `screenshotTimeoutMs`），超时报 `BROWSER_CDP_COMMAND_TIMEOUT` 并提示改用 `webpage_snapshot`。
 - **脚本 SDK 2.3**：新增 `ops.hover` / `ops.drag` / `ops.hold` / `ops.tap` / `ops.longPress` / `ops.swipe` / `ops.compose`，`ops.snapshot({regionRef?, geometry?})`；策略关闭对应能力时派发前报 `BROWSER_EXECUTE_POLICY_BLOCKED`，触摸类映射 `touch` 配置；长按/按住/滑动步超时覆盖动作时长；未知 op 提示 SDK 2.3 可用项。
-- **文档**：更新 `docs/网页交互.md`、`docs/快照与上下文.md`、`docs/架构与实现.md`、`docs/CDP实测事实.md`、`docs/遗留问题.md`、`README.md`；任务档案 `.sharp-wish/capability-completion.md` 结项并清理 AGENTS 锚点，保留 AGENTS 用户注释行与 G13–G15 未提交文件/条目。
+- **文档**：更新 `docs/网页交互.md`、`docs/快照与上下文.md`、`docs/架构与实现.md`、`docs/CDP实测事实.md`、`docs/遗留问题.md`、`README.md`。
 
 ## 2. 自动化验证
 
@@ -48,4 +48,4 @@
 
 - 能力夹具后台服务（pwsh job `pwsh-6ec2118d3d524709`）已停止，复查 9810/9811/9340 无监听、无残留 node 夹具进程。
 - 自测无头 Chrome 与临时 profile 由脚本退出清理；固定测试实例保持运行（主进程 PID 34448，CDP 9333）。旧插件库备份 `.probes/plugin-before-capabilities-lib/` 仅作回滚证据留在 git 忽略的 `.probes/`。
-- 未提交 `.sharp-wish/` 任务档案与 G13–G15 既有未提交记录/文档改动；本轮只提交本任务源码、测试、文档、过程记录与验收记录新增行。
+- 未提交 G13–G15 既有未提交记录/文档改动；本轮只提交本任务源码、测试、文档、过程记录与验收记录新增行。

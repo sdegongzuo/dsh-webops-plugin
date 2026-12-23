@@ -19,7 +19,7 @@
 
 ## 固定测试实例实测
 
-- 首轮试跑因测试实例当时选中本仓库工作区，模型读到了 `.sharp-wish/g13-portal-hover.md` 设计档案，不满足“不给模型提示”，作废并归档于 `.probes/g13-pilot-*`。
+- 首轮试跑因测试实例当时选中本仓库工作区，模型读到了 本场景的设计档案，不满足“不给模型提示”，作废并归档于 `.probes/g13-pilot-*`。
 - 干净轮通过 `在“默认工作区”中新建会话` 启动短会话 `session-be3416b3-ec52-4722-b773-4f8b0174476e`（`cwd` 为默认工作区，无 G13 任务档案/旧路径提示），发送单行零工具诱导提示词；提示词中的 URL 为 `http://127.0.0.1:9798/deployment-approval`。
 - 会话轮次 `63.774s`（驱动含 10 秒静置共 `75.4s`），16 步 / 15 次 `run_code` / 23 次 PTC 派发 / 305,645 累计 token；16 次网页工具调用含 1 次失败。
 - 首次尝试：`webpage_mouse(hover, observe:true)` 返回 `scope=ref:e34` 局部快照，未包含挂到 body 末尾的 portal；随后完整 `webpage_snapshot` 才在顶层看到 `menu "Deployment actions"` 与两个 menuitem。点击 `Approve & Deploy` 后跨调用等待超过 3 秒，确认按钮到期销毁；用旧 ref 点击 `Confirm Approval` 被插件以 `BROWSER_STALE_REF action_sent=false reason=detached` 拒绝，未误重放。

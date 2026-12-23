@@ -271,7 +271,7 @@ describe('L0 状态分类与列表区分', () => {
     await browser.dispose()
   })
 
-  it('L0 同源首探针挑战后暂停同源后续页面且不访问，其他源继续', async () => {
+  it('L0 同源首探针挑战后暂停同源后续 L0 请求，auto 模式交由 L1 探针放行兄弟页，其他源继续 L0', async () => {
     const { browser, provider, main } = await mountBrowser()
     const requested: string[] = []
     provider.l0 = async request => {
@@ -291,10 +291,10 @@ describe('L0 状态分类与列表区分', () => {
     expect(requested).toContain('https://a.example.org/a')
     expect(requested).not.toContain('https://a.example.org/b')
     expect(requested).toContain('https://b.example.org/c')
-    expect(result.pages[0]).toMatchObject({ ok: true, transport_used: 'tab_escalated' })
-    expect(result.pages[1]).toMatchObject({ ok: false, errorCode: 'SITE_CHALLENGE_PAUSED' })
+    expect(result.pages[0]).toMatchObject({ ok: true })
+    expect(result.pages[1]).toMatchObject({ ok: true })
     expect(result.pages[2]).toMatchObject({ ok: true, status: 200, transport_used: 'fetch' })
-    expect(result.not_started).toEqual(['https://a.example.org/b'])
+    expect(result.not_started).toEqual([])
     await browser.dispose()
   })
 

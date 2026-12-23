@@ -167,8 +167,9 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
             catch {  }
           }
         }
+        // 只有编译前置检查或 worker 编译失败（not_started）才是 compile；运行时错误消息里出现 compile_error 字样不得诱导重放写操作。
         const isCompile = forcedKind === 'compile'
-          || (e.code === 'BROWSER_EXECUTE_SCRIPT_ERROR' && /\bcompile_error\b/.test(e.message))
+          || (e.code === 'BROWSER_EXECUTE_SCRIPT_ERROR' && e.executeState === 'not_started' && !dispatched)
         const isBudget = forcedKind === 'budget' || e.code === 'BROWSER_EXECUTE_BUDGET_EXCEEDED'
         const isOutputLimit = forcedKind === 'output_limit' || e.code === 'BROWSER_EXECUTE_OUTPUT_LIMIT'
         const kind = isCompile ? 'compile_error' : isOutputLimit ? 'output_limit_exceeded' : isBudget ? 'budget_exceeded' : 'runtime_error'

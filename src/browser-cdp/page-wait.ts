@@ -25,19 +25,19 @@ export class PageWait {
     const wantsStable = request.until === 'stable'
     if ([wantsTime, wantsText, wantsRef, wantsUrl, wantsStable].filter(chosen => chosen).length !== 1) {
       throw new BrowserError(
-        'webpage_wait needs exactly one of time_ms, text, ref, url, or until',
+        'webpage_snapshot wait needs exactly one of time_ms, text, ref, url, or until',
         'BROWSER_PROTOCOL_ERROR',
       )
     }
     if (wantsTime && request.timeoutMs !== undefined) {
-      throw new BrowserError('webpage_wait time_ms cannot be combined with timeout_ms', 'BROWSER_PROTOCOL_ERROR')
+      throw new BrowserError('webpage_snapshot wait time_ms cannot be combined with timeout_ms', 'BROWSER_PROTOCOL_ERROR')
     }
     if (request.refState !== undefined && !wantsRef) {
-      throw new BrowserError('webpage_wait ref_state requires ref', 'BROWSER_PROTOCOL_ERROR')
+      throw new BrowserError('webpage_snapshot wait ref_state requires ref', 'BROWSER_PROTOCOL_ERROR')
     }
     const deadlineMs = wantsTime ? undefined : request.timeoutMs ?? this.config.waitTimeoutMs
     if (deadlineMs !== undefined && (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > MAX_WAIT_TIME_MS)) {
-      throw new BrowserError(`webpage_wait timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`, 'BROWSER_PROTOCOL_ERROR')
+      throw new BrowserError(`webpage_snapshot wait timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`, 'BROWSER_PROTOCOL_ERROR')
     }
     const beforeUrl = session.url
     const evidenceDeadlineMs = Date.now() + (deadlineMs ?? request.timeMs ?? this.config.waitTimeoutMs)
@@ -64,7 +64,7 @@ export class PageWait {
     } else if (request.timeMs !== undefined) {
       if (!Number.isInteger(request.timeMs) || !(request.timeMs > 0) || request.timeMs > MAX_WAIT_TIME_MS) {
         throw new BrowserError(
-          `webpage_wait time_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`,
+          `webpage_snapshot wait time_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`,
           'BROWSER_PROTOCOL_ERROR',
         )
       }

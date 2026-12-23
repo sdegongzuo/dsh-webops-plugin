@@ -438,13 +438,11 @@ export async function main(argv: readonly string[]): Promise<number> {
         err('当前会话还没有标签；请先 open 或通过 --tab 指定标签 session_id。')
         return 1
       }
-      const toolArgs: Record<string, unknown> = { session_id: sessionId }
+      const toolArgs: Record<string, unknown> = { session_id: sessionId, action: 'screenshot' }
       const ref = flagString(parsed, 'ref')
       if (ref !== undefined) toolArgs['ref'] = ref
       if (flagBool(parsed, 'full-page')) toolArgs['full_page'] = true
-      const intent = flagString(parsed, 'intent')
-      if (intent !== undefined) toolArgs['intent'] = intent
-      return await callTool('webpage_screenshot', toolArgs)
+      return await callTool('webpage_debug', toolArgs)
     }
     if (command === 'execute') {
       const sessionId = flagString(parsed, 'tab') ?? lastTab

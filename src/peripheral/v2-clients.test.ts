@@ -417,6 +417,53 @@ describe('MCP 外围 v2 协议', () => {
     }
   })
 
+  it('常驻 MCP 进程在网关重启（bootId 变化）后停止旧轮询并清空任务缓存，tasks/result 不返回旧结果', async () => {
+    const ctx = await startServer('all')
+    const proc = new McpProc(ctx.env)
+    let restarted: Awaited<ReturnType<typeof startServer>> | undefined
+    try {
+      await proc.request('initialize', {
+        protocolVersion: '2025-06-18', clientInfo: { name: 'restart-cache', version: '1.0' },
+        capabilities: { tasks: {}, extensions: { 'io.modelcontextprotocol/events': {} } },
+      })
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
+      const taskId = String(call.result?.['taskId'] ?? '')
+      expect(taskId).not.toBe('')
+      const completeDeadline = Date.now() + 6_000
+      let completed = false
+      while (Date.now() < completeDeadline) {
+        const poll = await proc.request('tasks/result', { taskId })
+        if (textOf(poll.result).includes('done: true')) { completed = true; break }
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      expect(completed).toBe(true)
+
+      const identity = ctx.identity
+      await ctx.server.dispose()
+      restarted = await startServer('all', {}, identity)
+
+      const deadline = Date.now() + 18_000
+      let invalidated = false
+      let lastAfter: RpcMessage | undefined
+      while (Date.now() < deadline) {
+        const after = await proc.request('tasks/result', { taskId })
+        lastAfter = after
+        if (after.error !== undefined || after.result?.['status'] === 'failed') { invalidated = true; break }
+        await new Promise(resolve => setTimeout(resolve, 150))
+      }
+      expect(invalidated, JSON.stringify({ lastAfter, stderr: proc.stderr.slice(-800) })).toBe(true)
+    } finally {
+      proc.child.kill()
+      ctx.restoreEnv()
+      if (restarted !== undefined) {
+        restarted.restoreEnv()
+        try { await restarted.server.dispose() } catch {}
+      }
+      try { await ctx.server.dispose() } catch {}
+    }
+  }, 25_000)
+
   it('工具异常且派发状态未知时文本轨保留 unknown 警示与错误信息', async () => {
     const ctx = await startServer('all', {
       webpage_snapshot: makeDefinition('webpage_snapshot', async () => { throw new Error('连接中断') }),
@@ -553,9 +600,14 @@ describe('CLI events 命令', () => {
 
   it('execute 与 call 支持 --file/stdin（剥离 UTF-8 BOM）、--timeout-ms 及编排范式帮助', async () => {
     const received: Record<string, unknown>[] = []
+    const debugReceived: Record<string, unknown>[] = []
     const ctx = await startServer('all', {
       webpage_execute: makeDefinition('webpage_execute', async (args) => {
         received.push(args)
+        return { ok: true, got: args }
+      }),
+      webpage_debug: makeDefinition('webpage_debug', async (args) => {
+        debugReceived.push(args)
         return { ok: true, got: args }
       }),
     })
@@ -630,6 +682,10 @@ describe('CLI events 命令', () => {
       const missing = runCli(['--instance', 'inst', '--session', 'cli-no-tab', 'call', 'webpage_interact', JSON.stringify({ action: 'click', ref: 'e1' })])
       expect(await missing.done).toBe(1)
       expect(missing.stderrText()).toContain('需要 session_id')
+
+      const shot = runCli(['--instance', 'inst', '--session', alias, '--tab', 'tab-1', '--json', 'screenshot', '--ref', 'e1', '--full-page'])
+      expect(await shot.done).toBe(0)
+      expect(debugReceived.at(-1)).toEqual({ session_id: 'tab-1', action: 'screenshot', ref: 'e1', full_page: true })
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()

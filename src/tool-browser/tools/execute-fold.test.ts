@@ -2,6 +2,29 @@ import { describe, expect, it } from 'vitest'
 import { foldExecuteValue } from './execute-fold.ts'
 
 describe('执行结果折叠稳定契约', () => {
+  it('多字段大数组折叠把 preview 与 folded_fields 计入总预算，超预算降级为纯摘要', () => {
+    const input = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [
+      `field${i}`, Array.from({ length: 40 }, (__, j) => ({ id: j, label: 'x'.repeat(120) })),
+    ]))
+    const folded = foldExecuteValue(input, 3000)
+    expect(folded.folded).toBe(true)
+    expect(JSON.stringify(folded).length).toBeLessThanOrEqual(3000)
+    expect(Object.keys(folded.folded_fields ?? {})).toHaveLength(14)
+  })
+
+  it('折叠数组的单个超大深对象首元素受硬字符上限约束，不击穿预算', () => {
+    const deepItem = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [
+      `k${i}`, Object.fromEntries(Array.from({ length: 16 }, (__, j) => [`sub${j}`, 'y'.repeat(100)])),
+    ]))
+    const input = { rows: Array.from({ length: 60 }, () => deepItem) }
+    const folded = foldExecuteValue(input, 3000)
+    expect(JSON.stringify(folded).length).toBeLessThanOrEqual(3000)
+    for (const meta of Object.values(folded.folded_fields ?? {})) {
+      if (Array.isArray(meta.preview)) {
+        for (const item of meta.preview) expect(JSON.stringify(item).length).toBeLessThanOrEqual(450)
+      }
+    }
+  })
   it('小结果原样返回，不折叠', () => {
     const value = { ok: true, rows: [1, 2, 3] }
     expect(foldExecuteValue(value)).toEqual({ value, folded: false })

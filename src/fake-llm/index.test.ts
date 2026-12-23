@@ -47,6 +47,41 @@ describe('apply 闸门（DSH_FAKE_LLM）', () => {
   })
 })
 
+describe('脚本回放工具名收口', () => {
+  it('脚本各步骤只调用 7 工具集合，不再产出已删除的工具名', async () => {
+    vi.stubEnv(GATE_ENV, '1')
+    let handler: ((options: unknown, next: unknown) => AsyncIterable<{ type: string; block?: { name?: string; arguments?: string } }>) | undefined
+    const ctx = {
+      on: (event: string, fn: unknown) => {
+        if (event === 'llm/stream') handler = fn as typeof handler
+      },
+    } as unknown as Context
+    apply(ctx)
+    const allowed = new Set(['webpage_snapshot', 'webpage_navigate', 'webpage_interact', 'webpage_execute', 'webpage_debug', 'webpage_tabs', 'webpage_file'])
+    const seen: string[] = []
+    const messages: unknown[] = []
+    try {
+      for (let step = 0; step < 11; step++) {
+        const chunks = []
+        for await (const chunk of handler!({ messages }, undefined)) chunks.push(chunk)
+        const calls = chunks.filter(c => c.type === 'block-end' && c.block?.name).map(c => c.block!)
+        expect(calls.length, `step ${String(step)}`).toBe(1)
+        for (const call of calls) {
+          expect(allowed.has(call.name!), call.name).toBe(true)
+          seen.push(call.name!)
+          messages.push({ role: 'tool', content: [{ type: 'text', text: `webpage_snapshot session_id=t1\n- combobox "搜索" [ref=e54]\n- [e12] button "AI 模式"\nhttps://www.google.com/search?q=x ${DEFAULT_QUESTION}` }] })
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(seen).not.toContain('webpage_mouse')
+    expect(seen).not.toContain('webpage_input')
+    expect(seen).not.toContain('webpage_find')
+    expect(seen).not.toContain('webpage_wait')
+  })
+})
+
 describe('AI 模式入口查询', () => {
   it('targets the Chinese AI Mode control, not a generic Mode button', () => {
     expect(AI_MODE_FIND_QUERY).toBe('AI 模式')

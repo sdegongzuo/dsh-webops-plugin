@@ -150,7 +150,7 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
       if (sessionId === undefined) return undefined
       return toolCallTurn([{
         id: 'c3',
-        name: 'webpage_find',
+        name: 'webpage_snapshot',
         args: { session_id: sessionId, query: AI_MODE_FIND_QUERY },
       }])
     },
@@ -159,12 +159,12 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
       const sessionId = firstSessionId(history)
       const ref = lastRef(history)
       if (sessionId === undefined || ref === undefined) return undefined
-      return toolCallTurn([{ id: 'c4', name: 'webpage_mouse', args: { session_id: sessionId, action: 'click', ref } }])
+      return toolCallTurn([{ id: 'c4', name: 'webpage_interact', args: { session_id: sessionId, action: 'click', ref } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
       if (sessionId === undefined) return undefined
-      return toolCallTurn([{ id: 'c5a', name: 'webpage_wait', args: { session_id: sessionId, time_ms: 2000 } }])
+      return toolCallTurn([{ id: 'c5a', name: 'webpage_snapshot', args: { session_id: sessionId, wait: { time_ms: 2000 } } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
@@ -177,7 +177,7 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
       const ref = searchRef(history)
       if (sessionId === undefined || ref === undefined) return undefined
       promptRef = ref
-      return toolCallTurn([{ id: 'c6', name: 'webpage_input', args: { session_id: sessionId, action: 'fill', ref, value: question } }])
+      return toolCallTurn([{ id: 'c6', name: 'webpage_interact', args: { session_id: sessionId, action: 'fill', ref, value: question } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
@@ -189,12 +189,12 @@ export function apply(ctx: import('@deepseek-ai/cordis').Context, config: FakeLl
       const sessionId = firstSessionId(history)
       const ref = searchRef(history) ?? promptRef
       if (sessionId === undefined || ref === undefined) return undefined
-      return toolCallTurn([{ id: 'c8', name: 'webpage_input', args: { session_id: sessionId, action: 'press', ref, key: 'Enter' } }])
+      return toolCallTurn([{ id: 'c8', name: 'webpage_interact', args: { session_id: sessionId, action: 'press', ref, key: 'Enter' } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))
       if (sessionId === undefined) return undefined
-      return toolCallTurn([{ id: 'c9a', name: 'webpage_wait', args: { session_id: sessionId, time_ms: 4000 } }])
+      return toolCallTurn([{ id: 'c9a', name: 'webpage_snapshot', args: { session_id: sessionId, wait: { time_ms: 4000 } } }])
     },
     (request) => {
       const sessionId = firstSessionId(historyText(request))

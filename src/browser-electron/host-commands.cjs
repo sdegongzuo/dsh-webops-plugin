@@ -1,7 +1,7 @@
 const { humanBlocksCommand, pickBlocksCommand } = require('./command-guard.cjs')
 const { describePick } = require('./diagnose-probe.cjs')
 const { resolveEgress } = require('./egress-proxy.cjs')
-const { decodeFetchText } = require('./fetch-decode.cjs')
+const { fetchElectronResource, validateFetchHeaders } = require('./l0-fetch.cjs')
 const { WRITE_BG_READ } = require('./window-input-queue.cjs')
 
 function clampFetchLimit(value, fallback, max) {
@@ -340,55 +340,34 @@ function createHostCommandHandler(deps) {
           return
         }
         const urls = Array.isArray(command.urls) ? command.urls.filter(url => typeof url === 'string') : []
-        const rawHeaders = command.headers && typeof command.headers === 'object' ? command.headers : {}
-        const headers = {}
-        for (const [key, value] of Object.entries(rawHeaders)) {
-          if (typeof value === 'string' && !/^(cookie|authorization|host|content-length|connection)$/i.test(key)) headers[key] = value
+        let headers
+        try {
+          headers = validateFetchHeaders(command.headers)
+        } catch (error) {
+          send({
+            type: 'fetched',
+            id: command.id,
+            error: {
+              message: String(error?.message ?? error),
+              ...(error?.code === 'BROWSER_INVALID_PARAMS' ? { code: error.code } : {}),
+            },
+          })
+          return
         }
         const maxBytes = clampFetchLimit(command.maxBytes, 500000, 2000000)
         const timeoutMs = clampFetchLimit(command.timeoutMs, 15000, 30000)
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), timeoutMs)
-        const results = await Promise.all(urls.map(async (url) => {
-          let resolvedEgress
-          try {
-            const parsed = new URL(url)
-            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported URL scheme')
-            const resolved = resolveEgress(egressConfig, { explicit: command.egress, url: parsed.href })
-            resolvedEgress = resolved.name
-            const targetSession = await egressManager.ensureSession(resolved)
-            const response = await targetSession.fetch(parsed.href, {
-              method: command.method === 'HEAD' ? 'HEAD' : 'GET',
-              headers,
-              redirect: 'follow',
-              signal: controller.signal,
-            })
-            const contentType = response.headers.get('content-type') || ''
-            const buffer = Buffer.from(await response.arrayBuffer())
-            const truncated = buffer.length > maxBytes
-            const body = truncated ? buffer.subarray(0, maxBytes) : buffer
-            const textLike = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
-            const selected = {}
-            for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
-              const value = response.headers.get(name)
-              if (value !== null) selected[name] = value
-            }
-            return {
-              url, finalUrl: response.url, status: response.status, ok: response.ok, contentType,
-              bytes: buffer.length, truncated, headers: selected, egress: resolvedEgress,
-              ...(textLike ? { text: decodeFetchText(body, contentType) } : { base64: body.toString('base64') }),
-            }
-          } catch (error) {
-            const message = String(error?.message ?? error)
-            return {
-              url, ok: false, error: message,
-              ...(resolvedEgress !== undefined ? { egress: resolvedEgress } : {}),
-              errorCode: error?.code === 'BROWSER_INVALID_PARAMS'
-                ? 'BROWSER_INVALID_PARAMS'
-                : /unsupported URL scheme/i.test(message) ? 'L0_FETCH_FAILED' : 'NETWORK_ERROR',
-            }
-          }
-        }))
+        const results = await Promise.all(urls.map(url => fetchElectronResource({
+          url,
+          headers,
+          method: command.method,
+          maxBytes,
+          signal: controller.signal,
+          egressConfig,
+          explicitEgress: command.egress,
+          egressManager,
+        })))
         clearTimeout(timer)
         send({ type: 'fetched', id: command.id, results })
         return

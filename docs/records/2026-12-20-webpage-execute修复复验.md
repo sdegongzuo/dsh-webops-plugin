@@ -41,11 +41,10 @@
 ## 证据
 
 - 探针：.probes/.probe-fix-live.ts、.probe-fix-round2.ts、.probe-fix-round3.ts、.probe-fix-diag3.ts、.probe-large-diag.ts。
-- 对照：.sharp-wish/webpage-execute.md。
 
 ## 修复后复验追加（2026-12-20，任务 task-3）
 
-- 状态：**修复有效**。三轮真实浏览器探针全绿，typecheck 与全量单测通过；未改 `src/` 任何源码，未改 `.sharp-wish/`。
+- 状态：**修复有效**。三轮真实浏览器探针全绿，typecheck 与全量单测通过；未改 `src/` 任何源码。
 - 口径：当前工作树源码（fix-guard 与 fix-throw 已完成），隔离 Chrome 159 / CDP 9450，`DSH_EXECUTE_TEST_DIR=D:/Temp/dsh-fix-live-data`；未刷新测试实例插件、未做桌面 GUI。
 - 探针修正（仅 `.probes/` 内断言/辅助函数，非产品问题）：
   - `.probe-fix-live.ts`：注释用例补顶层 `return`；throw/finally 改比回执 `value`（整对象含波动的 `durationMs`）；验证码用例改用 `mode:"script"` + `ops.query`。
@@ -82,7 +81,7 @@
 
 ## 修复后复验追加（2026-12-20，任务 task-7 · AST 根因修复）
 
- - 状态：**根因已堵，全部回归通过**。task-5（acorn AST 静态守卫）与 task-6（acorn AST throw 插桩）完成后，用当前工作树源码重跑三轮真实浏览器探针 + 新增动态下标专项探针，全绿；typecheck、全量单测、build 均通过。未改 `src/`、`package.json`、`tsdown.config.ts`、`.sharp-wish/`，仅在 `.probes/` 新增 1 个探针、在本文档追加结论。
+ - 状态：**根因已堵，全部回归通过**。task-5（acorn AST 静态守卫）与 task-6（acorn AST throw 插桩）完成后，用当前工作树源码重跑三轮真实浏览器探针 + 新增动态下标专项探针，全绿；typecheck、全量单测、build 均通过。未改 `src/`、`package.json`、`tsdown.config.ts`，仅在 `.probes/` 新增 1 个探针、在本文档追加结论。
  - 口径：隔离 Chrome 159 / CDP 9450，`DSH_EXECUTE_TEST_DIR=D:/Temp/dsh-fix-live-data`；未刷新测试实例插件、未做桌面 GUI；结论只覆盖当前源码 + 真实 Chrome。
 
 ### 根因修复确认（此前未解决项转绿）
@@ -119,7 +118,6 @@
 
  - 命令：`$env:DSH_CDP_ENDPOINT="http://127.0.0.1:9450"; $env:DSH_EXECUTE_TEST_DIR="D:/Temp/dsh-fix-live-data"; pnpm exec tsx .probes/.probe-fix-live.ts`（另两个探针与新增探针同理）。
  - 探针：`.probes/.probe-fix-live.ts`、`.probes/.probe-fix-round2.ts`、`.probes/.probe-fix-round3.ts`、新增 `.probes/.probe-fix-ast-dynamic.ts`。
- - 对照：`.sharp-wish/webpage-execute.md`。
 
 ## 打包态桌面 GUI 复验（2026-12-20，结项轮）
 

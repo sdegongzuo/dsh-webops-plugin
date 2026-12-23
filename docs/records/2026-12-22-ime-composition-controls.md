@@ -48,6 +48,6 @@
 
 - 真实 Chrome 探针：`.probes/.probe-ime-controls.mjs`、`.probes/ime-controls-selftest-report.json`（临时 profile 已清理，CDP 端口随机/临时）。
 - 其它 CDP 实验脚本：`.probes/.probe-ime-protocol.mjs`、`.probe-ime-commit.mjs`、`.probe-ime-cancel.mjs`、`.probe-ime-cancel-caret.mjs`、`.probe-ime-controls.mjs`（均在忽略目录，不入库）。
-- 提交范围：本任务源码、测试、相关长期文档与新增过程记录；保留工作区既有 G13–G15 未提交条目及 `.sharp-wish/*`、G13–G15/G1–G12 records 文件不动。
+- 提交范围：本任务源码、测试、相关长期文档与新增过程记录；保留工作区既有 G13–G15 未提交条目及 G13–G15/G1–G12 records 文件不动。
 
 后续入口：长期说明见 [网页交互](../网页交互.md)、[CDP 实测事实](../CDP实测事实.md)、[遗留问题](../遗留问题.md)。

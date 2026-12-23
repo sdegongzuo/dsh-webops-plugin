@@ -84,7 +84,7 @@ E7A 三轮明细：
 
 - **结论**：实现、单测、Token 预算与确定性回归通过；E7B 主力 3/3 达标；但 AC-4 整体 **No-Go**（主力 E3 轮次/密度、E4 漏关一次；下限 E7A 2/3、E2 `result_id` 二次查询 2/3）。不能记为通过。
 - **未验/限制**：本轮未复测 E1/E5/E6/E8，未跑 GLM 臂；Layer 1 双 provider 结果取自最终提示文案调整前的同一工具层；E7B 只跑主力臂 3 轮（下限 E7B 未跑）；全部真实模型结论仅对应 2026-12-21 固定实例、夹具与上述模型/样本，不代表其他模型或后续版本。
-- **后续入口**：任务文件 `.sharp-wish/webpage-execute-p32-big-step-unification.md`；证据与复现脚本保留在 `.probes/`（夹具 `.probes/.probe-eval-fixture-p32.mjs`、驱动 `.probes/.probe-eval-run-p32.mjs`、E7B `.probes/p3-eval/p32-e7b-driver.mjs`、模型切换 `.probes/p3-eval/select-model.mjs`）。建议下一步优先分析 E3 网络探测跨轮与 E4 最后一个标签漏关，并复核 E7A 评分目标/题面是否匹配；未获明确授权前不提交、不推送。
+- **后续入口**：证据与复现脚本保留在 `.probes/`（夹具 `.probes/.probe-eval-fixture-p32.mjs`、驱动 `.probes/.probe-eval-run-p32.mjs`、E7B `.probes/p3-eval/p32-e7b-driver.mjs`、模型切换 `.probes/p3-eval/select-model.mjs`）。建议下一步优先分析 E3 网络探测跨轮与 E4 最后一个标签漏关，并复核 E7A 评分目标/题面是否匹配；未获明确授权前不提交、不推送。
 
 ## 5. 2026-12-21 续做：模式收敛、E4/E7A 校准与统一契约复测
 

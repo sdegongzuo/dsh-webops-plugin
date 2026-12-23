@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { apply } from '../index.ts'
@@ -6,7 +6,7 @@ import type { BrowserCausalEvidence } from '../../browser/types.ts'
 
 const SESSION = { id: 's1', url: 'https://example.com/', title: 'Example', epoch: 4 }
 
-function mount(evidence: readonly BrowserCausalEvidence[]) {
+function mount(evidence: readonly BrowserCausalEvidence[], onMutate?: () => void) {
   const tools = new Map<string, ToolDefinition>()
   const requests: { sessionId: string; since: number; limit?: number }[] = []
   const ctx = {
@@ -21,9 +21,9 @@ function mount(evidence: readonly BrowserCausalEvidence[]) {
       assertHeld: () => 'gen-1',
       open: () => Promise.resolve(SESSION),
       navigate: () => Promise.resolve(SESSION),
-      mutate: (request: { kind: string; sessionId: string }) => Promise.resolve({
+      mutate: (request: { kind: string; sessionId: string }) => { onMutate?.(); return Promise.resolve({
         kind: request.kind, sessionId: request.sessionId, epoch: 4, url: SESSION.url, title: SESSION.title, navigated: false,
-      }),
+      }) },
       console: () => Promise.resolve({ kind: 'console', sessionId: 's1', entries: [], buffered: 0, truncated: false, replayTruncated: false, document: 1, earlierDocuments: 0, truncatedByBudget: false }),
       network: () => Promise.resolve({ kind: 'network', sessionId: 's1', action: 'list', requests: [] }),
       causalEvidence: (request: { sessionId: string; since: number; limit?: number }) => {
@@ -84,6 +84,18 @@ describe('webpage_interact 被动因果取证', () => {
     expect(text).toBe(`${baseText}\n${expectedCausal}\n${durationText}`)
     expect(text).toContain('http_error(500): failure-0')
     expect(text).not.toContain('failure-5')
+  })
+
+  it('动作因果起点不回看前 25ms，避免吸入上一动作尾部的报错', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    const { tools, requests, exec } = mount([], () => clock.mockRestore())
+    try {
+      await tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'click', ref: 'e1' }, exec)
+    } finally {
+      clock.mockRestore()
+    }
+    expect(requests.length).toBeGreaterThan(0)
+    expect(requests[0]!.since).toBe(1_000_000)
   })
 
   it('hover 动作不触发写动作 settle 与因果取证', async () => {

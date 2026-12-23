@@ -42,7 +42,12 @@ function previewItem(item: unknown): unknown {
   } catch {
     return '[unavailable]'
   }
-  return previewValue(item)
+  const summary = previewValue(item)
+  if (serializedLength(summary) <= PREVIEW_ITEM_MAX_CHARS) return summary
+  // 深对象即使经过 previewValue 仍可能很大；退化为只含计数的定长标签，保证单元素硬上限。
+  if (Array.isArray(summary)) return `[array: ${String(summary.length)} items]`
+  if (summary !== null && typeof summary === 'object') return `[object: ${String(Object.keys(summary).length)} keys]`
+  return clip(JSON.stringify(summary) ?? String(summary), PREVIEW_ITEM_MAX_CHARS)
 }
 
 interface ArrayPreview {
@@ -99,7 +104,7 @@ function fieldQueryHint(key: string, value: unknown): string {
 export interface FoldedFieldMeta {
   type: string
   length: number
-  preview: unknown
+  preview?: unknown
   query_hint: string
   shown?: number
   remaining?: number
@@ -179,38 +184,65 @@ export function foldExecuteValue(
       if (serializedLength(view) <= budget) break
     }
   }
-  const foldedFields: Record<string, FoldedFieldMeta> = {}
   const foldedKeysList = keys.filter(key => foldedKeys.has(key))
-  const perFieldArrayBudget = budget < EXECUTE_RESULT_INLINE_CHARS
-    ? Math.max(300, Math.floor(arrayBudget / Math.max(1, foldedKeysList.length)))
-    : PREVIEW_BUDGET_CHARS
-  for (const key of foldedKeysList) {
-    const field = record[key]
-    const arrayPreview = Array.isArray(field) ? previewArray(field, perFieldArrayBudget) : undefined
-    foldedFields[key] = {
-      type: typeOf(field),
-      length: lengthOf(field),
-      preview: arrayPreview !== undefined ? arrayPreview.items : previewOf(field),
-      query_hint: fieldQueryHint(key, field),
-      ...(arrayPreview !== undefined ? {
-        shown: arrayPreview.shown,
-        remaining: arrayPreview.remaining,
-      } : {}),
-    }
-  }
-  const firstFolded = keys.find(key => foldedKeys.has(key))!
+  const firstFolded = foldedKeysList[0]!
   const previewShown = Math.min(keys.length, 8)
-  const result: FoldExecuteResult = {
+  const queryHint = fieldQueryHint(firstFolded, record[firstFolded])
+
+  const buildFolded = (fields: Record<string, FoldedFieldMeta>): FoldExecuteResult => ({
     folded: true,
     preview: previewOf(record),
     preview_total: keys.length,
     preview_shown: previewShown,
     preview_remaining: Math.max(0, keys.length - previewShown),
-    folded_fields: foldedFields,
-    query_hint: foldedFields[firstFolded]!.query_hint,
+    folded_fields: fields,
+    query_hint: queryHint,
+    ...(Object.keys(view).length > 0 ? { value: view } : {}),
+  })
+
+  // 先把 preview（previewOf(record) 与 view）及 folded_fields 纯元数据计入固定开销，剩余预算才分配给各字段预览。
+  const skeletonFields: Record<string, FoldedFieldMeta> = {}
+  for (const key of foldedKeysList) {
+    const field = record[key]
+    skeletonFields[key] = { type: typeOf(field), length: lengthOf(field), query_hint: fieldQueryHint(key, field) }
   }
-  if (Object.keys(view).length > 0) result.value = view
-  return result
+  const skeletonSize = serializedLength(buildFolded(skeletonFields))
+  const pool = Math.max(0, budget - skeletonSize)
+  const perFieldArrayBudget = Math.min(arrayBudget, Math.floor(pool / Math.max(1, foldedKeysList.length)))
+  const nonArrayPreviewCap = foldedKeysList.length > 0
+    ? Math.min(400, Math.max(0, Math.floor(pool / Math.max(1, foldedKeysList.length)) / 2))
+    : 0
+
+  const buildWithPreviews = (arrayBudgetPerField: number, includeNonArrayPreview: boolean): FoldExecuteResult => {
+    const fields: Record<string, FoldedFieldMeta> = {}
+    for (const key of foldedKeysList) {
+      const field = record[key]
+      if (Array.isArray(field)) {
+        const arrayPreview = previewArray(field, arrayBudgetPerField)
+        fields[key] = {
+          type: typeOf(field), length: lengthOf(field), query_hint: fieldQueryHint(key, field),
+          ...(arrayPreview.items.length > 0 ? { preview: arrayPreview.items, shown: arrayPreview.shown, remaining: arrayPreview.remaining } : {
+            shown: 0, remaining: lengthOf(field),
+          }),
+        }
+      } else {
+        const preview = includeNonArrayPreview ? previewOf(field) : undefined
+        fields[key] = {
+          type: typeOf(field), length: lengthOf(field), query_hint: fieldQueryHint(key, field),
+          ...(preview !== undefined && serializedLength(preview) <= Math.max(PREVIEW_ITEM_MAX_CHARS, nonArrayPreviewCap * 2)
+            ? { preview } : {}),
+        }
+      }
+    }
+    return buildFolded(fields)
+  }
+
+  const full = buildWithPreviews(perFieldArrayBudget, nonArrayPreviewCap >= 40)
+  if (serializedLength(full) <= budget) return full
+  const reduced = buildWithPreviews(Math.floor(perFieldArrayBudget / 2), false)
+  if (serializedLength(reduced) <= budget) return reduced
+  // 仍超预算时统一降级为纯 { type, length, query_hint } 摘要（不带 preview/shown/remaining）。
+  return buildFolded(skeletonFields)
 }
 
 export function cachedQueryHint(value: unknown): string {

@@ -86,7 +86,7 @@ export async function performHover(
   ref: string,
   signal?: AbortSignal,
 ): Promise<BrowserMutationResult> {
-  return performAimed(env, session, ref, 'webpage_mouse action=hover', 'hover', false, signal, async (aimed, sender, options) => {
+  return performAimed(env, session, ref, 'webpage_interact action=hover', 'hover', false, signal, async (aimed, sender, options) => {
     await dispatchHover(sender, aimed.point, options)
     return { gesture: 'move', dispatched: true, buttonState: 'up' } satisfies BrowserPointerFact
   })
@@ -102,7 +102,7 @@ export async function performClick(
   const button = gesture.button ?? 'left'
   const clickCount = gesture.clickCount ?? 1
   const beforeUrl = session.url
-  return performAimed(env, session, ref, 'webpage_mouse action=click', 'click', true, signal, async (aimed, sender, options) => {
+  return performAimed(env, session, ref, 'webpage_interact action=click', 'click', true, signal, async (aimed, sender, options) => {
     const baseline = clickCount === 2
       ? await readProbe(env, session, aimed.objectId, aimed.target.cdpSessionId, signal)
       : undefined
@@ -137,12 +137,12 @@ export async function performHold(
   const durationMs = request.durationMs ?? HOLD_DEFAULT_MS
   if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > HOLD_MAX_MS) {
     throw new BrowserError(
-      `webpage_mouse action=hold duration_ms must be between 0 and ${HOLD_MAX_MS}; nothing was pressed.`,
+      `webpage_interact action=hold duration_ms must be between 0 and ${HOLD_MAX_MS}; nothing was pressed.`,
       'BROWSER_PROTOCOL_ERROR',
       { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
     )
   }
-  return performAimed(env, session, ref, 'webpage_mouse action=hold', 'hold', true, signal, async (aimed, sender, options) => {
+  return performAimed(env, session, ref, 'webpage_interact action=hold', 'hold', true, signal, async (aimed, sender, options) => {
     const trace = await dispatchHold(sender, aimed.point, durationMs, options)
     return {
       gesture: 'hold',
@@ -285,10 +285,10 @@ export async function performDrag(
   const fromX = request.fromX ?? 0.5
   const fromY = request.fromY ?? 0.5
   const startTarget = session.refs.resolve(request.ref)
-  env.assertInteractive(startTarget, 'webpage_mouse action=drag')
+  env.assertInteractive(startTarget, 'webpage_interact action=drag')
   if (request.toRef !== undefined) {
     const endTarget = session.refs.resolve(request.toRef)
-    env.assertInteractive(endTarget, 'webpage_mouse action=drag')
+    env.assertInteractive(endTarget, 'webpage_interact action=drag')
     if (!sameFrame(startTarget, endTarget)) {
       throw new BrowserError(
         'drag across frames was rejected before the mouse button went down. '
@@ -302,24 +302,24 @@ export async function performDrag(
   const dy = request.deltaY ?? 0
   if (request.toRef === undefined && dx === 0 && dy === 0) {
     throw new BrowserError(
-      'webpage_mouse action=drag needs to_ref or a non-zero delta_x / delta_y. Nothing was pressed.',
+      'webpage_interact action=drag needs to_ref or a non-zero delta_x / delta_y. Nothing was pressed.',
       'BROWSER_PROTOCOL_ERROR',
       { dispatchState: 'not_dispatched', actionSent: 'false' },
     )
   }
   return withLease(env, session, signal, async (lease, sender, options) => {
-    const start = await aim(env, session, request.ref, 'webpage_mouse action=drag', fromX, fromY, true, lease, signal)
+    const start = await aim(env, session, request.ref, 'webpage_interact action=drag', fromX, fromY, true, lease, signal)
     let end: PointerPoint
     const held: string[] = [start.objectId]
     try {
       if (request.toRef !== undefined) {
         const toX = request.toX ?? 0.5
         const toY = request.toY ?? 0.5
-        const dropped = await aim(env, session, request.toRef, 'webpage_mouse action=drag', toX, toY, true, lease, signal)
+        const dropped = await aim(env, session, request.toRef, 'webpage_interact action=drag', toX, toY, true, lease, signal)
         held.push(dropped.objectId)
-        const again = await aim(env, session, request.ref, 'webpage_mouse action=drag', fromX, fromY, false, lease, signal)
+        const again = await aim(env, session, request.ref, 'webpage_interact action=drag', fromX, fromY, false, lease, signal)
         held.push(again.objectId)
-        const droppedAgain = await aim(env, session, request.toRef, 'webpage_mouse action=drag', toX, toY, false, lease, signal)
+        const droppedAgain = await aim(env, session, request.toRef, 'webpage_interact action=drag', toX, toY, false, lease, signal)
         held.push(droppedAgain.objectId)
         end = droppedAgain.point
         const trace = await dispatchDrag(sender, again.point, end, options)

@@ -337,7 +337,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     case 'webpage_tools':
       if (!Array.isArray(args['tools']) || (args['tools'] as unknown[]).length === 0) {
-        errors.push('tools 必须是至少一个工具名的数组，例如 ["webpage_find"]')
+        errors.push('tools 必须是至少一个工具名的数组，例如 ["webpage_snapshot"]')
       }
       break
     case 'webpage_upload':

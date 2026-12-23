@@ -1,7 +1,7 @@
 # webpage_execute P3.1 双模型复测记录（2026-12-20）
 
 - **状态**：已结束（2026-12-20 23:03，Asia/Shanghai）；**AC-6 门禁结论：未通过（No-Go）**
-- **对象**：P3.1 未提交修复（2.1–2.6，见 `.sharp-wish/webpage-execute-p31-calibration.md`）；HEAD `0034666`，SDK `v2.2`；固定测试实例 `D:/dsh-build/portable-test/app/DeepSeek Harness.exe`，主进程 PID **34852**，CDP **9333**，本轮运行的是 `portable-dev.mjs refresh --skip-build` 的 0.2.36 构建（`home/profiles/desktop/node_modules/dsh-webops-plugin/lib` 22:14:52，含 `rowContextHash` 等本次标记）。
+- **对象**：P3.1 未提交修复（2.1–2.6）；HEAD `0034666`，SDK `v2.2`；固定测试实例 `D:/dsh-build/portable-test/app/DeepSeek Harness.exe`，主进程 PID **34852**，CDP **9333**，本轮运行的是 `portable-dev.mjs refresh --skip-build` 的 0.2.36 构建（`home/profiles/desktop/node_modules/dsh-webops-plugin/lib` 22:14:52，含 `rowContextHash` 等本次标记）。
 - **夹具与审计**：沿用 9793（`.probes/.probe-eval-fixture-v3.mjs`，PID 13176）；E7B 使用自建 9794（`.probes/.probe-eval-fixture-v3b.mjs`，PID 39104，仅第 2 页延迟 8000ms；已停止并确认端口关闭）。结果目录各自保留原始 JSON/日志，未覆盖 P3 旧结果。
 - **路径口径**：以下相对路径相对仓库根目录 `D:/dev/cli/dsh-webops-plugin`。
 
@@ -102,7 +102,7 @@
 - 下限 E4 2/3 任务成功（e4-1 少确认关闭一个标签），且下限 E3/E4 严格轮数未达 ≤3；AC-6 下限文字只列 E7A/E2/误杀/自修复，故这些不改变下限四项的判定，但说明整体效率仍未收敛。
 - 所有 `single_step_script_ratio` 来自 `.probe-eval-analyze-v3.mjs` 的审计口径：脚本标记数/审计脚本数（GLM 7/11、DeepSeek 52/57、下限 12/15）；模型自述不计分。
 - 进程：**只停止**自建 9794 夹具 PID 39104（`Get-NetTCPConnection -LocalPort 9794 -State Listen` 为空）；9793 夹具 PID 13176 与固定实例 PID 34852 保持运行；未触碰其他 Chrome/Workspace、未删评测证据或用户文件；`.probes/p3-eval/` 新增的检查脚本仅为本轮证据辅助，保留。
-- **仓库状态**：未提交、未切分支、未推送；保留既有未提交修改与新增记录。任务档 `.sharp-wish/webpage-execute-p31-calibration.md` 保持 `working`，`AGENTS.md` 的 sharp-wish 锚点保留，待用户决定是否依据本次 No-Go 结果进入下一轮路由/提示/执行模式校准。
+- **仓库状态**：未提交、未切分支、未推送；保留既有未提交修改与新增记录。待用户决定是否依据本次 No-Go 结果进入下一轮路由/提示/执行模式校准。
 
 ## 8. 后续建议（不在本轮实施）
 

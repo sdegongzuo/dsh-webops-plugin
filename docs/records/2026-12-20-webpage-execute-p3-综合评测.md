@@ -174,7 +174,7 @@ $ node scripts/audit-summary.mjs "--" "--dir" ".probes\\p3-eval\\evidence\\audit
 
 - **门禁结果 No-Go，暂不启动 P4 Recipe，也不启动 P5-A 演示转脚本**；按规格决策树先做零架构成本的 L2/帮助/护栏与路由校准，并先修 RefAnchor 行上下文缺陷。
 - 优先级下一轮验证：① 修 `execute-anchor.ts` 行/祖先锚定并加原地刷新回归；② 校准 `help.ts`/错误 Recovery：单步 vs 脚本边界（把过度编程从 78% 压到 <15%）、多步组合范式、`result_id+code`、`waitForPopup/withTab`、`ops.saveArtifact` 路径回传、静态守卫动态键误杀；③ 重跑 E2/E3/E4/E7A/E7B（并让 E7B 真实命中脚本路径或补充确定性证据）；④ 复测 L2 自修复 ≥90%、E3–E6 轮数 ≤3、审计指标，再决定是否进入 P4。
-- 后续入口：`.sharp-wish/webpage-execute-p3-eval.md`（本任务档，已更新为已结束）；评测证据目录 `.probes/p3-eval/` 与 `.probes/eval-results-p3*/`；相关长期约束（单步/多步路由、RefAnchor）若形成稳定规则再同步指南。
+- 后续入口：评测证据目录 `.probes/p3-eval/` 与 `.probes/eval-results-p3*/`；相关长期约束（单步/多步路由、RefAnchor）若形成稳定规则再同步指南。
 
 ---
 

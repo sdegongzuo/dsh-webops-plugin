@@ -15,6 +15,7 @@ const ASSETS = [
   ['src/browser-electron/host.cjs', 'lib/browser-electron/host.cjs'],
   ['src/browser-electron/host-egress.cjs', 'lib/browser-electron/host-egress.cjs'],
   ['src/browser-electron/host-commands.cjs', 'lib/browser-electron/host-commands.cjs'],
+  ['src/browser-electron/l0-fetch.cjs', 'lib/browser-electron/l0-fetch.cjs'],
   ['src/browser-electron/egress-proxy.cjs', 'lib/browser-electron/egress-proxy.cjs'],
   ['src/browser-electron/fetch-decode.cjs', 'lib/browser-electron/fetch-decode.cjs'],
   ['src/browser-electron/user-agent.cjs', 'lib/browser-electron/user-agent.cjs'],

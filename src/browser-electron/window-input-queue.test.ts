@@ -470,7 +470,9 @@ describe('人工前台保护：宿主接线与行为', () => {
     expect(start).toBeGreaterThanOrEqual(0)
     const constructorBlock = source.slice(start, start + 1200)
     expect(constructorBlock).not.toContain('humanForegroundAllows:')
-    expect(source).toContain('command.deferHuman === true')
+    // command.deferHuman 处理在 0d20430 后位于 host-commands.cjs，host.cjs 只保留 WindowInputQueue 构造接线
+    const commandsSource = readFileSync(fileURLToPath(new URL('./host-commands.cjs', import.meta.url)), 'utf8')
+    expect(commandsSource).toContain('command.deferHuman === true')
   })
 
   it('NORMAL_WHILE_HUMAN_FOREGROUND：普通动作不颁票，超时回 human-foreground', async () => {

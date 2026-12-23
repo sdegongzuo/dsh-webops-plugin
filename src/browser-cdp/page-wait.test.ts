@@ -51,7 +51,7 @@ function createSession(
 }
 
 describe('PageWait OOPIF & frame support', () => {
-  it('webpage_wait(frame_id, text) 在 OOPIF 子会话内采样基线并轮询', async () => {
+  it('webpage_snapshot wait(frame_id, text) 在 OOPIF 子会话内采样基线并轮询', async () => {
     const calls: { method: string; sessionId?: string }[] = []
     let bodyText = 'not run'
     const releaseObject = vi.fn()

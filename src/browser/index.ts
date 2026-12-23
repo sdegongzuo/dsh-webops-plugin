@@ -1331,7 +1331,13 @@ export class BrowserRuntime extends Service {
         } else if (transport === 'auto') {
           for (let i = 0; i < urls.length; i++) {
             const page = pages[i]
-            if (page === undefined) continue
+            if (page === undefined) {
+              // L0 同源探测命中 challenge 后被暂停跳过的兄弟页，一并交给 L1 探针决定是否放行。
+              if (skippedPages.get(i)?.errorCode === 'SITE_CHALLENGE_PAUSED') {
+                upgrade.push({ index: i, escalated: true })
+              }
+              continue
+            }
             const reason = fetchEscalationReason(page, request.method)
             if (reason !== undefined) upgrade.push({ index: i, escalated: true, reason })
           }
@@ -1365,11 +1371,23 @@ export class BrowserRuntime extends Service {
           } else {
             const queuedAt = Date.now()
             const gate = new OriginFetchGate()
+            // 派发 worker 前原子预占槽位，避免并发 ops.fetch 各自看到同一批剩余容量后同时超额开标签。
+            const reservationKey = this.openReservationKey(provider.id, ownerId)
+            this.pendingOpens.set(reservationKey, (this.pendingOpens.get(reservationKey) ?? 0) + workerCount)
             let cursor = 0
             await Promise.all(Array.from({ length: workerCount }, async () => {
               let tabId: string | undefined
               let tabOrigin: string | undefined
               let tabEgress: string | undefined
+              let holdsPoolSlot = true
+              // 释放预占槽后必须紧挨着同步进入 createAndRegister 自身的 pendingOpens 记账，中间不得插入 await。
+              const releaseWorkerSlot = (): void => {
+                if (!holdsPoolSlot) return
+                holdsPoolSlot = false
+                const count = (this.pendingOpens.get(reservationKey) ?? 0) - 1
+                if (count > 0) this.pendingOpens.set(reservationKey, count)
+                else this.pendingOpens.delete(reservationKey)
+              }
               try {
                 for (;;) {
                   if (effectiveSignal.aborted) break
@@ -1399,10 +1417,14 @@ export class BrowserRuntime extends Service {
                       tabId = undefined
                       tabOrigin = undefined
                       tabEgress = undefined
-                      await this.close(previous, owner)
+                      try {
+                        await this.close(previous, owner)
+                      } catch { /* 旧标签关闭失败不中断整批；引用已清空，后续开新标签继续 */
+                      }
                     }
                     if (tabId === undefined) {
                       request.onDispatch?.()
+                      releaseWorkerSlot()
                       const opened = await this.createAndRegister(provider, ownerId,
                         {
                           url: 'about:blank',
@@ -1450,8 +1472,12 @@ export class BrowserRuntime extends Service {
                   }
                 }
               } finally {
+                releaseWorkerSlot()
                 if (tabId !== undefined) {
-                  await this.close(tabId, owner)
+                  try {
+                    await this.close(tabId, owner)
+                  } catch { /* 标签已被外部关闭或接管时，收尾失败不得 reject Promise.all 丢弃整批结果 */
+                  }
                 }
               }
             }))

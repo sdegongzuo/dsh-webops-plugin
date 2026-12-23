@@ -330,6 +330,19 @@ it('编译失败报告 compile_error、execute_state=not_started 且 action_sent
   expect(called).toBe(false)
 })
 
+it('运行错误消息含 compile_error 字样且已派发写动作时不误判为 compile', async () => {
+  const failure = await runScript({
+    ...options, code: "await ops.click('e1'); throw new Error('runtime compile_error from page script')",
+    async call(_op, _args, _signal, _log, _tab, markDispatched) {
+      markDispatched?.()
+      return { ok: true }
+    },
+  }).catch(error => error)
+  expect(String(failure.message)).toContain('error_kind=runtime_error')
+  expect(String(failure.message)).not.toContain('execute_state=not_started. error_kind=compile_error')
+  expect(failure.executeState).not.toBe('not_started')
+})
+
 it('输出超限归类 output_limit_exceeded 且未派发 action_sent=false', async () => {
   const failure = await runScript({ ...options, timeout: 10000, code: "return 'x'.repeat(13000000)" }).catch(error => error)
   expect(failure).toMatchObject({ code: 'BROWSER_EXECUTE_OUTPUT_LIMIT', actionSent: 'false', dispatchState: 'not_dispatched' })

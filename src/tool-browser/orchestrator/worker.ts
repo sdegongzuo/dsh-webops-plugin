@@ -177,6 +177,30 @@ function collectEdits(source: string, root: Node): SourceEdit[] {
       edits.push({ start: node.start, end: node.start, text: '{ const __priorFailure = __thrown; ', order: 1 })
       edits.push({ start: body.start + 1, end: body.start + 1, text: '\n__thrown = __priorFailure;', order: 0 })
       edits.push({ start: node.end, end: node.end, text: ' }', order: 0 })
+    } else if ((node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression')
+      && node['async'] === true && node['generator'] !== true) {
+      // __thrown 不能跨 async 函数（Promise 边界）长期共享：每个 async 调用在独立闭包里保存并在出口 finally 恢复。
+      // 这样 .catch() 或 Promise.all 分支捕获异常后不会误熔断后续 ops，而函数内部 finally 仍看到未清的传播标记。
+      const body = node['body'] as Node
+      if (body.type === 'BlockStatement') {
+        edits.push({
+          start: body.start + 1, end: body.start + 1,
+          text: '\n{ let __scopeFailure = __thrown; try { return await (async () => {\n', order: -10,
+        })
+        edits.push({
+          start: body.end - 1, end: body.end - 1,
+          text: '\n})() } finally { __thrown = __scopeFailure } }\n', order: 10,
+        })
+      } else {
+        edits.push({
+          start: body.start, end: body.start,
+          text: '{ let __scopeFailure = __thrown; try { return (', order: -10,
+        })
+        edits.push({
+          start: body.end, end: body.end,
+          text: '); } finally { __thrown = __scopeFailure } }', order: 10,
+        })
+      }
     }
     for (const key of Object.keys(node)) {
       if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue

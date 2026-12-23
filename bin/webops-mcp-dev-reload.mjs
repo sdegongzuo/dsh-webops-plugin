@@ -98,6 +98,8 @@ export function createDevReloadController(options = {}) {
 
   let active = undefined
   let activeRl = undefined
+  let candidateChild = undefined
+  let candidateRl = undefined
   let activeFingerprint = undefined
   let cachedInitFrame = undefined
   let cachedInitializedLine = undefined
@@ -159,7 +161,16 @@ export function createDevReloadController(options = {}) {
       log(`active worker exited unexpectedly (code=${String(code)}, signal=${String(signal)})`)
       active = undefined
       activeRl = undefined
+      // active 意外退出时必须给宿主在途请求逐个回错误帧，否则宿主永久等待回包。
+      for (const id of inFlightClientIds) {
+        writeOut(output, JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: 'webops-mcp worker exited unexpectedly' },
+        }))
+      }
       inFlightClientIds.clear()
+      toolsListRequestIds.clear()
       // 仅在非正常退出或产物确实更新时尝试拉起，避免入口误配导致 code=0 死循环。
       if (!swapping && existsSync(entryPath) && (code !== 0 || computeDirFingerprint(watchDir) !== activeFingerprint)) {
         scheduleReload(0)
@@ -193,9 +204,18 @@ export function createDevReloadController(options = {}) {
     sendToChild(active, line)
   }
 
+  const clearCandidate = (child) => {
+    if (candidateChild === child) {
+      candidateChild = undefined
+      candidateRl = undefined
+    }
+  }
+
   const spawnAndProbeCandidate = async () => {
     const child = spawnWorker()
     const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    candidateChild = child
+    candidateRl = rl
     let initError = undefined
     let initDone = false
     let candidateToolsSig = undefined
@@ -243,6 +263,7 @@ export function createDevReloadController(options = {}) {
       if (timer) clearTimeout(timer)
       rl.off('line', onProbeLine)
       child.off('exit', onEarlyExit)
+      clearCandidate(child)
       return { child, rl, candidateToolsSig: undefined }
     }
 
@@ -251,11 +272,13 @@ export function createDevReloadController(options = {}) {
       const sig = await probed
       rl.off('line', onProbeLine)
       child.off('exit', onEarlyExit)
+      clearCandidate(child)
       return { child, rl, candidateToolsSig: sig }
     } catch (error) {
       if (timer) clearTimeout(timer)
       rl.off('line', onProbeLine)
       child.off('exit', onEarlyExit)
+      clearCandidate(child)
       closeChildGracefully(child, rl)
       throw error
     }
@@ -440,6 +463,11 @@ export function createDevReloadController(options = {}) {
     const rl = activeRl
     active = undefined
     activeRl = undefined
+    const pendingCandidate = candidateChild
+    const pendingCandidateRl = candidateRl
+    candidateChild = undefined
+    candidateRl = undefined
+    closeChildGracefully(pendingCandidate, pendingCandidateRl)
     if (child) {
       const exited = new Promise(resolve => {
         if (child.exitCode !== null) resolve()

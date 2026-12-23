@@ -1,0 +1,99 @@
+import { createRequire } from 'node:module'
+import { describe, expect, it, vi } from 'vitest'
+
+const { fetchElectronResource, validateFetchHeaders } = createRequire(import.meta.url)('./l0-fetch.cjs') as {
+  validateFetchHeaders: (headers: unknown) => Record<string, string>
+  fetchElectronResource: (options: Record<string, unknown>) => Promise<Record<string, unknown>>
+}
+
+function streamResponse(chunks: Uint8Array[], onCancel?: () => void, status = 200, headers?: Record<string, string>): Response {
+  let sent = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent < chunks.length) controller.enqueue(chunks[sent++]!)
+      else controller.close()
+    },
+    cancel() { onCancel?.() },
+  })
+  return new Response(stream, { status, ...(headers !== undefined ? { headers } : {}) })
+}
+
+describe('Electron L0 fetch（流式上限、header 黑名单与逐跳重定向）', () => {
+  it('header 规则与 fetch-types 对齐：拒绝 proxy-*/sec-*、非法头名与 CRLF 值', () => {
+    expect(validateFetchHeaders({ Accept: 'text/html', 'X-Trace': '1' })).toEqual({ Accept: 'text/html', 'X-Trace': '1' })
+    for (const bad of [
+      { 'Proxy-Authorization': 'Basic x' },
+      { 'proxy-token': 'x' },
+      { 'Sec-Fetch-Site': 'none' },
+      { Cookie: 'a=b' },
+      { 'bad header': 'x' },
+      { 'X-Test': 'line1\r\nX-Evil: 1' },
+    ]) {
+      expect(() => validateFetchHeaders(bad)).toThrowError(expect.objectContaining({ code: 'BROWSER_INVALID_PARAMS' }))
+    }
+  })
+
+  it('响应体流式读取：累计字节超过 maxBytes 立即 cancel，不全量缓冲响应', async () => {
+    let cancelled = false
+    const pullCount = vi.fn()
+    const bigChunks = Array.from({ length: 20 }, () => new Uint8Array(200).fill(65))
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const idx = pullCount.mock.calls.length
+        pullCount()
+        if (idx < bigChunks.length) controller.enqueue(bigChunks[idx]!)
+        else controller.close()
+      },
+      cancel() { cancelled = true },
+    })
+    const response = new Response(stream, { status: 200, headers: { 'content-type': 'text/plain' } })
+    const { readBoundedBody } = createRequire(import.meta.url)('./l0-fetch.cjs') as {
+      readBoundedBody: (r: Response, max: number) => Promise<{ buffer: Buffer; bytes: number; truncated: boolean }>
+    }
+    const out = await readBoundedBody(response, 100)
+    expect(cancelled).toBe(true)
+    expect(out.buffer.length).toBe(100)
+    expect(out.truncated).toBe(true)
+    expect(out.bytes).toBeGreaterThan(100)
+    expect(pullCount.mock.calls.length).toBeLessThan(5)
+    void bigChunks
+  })
+
+  it('redirect: manual 逐跳重做 resolveEgress 分流与协议检查，拒绝跳向非 http(s)', async () => {
+    const calls: string[] = []
+    const initModes: string[] = []
+    const sessionA = { fetch: async (url: string, init: { redirect: string }) => {
+      calls.push('A:' + url); initModes.push(init.redirect)
+      return new Response(null, { status: 302, headers: { location: 'https://b.test/landing' } })
+    } }
+    const sessionB = { fetch: async (url: string, init: { redirect: string }) => {
+      calls.push('B:' + url); initModes.push(init.redirect)
+      return new Response('{"ok":1}', { status: 200, headers: { 'content-type': 'application/json' } })
+    } }
+    const ensureSession = vi.fn(async (resolved: { name: string }) => resolved.name === 'eg-b' ? sessionB : sessionA)
+    const resolveEgressFn = vi.fn((_cfg: unknown, opts: { url: string }) => ({ name: opts.url.includes('b.test') ? 'eg-b' : 'eg-a' }))
+    const base = { headers: {}, method: 'GET', maxBytes: 10000, signal: new AbortController().signal, egressConfig: {}, explicitEgress: undefined, egressManager: { ensureSession }, resolveEgressFn }
+
+    const ok = await fetchElectronResource({ ...base, url: 'https://a.test/start' })
+    expect(ok).toMatchObject({ ok: true, status: 200, finalUrl: 'https://b.test/landing', egress: 'eg-b', text: '{"ok":1}' })
+    expect(calls).toEqual(['A:https://a.test/start', 'B:https://b.test/landing'])
+    expect(initModes).toEqual(['manual', 'manual'])
+
+    const blocked = await fetchElectronResource({
+      ...base,
+      url: 'https://a.test/start',
+      egressManager: { ensureSession: async () => ({ fetch: async () => new Response(null, { status: 302, headers: { location: 'file:///etc/passwd' } }) }) },
+    })
+    expect(blocked).toMatchObject({ ok: false, errorCode: 'L0_FETCH_FAILED' })
+    expect(calls).toEqual(['A:https://a.test/start', 'B:https://b.test/landing'])
+  })
+
+  it('超过最大重定向跳数时返回 L0_FETCH_FAILED', async () => {
+    const out = await fetchElectronResource({
+      url: 'https://loop.test/', headers: {}, method: 'GET', maxBytes: 1024, signal: new AbortController().signal,
+      egressConfig: {}, resolveEgressFn: () => ({ name: 'direct', mode: 'direct' }), egressManager: { ensureSession: async () => ({ fetch: async () => streamResponse([], undefined, 302, { location: '/next' }) }) },
+    })
+    expect(out).toMatchObject({ ok: false, errorCode: 'L0_FETCH_FAILED' })
+    expect(String(out.error)).toContain('redirect limit')
+  })
+})

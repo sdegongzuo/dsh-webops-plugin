@@ -14,16 +14,23 @@ export function toJsonSchema(spec: unknown): Record<string, unknown> {
   if (input['default'] !== undefined) out['default'] = input['default']
   if (input['additionalProperties'] === false) out['additionalProperties'] = false
   if (input['items'] !== undefined) out['items'] = toJsonSchema(input['items'])
+  if (Array.isArray(input['oneOf'])) out['oneOf'] = input['oneOf'].map(toJsonSchema)
+  if (Array.isArray(input['anyOf'])) out['anyOf'] = input['anyOf'].map(toJsonSchema)
+  const required = new Set<string>()
+  if (Array.isArray(input['required'])) {
+    for (const key of input['required']) {
+      if (typeof key === 'string') required.add(key)
+    }
+  }
   if (input['properties'] !== null && typeof input['properties'] === 'object' && !Array.isArray(input['properties'])) {
     const properties: Record<string, unknown> = {}
-    const required: string[] = []
     for (const [key, value] of Object.entries(input['properties'] as Record<string, unknown>)) {
       properties[key] = toJsonSchema(value)
-      if (value !== null && typeof value === 'object' && (value as { required?: unknown }).required === true) required.push(key)
+      if (value !== null && typeof value === 'object' && (value as { required?: unknown }).required === true) required.add(key)
     }
     out['properties'] = properties
-    if (required.length > 0) out['required'] = required
   }
+  if (required.size > 0) out['required'] = [...required]
   return out
 }
 
