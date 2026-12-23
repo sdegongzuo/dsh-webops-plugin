@@ -3,7 +3,7 @@ import { captureDownload } from './script-download.ts'
 import { buildCausalEvidence } from './causal.ts'
 import { clampFetchMaxBytes, clampFetchTimeoutMs } from '../browser/fetch-types.ts'
 
-import { type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
+import { type CdpNewTabOptions, type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
 import { releaseFrameWatch } from './frame-snapshot.ts'
 import { StaleRefMetrics } from './metrics.ts'
 import { TargetStateRegistry, PAGE_DOCUMENT_STATE_KEY } from './state.ts'
@@ -239,7 +239,15 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
     let target: CdpTarget
     try {
-      target = await this.createTarget('about:blank', signal, lease?.ticket, request.background === true)
+      const targetUrl = request.egressTargetUrl ?? (url !== 'about:blank' ? url : undefined)
+      const tabOptions: CdpNewTabOptions | undefined =
+        request.egress !== undefined || targetUrl !== undefined
+          ? {
+            ...(request.egress !== undefined ? { egress: request.egress } : {}),
+            ...(targetUrl !== undefined ? { targetUrl } : {}),
+          }
+          : undefined
+      target = await this.createTarget('about:blank', signal, lease?.ticket, request.background === true, tabOptions)
       request.onCreated?.(target.id)
     } finally {
       if (lease !== undefined) await lease.release()
@@ -280,6 +288,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       }),
       url: target.url,
       title: target.title,
+      ...(target.egress !== undefined ? { egress: target.egress } : {}),
       takeover: false,
       holder: 'agent',
       controlGeneration: 0,
@@ -349,6 +358,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       }),
       url: target.url,
       title: target.title,
+      ...(target.egress !== undefined ? { egress: target.egress } : {}),
       takeover: false,
       holder: 'agent',
       controlGeneration: 0,
@@ -451,9 +461,17 @@ export class CdpBrowserProvider implements BrowserProvider {
     return this.sessions.get(sessionId)?.refs.findByBackend(backendNodeId)
   }
 
-  private async createTarget(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background = false): Promise<CdpTarget> {
+  private async createTarget(
+    url: string,
+    signal?: AbortSignal,
+    ticket?: CdpWindowTicket,
+    background = false,
+    options?: CdpNewTabOptions,
+  ): Promise<CdpTarget> {
     try {
-      return await this.transport.newTab(url, signal, ticket, background)
+      return options === undefined
+        ? await this.transport.newTab(url, signal, ticket, background)
+        : await this.transport.newTab(url, signal, ticket, background, options)
     } catch (error: unknown) {
       if (!(error instanceof BrowserError) || error.code !== 'BROWSER_PROTOCOL_ERROR') throw error
       const pages = await this.transport.list(signal)
@@ -1057,7 +1075,11 @@ export class CdpBrowserProvider implements BrowserProvider {
         maxBytes,
         timeoutMs,
         ...(request.method !== undefined ? { method: request.method } : {}),
+        ...(request.egress !== undefined ? { egress: request.egress } : {}),
       }, signal)
+    }
+    if (request.egress !== undefined) {
+      return request.urls.map(url => ({ url, ok: false, error: '当前浏览器后端不支持按请求切换 egress 代理（仅 Electron 内置浏览器支持）', errorCode: 'L0_UNAVAILABLE' }))
     }
     const session = this.sessions.get(request.sessionId)
     if (session === undefined) {
@@ -1304,6 +1326,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       url: session.url,
       title: session.title,
       epoch: session.refs.currentEpoch,
+      ...session.egress === undefined ? {} : { egress: session.egress },
       ...dialog === undefined ? {} : { dialogGeneration: dialog.generation, dialogType: dialog.type },
       ...session.navigation === undefined ? {} : { navigation: session.navigation },
     }

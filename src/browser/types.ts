@@ -214,6 +214,9 @@ export interface BrowserOpenRequest {
   readonly background?: boolean
   readonly url?: string
   readonly newTab?: boolean
+  readonly egress?: string
+  /** 仅用于新建空白标签后立即跳转的场景（如 L1 fetch 升级），供宿主按最终域名匹配默认 egress 规则。 */
+  readonly egressTargetUrl?: string
   readonly onCreated?: (sessionId: string) => void
 }
 
@@ -228,6 +231,7 @@ export interface BrowserSession {
   readonly url: string
   readonly title: string
   readonly epoch: number
+  readonly egress?: string
   readonly dialogGeneration?: number
   readonly dialogType?: 'alert' | 'confirm' | 'prompt' | 'beforeunload' | 'unknown'
   readonly navigation?: BrowserNavigationResponse
@@ -807,6 +811,7 @@ export interface BrowserFetchRequest {
   readonly batchId?: string
   readonly transport?: 'auto' | 'fetch' | 'tab'
   readonly method?: 'GET' | 'HEAD'
+  readonly egress?: string
   readonly readySelector?: string
   readonly readyText?: string
 }
@@ -818,6 +823,7 @@ export interface BrowserFetchPage {
   readonly status_unknown?: boolean
   readonly ok: boolean
   readonly transport_used: 'fetch' | 'tab' | 'tab_escalated'
+  readonly egress?: string
   readonly escalation_reason?: string
   readonly title?: string
   readonly contentType?: string
@@ -849,6 +855,7 @@ export interface BrowserFetchResource {
   readonly status?: number
   readonly status_unknown?: boolean
   readonly ok: boolean
+  readonly egress?: string
   readonly contentType?: string
   readonly text?: string
   readonly base64?: string

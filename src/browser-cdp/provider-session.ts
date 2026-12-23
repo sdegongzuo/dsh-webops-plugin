@@ -33,6 +33,7 @@ export interface SessionState {
   readonly dirty: SessionDirtyTracker
   url: string
   title: string
+  readonly egress?: string
   navigation?: BrowserNavigationResponse
   lastFullObservationUrl?: string
   takeover: boolean

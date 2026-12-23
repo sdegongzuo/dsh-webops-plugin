@@ -687,6 +687,10 @@ export class ScriptSessions {
           const readyText = opts['readyText']
           if (readyText !== undefined && typeof readyText !== 'string')
             return invalid('ops.fetch readyText must be a string')
+          const rawEgress = opts['egress']
+          if (rawEgress !== undefined && (typeof rawEgress !== 'string' || rawEgress.trim() === ''))
+            return invalid('ops.fetch egress must be a non-empty string')
+          const egress = typeof rawEgress === 'string' ? rawEgress.trim() : undefined
           const positive = (name: string): number | undefined => {
             const value = opts[name]
             if (value === undefined) return undefined
@@ -714,6 +718,7 @@ export class ScriptSessions {
             ...(timeoutMs !== undefined ? { timeoutMs } : {}),
             ...(concurrency !== undefined ? { concurrency } : {}),
             ...(transport !== undefined ? { transport: transport as 'auto' | 'fetch' | 'tab' } : {}),
+            ...(egress !== undefined ? { egress } : {}),
             ...(readySelector !== undefined ? { readySelector } : {}),
             ...(readyText !== undefined ? { readyText } : {}),
             batchId: `${fetchBatchPrefix}:${++fetchSeq}`,

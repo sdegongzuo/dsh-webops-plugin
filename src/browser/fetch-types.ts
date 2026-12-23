@@ -31,6 +31,7 @@ export interface FetchResourcesRequest {
   readonly maxBytes?: number
   readonly timeoutMs?: number
   readonly method?: 'GET' | 'HEAD'
+  readonly egress?: string
 }
 
 export const FETCH_DEFAULT_MAX_BYTES = 500_000

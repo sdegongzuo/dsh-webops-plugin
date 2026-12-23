@@ -1,4 +1,4 @@
-import { CdpConnection, type CdpTarget, type CdpTransport, type CdpVersion, type CdpWindowInputCapability, type CdpWindowTicket } from '../browser-cdp/protocol.ts'
+import { CdpConnection, type CdpNewTabOptions, type CdpTarget, type CdpTransport, type CdpVersion, type CdpWindowInputCapability, type CdpWindowTicket } from '../browser-cdp/protocol.ts'
 import { ElectronWindowBridge, type BridgeControl, type BridgeDevTools, type BridgeOptions, type BridgeTabBar, type TabHostChannel, type TabCreatedListener, type GatewayElicitationAction, type GatewayElicitationPrompt } from './bridge.ts'
 import type { ControlHolder, ControlListener, TakeoverListener, TabOpenedListener } from './bridge.ts'
 import type { BrowserFetchResource } from '../browser/types.ts'
@@ -61,15 +61,22 @@ export class ElectronWindowTransport implements CdpTransport {
     }))
   }
 
-  async newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background = false): Promise<CdpTarget> {
+  async newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background = false, options?: CdpNewTabOptions): Promise<CdpTarget> {
     const bridge = await this.requireBridge()
-    const tab = await bridge.open(url, { keepAlive: this.keepAlive, foreground: !background, ...(ticket === undefined ? {} : { ticket }) })
+    const tab = await bridge.open(url, {
+      keepAlive: this.keepAlive,
+      foreground: !background,
+      ...(ticket === undefined ? {} : { ticket }),
+      ...(options?.egress === undefined ? {} : { egress: options.egress }),
+      ...(options?.targetUrl === undefined ? {} : { targetUrl: options.targetUrl }),
+    })
     return {
       id: tab.id,
       type: 'page',
       url: tab.url,
       title: tab.title,
       webSocketDebuggerUrl: tabHandle(tab.id),
+      ...(tab.egress === undefined ? {} : { egress: tab.egress }),
     }
   }
 

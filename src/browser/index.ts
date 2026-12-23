@@ -477,7 +477,7 @@ export class BrowserRuntime extends Service {
     const owner = this.requireCaller(caller)
     const provider = this.resolve()
     const target = normalizedUrl(request.url)
-    if (request.newTab !== true) {
+    if (request.newTab !== true && request.egress === undefined) {
       if (request.url !== undefined && target !== undefined && this.lease.listAvailable(provider.id).length > 0) {
         const idle = await this.claimIdleSameUrl(provider, owner, target, signal)
         if (idle !== undefined) return idle
@@ -1220,7 +1220,9 @@ export class BrowserRuntime extends Service {
                     pages[index] = failurePage(url, 'fetch', resource.error, { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 }, {
                       ...(resource.status !== undefined ? { status: resource.status } : {}),
                       ...(resource.status === undefined || resource.status_unknown === true ? { status_unknown: true } : {}),
+                      ...(resource.egress !== undefined ? { egress: resource.egress } : {}),
                       errorCode: resource.errorCode ?? 'L0_FETCH_FAILED',
+                      ...(resource.errorCode === 'BROWSER_INVALID_PARAMS' ? { retryable: false } : {}),
                     })
                     continue
                   }
@@ -1238,6 +1240,7 @@ export class BrowserRuntime extends Service {
                     ...(resource.status_unknown === true ? { status_unknown: true } : {}),
                     ok: resource.ok,
                     transport_used: 'fetch',
+                    ...(resource.egress !== undefined ? { egress: resource.egress } : {}),
                     ...(parsed?.title !== undefined ? { title: parsed.title } : {}),
                     ...(resource.contentType !== undefined ? { contentType: resource.contentType } : {}),
                     ...(parsed !== undefined ? { text: parsed.text } : {}),
@@ -1261,6 +1264,7 @@ export class BrowserRuntime extends Service {
                     pages[index] = transport === 'fetch'
                       ? failurePage(url, 'fetch', 'challenge page remained unresolved', base.timings_ms, {
                         errorCode: 'CHALLENGE_UNRESOLVED',
+                        ...(base.egress !== undefined ? { egress: base.egress } : {}),
                         ...(base.status === undefined ? { status_unknown: true } : { status: base.status }),
                         ...(base.title !== undefined ? { title: base.title } : {}),
                         ...(diagnostic !== undefined ? { diagnostic } : {}),
@@ -1270,6 +1274,7 @@ export class BrowserRuntime extends Service {
                     pages[index] = failurePage(url, 'fetch', statusOutcome.error ?? 'HTTP error', base.timings_ms, {
                       errorCode: statusOutcome.errorCode ?? 'HTTP_ERROR',
                       retryable: statusOutcome.retryable === true,
+                      ...(base.egress !== undefined ? { egress: base.egress } : {}),
                       ...(base.status === undefined ? {} : { status: base.status }),
                       ...(base.title !== undefined ? { title: base.title } : {}),
                       ...(diagnostic !== undefined ? { diagnostic } : {}),
@@ -1279,6 +1284,7 @@ export class BrowserRuntime extends Service {
                       ? { ...pageWithUnknown, status_unknown: true }
                       : failurePage(url, 'fetch', statusOutcome.error ?? 'HTTP status could not be observed', base.timings_ms, {
                         errorCode: 'HTTP_STATUS_UNKNOWN', retryable: true, status_unknown: true,
+                        ...(base.egress !== undefined ? { egress: base.egress } : {}),
                         ...(base.title !== undefined ? { title: base.title } : {}),
                         ...(diagnostic !== undefined ? { diagnostic } : {}),
                       })
@@ -1287,10 +1293,15 @@ export class BrowserRuntime extends Service {
                   }
                 } catch (error) {
                   if (effectiveSignal.aborted) break
+                  const invalidParam = error instanceof BrowserError && error.code === 'BROWSER_INVALID_PARAMS'
                   pages[index] = failurePage(url, 'fetch',
                     pageSig.timedOut() ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
                     { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
-                    { errorCode: pageSig.timedOut() ? 'FETCH_TIMEOUT' : 'L0_FETCH_FAILED', status_unknown: true })
+                    {
+                      errorCode: pageSig.timedOut() ? 'FETCH_TIMEOUT' : invalidParam ? 'BROWSER_INVALID_PARAMS' : 'L0_FETCH_FAILED',
+                      ...(invalidParam ? { retryable: false } : {}),
+                      status_unknown: true,
+                    })
                 } finally {
                   if (originGateHeld) l0Gate.release(origin, originHealthy)
                   pageSig.cleanup()
@@ -1345,6 +1356,8 @@ export class BrowserRuntime extends Service {
             let cursor = 0
             await Promise.all(Array.from({ length: workerCount }, async () => {
               let tabId: string | undefined
+              let tabOrigin: string | undefined
+              let tabEgress: string | undefined
               try {
                 for (;;) {
                   if (effectiveSignal.aborted) break
@@ -1369,22 +1382,36 @@ export class BrowserRuntime extends Service {
                       continue
                     }
                     ownerProbe = gateResult === 'probe'
+                    if (tabId !== undefined && request.egress === undefined && tabOrigin !== origin) {
+                      const previous = tabId
+                      tabId = undefined
+                      tabOrigin = undefined
+                      tabEgress = undefined
+                      await this.close(previous, owner)
+                    }
                     if (tabId === undefined) {
                       request.onDispatch?.()
                       const opened = await this.createAndRegister(provider, ownerId,
-                        { url: 'about:blank', background: true }, pageSig.signal)
+                        {
+                          url: 'about:blank',
+                          background: true,
+                          ...(request.egress !== undefined ? { egress: request.egress } : { egressTargetUrl: url }),
+                        }, pageSig.signal)
                       tabId = opened.id
+                      tabOrigin = origin
+                      tabEgress = opened.egress
                     }
                     const target = tabId
                     pages[index] = await this.withLease(target, owner, active => this.fetchViaTab(
                       active, target, url, maxBytes, pageSig.signal, owner, request,
-                      task.escalated, task.reason, queue,
+                      task.escalated, task.reason, queue, tabEgress,
                     ), pageSig.signal)
                   } catch (error) {
                     if (effectiveSignal.aborted) break
                     const timedOut = pageSig.timedOut()
                     const challengeUnresolved = error instanceof BrowserError
                       && error.code === 'BROWSER_CHALLENGE_UNRESOLVED'
+                    const invalidParam = error instanceof BrowserError && error.code === 'BROWSER_INVALID_PARAMS'
                     if (challengeUnresolved) {
                       originHealthy = false
                       gate.pause(origin)
@@ -1395,9 +1422,12 @@ export class BrowserRuntime extends Service {
                       { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
                       {
                         ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
+                        ...(tabEgress !== undefined ? { egress: tabEgress } : {}),
                         errorCode: challengeUnresolved ? 'CHALLENGE_UNRESOLVED'
                           : timedOut ? 'FETCH_TIMEOUT'
-                            : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
+                            : invalidParam ? 'BROWSER_INVALID_PARAMS'
+                              : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
+                        ...(invalidParam ? { retryable: false } : {}),
                         ...(error instanceof BrowserError && error.status !== undefined ? { status: error.status } : {}),
                         ...(error instanceof BrowserError && error.status !== undefined ? {} : { status_unknown: true }),
                       })
@@ -1475,10 +1505,14 @@ export class BrowserRuntime extends Service {
     escalated: boolean,
     reason: string | undefined,
     queueMs: number,
+    egress?: string,
   ): Promise<BrowserFetchPage> {
     const timeoutMs = clampFetchTimeoutMs(request.timeoutMs)
     const transportUsed = escalated ? 'tab_escalated' : 'tab'
-    const extra = reason !== undefined ? { escalation_reason: reason } : {}
+    const extra = {
+      ...(reason !== undefined ? { escalation_reason: reason } : {}),
+      ...(egress !== undefined ? { egress } : {}),
+    }
     const navStarted = Date.now()
     let session: BrowserSession
     try {

@@ -11,6 +11,12 @@ export interface CdpTarget {
   readonly url: string
   readonly title: string
   readonly webSocketDebuggerUrl: string
+  readonly egress?: string
+}
+
+export interface CdpNewTabOptions {
+  readonly egress?: string
+  readonly targetUrl?: string
 }
 
 export interface CdpVersion {
@@ -36,7 +42,7 @@ export interface CdpTransport {
   projectTyping?(targetId: string, objectId: string): Promise<void>
   version(signal?: AbortSignal): Promise<CdpVersion>
   list(signal?: AbortSignal): Promise<readonly CdpTarget[]>
-  newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background?: boolean): Promise<CdpTarget>
+  newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background?: boolean, options?: CdpNewTabOptions): Promise<CdpTarget>
   closeTarget(targetId: string, signal?: AbortSignal): Promise<void>
   connect(webSocketDebuggerUrl: string, signal?: AbortSignal): Promise<CdpConnection>
   activateTarget?(targetId: string, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<void>
@@ -399,7 +405,10 @@ export class HttpCdpTransport implements CdpTransport {
     return body.filter(isCdpTarget).map(entry => this.toTarget(entry))
   }
 
-  async newTab(url: string, signal?: AbortSignal, _ticket?: CdpWindowTicket, background = false): Promise<CdpTarget> {
+  async newTab(url: string, signal?: AbortSignal, _ticket?: CdpWindowTicket, background = false, options?: CdpNewTabOptions): Promise<CdpTarget> {
+    if (options?.egress !== undefined) {
+      throw new BrowserError('外部 CDP 浏览器暂不支持按请求切换 egress 代理（仅 Electron 内置浏览器支持）', 'BROWSER_NOT_IMPLEMENTED')
+    }
     if (background) {
       const version = await this.version(signal)
       const browser = await this.connect(version.webSocketDebuggerUrl, signal)

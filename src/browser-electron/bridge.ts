@@ -24,6 +24,7 @@ export interface BridgeTab {
   readonly url: string
   readonly title: string
   readonly active: boolean
+  readonly egress?: string
 }
 
 export interface BridgeOptions {
@@ -405,21 +406,34 @@ export class ElectronWindowBridge implements TabHostChannel {
 
   async open(
     url: string,
-    options: { readonly keepAlive?: boolean; readonly foreground?: boolean; readonly ticket?: InputTicket } = {},
+    options: { readonly keepAlive?: boolean; readonly foreground?: boolean; readonly ticket?: InputTicket; readonly egress?: string; readonly targetUrl?: string } = {},
   ): Promise<BridgeTab> {
-    const response = await this.request({
-      op: 'open',
-      url,
-      ...this.windowSize === undefined ? {} : { size: this.windowSize },
-      ...this.keepAlive || options.keepAlive === true ? { keepAlive: true } : {},
-      ...options.foreground === false ? { foreground: false } : {},
-      ...options.ticket === undefined ? {} : { ticket: options.ticket },
-    })
+    let response: Record<string, unknown>
+    try {
+      response = await this.request({
+        op: 'open',
+        url,
+        ...this.windowSize === undefined ? {} : { size: this.windowSize },
+        ...this.keepAlive || options.keepAlive === true ? { keepAlive: true } : {},
+        ...options.foreground === false ? { foreground: false } : {},
+        ...options.ticket === undefined ? {} : { ticket: options.ticket },
+        ...options.egress === undefined ? {} : { egress: options.egress },
+        ...options.targetUrl === undefined ? {} : { targetUrl: options.targetUrl },
+      })
+    } catch (error) {
+      if (error instanceof BridgeError && error.code === 'BROWSER_INVALID_PARAMS') {
+        throw new BrowserError(error.message, 'BROWSER_INVALID_PARAMS', {
+          dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never',
+        })
+      }
+      throw error
+    }
     return {
       id: String(response['tabId']),
       url: typeof response['url'] === 'string' ? response['url'] : url,
       title: typeof response['title'] === 'string' ? response['title'] : '',
       active: response['foreground'] === false ? false : true,
+      ...(typeof response['egress'] === 'string' ? { egress: response['egress'] } : {}),
     }
   }
 
@@ -493,14 +507,25 @@ export class ElectronWindowBridge implements TabHostChannel {
   }
 
   async fetchResources(request: FetchResourcesRequest): Promise<readonly BrowserFetchResource[]> {
-    const response = await this.request({
-      op: 'fetch',
-      urls: [...request.urls],
-      ...(request.headers !== undefined ? { headers: request.headers } : {}),
-      ...(request.maxBytes !== undefined ? { maxBytes: request.maxBytes } : {}),
-      ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
-      ...(request.method !== undefined ? { method: request.method } : {}),
-    })
+    let response: Record<string, unknown>
+    try {
+      response = await this.request({
+        op: 'fetch',
+        urls: [...request.urls],
+        ...(request.headers !== undefined ? { headers: request.headers } : {}),
+        ...(request.maxBytes !== undefined ? { maxBytes: request.maxBytes } : {}),
+        ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+        ...(request.method !== undefined ? { method: request.method } : {}),
+        ...(request.egress !== undefined ? { egress: request.egress } : {}),
+      })
+    } catch (error) {
+      if (error instanceof BridgeError && error.code === 'BROWSER_INVALID_PARAMS') {
+        throw new BrowserError(error.message, 'BROWSER_INVALID_PARAMS', {
+          dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never',
+        })
+      }
+      throw error
+    }
     const results = response['results']
     return Array.isArray(results) ? results as BrowserFetchResource[] : []
   }
@@ -789,9 +814,12 @@ export class ElectronWindowBridge implements TabHostChannel {
       const payload = error as { message?: unknown; code?: unknown; timeoutMs?: unknown; method?: unknown }
       const detail = payload.message
       const timedOut = payload.code === 'CDP_COMMAND_TIMEOUT'
+      const code = timedOut
+        ? 'CDP_COMMAND_TIMEOUT'
+        : payload.code === 'BROWSER_INVALID_PARAMS' ? 'BROWSER_INVALID_PARAMS' : 'BRIDGE_COMMAND_FAILED'
       entry.reject(new BridgeError(
         typeof detail === 'string' ? detail : 'window host reported an error',
-        timedOut ? 'CDP_COMMAND_TIMEOUT' : 'BRIDGE_COMMAND_FAILED',
+        code,
         {
           ...(timedOut && typeof payload.timeoutMs === 'number' ? { timeoutMs: payload.timeoutMs } : {}),
           ...(timedOut && typeof payload.method === 'string' ? { method: payload.method } : {}),

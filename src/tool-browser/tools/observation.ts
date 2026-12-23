@@ -605,6 +605,10 @@ export function registerNavigate(
       new_tab: {
         type: 'boolean',
       },
+      egress: {
+        type: 'string',
+        description: 'Optional egress override when opening a new tab after default routing is blocked (e.g. "direct", "system", or a configured profile). Leave unset normally.',
+      },
       observe: {
         type: 'boolean',
       },
@@ -629,6 +633,15 @@ export function registerNavigate(
       const url = args.url === undefined ? undefined : String(args.url)
       const history = args.history === undefined ? undefined : String(args.history)
       const newTab = args.new_tab === true
+      const rawEgress = args.egress
+      const egress = typeof rawEgress === 'string' && rawEgress.trim() !== '' ? rawEgress.trim() : undefined
+      if (rawEgress !== undefined && egress === undefined) {
+        throw new BrowserError(
+          'egress 必须是非空字符串（例如 "direct"、"system" 或已配置的代理名称）。未派发任何浏览器操作。',
+          'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+        )
+      }
       const section = args.section === undefined ? undefined : String(args.section)
       const effectiveView: 'outline' | 'content' | undefined =
         args.view === 'content' || (args.view === undefined && section !== undefined)
@@ -647,6 +660,7 @@ export function registerNavigate(
           {
             ...url !== undefined ? { url } : {},
             ...newTab ? { newTab: true } : {},
+            ...egress !== undefined ? { egress } : {},
           },
           callerOf(exec),
           exec.signal,
@@ -656,6 +670,13 @@ export function registerNavigate(
         const base = { ...toSessionOutput(session), ...(card ? { quick_ref: card } : {}) }
         if (!observe) return base as never
         return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, effectiveView, section)) as never
+      }
+      if (egress !== undefined) {
+        throw new BrowserError(
+          'egress 仅在打开新标签时生效；如需切换出口重试，请省略 session_id（可同时传 new_tab=true）。未派发任何浏览器操作。',
+          'BROWSER_INVALID_PARAMS',
+          { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+        )
       }
       if (!enabled.navigate) {
         throw new BrowserError(
