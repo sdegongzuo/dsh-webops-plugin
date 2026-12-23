@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "cc18fa560a3cc70be0317d7e871371e24bfc947adfaedc5ca172aabaa229e747",
+  "schemaHash": "5a8082845d45e226d79e98c02a14f314bbdc3fa09e700c0ab0e6b6adc4cb1566",
   "warnings": [],
   "tools": [
     {
@@ -92,6 +92,10 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "new_tab": {
             "type": "boolean"
+          },
+          "egress": {
+            "type": "string",
+            "description": "Optional egress override when opening a new tab after default routing is blocked (e.g. \"direct\", \"system\", or a configured profile). Leave unset normally."
           },
           "observe": {
             "type": "boolean"
