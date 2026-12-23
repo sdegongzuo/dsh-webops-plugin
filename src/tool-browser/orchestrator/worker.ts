@@ -151,6 +151,17 @@ const bootstrap = String.raw`
 
 type SourceEdit = { start: number; end: number; text: string; order: number }
 
+// ops.query 的回调会被 toString 后在页面上下文单独执行，不能携带宿主侧的 __thrown 插桩代码。
+function isQueryCall(node: Node & Record<string, unknown>): boolean {
+  if (node.type !== 'CallExpression') return false
+  const callee = node['callee'] as (Node & Record<string, unknown>) | undefined
+  if (!callee || callee.type !== 'MemberExpression' || callee['computed'] === true) return false
+  const object = callee['object'] as (Node & Record<string, unknown>) | undefined
+  const property = callee['property'] as (Node & Record<string, unknown>) | undefined
+  return object?.type === 'Identifier' && object['name'] === 'ops'
+    && property?.type === 'Identifier' && property['name'] === 'query'
+}
+
 function collectEdits(source: string, root: Node): SourceEdit[] {
   const edits: SourceEdit[] = []
   const visit = (value: unknown): void => {
@@ -169,7 +180,12 @@ function collectEdits(source: string, root: Node): SourceEdit[] {
     for (const key of Object.keys(node)) {
       if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue
       const child = node[key]
-      if (Array.isArray(child)) for (const item of child) visit(item)
+      if (Array.isArray(child)) {
+        for (let index = 0; index < child.length; index++) {
+          if (key === 'arguments' && index === 0 && isQueryCall(node)) continue
+          visit(child[index])
+        }
+      }
       else visit(child)
     }
   }

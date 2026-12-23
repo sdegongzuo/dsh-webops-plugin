@@ -105,3 +105,22 @@ it('try/finally 中 throw 后 await 的点击仍被阻断', async () => {
   })).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
   expect(clicks).toEqual([])
 })
+
+it('ops.query 回调内嵌 try/catch 不被注入宿主 __thrown 引用', async () => {
+  const callback = 'function () { try { return 1 } catch (e) { return 2 } }'
+  const code = `const x = await ops.query(${callback}); return x`
+  expect(instrumentScript(code)).toBe(code)
+  expect(instrumentScript(code)).not.toContain('__priorFailure')
+  let received = ''
+  const result = await runScript({ ...options, code,
+    async call(op, args) {
+      if (op === 'query') {
+        received = String(args[0])
+        return 1
+      }
+      return 1
+    },
+  })
+  expect(result.text).toBe('1')
+  expect(received).toBe(callback)
+})
