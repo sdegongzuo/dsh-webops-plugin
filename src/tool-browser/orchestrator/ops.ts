@@ -15,7 +15,9 @@ import { readData } from './data.ts'
 import { runScript } from './run.ts'
 
 function invalid(message: string): never {
-  throw new BrowserError(message, 'BROWSER_EXECUTE_SCRIPT_ERROR')
+  throw new BrowserError(message, 'BROWSER_EXECUTE_SCRIPT_ERROR', {
+    dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never',
+  })
 }
 function string(value: unknown): string {
   return typeof value === 'string' ? value : invalid('Expected a string argument')
@@ -577,7 +579,7 @@ export class ScriptSessions {
     }
     const result = await runScript({
       code, timeout, signal, maxOps, assertHeld,
-      call: async (op,args,stepSignal,log,sessionId = main) => {
+      call: async (op,args,stepSignal,log,sessionId = main,markDispatched = () => {}) => {
         const currentStep = (this.steps.get(main) ?? 0) + 1
         this.steps.set(main, currentStep)
         audit.op(op)
@@ -600,7 +602,7 @@ export class ScriptSessions {
               headers[key] = value
             }
           }
-          const transport = opts['transport'] ?? (opts['channel'] === 'l1' ? 'tab' : opts['channel'] === 'l0' ? 'fetch' : opts['channel'])
+          const transport = opts['transport']
           if (transport !== undefined && transport !== 'auto' && transport !== 'fetch' && transport !== 'tab')
             return invalid('ops.fetch transport must be auto, fetch or tab')
           const readySelector = opts['readySelector']
@@ -626,6 +628,7 @@ export class ScriptSessions {
             if (!/^https?:\/\//i.test(url)) throw new BrowserError('ops.fetch only supports http(s) URLs', 'BROWSER_EXECUTE_POLICY_BLOCKED')
             return url
           })
+          markDispatched()
           const fetched = await browser.fetch({
             sessionId, urls,
             ...(headers !== undefined ? { headers } : {}),
@@ -642,8 +645,10 @@ export class ScriptSessions {
         }
         if (group && this.config[group] === false)
           throw new BrowserError(group + ' disabled', 'BROWSER_EXECUTE_POLICY_BLOCKED')
-        if (group === 'network' || group === 'console')
+        if (group === 'network' || group === 'console') {
+          markDispatched()
           return readData(browser,caller,sessionId,op,args,stepSignal,assertHeld,this.files,main,audit)
+        }
         if (op === 'screenshot' || op.startsWith('download.')) {
           const shot = op === 'screenshot'
           if (this.config[shot ? 'screenshot' : 'download'] === false)
@@ -658,6 +663,7 @@ export class ScriptSessions {
             return file
           }
           if (shot) {
+            markDispatched()
             const result = await browser.observe({kind:'screenshot',sessionId,
               ...(opts['ref'] === undefined ? {} : {ref:string(opts['ref'])})},caller,stepSignal)
             if (result.kind !== 'screenshot') return invalid('Screenshot unavailable')
@@ -666,6 +672,7 @@ export class ScriptSessions {
           if (op === 'download.begin') {
             if (pending.has(sessionId)) throw new BrowserError('Overlapping triggers','BROWSER_TAB_BUSY')
             const trigger = {token:++token,download:true}
+            markDispatched()
             const capture = await browser.scriptDownload(sessionId,caller,trigger,stepSignal)
             pending.set(sessionId,Object.assign(trigger,{capture}))
             return token
@@ -701,6 +708,7 @@ export class ScriptSessions {
             if (op === 'popup.cancel') return
             if (!trigger.dispatched || !trigger.before)
               throw new BrowserError('Popup trigger must send input on this tab', 'BROWSER_INVALID_PARAMS')
+            markDispatched()
             for (;;) {
               assertHeld()
               const ids = await browser.scriptPopups(sessionId,caller,trigger.before,stepSignal)
@@ -750,6 +758,7 @@ export class ScriptSessions {
           if (closing) {
             if (scope.users) return invalid('Tab is still in use')
             derived.delete(target)
+            markDispatched()
             await browser.tabs({kind:'close',sessionId:target},caller,stepSignal)
           }
           return
@@ -782,6 +791,7 @@ export class ScriptSessions {
               return invalid('ops.navigate history must be back, forward or reload')
             navReq = { sessionId, history }
           }
+          markDispatched()
           const session = await browser.navigate(navReq, caller, stepSignal)
           assertHeld()
           update({ epoch: session.epoch, url: session.url, title: session.title, navigated: true })
@@ -806,6 +816,7 @@ export class ScriptSessions {
         if (op === 'snapshot') {
           const opts = record(a)
           const ref = opts['regionRef']
+          markDispatched()
           const snap = await browser.observe({ kind: 'snapshot', sessionId,
             ...(ref ? { region: { ref: string(ref) } } : {}),
             ...(opts['geometry'] === true ? { geometry: true } : {}) }, caller, stepSignal)
@@ -833,6 +844,7 @@ export class ScriptSessions {
           const body = 'return (' + fn + ')(JSON.parse(' + JSON.stringify(JSON.stringify(b)) + '),{toRef,queryDeep,log})'
           const error = compileFailure(body, false)
           if (error) return invalid(error)
+          markDispatched()
           const raw = await browser.execute({ sessionId, method: 'Runtime.evaluate', timeoutMs, webpageEnvelope: true, webpageQuery: true,
             ...(frame ? { webpageFrameId: string(frame) } : {}),
             params: { expression: wrapExecuteFunctionBody(body, { timeoutMs, marker: createExecuteMarker() }) } }, caller, stepSignal, pending.get(sessionId))
@@ -846,6 +858,7 @@ export class ScriptSessions {
           return envelope.value
         }
         if (op === 'press' && record(b)['ref'] === undefined) {
+          markDispatched()
           const raw = await browser.execute({
             sessionId, method:'Runtime.evaluate', webpageEnvelope:true, webpageQuery:true,
             params:{expression:wrapExecuteFunctionBody('return toRef(document.activeElement, {mint:true})')},
@@ -854,6 +867,7 @@ export class ScriptSessions {
           update(raw)
           args[1] = { ...record(b), ref: string(unwrapExecuteEnvelope(raw.value).value) }
         }
+        if (op !== 'wait') markDispatched()
         const outcome = await browser.mutate(mutation(sessionId,op,args), caller, stepSignal, pending.get(sessionId))
         assertHeld()
         update(outcome)

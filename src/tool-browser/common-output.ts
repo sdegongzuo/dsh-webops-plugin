@@ -16,12 +16,13 @@ export interface SessionOutput {
 }
 
 const BASE_TOOL_SIGNATURES: Readonly<Record<string, string>> = Object.freeze({
-  webpage_snapshot: 'webpage_snapshot({session_id, region_ref?, region_viewport?, region_tail?, max_lines?}) — accessibility outline & refs',
-  webpage_mouse: 'webpage_mouse({session_id, action:"click"|"hover"|"drag"|"hold"|"scroll", ref?, button?, click_count?, to_ref?, delta_x?, delta_y?, duration_ms?, observe?, wait_text?, timeout_ms?, region_ref?})',
-  webpage_touch: 'webpage_touch({session_id, action:"tap"|"long_press"|"swipe", ref, to_ref?, delta_x?, delta_y?, duration_ms?, observe?, wait_text?, timeout_ms?, region_ref?}) — trusted touch (pointerType=touch)',
-  webpage_input: 'webpage_input({session_id, action:"fill"|"compose"|"press"|"select", ref, value?, key?, steps?, cancel?, observe?, wait_text?, timeout_ms?, region_ref?}) — compose uses IME (steps progressive, cancel keeps text); observe/wait_text supported for fill/select/press/compose',
-  webpage_wait: 'webpage_wait({session_id, text?|time_ms?|ref?|url?|until:"stable", ref_state?, timeout_ms?(1-30000), region_ref?, region_tail?}) — always returns observation; use text (not wait_text), time_ms (not duration_ms/timeout_ms)',
-  webpage_execute: 'webpage_execute({session_id, code, mode?, ref?, frame_id?, timeout_ms?, export_as?})；result_id 配 code 查询 data 或配 offset 续读。help="script" 查看 SDK。',
+  webpage_navigate: 'webpage_navigate({session_id?, url?, history?, new_tab?, observe?, view?, section?}) — open/reuse/navigate',
+  webpage_snapshot: 'webpage_snapshot({session_id, view?, section?, region?, query?, read?, inspect_ref?, wait?}) — accessibility outline & refs / cached read',
+  webpage_interact: 'webpage_interact({session_id, action, ref?, ...}) — unified click/hover/drag/hold/touch/fill/compose/press/scroll/wait',
+  webpage_tabs: 'webpage_tabs({action, session_id?, session_ids?, ...}) — manage owned tabs',
+  webpage_debug: 'webpage_debug({session_id, action, ...}) — console, network, screenshot, dialog',
+  webpage_file: 'webpage_file({session_id, action, ...}) — upload and download',
+  webpage_execute: 'webpage_execute({session_id, code?, mode?, result_id?, offset?, limit?, export_as?, help?}) — page DOM reads or script loops; help="script" 查看 SDK。',
 })
 
 export function formatUnlockedBaseTools(unlocked?: readonly string[]): string {

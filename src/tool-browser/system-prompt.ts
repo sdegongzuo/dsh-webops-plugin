@@ -78,8 +78,8 @@ export function registerSystemPrompt(
         lines.push('webpage_navigate：省略 session_id 开/复用标签（new_tab=true 保留其他标签）；session_id+url|history 导航/前进后退/刷新。只读页用 view="content" 或 section；需要点击/展开/填表先 observe:true 拿 outline/refs。导航后旧 refs 失效。')
       }
       if (visible('webpage_snapshot')) {
-        lines.push('webpage_snapshot 统一只读：默认 outline/refs，view="content" 读正文；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；read 分片（offset/limit 或 start_line/end_line）读缓存且不派发浏览器操作；inspect_ref 查实时几何/可见性（可 scroll/highlight）；wait 等 text/ref_state/url/until="stable"/time_ms。区域快照（region/region_ref/region_viewport/region_tail/region_box）保留其他 refs。导航、全页快照、claim 会使旧 refs 失效；BROWSER_STALE_REF 错误可能附新快照，直接使用其 refs，勿重试旧 ref。首次/写操作前需全页观察；BROWSER_HUMAN_HOLDING 时停止并回报进度。')
-        lines.push('长页优先复用已知 refs；find 只在最新缓存内搜索，区域零命中不代表不存在。缓存可 read 分片续读；truncated=true 才提高 max_lines。')
+        lines.push('webpage_snapshot 统一只读：默认 outline/refs，view="content" 读正文；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；read 分片（offset/limit 或 start_line/end_line）读缓存且不派发浏览器操作；inspect_ref 查实时几何/可见性；wait 等 text/ref_state/url/until="stable"/time_ms。区域快照（region: ref/viewport/tail/{x,y,width,height}）保留其他 refs。导航、全页快照、claim 会使旧 refs 失效；BROWSER_STALE_REF 错误可能附新快照，直接使用其 refs，勿重试旧 ref。首次/写操作前需全页观察；BROWSER_HUMAN_HOLDING 时停止并回报进度。')
+        lines.push('长页优先复用已知 refs；find 只在最新缓存内搜索，区域零命中不代表不存在。缓存可 read 分片续读；truncated=true 时用 read/region 继续。')
       }
       if (visible('webpage_interact')) {
         lines.push('webpage_interact 统一交互：鼠标 click/hover/drag/hold/scroll、输入 fill/select/press/compose、触摸 tap/long_press/swipe、wait。共享 session_id/action/ref/observe/wait_text/timeout_ms/region_ref；动作后内置被动收敛等待。已知本轮独有完成文本时可一次调用同时提交并局部观察（wait_text + region_ref）；未知时用 observe:true。完成标记必须属于当前轮，不能使用此前已有文本；stable/URL/输入清空不证明业务完成；completion 标 verified/unverified。scroll 不接受 observe。搜索框自动补全：fill 后在同一 ref 上 press Enter；compose 输入非空 IME 文本。')

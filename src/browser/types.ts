@@ -44,6 +44,7 @@ export type BrowserErrorCode =
   | 'BROWSER_EXECUTE_RESULT_TOO_LARGE'
   | 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE'
   | 'BROWSER_EXECUTE_RESULT_EXPIRED'
+  | 'BROWSER_EXECUTE_OUTPUT_LIMIT'
   | 'BROWSER_EXECUTE_SCRIPT_ERROR'
   | 'BROWSER_EXECUTE_TARGET_UNSUPPORTED'
   | 'BROWSER_EXECUTE_TIMEOUT'
@@ -146,6 +147,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_EXECUTE_RESULT_TOO_LARGE: 'Filter or aggregate the data before returning it.',
   BROWSER_EXECUTE_RESULT_UNSERIALIZABLE: 'the message shows which case this is: when it names a $ field path, fix that field or give it a fallback with ?? null; when it reports a DOM node, a function, an empty object or an unawaited Promise crossing the bridge, return a primitive or a JSON string of the fields you need instead.',
   BROWSER_EXECUTE_RESULT_EXPIRED: 'check result_id and session_id; an expired result cannot be recovered. Do not repeat potentially mutating code without inspecting current page state.',
+  BROWSER_EXECUTE_OUTPUT_LIMIT: 'return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.',
   BROWSER_EXECUTE_SCRIPT_ERROR: 'fix the reported JavaScript syntax or runtime error; the function body is not automatically retried.',
   BROWSER_EXECUTE_TARGET_UNSUPPORTED: 'if using ref, pass an Element from the current main document of the latest snapshot; if using frame_id, refresh webpage_snapshot and choose a listed frame_id (or open the frame URL in a tab).',
   BROWSER_EXECUTE_TIMEOUT: 'if the message confirms the function body was not dispatched, nothing ran and you may retry after checking the ref; otherwise inspect the page state before retrying because the result is unconfirmed and page code may still finish.',
@@ -777,7 +779,6 @@ export interface BrowserFetchRequest {
   readonly concurrency?: number
   readonly batchId?: string
   readonly transport?: 'auto' | 'fetch' | 'tab'
-  readonly channel?: 'auto' | 'l0' | 'l1'
   readonly method?: 'GET' | 'HEAD'
   readonly readySelector?: string
   readonly readyText?: string

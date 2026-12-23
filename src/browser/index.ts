@@ -6,7 +6,8 @@ import { TabLeaseRegistry } from './lease.ts'
 import { attachRefRecovery } from './ref-recovery.ts'
 import { TabCallQueue } from './tab-call-queue.ts'
 import { setTimeout as delay } from 'node:timers/promises'
-import { parseFetchBody } from './fetch-parse.ts'
+import { parseFetchBody, parseSnapshotFetchBody } from './fetch-parse.ts'
+import { clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
 import type { TabLeaseReleaseListener } from './lease.ts'
 import type {
   BrowserCaller,
@@ -215,7 +216,7 @@ const CHALLENGE_PATTERN = /\b(?:captcha|verify you are human|i am not a robot|cf
 const ESCALATE_STATUSES = new Set([401, 403, 429, 503])
 
 function fetchEscalationReason(page: BrowserFetchPage, method: BrowserFetchRequest['method']): string | undefined {
-  if (page.error !== undefined) return 'l0_error'
+  if (page.error !== undefined) return undefined
   if (page.status !== undefined && ESCALATE_STATUSES.has(page.status) && CHALLENGE_PATTERN.test((page.text ?? '').slice(0, 6000))) {
     return `http_${page.status}_challenge`
   }
@@ -307,6 +308,7 @@ export class BrowserRuntime extends Service {
   private readonly reuseOwnTabOnOpen: boolean
   private readonly maxOwnedTabs: number
   private readonly maxIdleTabs: number
+  private readonly fetchTabReservations = new Map<string, number>()
 
   constructor(ctx: Context, config: BrowserRuntimeConfig = {}) {
     super(ctx, 'browser')
@@ -478,9 +480,10 @@ export class BrowserRuntime extends Service {
       }
     }
     const held = this.lease.listHeld(provider.id, owner.ownerId)
-    if (held.length >= this.maxOwnedTabs) {
+    const reserved = this.fetchTabReservations.get(`${provider.id}:${owner.ownerId}`) ?? 0
+    if (held.length + reserved >= this.maxOwnedTabs) {
       throw new BrowserError(
-        `cannot open a new tab: this conversation already holds ${String(held.length)} controlled tabs `
+        `cannot open a new tab: this conversation already holds ${String(held.length + reserved)} controlled tabs `
         + `(hard limit ${String(this.maxOwnedTabs)}). Close the ones you no longer need — `
         + `session_id=${held.map(tab => tab.targetId).join(', ')} — with webpage_tabs(action=close, session_id=…), `
         + 'or use webpage_navigate on an existing tab instead. Retrying this open will fail the same way.',
@@ -1092,11 +1095,12 @@ export class BrowserRuntime extends Service {
         }
         return parsed.href
       })
-      const maxBytes = Math.max(1, Math.min(2_000_000, Math.floor(request.maxBytes ?? 500_000)))
-      const timeoutMs = Math.max(1, Math.min(30_000, Math.floor(request.timeoutMs ?? 15_000)))
-      const transport = request.transport ?? (request.channel === 'l1' ? 'tab' : request.channel === 'l0' ? 'fetch' : 'auto')
-      const l0Concurrency = Math.max(1, Math.min(8, Math.floor(request.concurrency ?? 6)))
-      const l1Concurrency = Math.max(1, Math.min(8, Math.floor(request.concurrency ?? 3)))
+      const maxBytes = clampFetchMaxBytes(request.maxBytes)
+      const timeoutMs = clampFetchTimeoutMs(request.timeoutMs)
+      const transport = request.transport ?? 'auto'
+      const l0Concurrency = clampFetchConcurrency(request.concurrency, 6)
+      const l1Concurrency = clampFetchConcurrency(request.concurrency, 3)
+      const reservationKey = `${provider.id}:${ownerId}`
       const batchId = request.batchId ?? `fetch:${ownerId}:${++this.fetchSeq}`
       const batch = { sessionId: request.sessionId, providerId: provider.id, controller: new AbortController(), tabs: new Set<string>() }
       this.fetchBatches.set(batchId, batch)
@@ -1214,53 +1218,75 @@ export class BrowserRuntime extends Service {
           if (task.escalated) pages[task.index] = undefined
         }
         if (upgrade.length > 0 && !effectiveSignal.aborted) {
-          const queuedAt = Date.now()
-          let cursor = 0
-          const workerCount = Math.min(l1Concurrency, upgrade.length)
-          await Promise.all(Array.from({ length: workerCount }, async () => {
-            let tabId: string | undefined
-            try {
-              for (;;) {
-                if (effectiveSignal.aborted) break
-                const slot = cursor++
-                if (slot >= upgrade.length) break
-                const task = upgrade[slot]!
-                const index = task.index
-                const url = urls[index]!
-                const started = Date.now()
-                const queue = started - queuedAt
-                const pageSig = perPageSignal(effectiveSignal, timeoutMs)
-                try {
-                  if (tabId === undefined) {
-                    const opened = await abortable(provider.open({ url: 'about:blank' }, pageSig.signal), pageSig.signal)
-                    tabId = opened.id
-                    batch.tabs.add(tabId)
-                  }
-                  pages[index] = await this.fetchViaTab(
-                    provider, tabId, url, maxBytes, pageSig.signal, owner, request,
-                    task.escalated, task.reason, queue,
-                  )
-                } catch (error) {
-                  if (effectiveSignal.aborted) break
-                  const timedOut = pageSig.timedOut()
-                  pages[index] = failurePage(url, task.escalated ? 'tab_escalated' : 'tab',
-                    timedOut ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
-                    { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
-                    {
-                      ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
-                      errorCode: timedOut ? 'FETCH_TIMEOUT' : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
-                    })
-                } finally {
-                  pageSig.cleanup()
-                }
-              }
-            } finally {
-              if (tabId !== undefined) {
-                batch.tabs.delete(tabId)
-                await provider.close(tabId).catch(() => undefined)
-              }
+          const heldCount = this.lease.listHeld(provider.id, ownerId).length
+          const reserved = this.fetchTabReservations.get(reservationKey) ?? 0
+          const capacity = Math.max(0, this.maxOwnedTabs - heldCount - reserved)
+          const workerCount = Math.min(l1Concurrency, upgrade.length, capacity)
+          if (workerCount === 0) {
+            for (const task of upgrade) {
+              const index = task.index
+              pages[index] = failurePage(urls[index]!, task.escalated ? 'tab_escalated' : 'tab',
+                `cannot open an L1 fetch tab: this conversation already holds ${String(heldCount + reserved)} controlled tabs (hard limit ${String(this.maxOwnedTabs)})`,
+                { ...zeroTimings }, {
+                  ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
+                  errorCode: 'BROWSER_TOO_MANY_TABS',
+                })
             }
-          }))
+          } else {
+            const queuedAt = Date.now()
+            let cursor = 0
+            this.fetchTabReservations.set(reservationKey, reserved + workerCount)
+            try {
+              await Promise.all(Array.from({ length: workerCount }, async () => {
+                let tabId: string | undefined
+                try {
+                  for (;;) {
+                    if (effectiveSignal.aborted) break
+                    const slot = cursor++
+                    if (slot >= upgrade.length) break
+                    const task = upgrade[slot]!
+                    const index = task.index
+                    const url = urls[index]!
+                    const started = Date.now()
+                    const queue = started - queuedAt
+                    const pageSig = perPageSignal(effectiveSignal, timeoutMs)
+                    try {
+                      if (tabId === undefined) {
+                        const opened = await abortable(provider.open({ url: 'about:blank' }, pageSig.signal), pageSig.signal)
+                        tabId = opened.id
+                        batch.tabs.add(tabId)
+                      }
+                      pages[index] = await this.fetchViaTab(
+                        provider, tabId, url, maxBytes, pageSig.signal, owner, request,
+                        task.escalated, task.reason, queue,
+                      )
+                    } catch (error) {
+                      if (effectiveSignal.aborted) break
+                      const timedOut = pageSig.timedOut()
+                      pages[index] = failurePage(url, task.escalated ? 'tab_escalated' : 'tab',
+                        timedOut ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
+                        { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
+                        {
+                          ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
+                          errorCode: timedOut ? 'FETCH_TIMEOUT' : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
+                        })
+                    } finally {
+                      pageSig.cleanup()
+                    }
+                  }
+                } finally {
+                  if (tabId !== undefined) {
+                    batch.tabs.delete(tabId)
+                    await provider.close(tabId).catch(() => undefined)
+                  }
+                }
+              }))
+            } finally {
+              const left = (this.fetchTabReservations.get(reservationKey) ?? workerCount) - workerCount
+              if (left <= 0) this.fetchTabReservations.delete(reservationKey)
+              else this.fetchTabReservations.set(reservationKey, left)
+            }
+          }
         }
         const completed: string[] = []
         const remaining: string[] = []
@@ -1311,7 +1337,7 @@ export class BrowserRuntime extends Service {
     reason: string | undefined,
     queueMs: number,
   ): Promise<BrowserFetchPage> {
-    const timeoutMs = Math.max(1, Math.min(30_000, Math.floor(request.timeoutMs ?? 15_000)))
+    const timeoutMs = clampFetchTimeoutMs(request.timeoutMs)
     const transportUsed = escalated ? 'tab_escalated' : 'tab'
     const extra = reason !== undefined ? { escalation_reason: reason } : {}
     const navStarted = Date.now()
@@ -1364,8 +1390,7 @@ export class BrowserRuntime extends Service {
     const rawText = snapshot?.outline ?? ''
     const truncated = Buffer.byteLength(rawText) > maxBytes
     const text = truncated ? Buffer.from(rawText).subarray(0, maxBytes).toString('utf8') : rawText
-    const headings = (snapshot?.headings ?? []).map(heading => ({ level: 1, text: heading }))
-    const parsed = parseFetchBody(text, 'text/plain', snapshot?.url ?? url)
+    const parsed = parseSnapshotFetchBody(text, snapshot?.headings)
     const parseMs = Date.now() - parseStarted
     return {
       url,
@@ -1377,7 +1402,7 @@ export class BrowserRuntime extends Service {
       contentType: 'text/html',
       text: parsed.text,
       ...(truncated ? { truncated: true } : {}),
-      headings,
+      headings: parsed.headings,
       sections: parsed.sections,
       links: parsed.links,
       content_len: parsed.content_len,

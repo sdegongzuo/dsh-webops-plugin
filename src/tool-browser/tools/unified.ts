@@ -15,6 +15,7 @@ import type { ExecuteResultStore } from './execute-result-store.ts'
 import { BROWSER_OBSERVE_TIMEOUT_MS, BROWSER_WAIT_TIMEOUT_MS, BROWSER_NAVIGATION_TIMEOUT_MS } from '../config.ts'
 import type { BrowserCausalEvidence } from '../../browser/types.ts'
 import { attachCausalEvidence, collectCausalEvidence, formatCausalEvidence, settleAfterAction } from './causal-evidence.ts'
+import { SNAPSHOT_WAIT_FIELDS } from '../wait-fields.ts'
 
 type Def = ToolDefinition
 type AnyArgs = Record<string, unknown>
@@ -115,7 +116,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
   const element = need(defs, 'webpage_element')
   const wait = need(defs, 'webpage_wait')
 
-  const waitKeys = ['time_ms', 'text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'timeout_ms', 'region_ref', 'region_tail'] as const
+  const waitKeys = SNAPSHOT_WAIT_FIELDS
   const snapshotKeys = ['session_id', 'max_lines', 'region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry', 'view', 'section', 'read'] as const
   const findKeys = ['session_id', 'query', 'regex', 'limit', 'scope', 'full_text', 'read'] as const
 
@@ -161,36 +162,30 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      '统一只读观察与检索：默认/区域快照；view="content" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性（可 scroll/highlight）；wait 等待文本/ref/url/stable。A regional snapshot does NOT invalidate other refs; truncated=true raises max_lines. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.',
+      '统一只读观察与检索：默认/区域快照；view="content" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 时用 read/region 继续。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.',
     parameters: {
       session_id: { type: 'string', required: true },
       view: { type: 'string', enum: ['outline', 'content'] },
       section: { type: 'string' },
-      region: { type: 'string', description: 'region_ref、viewport 或 tail；矩形用 region_box。' },
-      max_lines: { type: 'integer' },
-      region_ref: { type: 'string', description: '已知区域 ref（不是按钮ref）；同snapshot.region_ref。' },
-      region_viewport: { type: 'boolean' },
-      region_tail: { type: 'boolean' },
-      region_box: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          x: { type: 'number', required: true }, y: { type: 'number', required: true },
-          width: { type: 'number', required: true }, height: { type: 'number', required: true },
-        },
+      region: {
+        description: '区域：已知区域 ref 字符串、viewport、tail，或 {x,y,width,height} 矩形对象。',
+        oneOf: [
+          { type: 'string' },
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              x: { type: 'number', required: true }, y: { type: 'number', required: true },
+              width: { type: 'number', required: true }, height: { type: 'number', required: true },
+            },
+          },
+        ],
       },
-      incremental: { type: 'boolean' },
-      full: { type: 'boolean' },
-      geometry: { type: 'boolean' },
-      query: { type: 'string', description: '搜内存缓存（支持正则）；无缓存时静默懒拍再搜。' },
-      regex: { type: 'boolean' },
-      limit: { type: 'integer' },
-      scope: { type: 'string', enum: ['current', 'full'] },
-      full_text: { type: 'boolean' },
+      query: { type: 'string', description: '搜内存缓存（支持 /regex/i）；无缓存时静默懒拍再搜。' },
       read: {
         type: 'object',
         additionalProperties: false,
-        description: '缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?（query full_text 命中续读带 line）。',
+        description: '缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?。',
         properties: {
           observation_id: { type: 'integer' },
           offset: { type: 'integer' },
@@ -200,13 +195,11 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
           line: { type: 'integer' },
         },
       },
-      inspect_ref: { type: 'string', description: '查实时元素几何/可见性（原 element 能力）。' },
-      scroll: { type: 'boolean' },
-      highlight: { type: 'boolean' },
+      inspect_ref: { type: 'string', description: '查实时元素几何/可见性。' },
       wait: {
         type: 'object',
         additionalProperties: false,
-        description: '前置等待：text/ref/ref_state/url/until="stable"/time_ms/timeout_ms。',
+        description: '前置等待：text/ref_state/url/until="stable"/time_ms/timeout_ms。',
         properties: {
           text: { type: 'string' }, frame_id: { type: 'string' },
           ref: { type: 'string' }, ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
@@ -221,6 +214,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
       render: (args, value) => {
         const raw = args as AnyArgs
         const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        // 旧工具名/直接调用可能只带结果形状；下列分支顺序必须与 route() 的参数路由保持一致。
         if (raw['wait'] !== undefined) return render(wait, route(raw).routed, value)
         if (raw['inspect_ref'] !== undefined) return render(element, route(raw).routed, value)
         if (raw['query'] !== undefined || Array.isArray(v['matches'])) return render(find, route({ ...raw, query: raw['query'] ?? '' }).routed, value)
@@ -317,7 +311,7 @@ export function registerUnifiedInteract(
       observe: { type: 'boolean' },
       wait_text: { type: 'string' },
       timeout_ms: { type: 'integer' },
-      region_ref: { type: 'string', description: '同snapshot.region_ref，不是按钮ref。' },
+      region_ref: { type: 'string', description: '已知区域 ref（不是按钮ref）。' },
       region_tail: { type: 'boolean' },
       time_ms: { type: 'integer' },
       text: { type: 'string' },
@@ -440,6 +434,7 @@ export function registerUnifiedDebug(
       render: (args, value) => {
         const raw = args as AnyArgs
         const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        // 结果形状兜底只用于旧工具回执/缺省 action；与 execute() 的 action 路由保持一致。
         let chosen: { def: Def; routed: AnyArgs } | undefined
         if (v['attachment'] !== undefined) chosen = route({ ...raw, action: 'screenshot' })
         else if (v['open'] !== undefined || v['next_open'] !== undefined) chosen = route({ ...raw, action: 'dialog' })

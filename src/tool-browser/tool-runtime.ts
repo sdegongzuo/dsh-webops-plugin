@@ -38,6 +38,36 @@ export function callerOf(exec: unknown): BrowserCaller | undefined {
 }
 
 const DURATION_KEY = 'durationMs'
+const SNAPSHOT_LEGACY_PROPERTIES = {
+  max_lines: { type: 'integer' },
+  region_ref: { type: 'string' },
+  region_viewport: { type: 'boolean' },
+  region_tail: { type: 'boolean' },
+  region_box: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      x: { type: 'number', required: true }, y: { type: 'number', required: true },
+      width: { type: 'number', required: true }, height: { type: 'number', required: true },
+    },
+  },
+  incremental: { type: 'boolean' },
+  full: { type: 'boolean' },
+  geometry: { type: 'boolean' },
+  regex: { type: 'boolean' },
+  limit: { type: 'integer' },
+  scope: { type: 'string', enum: ['current', 'full'] },
+  full_text: { type: 'boolean' },
+  scroll: { type: 'boolean' },
+  highlight: { type: 'boolean' },
+} as const
+
+function validationSchemaFor(toolName: string, schema: Record<string, unknown>): Record<string, unknown> {
+  if (toolName !== 'webpage_snapshot') return schema
+  const properties = schema['properties']
+  if (properties === null || typeof properties !== 'object') return schema
+  return { ...schema, properties: { ...(properties as Record<string, unknown>), ...SNAPSHOT_LEGACY_PROPERTIES } }
+}
 
 function patchOutputSchema(schema: unknown): unknown {
   if (schema === null || typeof schema !== 'object') return schema
@@ -63,8 +93,9 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
     execute: async (args, exec) => {
       const startedAt = performance.now()
       try {
-        const normalized = normalizeToolArguments(strictParameters, args) as typeof args
-        validateToolArguments(options.name, strictParameters, normalized)
+        const validationSchema = validationSchemaFor(options.name, strictParameters)
+        const normalized = normalizeToolArguments(validationSchema, args) as typeof args
+        validateToolArguments(options.name, validationSchema, normalized)
         const value = await rawExecute(normalized, exec)
         if (value !== null && typeof value === 'object') {
           ;(value as Record<string, unknown>)[DURATION_KEY] = Math.round(performance.now() - startedAt)

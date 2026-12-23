@@ -5,6 +5,7 @@ import { MAX_P2_LIMIT, MAX_WAIT_TIME_MS } from '../browser-cdp/provider-config.t
 import { MAX_SNAPSHOT_LINES, MAX_TAIL_LINES } from '../browser-cdp/snapshot.ts'
 import { MAX_FIND_LIMIT, MAX_SNAPSHOT_READ_CHARS } from './snapshot-cache.ts'
 import { EXECUTE_RESULT_PAGE_MAX_CHARS, EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../browser/execute-limits.ts'
+import { SNAPSHOT_WAIT_FIELDS } from './wait-fields.ts'
 
 const BOOLEAN_TEXT: ReadonlyMap<string, boolean> = new Map([['true', true], ['false', false]])
 
@@ -47,12 +48,12 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
         if ('observe' in w) detail += ' webpage_snapshot.wait 始终自动附观察且没有 observe 字段；直接删除 observe 重试即可（等动作后页面安静用 click/press/select 的 observe=true）。'
         if ('wait_ms' in w || 'duration_ms' in w) detail += ' 固定延时字段是 time_ms（不是 wait_ms）；文本等待用 text。示例：{"session_id":"t1","text":"完成","time_ms":2000}。'
         if ('wait_text' in w) detail += ' 等待文本字段是 text（不是 wait_text）。示例：{"session_id":"t1","text":"完成","time_ms":2000}。'
-        const waitUnknown = Object.keys(w).filter(key => !['text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'time_ms', 'timeout_ms', 'region_ref', 'region_tail'].includes(key))
-        if (waitUnknown.length > 0) detail += ' 允许字段：text, frame_id, ref, ref_state, url, until, time_ms, timeout_ms, region_ref, region_tail。'
+        const waitUnknown = Object.keys(w).filter(key => !(SNAPSHOT_WAIT_FIELDS as readonly string[]).includes(key))
+        if (waitUnknown.length > 0) detail += ` 允许字段：${SNAPSHOT_WAIT_FIELDS.join(', ')}。`
       }
       if (wait === undefined) {
-        if (['text', 'pattern', 'keyword', 'search'].some(key => key in record)) detail += ' 字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more","full_text":true}。'
-        if (['observation_id', 'line', 'offset'].some(key => key in record)) detail += ' 续读字段放在 read:{observation_id,line,offset} 中，且需 full_text:true。'
+        if (['text', 'pattern', 'keyword', 'search'].some(key => key in record)) detail += ' 字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more"}。'
+        if (['observation_id', 'line', 'offset'].some(key => key in record)) detail += ' 续读字段放在 read:{observation_id,offset,limit} 或 read:{observation_id,start_line,end_line} 中。'
       }
     }
     throwInvalidParams(toolName, detail)
@@ -82,18 +83,18 @@ function unknownFieldHint(toolName: string, unknown: readonly string[]): string 
       break
     case 'webpage_find':
       if (has('text', 'pattern', 'keyword', 'search')) {
-        hints.push('字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more","full_text":true}。')
+        hints.push('字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more"}。')
       }
       if (has('observation_id', 'line', 'offset')) {
-        hints.push('续读字段放在 read:{observation_id,line,offset} 中，且需 full_text:true。')
+        hints.push('续读字段放在 read:{observation_id,offset,limit} 或 read:{observation_id,start_line,end_line} 中。')
       }
-      hints.push('示例：{"session_id":"t1","query":"Load more","full_text":true}。')
+      hints.push('示例：{"session_id":"t1","query":"Load more"}。')
       break
     case 'webpage_snapshot':
       if (has('content')) hints.push('正文用 view:"content" 或 section:"<标题>"，不是 content 字段。')
       if (has('offset', 'limit')) hints.push('分片续读用 read:{observation_id,offset,limit}，不直接传 offset/limit。')
-      if (has('text', 'pattern', 'keyword', 'search')) hints.push('字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more","full_text":true}。')
-      if (has('observation_id', 'line')) hints.push('续读字段放在 read:{observation_id,line,offset} 中，且需 full_text:true。')
+      if (has('text', 'pattern', 'keyword', 'search')) hints.push('字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more"}。')
+      if (has('observation_id', 'line')) hints.push('续读字段放在 read:{observation_id,offset,limit} 或 read:{observation_id,start_line,end_line} 中。')
       hints.push('示例：{"session_id":"t1"} 或 {"session_id":"t1","view":"content","section":"Comments"}。')
       break
     case 'webpage_wait':

@@ -16,7 +16,7 @@ export interface CausalNetworkEntry {
   readonly errorText?: string
 }
 
-/** 从已有事件收集器筛出交互窗口内的异常；只保留最多 5 条精简摘要，正常时返回空数组。 */
+/** 正常交互必须返回空数组：调用方据此保持零额外输出。 */
 export function buildCausalEvidence(
   consoleErrors: readonly CausalConsoleEntry[],
   networkEntries: readonly CausalNetworkEntry[],

@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import {
   registerDisclosureProjection,
-  restoreDisclosureState,
   type DisclosureProjection,
   type SessionProjectionRegistryLike,
 } from './disclosure-projection.ts'
@@ -34,47 +33,8 @@ export interface LoadResult {
   readonly already: readonly string[]
 }
 
-interface AgentState {
-  coreOpened: boolean
-  readonly loaded: Set<string>
-}
-
-export function visibleToolNames(
-  registered: readonly string[],
-  state: Pick<AgentState, 'coreOpened' | 'loaded'>,
-): Set<string> {
-  const visible = new Set<string>()
-  for (const key of WEBPAGE_INITIAL_KEYS) {
-    const name = webpageToolName(key)
-    if (registered.includes(name)) visible.add(name)
-  }
-  if (state.coreOpened) {
-    for (const key of WEBPAGE_BASE_KEYS) {
-      const name = webpageToolName(key)
-      if (registered.includes(name)) visible.add(name)
-    }
-  }
-  for (const name of state.loaded) {
-    if (registered.includes(name)) visible.add(name)
-  }
-  visible.add(WEBPAGE_LOADER_TOOL)
-  return visible
-}
-
-export function deniedToolNames(registered: readonly string[], visible: ReadonlySet<string>): string[] {
-  return registered.filter(name => !visible.has(name))
-}
-
-export function rejectedLoadNames(
-  names: readonly string[],
-  visible?: ReadonlySet<string>,
-): string[] {
-  return names.filter(name => !WEBPAGE_LOADABLE_TOOLS.includes(name) && !(visible?.has(name) ?? false))
-}
-
 export interface ToolDisclosure {
   readonly registered: readonly string[]
-  readonly progressive: boolean
   programmatic(agent: unknown): boolean
   visible(agent: unknown): ReadonlySet<string>
   markOpened(agent: unknown): readonly string[]
@@ -85,11 +45,8 @@ export interface ToolDisclosure {
 export function mountToolDisclosure(
   ctx: Context,
   registered: readonly string[],
-  options: { readonly hideHostTools?: readonly string[]; readonly progressive?: boolean } = {},
+  options: { readonly hideHostTools?: readonly string[] } = {},
 ): ToolDisclosure {
-  const progressive = options.progressive !== false
-  const states = new Map<object, AgentState>()
-  const masks = new Map<object, () => void>()
   const hostMasks = new Map<object, () => void>()
   const hostDenied = [...options.hideHostTools ?? []]
 
@@ -106,20 +63,6 @@ export function mountToolDisclosure(
     }
   }
 
-  const stateOf = (agent: object): AgentState => {
-    const existing = states.get(agent)
-    if (existing !== undefined) return existing
-    const restored = restoreDisclosureState(projection, (agent as DisclosureAgent).session, message => {
-      ctx.logger?.warn?.(message)
-    })
-    const fresh: AgentState = {
-      coreOpened: restored?.coreOpened ?? false,
-      loaded: new Set(restored?.loaded ?? []),
-    }
-    states.set(agent, fresh)
-    return fresh
-  }
-
   const agentOf = (agent: unknown): DisclosureAgent | undefined =>
     agent !== null && typeof agent === 'object' ? agent as DisclosureAgent : undefined
 
@@ -128,26 +71,6 @@ export function mountToolDisclosure(
       return ctx.tools.get('run_code', agent as Parameters<Context['tools']['get']>[1]) !== undefined
     } catch {
       return false
-    }
-  }
-
-  const visibleFor = (agent: object): Set<string> =>
-    progressive ? visibleToolNames(registered, stateOf(agent)) : new Set(registered)
-
-  const applyMask = (agent: object): void => {
-    const previous = masks.get(agent)
-    masks.delete(agent)
-    previous?.()
-    if (!progressive) return
-    const deny = deniedToolNames(registered, visibleFor(agent))
-    if (deny.length === 0) return
-    const scopeCtx = (agent as DisclosureAgent).ctx
-    if (scopeCtx === undefined) return
-    try {
-      masks.set(agent, scopeCtx.tools.restrict({ deny }))
-    } catch (error: unknown) {
-      const reason = error instanceof Error ? error.message : String(error)
-      ctx.logger?.warn?.(`webpage-tools: disclosure mask failed for one conversation: ${reason}`)
     }
   }
 
@@ -168,17 +91,12 @@ export function mountToolDisclosure(
   const install = (agent: unknown): void => {
     const target = agentOf(agent)
     if (target === undefined) return
-    applyMask(target)
     applyHostMask(target)
   }
 
   const drop = (agent: unknown): void => {
     const target = agentOf(agent)
     if (target === undefined) return
-    states.delete(target)
-    const mask = masks.get(target)
-    masks.delete(target)
-    mask?.()
     const hostMask = hostMasks.get(target)
     hostMasks.delete(target)
     hostMask?.()
@@ -187,18 +105,14 @@ export function mountToolDisclosure(
   ctx.on('agent/created', payload => { install(payload.agent); return undefined })
   ctx.on('agent/disposed', payload => { drop(payload.agent); return undefined })
   ctx.effect(() => () => {
-    for (const mask of [...masks.values()]) mask()
-    masks.clear()
     for (const mask of [...hostMasks.values()]) mask()
     hostMasks.clear()
-    states.clear()
     projection?.dispose()
     projection = undefined
   }, 'webpage-tools.disclosure')
 
   return {
     registered,
-    progressive,
     programmatic(agent: unknown): boolean {
       const target = agentOf(agent)
       if (target !== undefined) return isPtcAgent(target)
@@ -208,42 +122,14 @@ export function mountToolDisclosure(
         return false
       }
     },
-    visible(agent: unknown): ReadonlySet<string> {
-      const target = agentOf(agent)
-      if (target === undefined) return new Set(registered)
-      return visibleFor(target)
+    visible(): ReadonlySet<string> {
+      return new Set(registered)
     },
-    markOpened(agent: unknown): readonly string[] {
-      if (!progressive) return []
-      const target = agentOf(agent)
-      if (target === undefined) return []
-      const state = stateOf(target)
-      if (state.coreOpened) return []
-      const before = visibleFor(target)
-      state.coreOpened = true
-      applyMask(target)
-      const after = visibleFor(target)
-      return [...after].filter(name => !before.has(name))
+    markOpened(): readonly string[] {
+      return []
     },
-    load(agent: unknown, names: readonly string[]): LoadResult {
-      const target = agentOf(agent)
-      if (target === undefined) return { added: [], already: [] }
-      if (!progressive) {
-        return { added: [], already: names.filter(name => registered.includes(name)) }
-      }
-      const state = stateOf(target)
-      const before = visibleFor(target)
-      const added: string[] = []
-      const already: string[] = []
-      for (const name of names) {
-        if (!registered.includes(name)) continue
-        if (before.has(name)) { already.push(name); continue }
-        if (state.loaded.has(name)) { already.push(name); continue }
-        state.loaded.add(name)
-        added.push(name)
-      }
-      if (added.length > 0) applyMask(target)
-      return { added, already }
+    load(_agent: unknown, names: readonly string[]): LoadResult {
+      return { added: [], already: names.filter(name => registered.includes(name)) }
     },
     attachExisting(): void {
       for (const agent of ctx.get('agents')?.list() ?? []) install(agent)

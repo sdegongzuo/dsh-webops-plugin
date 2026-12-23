@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { captureDownload } from './script-download.ts'
 import { buildCausalEvidence } from './causal.ts'
+import { clampFetchMaxBytes, clampFetchTimeoutMs } from '../browser/fetch-types.ts'
 
 import { type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
 import { releaseFrameWatch } from './frame-snapshot.ts'
@@ -951,14 +952,15 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   async fetchL0(request: BrowserFetchRequest, signal?: AbortSignal): Promise<readonly BrowserFetchResource[]> {
-    const maxBytes = Math.max(1, Math.min(2_000_000, Math.floor(request.maxBytes ?? 500_000)))
-    const timeoutMs = Math.max(1, Math.min(30_000, Math.floor(request.timeoutMs ?? 15_000)))
+    const maxBytes = clampFetchMaxBytes(request.maxBytes)
+    const timeoutMs = clampFetchTimeoutMs(request.timeoutMs)
     if (this.transport.fetchResources !== undefined) {
       return await this.transport.fetchResources({
         urls: request.urls,
         ...(request.headers !== undefined ? { headers: request.headers } : {}),
         maxBytes,
         timeoutMs,
+        ...(request.method !== undefined ? { method: request.method } : {}),
       }, signal)
     }
     const session = this.sessions.get(request.sessionId)

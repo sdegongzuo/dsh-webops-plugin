@@ -297,8 +297,8 @@ describe('AC-32 modifiers 参数契约', () => {
 describe('参数自纠正与缓存续读契约', () => {
   it.each([
     ['webpage_navigate', { session_id: 's1', url: 'https://example.com', wait_ms: 1000 }, ['webpage_snapshot', 'observe:true', '示例']],
-    ['webpage_find', { session_id: 's1', text: 'Load more' }, ['query', '"full_text":true']],
-    ['webpage_find', { session_id: 's1', query: 'x', observation_id: 1, line: 0, offset: 0 }, ['read:{observation_id,line,offset}', 'full_text:true']],
+    ['webpage_find', { session_id: 's1', text: 'Load more' }, ['query']],
+    ['webpage_find', { session_id: 's1', query: 'x', observation_id: 1, line: 0, offset: 0 }, ['read:{observation_id,offset,limit}', 'start_line']],
     ['webpage_snapshot', { session_id: 's1', content: true }, ['view:"content"', 'section']],
     ['webpage_snapshot', { session_id: 's1', offset: 10, limit: 100 }, ['read:{observation_id,offset,limit}']],
     ['webpage_wait', { session_id: 's1', time_ms: 100, observe: true }, ['始终自动附观察', '删除 observe']],

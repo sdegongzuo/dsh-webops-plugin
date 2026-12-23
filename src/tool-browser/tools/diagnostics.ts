@@ -36,6 +36,7 @@ import { cachedQueryHint, foldExecuteValue } from './execute-fold.ts'
 import {
   ExecuteResultStore,
   type ExecuteResultPage,
+  type ExecuteResultScope,
 } from './execute-result-store.ts'
 import {
   EXECUTE_RESULT_INLINE_CHARS,
@@ -127,7 +128,20 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   logs?: string[]
   logs_truncated?: boolean
   folded?: boolean
-  result_state?: 'inline' | 'cached' | 'no_return_value'
+  result_state?: 'inline' | 'cached' | 'no_return_value' | 'execution_failed'
+}
+
+function storeCachedExecute<T extends ExecuteOutput>(
+  results: ExecuteResultStore<ExecuteOutput>,
+  scope: ExecuteResultScope,
+  text: string,
+  value: unknown,
+  base: T,
+  metadata: ExecuteOutput,
+): T & { value: SerializableJson; result_id: string; total_chars: number; folded: boolean; result_state: 'cached' } {
+  const { result_id, total_chars } = results.put(scope, text, metadata)
+  const folded = foldExecuteValue(value, result_id)
+  return { ...base, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
 }
 
 function formatConsoleOutput(value: ConsoleOutput): string {
@@ -882,9 +896,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           if (run.text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
           const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: run.leaseGeneration }
           const { quick_ref: _card, trace: _trace, logs: _logs, checkpoint: _progress, ...metadata } = base
-          const { result_id, total_chars } = results.put(scope, run.text, metadata)
-          const folded = foldExecuteValue(value, result_id)
-          return { ...base, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
+          return storeCachedExecute(results, scope, run.text, value, base, metadata)
         }
         if (args.result_id !== undefined) {
           try {
@@ -903,9 +915,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             if (text.length <= EXECUTE_RESULT_INLINE_CHARS) return { ...base, value, result_state: 'inline' }
-            const { result_id, total_chars } = results.put(scope, text, base)
-            const folded = foldExecuteValue(value, result_id)
-            return { ...base, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
+            return storeCachedExecute(results, scope, text, value, base, base)
           } catch (error) {
             if (error instanceof BrowserError && !error.message.startsWith('execute_state=')) {
               throw annotateExecuteFailure(error, 'not_started')
@@ -951,7 +961,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         } catch (error) {
           if (error instanceof Error && /execution context was destroyed|cannot find context with specified id/i.test(error.message)) {
             cache.delete(sessionId)
-            throw new BrowserError('execute_state=unknown. Page context lost. Observe the destination before retrying.',
+            throw new BrowserError('execute_state=unknown. result_state=execution_failed. Page context lost. Observe the destination before retrying.',
               'BROWSER_EXECUTE_INTERRUPTED_BY_NAVIGATION')
           }
           if (error instanceof BrowserError && error.code === 'BROWSER_CDP_COMMAND_TIMEOUT') {
@@ -964,33 +974,33 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
               )
             }
             throw new BrowserError(
-              `execute_state=unknown. webpage_execute stopped waiting after ${waitedMs} ms. The result is unconfirmed; page code may still be running and side effects are not rolled back. Do not rerun until you inspect the page state.`,
+              `execute_state=unknown. result_state=execution_failed. webpage_execute stopped waiting after ${waitedMs} ms. The result is unconfirmed; page code may still be running and side effects are not rolled back. Do not rerun until you inspect the page state.`,
               'BROWSER_EXECUTE_TIMEOUT',
             )
           }
           if (error instanceof BrowserError) throw annotateExecuteFailure(error, executeFailureState(error))
           throw new BrowserError(
-            `execute_state=unknown. The browser did not confirm the execution result: ${error instanceof Error ? error.message : String(error)}. Inspect page state before retrying; side effects are not rolled back.`,
+            `execute_state=unknown. result_state=execution_failed. The browser did not confirm the execution result: ${error instanceof Error ? error.message : String(error)}. Inspect page state before retrying; side effects are not rolled back.`,
             'BROWSER_PROTOCOL_ERROR',
           )
         }
         if (result.navigated) cache.delete(result.sessionId)
         if (result.truncated) {
-          throw new BrowserError('execute_state=result_unavailable. The browser result exceeded the absolute envelope limit. Inspect page state before deciding whether to run code again; side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
+          throw new BrowserError('execute_state=result_unavailable. result_state=execution_failed. The browser result exceeded the absolute envelope limit. Inspect page state before deciding whether to run code again; side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE')
         }
         let envelope
         try {
           envelope = unwrapExecuteEnvelope(result.value)
         } catch (error) {
           throw new BrowserError(
-            `execute_state=unknown. The page returned an invalid execute result envelope. Inspect page state before deciding whether to rerun; side effects are not rolled back.`,
+            `execute_state=unknown. result_state=execution_failed. The page returned an invalid execute result envelope. Inspect page state before deciding whether to rerun; side effects are not rolled back.`,
             'BROWSER_PROTOCOL_ERROR', { cause: error },
           )
         }
         if (envelope.timed_out) {
           const card = teach(caller?.ownerId ?? '', true)
           throw new BrowserError(
-            'execute_state=unknown. The page script timed out and may still be running. Inspect the page before retrying.'
+            'execute_state=unknown. result_state=execution_failed. The page script timed out and may still be running. Inspect the page before retrying.'
               + executeLogText(envelope)
               + (card ? '\n' + card : ''),
             'BROWSER_EXECUTE_TIMEOUT',
@@ -1020,7 +1030,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         }
         if (envelope.serialization_error !== undefined) {
           throw new BrowserError(
-            `execute_state=result_unavailable. webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Return plain JSON data (strings, numbers, booleans, arrays, plain objects); convert DOM nodes, Map/Set, class instances and cycles explicitly (for example outerHTML/textContent or Array.from(...)). Any side effects are not rolled back; inspect page state before deciding whether to run code again.${executeLogText(envelope)}`,
+            `execute_state=result_unavailable. result_state=execution_failed. webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Return plain JSON data (strings, numbers, booleans, arrays, plain objects); convert DOM nodes, Map/Set, class instances and cycles explicitly (for example outerHTML/textContent or Array.from(...)). Any side effects are not rolled back; inspect page state before deciding whether to run code again.${executeLogText(envelope)}`,
             'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
           )
         }
@@ -1059,9 +1069,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         }
         const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: result.leaseGeneration }
         const { logs: _logs, log_ms: _times, logs_truncated: _logsTruncated, ...metadata } = output
-        const { result_id, total_chars } = results.put(scope, serialized, metadata)
-        const folded = foldExecuteValue(envelope.value, result_id)
-        return { ...output, value: folded.value as SerializableJson, result_id, total_chars, folded: folded.folded, result_state: 'cached' }
+        return storeCachedExecute(results, scope, serialized, envelope.value, output, metadata)
       }
       try {
         const output = await execute()

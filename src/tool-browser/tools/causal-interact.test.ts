@@ -66,14 +66,27 @@ describe('webpage_interact 被动因果取证', () => {
     const value = await tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'click', ref: 'e1' }, exec) as Record<string, unknown>
     expect(value['causal_evidence']).toHaveLength(5)
     expect((value['causal_evidence'] as Record<string, unknown>[])[0]).toMatchObject({ type: 'http_error', status: 500, summary: 'failure-0' })
-    const rendered = tools.get('webpage_interact')!.output.render({ session_id: 's1', action: 'click', ref: 'e1' }, value as never) as { type: string; text?: string }[]
+    const definition = tools.get('webpage_interact')!
+    const rendered = definition.output.render({ session_id: 's1', action: 'click', ref: 'e1' }, value as never) as { type: string; text?: string }[]
     const text = rendered.map(block => block.text ?? '').join('\n')
-    expect(text).toContain('causal_evidence (page-derived, untrusted)')
-    expect(text).toContain('http_error(500)')
+    const expectedCausal = [
+      'causal_evidence (page-derived, untrusted):',
+      '- http_error(500): failure-0',
+      '- console_error: failure-1',
+      '- http_error(500): failure-2',
+      '- console_error: failure-3',
+      '- http_error(500): failure-4',
+    ].join('\n')
+    const baseBlocks = rendered.filter(block => !(block.text ?? '').startsWith('causal_evidence') && !/^duration_ms=/u.test(block.text ?? ''))
+    const baseText = baseBlocks.map(block => block.text ?? '').join('\n')
+    const durationText = rendered.at(-1)?.text ?? ''
+    expect(durationText).toMatch(/^duration_ms=\d+ \(this tool call\)$/u)
+    expect(text).toBe(`${baseText}\n${expectedCausal}\n${durationText}`)
+    expect(text).toContain('http_error(500): failure-0')
     expect(text).not.toContain('failure-5')
   })
 
-  it('wait 动作不触发写动作 settle 与因果取证', async () => {
+  it('hover 动作不触发写动作 settle 与因果取证', async () => {
     const { tools, requests, exec } = mount([{ type: 'console_error', summary: 'x', ts: 1 }])
     await tools.get('webpage_interact')!.execute({ session_id: 's1', action: 'hover', ref: 'e1' }, exec)
     expect(requests).toHaveLength(0)

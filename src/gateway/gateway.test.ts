@@ -672,7 +672,7 @@ describe('gateway server protocol', () => {
           throw new BrowserError('参数无效', 'BROWSER_INVALID_PARAMS', { dispatchState: 'not_dispatched' })
         }),
         webpage_interact: makeDefinition('webpage_interact', async () => {
-          throw new BrowserError('[BROWSER_EXECUTE_TIMEOUT] execute_state=unknown action_sent=unknown', 'BROWSER_EXECUTE_TIMEOUT')
+          throw new BrowserError('[BROWSER_EXECUTE_TIMEOUT] execute_state=unknown result_state=execution_failed action_sent=unknown', 'BROWSER_EXECUTE_TIMEOUT')
         }),
       },
     })
@@ -720,6 +720,7 @@ describe('gateway server protocol', () => {
       expect(timeoutEvent?.status).toBe('unknown')
       expect(timeoutEvent?.executeState).toBe('unknown')
       expect(timeoutEvent?.dispatchState).toBe('dispatched')
+      expect((unknownExec.body as unknown as GatewayInvokeResponse).error?.result_state).toBe('execution_failed')
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()

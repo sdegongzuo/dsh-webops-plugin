@@ -98,9 +98,9 @@ function makeProvider(): FetchProvider {
   return provider
 }
 
-async function mount() {
+async function mount(config: Record<string, unknown> = {}) {
   const ctx = new Context()
-  await ctx.plugin(BrowserRuntime, {})
+  await ctx.plugin(BrowserRuntime, config as never)
   const browser = ctx.browser
   const provider = makeProvider()
   browser.registerProvider(provider)
@@ -191,6 +191,81 @@ describe('ops.fetch 双通道并发引擎', () => {
     expect(provider.closed.sort()).toEqual(provider.opened.sort())
     expect(provider.peak).toBeLessThanOrEqual(2)
     expect(new Set(provider.navigated.map(entry => entry.split(':')[0])).size).toBe(2)
+    await browser.dispose()
+  })
+
+  it('L0 网络错误与超时在 auto 下不升级，保留 fetch 结果与 content_len', async () => {
+    const { browser, provider, main } = await mount()
+    provider.l0 = async request => request.urls.map(url => ({
+      url, ok: false, error: url.endsWith('/timeout') ? 'timeout' : 'network error',
+      ...(url.endsWith('/timeout') ? { errorCode: 'FETCH_TIMEOUT' } : { errorCode: 'L0_NETWORK_ERROR' }),
+    }))
+    const result = await browser.fetch({
+      sessionId: main.id,
+      urls: ['https://example.com/timeout', 'https://example.com/network'],
+    }, CALLER)
+    expect(result.transport_used).toBe('fetch')
+    expect(provider.opened).toEqual([])
+    expect(provider.observed).toEqual([])
+    expect(result.pages).toHaveLength(2)
+    for (const page of result.pages) {
+      expect(page).toMatchObject({ ok: false, transport_used: 'fetch', content_len: 0 })
+      expect(page.error).toBeTruthy()
+      expect(page.escalation_reason).toBeUndefined()
+    }
+    await browser.dispose()
+  })
+
+  it('L1 返回带层级的 headings 与按标题切分的 sections', async () => {
+    const { browser, provider, main } = await mount()
+    provider.observe = async (request) => ({
+      kind: 'snapshot' as const, sessionId: (request as { sessionId: string }).sessionId, epoch: 1,
+      url: 'https://example.com/doc', title: '文档',
+      outline: '# 标题\n正文内容\n## 子节\n子节内容',
+      headings: ['# 标题', '## 子节'],
+      refs: [], truncated: false, outlineLines: 4,
+    })
+    const result = await browser.fetch({
+      sessionId: main.id, urls: ['https://example.com/doc'], transport: 'tab',
+    }, CALLER)
+    expect(result.pages[0]).toMatchObject({
+      ok: true,
+      transport_used: 'tab',
+      headings: [{ level: 1, text: '标题' }, { level: 2, text: '子节' }],
+      sections: { 标题: '正文内容', 子节: '子节内容' },
+      content_len: '# 标题\n正文内容\n## 子节\n子节内容'.length,
+    })
+    await browser.dispose()
+  })
+
+  it('L1 并发与 open 共享 maxOwnedTabs 预留，容量为 0 时返回 BROWSER_TOO_MANY_TABS', async () => {
+    const full = await mount({ maxOwnedTabs: 1 })
+    const fullResult = await full.browser.fetch({
+      sessionId: full.main.id, urls: ['https://example.com/a', 'https://example.com/b'], transport: 'tab',
+    }, CALLER)
+    expect(full.provider.opened).toEqual([])
+    expect(fullResult.pages.every(page => page.ok === false && page.errorCode === 'BROWSER_TOO_MANY_TABS')).toBe(true)
+    await full.browser.dispose()
+
+    const { browser, provider, main } = await mount({ maxOwnedTabs: 2 })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const originalNavigate = provider.navigate
+    provider.navigate = async (request) => {
+      await gate
+      return originalNavigate(request)
+    }
+    const fetching = browser.fetch({
+      sessionId: main.id, urls: ['https://example.com/a', 'https://example.com/b'], transport: 'tab', concurrency: 3,
+    }, CALLER)
+    while (provider.opened.length === 0) await new Promise(resolve => setTimeout(resolve, 1))
+    await expect(browser.open({ url: 'https://example.com/new', newTab: true }, CALLER))
+      .rejects.toMatchObject({ code: 'BROWSER_TOO_MANY_TABS' })
+    release()
+    const result = await fetching
+    expect(provider.opened).toHaveLength(1)
+    expect(result.pages.every(page => page.ok)).toBe(true)
+    expect(provider.closed.sort()).toEqual(provider.opened.sort())
     await browser.dispose()
   })
 

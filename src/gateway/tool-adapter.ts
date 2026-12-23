@@ -25,6 +25,10 @@ function extractExecuteState(message: string): string | undefined {
   return /execute_state=([a-z_]+)/u.exec(message)?.[1]
 }
 
+function extractResultState(message: string): string | undefined {
+  return /result_state=([a-z_]+)/u.exec(message)?.[1]
+}
+
 function normalizeError(error: unknown, signal: AbortSignal): {
   readonly error: GatewayErrorBody
   readonly dispatchState: 'not_dispatched' | 'dispatched' | 'unknown'
@@ -51,6 +55,7 @@ function normalizeError(error: unknown, signal: AbortSignal): {
   const actionSent = error instanceof BrowserError ? error.actionSent : undefined
   const retry = error instanceof BrowserError ? error.retry : undefined
   const executeState = extractExecuteState(message)
+  const resultState = extractResultState(message)
   return {
     error: {
       code,
@@ -59,6 +64,7 @@ function normalizeError(error: unknown, signal: AbortSignal): {
       ...(actionSent === undefined ? {} : { action_sent: actionSent }),
       ...(retry === undefined ? {} : { retry }),
       ...(executeState === undefined ? {} : { execute_state: executeState }),
+      ...(resultState === undefined ? {} : { result_state: resultState }),
       dispatchState,
     },
     dispatchState,

@@ -44,6 +44,39 @@ function looksJson(text: string): boolean {
   return (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))
 }
 
+export function parseSnapshotFetchBody(raw: string, headingLines: readonly string[] | undefined): ParsedFetchBody {
+  const text = raw.trim()
+  const headings: FetchHeading[] = []
+  const seen = new Set<string>()
+  const addHeading = (level: number, headingText: string) => {
+    const clean = headingText.trim()
+    if (!clean || seen.has(level + ':' + clean) || headings.length >= 100) return
+    seen.add(level + ':' + clean)
+    headings.push({ level, text: clean })
+  }
+  for (const line of headingLines ?? []) {
+    const match = /^(#{1,6})\s+(.+)$/u.exec(line.trim())
+    if (match !== null) addHeading(match[1]!.length, match[2]!)
+    else if (line.trim().length > 0) addHeading(1, line)
+  }
+  const sections: Record<string, string> = {}
+  let current = ''
+  for (const line of text.split('\n')) {
+    const match = /^(#{1,6})\s+(.+)$/u.exec(line.trim())
+    if (match !== null) {
+      addHeading(match[1]!.length, match[2]!)
+      current = match[2]!.trim()
+      if (sections[current] === undefined) sections[current] = ''
+      continue
+    }
+    if (current.length === 0) continue
+    const piece = line.trim()
+    if (piece.length === 0) continue
+    sections[current] = sections[current] ? sections[current] + '\n' + piece : piece
+  }
+  return { text, headings, sections, links: [], content_len: text.length }
+}
+
 export function parseFetchBody(raw: string, contentType: string, baseUrl: string): ParsedFetchBody {
   const type = contentType.toLowerCase()
   const jsonType = type.includes('json')

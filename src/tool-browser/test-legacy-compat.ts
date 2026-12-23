@@ -59,8 +59,7 @@ export function resolveToolDefinition(tools: ReadonlyMap<string, ToolDefinition>
         return await definition.execute(translate(args as Record<string, unknown>) as never, exec)
       } catch (error) {
         if (error instanceof Error) {
-          const newName = targetName.replace('webpage_', 'webpage_')
-          error.message = error.message.split(newName).join(toolName)
+          error.message = error.message.split(targetName).join(toolName)
         }
         throw error
       }

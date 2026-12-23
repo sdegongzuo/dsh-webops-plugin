@@ -128,7 +128,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     : []
   const disclosure = mountToolDisclosure(ctx, registeredTools, {
     hideHostTools,
-    progressive: false,
   })
 
   registerSystemPrompt(ctx, disclosure, { webFetchHidden: hideHostTools.includes('web_fetch') })

@@ -21,6 +21,10 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { buildChromeUserAgent } = require('./user-agent.cjs')
 
+function clampFetchLimit(value, fallback, max) {
+  return Number.isFinite(value) ? Math.max(1, Math.min(max, Math.floor(value))) : fallback
+}
+
 let persistenceFlushStarted = false
 let persistenceFlushComplete = false
 app.on('before-quit', event => {
@@ -1715,8 +1719,8 @@ async function handle(command) {
       for (const [key, value] of Object.entries(rawHeaders)) {
         if (typeof value === 'string' && !/^(cookie|authorization|host|content-length|connection)$/i.test(key)) headers[key] = value
       }
-      const maxBytes = Number.isFinite(command.maxBytes) ? Math.max(1, Math.min(2000000, Math.floor(command.maxBytes))) : 500000
-      const timeoutMs = Number.isFinite(command.timeoutMs) ? Math.max(1, Math.min(30000, Math.floor(command.timeoutMs))) : 15000
+      const maxBytes = clampFetchLimit(command.maxBytes, 500000, 2000000)
+      const timeoutMs = clampFetchLimit(command.timeoutMs, 15000, 30000)
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
       const results = await Promise.all(urls.map(async (url) => {

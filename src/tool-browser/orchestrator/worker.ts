@@ -261,11 +261,19 @@ try {
         return
       }
       const text = bridge.pump(reply)
-      if (typeof text !== 'string' || text.length>12000000) throw Error()
+      if (typeof text !== 'string' || text.length>12000000) {
+        const limitError = Error('output limit exceeded')
+        limitError.code = 'OUTPUT_LIMIT'
+        throw limitError
+      }
       const message = JSON.parse(text)
       if (message.request || message.done) parentPort.postMessage(text)
       else setTimeout(tick,10)
-    } catch { parentPort.postMessage('null') }
+    } catch (error) {
+      if (error && typeof error === 'object' && error.code === 'OUTPUT_LIMIT')
+        parentPort.postMessage(JSON.stringify({ output_limit: true }))
+      else parentPort.postMessage('null')
+    }
   }
   parentPort.on('message',tick)
   setImmediate(tick)

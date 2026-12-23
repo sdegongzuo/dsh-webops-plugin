@@ -78,7 +78,7 @@ const POST_ACTION_PARAMETERS = {
   observe: { type: 'boolean', description: '附观察（默认操作区块）；wait_text时忽略。' },
   wait_text: { type: 'string', description: '本轮独有完成文本；等后附观察。' },
   timeout_ms: { type: 'integer', description: '1–30000ms（默认10000）；仅与wait_text或observe=true同用。' },
-  region_ref: { type: 'string', description: '同snapshot.region_ref，不是按钮ref。' },
+  region_ref: { type: 'string', description: '已知区域 ref（不是按钮ref）。' },
 } as const
 
 const REGION_TAIL_PARAMETER = {

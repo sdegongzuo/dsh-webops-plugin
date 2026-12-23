@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "664706a74da72700854b5cfe0d29561f0f2527c7329b7c60d81bf4d81b0081de",
+  "schemaHash": "b7305bcd7b26954f35ce055a1ad38d04e091b6937b575b857c8a2345794cfbef",
   "warnings": [],
   "tools": [
     {
@@ -353,7 +353,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "region_ref": {
             "type": "string",
-            "description": "同snapshot.region_ref，不是按钮ref。"
+            "description": "已知区域 ref（不是按钮ref）。"
           },
           "region_tail": {
             "type": "boolean"
@@ -394,7 +394,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_snapshot",
-      "description": "统一只读观察与检索：默认/区域快照；view=\"content\" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性（可 scroll/highlight）；wait 等待文本/ref/url/stable。A regional snapshot does NOT invalidate other refs; truncated=true raises max_lines. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.",
+      "description": "统一只读观察与检索：默认/区域快照；view=\"content\" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 时用 read/region 继续。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -412,78 +412,44 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             "type": "string"
           },
           "region": {
-            "type": "string",
-            "description": "region_ref、viewport 或 tail；矩形用 region_box。"
-          },
-          "max_lines": {
-            "type": "integer"
-          },
-          "region_ref": {
-            "type": "string",
-            "description": "已知区域 ref（不是按钮ref）；同snapshot.region_ref。"
-          },
-          "region_viewport": {
-            "type": "boolean"
-          },
-          "region_tail": {
-            "type": "boolean"
-          },
-          "region_box": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "x": {
-                "type": "number"
+            "oneOf": [
+              {
+                "type": "string"
               },
-              "y": {
-                "type": "number"
-              },
-              "width": {
-                "type": "number"
-              },
-              "height": {
-                "type": "number"
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "width": {
+                    "type": "number"
+                  },
+                  "height": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ]
               }
-            },
-            "required": [
-              "x",
-              "y",
-              "width",
-              "height"
-            ]
-          },
-          "incremental": {
-            "type": "boolean"
-          },
-          "full": {
-            "type": "boolean"
-          },
-          "geometry": {
-            "type": "boolean"
+            ],
+            "description": "区域：已知区域 ref 字符串、viewport、tail，或 {x,y,width,height} 矩形对象。"
           },
           "query": {
             "type": "string",
-            "description": "搜内存缓存（支持正则）；无缓存时静默懒拍再搜。"
-          },
-          "regex": {
-            "type": "boolean"
-          },
-          "limit": {
-            "type": "integer"
-          },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "current",
-              "full"
-            ]
-          },
-          "full_text": {
-            "type": "boolean"
+            "description": "搜内存缓存（支持 /regex/i）；无缓存时静默懒拍再搜。"
           },
           "read": {
             "type": "object",
-            "description": "缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?（query full_text 命中续读带 line）。",
+            "description": "缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?。",
             "additionalProperties": false,
             "properties": {
               "observation_id": {
@@ -508,17 +474,11 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "inspect_ref": {
             "type": "string",
-            "description": "查实时元素几何/可见性（原 element 能力）。"
-          },
-          "scroll": {
-            "type": "boolean"
-          },
-          "highlight": {
-            "type": "boolean"
+            "description": "查实时元素几何/可见性。"
           },
           "wait": {
             "type": "object",
-            "description": "前置等待：text/ref/ref_state/url/until=\"stable\"/time_ms/timeout_ms。",
+            "description": "前置等待：text/ref_state/url/until=\"stable\"/time_ms/timeout_ms。",
             "additionalProperties": false,
             "properties": {
               "text": {

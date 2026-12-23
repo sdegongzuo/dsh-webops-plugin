@@ -41,6 +41,7 @@ const TABLE: Record<BrowserErrorCode, ActionReceiptFact> = {
   BROWSER_EXECUTE_RESULT_TOO_LARGE: { actionSent: 'true', retry: 'reobserve' },
   BROWSER_EXECUTE_RESULT_UNSERIALIZABLE: { actionSent: 'true', retry: 'reobserve' },
   BROWSER_EXECUTE_RESULT_EXPIRED: { actionSent: 'false', retry: 'never' },
+  BROWSER_EXECUTE_OUTPUT_LIMIT: { actionSent: 'unknown', retry: 'reobserve' },
   BROWSER_EXECUTE_SCRIPT_ERROR: { actionSent: 'true', retry: 'reobserve' },
   BROWSER_EXECUTE_TARGET_UNSUPPORTED: { actionSent: 'false', retry: 'reobserve' },
   BROWSER_EXECUTE_TIMEOUT: { actionSent: 'unknown', retry: 'reobserve' },

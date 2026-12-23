@@ -458,8 +458,8 @@ describe('registration', () => {
       for (const phrase of phrases) expect(String(tool(harness, name).description), name).toContain(phrase)
     }
     const snapshot = tool(harness, 'webpage_snapshot')
-    expect(JSON.stringify(snapshot.parameters)).toContain('region_ref')
-    expect(JSON.stringify(snapshot.parameters)).toContain('max_lines')
+    expect(JSON.stringify(snapshot.parameters)).toContain('"region"')
+    expect(JSON.stringify(snapshot.parameters)).toContain('viewport')
     expect(JSON.stringify(snapshot.output.schema)).toContain('truncated')
     expect(JSON.stringify(snapshot.output.schema)).toContain('rebound_refs')
     expect(String(tool(harness, 'webpage_execute').description)).toContain('单页提取优先 mode=page')
@@ -482,10 +482,10 @@ describe('registration', () => {
     expect(text).toContain('wait_text + region_ref')
     expect(text).toContain('未知时用 observe:true')
     expect(text).toContain('webpage_interact')
-    for (const name of ['webpage_interact', 'webpage_snapshot']) {
-      expect(JSON.stringify(tool(harness, name).parameters)).toContain('同snapshot.region_ref')
-      expect(JSON.stringify(tool(harness, name).parameters)).toContain('region_ref')
-    }
+    const snapshotParams = tool(harness, 'webpage_snapshot').parameters as { properties: Record<string, unknown> }
+    expect(Object.keys(snapshotParams.properties).sort()).toEqual(['inspect_ref', 'query', 'read', 'region', 'section', 'session_id', 'view', 'wait'])
+    expect(JSON.stringify(snapshotParams)).toContain('viewport')
+    expect(JSON.stringify(tool(harness, 'webpage_interact').parameters)).toContain('region_ref')
     expect(JSON.stringify(tool(harness, 'webpage_interact').parameters)).not.toContain('Add a full snapshot')
   })
 
@@ -652,7 +652,11 @@ describe('argument and output contracts', () => {
     expect(harness.browserCalls).toEqual([])
     const box = { x: 0, y: 0, width: 100, height: 100 }
     await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', region_box: box }, exec())
-    expect(harness.browserCalls).toEqual([{ method: 'observe', args: { kind: 'snapshot', sessionId: 's1', region: { box } } }])
+    await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', region: box }, exec())
+    expect(harness.browserCalls).toEqual([
+      { method: 'observe', args: { kind: 'snapshot', sessionId: 's1', region: { box } } },
+      { method: 'observe', args: { kind: 'snapshot', sessionId: 's1', region: { box } } },
+    ])
   })
   let harness: Harness
 
@@ -1515,6 +1519,7 @@ describe('webpage_debug / webpage_execute', () => {
     expect(nullFailure).toBeInstanceOf(Error)
     expect((nullFailure as Error).message).toContain('The page returned an invalid execute result envelope.')
     expect((nullFailure as Error).message).toContain('execute_state=unknown')
+    expect((nullFailure as Error).message).toContain('result_state=execution_failed')
     expect((nullFailure as Error).message).toContain('side effects are not rolled back')
     expect(nullFailure).toMatchObject({ code: 'BROWSER_PROTOCOL_ERROR', actionSent: 'unknown' })
 
@@ -3724,6 +3729,61 @@ describe('AC-28 view=content 契约与输出', () => {
     await expect(tool(empty, 'webpage_snapshot').execute({
       session_id: 's1', read: { offset: 0, limit: 10 },
     }, exec())).rejects.toThrow('BROWSER_SNAPSHOT_REQUIRED')
+  })
+
+  it('按行跳读按整行截断并可从 next_start_line 无遗漏续读，超长单行用 next_offset 续读', async () => {
+    const harness = mount()
+    const lines = Array.from({ length: 80 }, (_, index) => `line-${String(index + 1).padStart(3, '0')} ${'x'.repeat(180)}`)
+    lines.push('TAIL-END')
+    const body = lines.join('\n')
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    harness.snapshotResponse = { ...fullContent, scope: 'content', outline: body, totalChars: body.length }
+    const initial = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as { observation_id: number }
+    let start = 1
+    const assembled: string[] = []
+    let guard = 0
+    while (start <= lines.length) {
+      const page = await tool(harness, 'webpage_snapshot').execute({
+        session_id: 's1',
+        read: { observation_id: initial.observation_id, start_line: start, end_line: lines.length },
+      }, exec()) as { outline: string; read: { start_line: number; end_line: number; next_start_line?: number; next_offset?: number } }
+      expect(page.read.next_offset).toBeUndefined()
+      expect(page.outline.endsWith('\n') || page.read.end_line === lines.length).toBe(true)
+      const pageLines = page.outline.endsWith('\n') ? page.outline.slice(0, -1).split('\n') : page.outline.split('\n')
+      expect(page.read.end_line).toBe(start + pageLines.length - 1)
+      assembled.push(...pageLines)
+      if (page.read.next_start_line === undefined) break
+      expect(page.read.next_start_line).toBe(page.read.end_line + 1)
+      start = page.read.next_start_line
+      guard += 1
+      expect(guard).toBeLessThan(20)
+    }
+    expect(assembled).toEqual(lines)
+
+    const hugeHarness = mount()
+    const huge = 'H'.repeat(9000) + 'TAIL-0968'
+    hugeHarness.snapshotResponse = { ...fullContent, scope: 'content', outline: huge, totalChars: huge.length }
+    const hugeInitial = await tool(hugeHarness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as { observation_id: number }
+    const firstHuge = await tool(hugeHarness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: hugeInitial.observation_id, start_line: 1, end_line: 1 },
+    }, exec()) as { outline: string; read: { end_line: number; next_start_line?: number; next_offset?: number; limit: number } }
+    expect(firstHuge.outline.endsWith('\n')).toBe(false)
+    expect(firstHuge.read.end_line).toBe(1)
+    expect(firstHuge.read.next_start_line).toBeUndefined()
+    expect(firstHuge.read.next_offset).toBeGreaterThan(0)
+    expect(huge.startsWith(firstHuge.outline)).toBe(true)
+    const hugeText = renderText(hugeHarness, 'webpage_snapshot', {
+      session_id: 's1',
+      read: { observation_id: hugeInitial.observation_id, start_line: 1, end_line: 1 },
+    }, firstHuge)
+    expect(hugeText).toContain(`offset:${String(firstHuge.read.next_offset)}`)
+    const rest = await tool(hugeHarness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: hugeInitial.observation_id, offset: firstHuge.read.next_offset, limit: firstHuge.read.limit },
+    }, exec()) as { outline: string }
+    expect(firstHuge.outline + rest.outline).toBe(huge)
+    expect(firstHuge.outline + rest.outline).toContain('TAIL-0968')
   })
 
   it('首屏正文预览与大纲预览都提示可用的 read 续读入口', async () => {

@@ -50,7 +50,7 @@ export function annotateExecuteFailure(error: BrowserError, state: ExecuteFailur
       ? 'The execution result is unconfirmed. Page code may still be running; inspect page state before retrying. Any side effects are not rolled back.'
       : 'Any side effects are not rolled back; inspect page state before deciding whether to run code again.'
   const annotated = new BrowserError(
-    `execute_state=${state}. ${error.message}\n${guidance}`,
+    `execute_state=${state}.${state === 'not_started' ? '' : ' result_state=execution_failed.'} ${error.message}\n${guidance}`,
     error.code,
     {
       ...error.status !== undefined ? { status: error.status } : {},

@@ -236,7 +236,7 @@ describe('MCP 外围 v2 协议', () => {
       expect((getTask.result?.['result'] as Record<string, unknown>)['ok']).toBe(true)
       const taskResult = await proc.request('tasks/result', { taskId })
       expect(taskResult.result?.['status']).toBe('completed')
-      expect(textOf(taskResult.result)).toContain('"done":true')
+      expect(textOf(taskResult.result)).toContain('done: true')
       expect(taskResult.result?.['structuredContent']).toMatchObject({
         ok: true, untrusted: true, content_trust: 'untrusted_external_data',
         task_id: taskId, task_status: 'completed', data: { done: true },
@@ -263,7 +263,7 @@ describe('MCP 外围 v2 协议', () => {
       proc.respond(elic.id!, { action: 'accept', content: { decision: 'allow_once' } })
       const uploadResponse = await uploadPromise
       expect(uploadResponse.result?.['isError']).toBe(false)
-      expect(textOf(uploadResponse.result)).toContain('"uploaded":1')
+      expect(textOf(uploadResponse.result)).toContain('uploaded: 1')
       expect(uploadResponse.result?.['structuredContent']).toMatchObject({ ok: true, untrusted: true, data: { uploaded: 1 } })
       expect(ctx.state.uploadCalls).toBe(1)
 
@@ -313,7 +313,7 @@ describe('MCP 外围 v2 协议', () => {
       expect(event.params?.['cursor']).toBeTypeOf('number')
       expect(proc.messages.some(m => m.method === 'notifications/tasks')).toBe(false)
       const result = await proc.request('tasks/result', { taskId })
-      expect(textOf(result.result)).toContain('"done":true')
+      expect(textOf(result.result)).toContain('done: true')
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()
@@ -335,7 +335,7 @@ describe('MCP 外围 v2 协议', () => {
       const call = await proc.request('tools/call', { name: 'webpage_snapshot', arguments: { session_id: 'tab-1' } })
       expect(call.result?.['taskId']).toBeUndefined()
       expect(call.result?.['isError']).toBe(false)
-      expect(textOf(call.result)).toContain('"done":true')
+      expect(textOf(call.result)).toContain('done: true')
       expect(call.result?.['structuredContent']).toMatchObject({ ok: true, untrusted: true, data: { done: true } })
     } finally {
       ctx.restoreEnv()

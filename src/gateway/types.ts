@@ -91,6 +91,7 @@ export interface GatewayErrorBody {
   readonly recovery?: string
   readonly action_sent?: string
   readonly execute_state?: string
+  readonly result_state?: string
   readonly retry?: string
   readonly dispatchState?: GatewayDispatchState
 }

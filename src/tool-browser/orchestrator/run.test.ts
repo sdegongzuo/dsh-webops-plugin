@@ -301,6 +301,31 @@ it('编译失败报告 compile_error、execute_state=not_started 且 action_sent
   expect(called).toBe(false)
 })
 
+it('输出超限归类 output_limit_exceeded 且未派发 action_sent=false', async () => {
+  const failure = await runScript({ ...options, timeout: 10000, code: "return 'x'.repeat(13000000)" }).catch(error => error)
+  expect(failure).toMatchObject({ code: 'BROWSER_EXECUTE_OUTPUT_LIMIT', actionSent: 'false', dispatchState: 'not_dispatched' })
+  expect(String(failure.message)).toContain('error_kind=output_limit_exceeded')
+  expect(String(failure.message)).toContain('result_state=execution_failed')
+})
+
+it('运行错误仅在真实派发后 action_sent=true', async () => {
+  const notSent = await runScript({
+    ...options, code: "await ops.click('e1'); throw new Error('boom')",
+    async call() { throw new BrowserError('rejected before dispatch', 'BROWSER_INVALID_PARAMS') },
+  }).catch(error => error)
+  expect(notSent).toMatchObject({ actionSent: 'false', dispatchState: 'not_dispatched' })
+  expect(String(notSent.message)).toContain('result_state=execution_failed')
+
+  const sent = await runScript({
+    ...options, code: "await ops.click('e1'); throw new Error('boom')",
+    async call(_op, _args, _signal, _log, _tab, markDispatched) {
+      markDispatched?.()
+      throw new BrowserError('boom', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+    },
+  }).catch(error => error)
+  expect(sent).toMatchObject({ actionSent: 'true' })
+})
+
 it('单步 wait 超时可被 .catch() 捕获并继续后续步骤，整批预算仍不可绕过', async () => {
   const calls: string[] = []
   const result = await runScript({ ...options, timeout: 4000, code: `

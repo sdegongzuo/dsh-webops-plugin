@@ -39,7 +39,7 @@ export function resolveStepTimeoutMs(op: string, opts: StepBudgetOpts, inputTime
     : 0
   if (polling || op === 'wait' || op === 'query') return Math.min(30000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 10000))
   if (isNav) return Math.min(60000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 30000))
-  // 挑战页自动放行通常需 10s 以上，且 fetch 第二参才是选项；硬编码 10s 会在放行前砍掉整批结果。
+  // 挑战页自动放行通常需 10s 以上，且 fetch 第二参才是选项；硬编码 10s 会在放行前杀掉整批结果。
   if (op === 'fetch') return Math.min(40_000, Math.max(1, Number.isFinite(rawTimeout) ? rawTimeout : 15_000) + 5_000)
   return input ? Math.max(inputTimeout, holdBudget) : 10000
 }
@@ -51,7 +51,7 @@ type Options = {
   signal?: AbortSignal | undefined
   foregroundBudgetMs?: number
   assertHeld(): void
-  call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string): Promise<unknown>
+  call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string, markDispatched?: () => void): Promise<unknown>
 }
 
 export function runScript(options: Options): Promise<Progress & { text?: string }> {
@@ -114,7 +114,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       scriptInput.delete(controller.signal)
       if (terminate) void worker.terminate()
     }
-    function fail(error: unknown, forcedKind?: 'compile' | 'budget') {
+    function fail(error: unknown, forcedKind?: 'compile' | 'budget' | 'output_limit') {
       if (controller.signal.aborted || failed) return
       failed = true
       stop(false)
@@ -138,18 +138,25 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
           }
         }
         const isCompile = forcedKind === 'compile'
-          || (e.code === 'BROWSER_EXECUTE_SCRIPT_ERROR' && (e.dispatchState === 'not_dispatched' || /\bcompile_error\b/.test(e.message)))
+          || (e.code === 'BROWSER_EXECUTE_SCRIPT_ERROR' && /\bcompile_error\b/.test(e.message))
         const isBudget = forcedKind === 'budget' || e.code === 'BROWSER_EXECUTE_BUDGET_EXCEEDED'
-        const kind = isCompile ? 'compile_error' : isBudget ? 'budget_exceeded' : 'runtime_error'
+        const isOutputLimit = forcedKind === 'output_limit' || e.code === 'BROWSER_EXECUTE_OUTPUT_LIMIT'
+        const kind = isCompile ? 'compile_error' : isOutputLimit ? 'output_limit_exceeded' : isBudget ? 'budget_exceeded' : 'runtime_error'
         const state = isCompile ? 'not_started' : 'threw'
         const actionSent = isCompile ? 'false' : dispatched ? 'true' : 'false'
         const prefix = isCompile
           ? `execute_state=not_started. error_kind=compile_error. `
-          : `execute_state=threw. `
+          : `execute_state=threw. result_state=execution_failed. `
         const suffix = isCompile ? '' : `\nerror_kind=${kind}`
         reject(new BrowserError(prefix + e.message + '\nUntrusted progress: ' + JSON.stringify(progress) + suffix, e.code, {
-          ...(isCompile ? { dispatchState: 'not_dispatched' as const, retry: 'retry' as const } : {}),
+          ...(e.cause !== undefined ? { cause: e.cause } : {}),
+          ...(e.status !== undefined ? { status: e.status } : {}),
+          ...(e.reason !== undefined ? { reason: e.reason } : {}),
+          ...(e.timeoutMs !== undefined ? { timeoutMs: e.timeoutMs } : {}),
+          ...(e.method !== undefined ? { method: e.method } : {}),
+          ...(isCompile || actionSent === 'false' || e.dispatchState === 'not_dispatched' ? { dispatchState: 'not_dispatched' as const } : {}),
           actionSent,
+          ...(isCompile ? { retry: 'retry' as const } : e.retry !== undefined ? { retry: e.retry } : {}),
         }))
       }
       const grace = setTimeout(finish,200)
@@ -168,7 +175,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     async function handle(raw: string) {
       if (failed || controller.signal.aborted) return
       const msg = JSON.parse(raw)
-      if (!msg) throw new BrowserError('Invalid script or output limit exceeded. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+      if (msg?.output_limit === true) throw new BrowserError('Script output exceeded the worker limit. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_OUTPUT_LIMIT')
+      if (!msg) throw new BrowserError('Invalid script response. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       if (typeof msg.compile_error === 'string') {
         throw new BrowserError('execute_state=not_started. error_kind=compile_error. compile_error: ' + msg.compile_error, 'BROWSER_EXECUTE_SCRIPT_ERROR', {
           dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
@@ -179,9 +187,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       options.assertHeld()
       if (msg.done && Object.hasOwn(msg.done,'error')) {
         const cause = previousError ?? callbackError
-        const doneCode = msg.done.code === 'STEP_TIMEOUT' ? 'BROWSER_EXECUTE_SCRIPT_ERROR' : 'BROWSER_EXECUTE_SCRIPT_ERROR'
         throw cause && cause.code === msg.done.code ? cause :
-          new BrowserError(String(msg.done.error) || 'Script threw', doneCode)
+          new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       }
       if (!msg.request && msg.done) {
         stop()
@@ -238,8 +245,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       }, timeout)
       try {
         if (failed || controller.signal.aborted) return
-        dispatched = true
-        value = await options.call(op, args, stepController.signal, append, tab)
+        value = await options.call(op, args, stepController.signal, append, tab, () => { dispatched = true })
         if (timedOut) {
           const signature = 'STEP_TIMEOUT:' + op
           same = signature === last ? same + 1 : 1

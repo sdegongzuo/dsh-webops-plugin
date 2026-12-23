@@ -89,7 +89,7 @@ describe('审查反例：query 参数与静态守卫', () => {
   it('重复文件名的 saveArtifact 报参数错误而非裸 EEXIST', async () => {
     await expect(executeScript("await ops.saveArtifact('page.json',1); await ops.saveArtifact('page.json',2)"))
       .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS',
-        message: expect.stringContaining('execute_state=threw. 文件名 page.json 已存在，请换一个名字。\nUntrusted progress: ') })
+        message: expect.stringContaining('execute_state=threw. result_state=execution_failed. 文件名 page.json 已存在，请换一个名字。\nUntrusted progress: ') })
   })
 
   it.each([
@@ -519,6 +519,17 @@ describe('ops.fetch 脚本入口', () => {
     } finally { files.release('s1') }
   })
 
+  it('参数校验失败与 wait 未派发时 action_sent=false，真实动作后抛错 action_sent=true', async () => {
+    const invalidError = await executeScript("await ops.fetch([])").catch(error => error)
+    expect(invalidError).toMatchObject({ actionSent: 'false', dispatchState: 'not_dispatched' })
+    const waitError = await executeScript("await ops.wait({ text: 'x', timeoutMs: 100 })", {
+      mutate: async () => { throw new Error('wait timeout') },
+    }).catch(error => error)
+    expect(waitError).toMatchObject({ actionSent: 'false', dispatchState: 'not_dispatched' })
+    const sentError = await executeScript("await ops.click('e1'); throw new Error('after click')").catch(error => error)
+    expect(sentError).toMatchObject({ actionSent: 'true' })
+  })
+
   it('非法 URL、channel 与参数在调用浏览器前拒绝', async () => {
     let calls = 0
     const browser = {
@@ -535,7 +546,7 @@ describe('ops.fetch 脚本入口', () => {
       await expect(sessions.run('s1', CALLER, "await ops.fetch([])", 5000, 20, new ExecuteAudit()))
         .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
       await expect(sessions.run('s1', CALLER, "await ops.fetch('https://example.com/a', { timeoutMs: -1 })", 5000, 20, new ExecuteAudit()))
-        .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+        .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS', actionSent: 'false', dispatchState: 'not_dispatched' })
       expect(calls).toBe(0)
     } finally { files.release('s1') }
   })

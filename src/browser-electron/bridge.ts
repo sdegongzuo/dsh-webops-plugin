@@ -8,6 +8,7 @@ import { noteLoaded } from '../debug.ts'
 import { connectLoopback, loopbackCandidates } from '../loopback.ts'
 import { BrowserError } from '../browser/types.ts'
 import type { BrowserFetchResource } from '../browser/types.ts'
+import type { FetchResourcesRequest } from '../browser/fetch-types.ts'
 
 interface ChildEnvironmentCompleter {
   (env: NodeJS.ProcessEnv, options?: { platform?: NodeJS.Platform }): NodeJS.ProcessEnv
@@ -163,13 +164,7 @@ export interface TabHostChannel {
   list: () => Promise<readonly BridgeTab[]>
   bar: () => Promise<BridgeTabBar>
   command: (tabId: string, method: string, params: Record<string, unknown>, ticket?: InputTicket, cdpSessionId?: string) => Promise<unknown>
-  fetchResources?: (request: {
-    readonly urls: readonly string[]
-    readonly headers?: Readonly<Record<string, string>>
-    readonly maxBytes?: number
-    readonly timeoutMs?: number
-    readonly method?: 'GET' | 'HEAD'
-  }) => Promise<readonly BrowserFetchResource[]>
+  fetchResources?: (request: FetchResourcesRequest) => Promise<readonly BrowserFetchResource[]>
   activate: (tabId: string, ticket?: InputTicket) => Promise<void>
   acquireInput: (request: {
     readonly onForegroundWait?: (waiting: boolean) => void
@@ -497,13 +492,7 @@ export class ElectronWindowBridge implements TabHostChannel {
     })
   }
 
-  async fetchResources(request: {
-    readonly urls: readonly string[]
-    readonly headers?: Readonly<Record<string, string>>
-    readonly maxBytes?: number
-    readonly timeoutMs?: number
-    readonly method?: 'GET' | 'HEAD'
-  }): Promise<readonly BrowserFetchResource[]> {
+  async fetchResources(request: FetchResourcesRequest): Promise<readonly BrowserFetchResource[]> {
     const response = await this.request({
       op: 'fetch',
       urls: [...request.urls],

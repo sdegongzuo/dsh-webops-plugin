@@ -191,7 +191,7 @@ function truncateText(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}… (${String(text.length)} chars)`
 }
 
-/** 结构化回执：逐项状态、transport_used、来源、失败原因与 result_id 直接可读，且始终标注网页数据不可信。 */
+/** 不省略 untrusted/content_trust 边界字段，避免下游把网页数据当作可信指令。 */
 export function structuredContentFor(response: GatewayInvokeResponse): Record<string, unknown> {
   return {
     ok: response.ok,
@@ -249,10 +249,8 @@ function responseResult(response: GatewayInvokeResponse): {
   const structuredContent = structuredContentFor(response)
   const base = responseText(response, true)
   if (!response.ok) return { ...base, structuredContent }
-  const textBlocks = base.content.filter(block => block.type === 'text')
-  const renderedChars = textBlocks.reduce((sum, block) => sum + (block.text?.length ?? 0), 0)
-  if (renderedChars <= 2000) return { ...base, structuredContent }
-  // 大结果已进入 structuredContent；文本轨只留极简摘要，避免完整 JSON 双份注入。
+  if (response.data === undefined) return { ...base, structuredContent }
+  // 数据已进入 structuredContent；文本轨只留极简摘要，避免完整 JSON 双份注入。
   const summary = dataSummary(response)
   const nonText = base.content.filter(block => block.type !== 'text')
   const hintBlock = (response.hints ?? []).length > 0 ? formatGatewayHintBlock(response.hints ?? []) : undefined

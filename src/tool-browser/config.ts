@@ -40,7 +40,6 @@ export interface Config {
   upload?: boolean
   download?: boolean
   hideHostWebFetch?: boolean
-  progressiveDisclosure?: boolean
   gatewayEnabled?: boolean
 }
 
@@ -73,7 +72,6 @@ export const Config: z<Config> = z.object({
   upload: z.boolean().default(true),
   download: z.boolean().default(true),
   hideHostWebFetch: z.boolean().default(true),
-  progressiveDisclosure: z.boolean().default(true),
   gatewayEnabled: z.boolean().default(true),
 })
 

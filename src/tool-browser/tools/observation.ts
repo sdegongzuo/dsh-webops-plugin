@@ -788,7 +788,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
         const lines = lineMode ? text.split('\n') : undefined
         const totalLines = lines?.length ?? 0
         let offset = read.offset ?? 0
-        let lineRange: { start_line: number; end_line: number; total_lines: number; next_start_line?: number } | undefined
+        let lineRange: { start_line: number; end_line: number; total_lines: number; next_start_line?: number; next_offset?: number } | undefined
         let limit = Math.min(read.limit ?? DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS)
         let end: number
         if (lineMode && lines !== undefined) {
@@ -808,18 +808,34 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
           }
           offset = 0
           for (let i = 0; i < startLine - 1; i++) offset += lines[i]!.length + 1
-          end = offset
-          for (let i = startLine - 1; i < endLine; i++) end += lines[i]!.length + (i < endLine - 1 ? 1 : 0)
-          if (end - offset > MAX_SNAPSHOT_READ_CHARS) end = offset + MAX_SNAPSHOT_READ_CHARS
-          const returned = text.slice(offset, end)
-          const returnedLines = returned.split('\n').length
-          const actualEndLine = Math.min(endLine, startLine + returnedLines - 1)
-          limit = Math.max(1, end - offset)
+          const rangeEnd = offset
+          let requestedEndOffset = offset
+          for (let i = startLine - 1; i < endLine; i++) requestedEndOffset += lines[i]!.length + (i < endLine - 1 ? 1 : 0)
+          let sliceEnd = requestedEndOffset
+          let midLine = false
+          if (sliceEnd - rangeEnd > MAX_SNAPSHOT_READ_CHARS) {
+            const cut = rangeEnd + MAX_SNAPSHOT_READ_CHARS
+            const lastNl = text.lastIndexOf('\n', cut - 1)
+            if (lastNl >= rangeEnd) sliceEnd = lastNl + 1
+            else { sliceEnd = cut; midLine = true }
+          }
+          if (sliceEnd > rangeEnd && sliceEnd < total
+            && /[\uD800-\uDBFF]/u.test(text[sliceEnd - 1]!) && /[\uDC00-\uDFFF]/u.test(text[sliceEnd]!)) sliceEnd -= 1
+          const returned = text.slice(rangeEnd, sliceEnd)
+          const newlineCount = (returned.match(/\n/gu) ?? []).length
+          const endsWithNewline = returned.endsWith('\n')
+          const actualEndLine = midLine
+            ? startLine
+            : endsWithNewline ? startLine + newlineCount - 1 : startLine + newlineCount
+          end = sliceEnd
+          limit = Math.max(1, end - rangeEnd)
           lineRange = {
             start_line: startLine,
             end_line: actualEndLine,
             total_lines: totalLines,
-            ...(actualEndLine < totalLines ? { next_start_line: actualEndLine + 1 } : {}),
+            ...(midLine
+              ? end < total ? { next_offset: end } : {}
+              : actualEndLine < totalLines ? { next_start_line: actualEndLine + 1 } : {}),
           }
         } else {
         if (offset > total) {
@@ -856,8 +872,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
             limit,
             returned_chars: slice.length,
             total_chars: total,
-            ...(lineMode ? {} : end < total ? { next_offset: end } : {}),
-            ...(lineRange !== undefined ? lineRange : {}),
+            ...(lineRange !== undefined ? lineRange : end < total ? { next_offset: end } : {}),
             kind: cached.contentView === true ? 'content' : 'outline',
           },
         } as never
