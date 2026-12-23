@@ -32,6 +32,7 @@ const DOWNLOAD_SCHEMA = {
     task_id: { type: 'string' },
     name: { type: 'string' },
     reason: { type: 'string' },
+    note: { type: 'string' },
     size: { type: 'integer' },
     path: { type: 'string' },
   },
@@ -50,7 +51,7 @@ function formatUpload(value: { session_id: string; stage: string; names: readonl
   return lines.join('\n')
 }
 
-function formatDownload(value: { session_id: string; action: string; phase: string; action_sent: string; retry: string; task_id?: string; name?: string; reason?: string; size?: number; path?: string }): string {
+function formatDownload(value: { session_id: string; action: string; phase: string; action_sent: string; retry: string; task_id?: string; name?: string; reason?: string; note?: string; size?: number; path?: string }): string {
   const lines = [
     `download action=${value.action} phase=${value.phase} action_sent=${value.action_sent} retry=${value.retry} session_id=${value.session_id}`,
   ]
@@ -58,6 +59,7 @@ function formatDownload(value: { session_id: string; action: string; phase: stri
   if (value.name !== undefined) lines.push(`name=${value.name}`)
   if (value.size !== undefined) lines.push(`size=${value.size}`)
   if (value.reason !== undefined) lines.push(`reason=${value.reason}`)
+  if (value.note !== undefined) lines.push(value.note)
   if (value.path !== undefined) lines.push(`path=${value.path}`)
   if (value.reason === 'video') lines.push('This tool does not send ordinary files or this page to yt-dlp.')
   lines.push(CROSS_LAYER_RECEIPT_TAG)
@@ -106,7 +108,7 @@ export function registerFiles(ctx: Context, enabled: { upload: boolean; download
   if (!enabled.download) return
   ctx.tools.register(defineTool({
     name: 'webpage_download',
-    description: 'Page downloads: listen/status/cancel/reveal/save_link. No click; no task_id = latest.',
+    description: 'Page downloads: listen/status/cancel/reveal/save_link. No click; status without task_id = latest; cancel/reveal need task_id; save_link needs a direct file URL (HTML responses are rejected as error_page).',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       action: { type: 'string', required: true, enum: ['listen', 'status', 'cancel', 'reveal', 'save_link'] },
@@ -145,6 +147,9 @@ export function registerFiles(ctx: Context, enabled: { upload: boolean; download
         ...result.task_id === undefined ? {} : { task_id: result.task_id },
         ...result.name === undefined ? {} : { name: result.name },
         ...result.reason === undefined ? {} : { reason: result.reason },
+        ...result.kind === 'save_link' && result.reason === 'error_page' ? {
+          note: '目标返回 text/html 页面而不是文件；save_link 仅适用于直接文件 URL，请改用网页抓取/产物保存或先定位真实下载链接。',
+        } : {},
         ...result.size === undefined ? {} : { size: result.size },
         ...result.path === undefined ? {} : { path: result.path },
       }
