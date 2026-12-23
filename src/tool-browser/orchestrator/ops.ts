@@ -3,6 +3,7 @@ import { parse } from 'acorn'
 import type { PopupTrigger } from '../../browser/index.ts'
 import { BrowserError, type BrowserCaller, type BrowserKeyModifier, type BrowserMutationRequest } from '../../browser/types.ts'
 import { MAX_COMPOSE_STEPS, planComposition } from '../../browser/compose.ts'
+import { isChallengePage } from '../../browser/challenge.ts'
 import { rememberBrowserSnapshot } from '../snapshot-output.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import type { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
@@ -26,8 +27,6 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 
-const CAPTCHA_OR_LOGIN_WALL_TEXT = /\b(?:recaptcha|hcaptcha|verify you are human|i am not a robot)\b|请完成安全验证|请完成滑块验证/i
-
 interface WallTextReceipt {
   readonly outline?: unknown
   readonly text?: unknown
@@ -39,8 +38,9 @@ interface WallTextReceipt {
 function hasCaptchaOrLoginWall(receipt: WallTextReceipt): boolean {
   const { outline, text, title, value, snapshot } = receipt
   const nested = value !== null && typeof value === 'object' ? Object.values(value as Record<string, unknown>) : []
-  const candidates = [outline, text, title, snapshot?.outline, ...nested, ...(typeof value === 'string' ? [value] : [])]
-  return candidates.some(part => typeof part === 'string' && CAPTCHA_OR_LOGIN_WALL_TEXT.test(part))
+  const candidates = [outline, text, snapshot?.outline, ...nested, ...(typeof value === 'string' ? [value] : [])]
+  const body = candidates.filter((part): part is string => typeof part === 'string').join('\n')
+  return isChallengePage({ title: typeof title === 'string' ? title : undefined, text: body })
 }
 
 type AstNode = { type: string } & Record<string, unknown>
@@ -79,12 +79,54 @@ function bindPattern(scope: QueryScope, pattern: unknown, plainLiteral: boolean)
   for (const name of names) scope.bindings.set(name, plainLiteral)
 }
 
-function isPlainLiteralInit(node: unknown): boolean {
+const LOCAL_VALUE_CONSTRUCTORS = new Set([
+  'Uint8Array', 'Uint8ClampedArray', 'Int8Array', 'Uint16Array', 'Int16Array',
+  'Uint32Array', 'Int32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array',
+  'ArrayBuffer', 'DataView', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Date', 'RegExp',
+  'URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder',
+])
+
+function isPlainLocalInit(node: unknown): boolean {
   const ast = asNode(node)
-  return ast?.type === 'ObjectExpression' || ast?.type === 'ArrayExpression'
+  if (ast?.type === 'ObjectExpression' || ast?.type === 'ArrayExpression') return true
+  if (ast?.type !== 'NewExpression') return false
+  const callee = asNode(ast['callee'])
+  return callee?.type === 'Identifier' && typeof callee['name'] === 'string'
+    && LOCAL_VALUE_CONSTRUCTORS.has(callee['name'])
 }
 
-function declareLexical(scope: QueryScope, statements: unknown): void {
+function isPlainLocalBinding(decl: AstNode, reassigned: ReadonlySet<string>): boolean {
+  const id = asNode(decl['id'])
+  if (id?.type !== 'Identifier' || typeof id['name'] !== 'string') return false
+  return !reassigned.has(id['name']) && isPlainLocalInit(decl['init'])
+}
+
+function collectReassignedNames(root: unknown): Set<string> {
+  const names = new Set<string>()
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push(item)
+      continue
+    }
+    const node = asNode(current)
+    if (!node) continue
+    if (node.type === 'AssignmentExpression') {
+      const left = asNode(node['left'])
+      if (left?.type === 'Identifier' && typeof left['name'] === 'string') names.add(left['name'])
+    } else if (node.type === 'UpdateExpression') {
+      const argument = asNode(node['argument'])
+      if (argument?.type === 'Identifier' && typeof argument['name'] === 'string') names.add(argument['name'])
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value) || asNode(value)) stack.push(value)
+    }
+  }
+  return names
+}
+
+function declareLexical(scope: QueryScope, statements: unknown, reassigned: ReadonlySet<string>): void {
   if (!Array.isArray(statements)) return
   for (const raw of statements) {
     const stmt = asNode(raw)
@@ -95,9 +137,7 @@ function declareLexical(scope: QueryScope, statements: unknown): void {
       for (const rawDecl of declarations) {
         const decl = asNode(rawDecl)
         if (!decl) continue
-        const id = asNode(decl['id'])
-        const plainLiteral = stmt['kind'] === 'const' && id?.type === 'Identifier' && isPlainLiteralInit(decl['init'])
-        bindPattern(scope, decl['id'], plainLiteral)
+        bindPattern(scope, decl['id'], isPlainLocalBinding(decl, reassigned))
       }
     } else if (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') {
       const id = asNode(stmt['id'])
@@ -106,7 +146,7 @@ function declareLexical(scope: QueryScope, statements: unknown): void {
   }
 }
 
-function collectVarBindings(root: unknown, scope: QueryScope): void {
+function collectVarBindings(root: unknown, scope: QueryScope, reassigned: ReadonlySet<string>): void {
   const stack: unknown[] = [root]
   while (stack.length > 0) {
     const current = stack.pop()
@@ -122,7 +162,7 @@ function collectVarBindings(root: unknown, scope: QueryScope): void {
       const declarations = node['declarations']
       if (Array.isArray(declarations)) for (const rawDecl of declarations) {
         const decl = asNode(rawDecl)
-        if (decl) bindPattern(scope, decl['id'], false)
+        if (decl) bindPattern(scope, decl['id'], isPlainLocalBinding(decl, reassigned))
       }
     }
     for (const value of Object.values(node)) {
@@ -131,7 +171,7 @@ function collectVarBindings(root: unknown, scope: QueryScope): void {
   }
 }
 
-function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope | undefined {
+function scopeForNode(node: AstNode, parent: QueryScope | undefined, reassigned: ReadonlySet<string>): QueryScope | undefined {
   let scope: QueryScope | undefined
   const child = (): QueryScope => {
     scope ??= { parent, bindings: new Map() }
@@ -139,8 +179,8 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope
   }
   switch (node.type) {
     case 'Program':
-      collectVarBindings(node['body'], child())
-      declareLexical(child(), node['body'])
+      collectVarBindings(node['body'], child(), reassigned)
+      declareLexical(child(), node['body'], reassigned)
       return scope
     case 'FunctionExpression':
     case 'ArrowFunctionExpression':
@@ -148,24 +188,24 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope
       if (node.type === 'FunctionExpression' && node['id']) bindPattern(child(), node['id'], false)
       const params = node['params']
       if (Array.isArray(params)) for (const param of params) bindPattern(child(), param, false)
-      collectVarBindings(node['body'], child())
+      collectVarBindings(node['body'], child(), reassigned)
       return scope
     }
     case 'BlockStatement':
     case 'StaticBlock':
-      declareLexical(child(), node['body'])
+      declareLexical(child(), node['body'], reassigned)
       return scope
     case 'ForStatement': {
       const init = asNode(node['init'])
       if (init?.type !== 'VariableDeclaration' || init['kind'] === 'var') return undefined
-      declareLexical(child(), [init])
+      declareLexical(child(), [init], reassigned)
       return scope
     }
     case 'ForInStatement':
     case 'ForOfStatement': {
       const left = asNode(node['left'])
       if (left?.type !== 'VariableDeclaration' || left['kind'] === 'var') return undefined
-      declareLexical(child(), [left])
+      declareLexical(child(), [left], reassigned)
       return scope
     }
     case 'CatchClause':
@@ -176,7 +216,7 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope
       const cases = node['cases']
       if (Array.isArray(cases)) for (const rawCase of cases) {
         const item = asNode(rawCase)
-        if (item) declareLexical(child(), item['consequent'])
+        if (item) declareLexical(child(), item['consequent'], reassigned)
       }
       return scope
     }
@@ -186,6 +226,7 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined): QueryScope
 }
 
 function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | undefined) => void): void {
+  const reassigned = collectReassignedNames(root)
   const stack: { value: unknown; scope: QueryScope | undefined }[] = [{ value: root, scope: undefined }]
   while (stack.length > 0) {
     const frame = stack.pop()!
@@ -196,7 +237,7 @@ function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | 
     }
     const node = asNode(current)
     if (!node) continue
-    const scope = scopeForNode(node, frame.scope) ?? frame.scope
+    const scope = scopeForNode(node, frame.scope, reassigned) ?? frame.scope
     visit(node, scope)
     for (const value of Object.values(node)) {
       if (Array.isArray(value) || asNode(value)) stack.push({ value, scope })
@@ -867,8 +908,9 @@ export class ScriptSessions {
           update(raw)
           args[1] = { ...record(b), ref: string(unwrapExecuteEnvelope(raw.value).value) }
         }
-        if (op !== 'wait') markDispatched()
-        const outcome = await browser.mutate(mutation(sessionId,op,args), caller, stepSignal, pending.get(sessionId))
+        const request = mutation(sessionId,op,args)
+        markDispatched()
+        const outcome = await browser.mutate(request, caller, stepSignal, pending.get(sessionId))
         assertHeld()
         update(outcome)
         if (outcome.snapshot) rememberBrowserSnapshot(this.cache, outcome.snapshot)

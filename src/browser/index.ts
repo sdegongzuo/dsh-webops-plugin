@@ -8,6 +8,7 @@ import { TabCallQueue } from './tab-call-queue.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseFetchBody, parseSnapshotFetchBody } from './fetch-parse.ts'
 import { clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
+import { isChallengePage, isChallengeSnapshot } from './challenge.ts'
 import type { TabLeaseReleaseListener } from './lease.ts'
 import type {
   BrowserCaller,
@@ -212,25 +213,20 @@ export interface BrowserTabGone {
   readonly reason: 'crashed' | 'closed'
 }
 
-const CHALLENGE_PATTERN = /\b(?:captcha|verify you are human|i am not a robot|cf-chl|challenge-platform|access denied)\b|请完成(?:安全|滑块)?验证/iu
-const ESCALATE_STATUSES = new Set([401, 403, 429, 503])
-
 function fetchEscalationReason(page: BrowserFetchPage, method: BrowserFetchRequest['method']): string | undefined {
   if (page.error !== undefined) return undefined
-  if (page.status !== undefined && ESCALATE_STATUSES.has(page.status) && CHALLENGE_PATTERN.test((page.text ?? '').slice(0, 6000))) {
-    return `http_${page.status}_challenge`
+  if (isChallengePage({ title: page.title, text: page.text })) {
+    return page.status === undefined ? 'challenge' : `http_${page.status}_challenge`
   }
   if (method !== 'HEAD' && page.json === undefined && page.base64 === undefined && page.content_len < 120) return 'empty_content'
   return undefined
 }
 
-const SNAPSHOT_CHALLENGE_PATTERN = /正在进行安全验证|安全服务防护恶意自动程序|请稍候|安全验证码|\bjust a moment\b|verify you are human/iu
-
 function looksLikeUnreadySnapshot(snapshot: BrowserSnapshot): boolean {
   const text = snapshot.outline ?? ''
   if (text.trim().length === 0) return true
   // 挑战页正文非空但尚未放行；误判为就绪会把验证文案当正文提前返回。
-  if (SNAPSHOT_CHALLENGE_PATTERN.test(text.slice(0, 4000))) return true
+  if (isChallengeSnapshot(snapshot)) return true
   return /<script\b/iu.test(text) && text.replace(/<script[\s\S]*?<\/script>/giu, '').replace(/<[^>]+>/gu, '').trim().length < 80
 }
 
@@ -309,6 +305,19 @@ export class BrowserRuntime extends Service {
   private readonly maxOwnedTabs: number
   private readonly maxIdleTabs: number
   private readonly fetchTabReservations = new Map<string, number>()
+
+  private fetchReservationKey(providerId: string, ownerId: string): string {
+    return `${providerId}:${ownerId}`
+  }
+
+  private tabCapacity(providerId: string, ownerId: string, heldCount: number): { reserved: number; capacity: number } {
+    const reserved = this.fetchTabReservations.get(this.fetchReservationKey(providerId, ownerId)) ?? 0
+    return { reserved, capacity: Math.max(0, this.maxOwnedTabs - heldCount - reserved) }
+  }
+
+  private tabLimitReason(subject: string, total: number): string {
+    return `cannot open ${subject}: this conversation already holds ${String(total)} controlled tabs (hard limit ${String(this.maxOwnedTabs)})`
+  }
 
   constructor(ctx: Context, config: BrowserRuntimeConfig = {}) {
     super(ctx, 'browser')
@@ -480,11 +489,10 @@ export class BrowserRuntime extends Service {
       }
     }
     const held = this.lease.listHeld(provider.id, owner.ownerId)
-    const reserved = this.fetchTabReservations.get(`${provider.id}:${owner.ownerId}`) ?? 0
-    if (held.length + reserved >= this.maxOwnedTabs) {
+    const { reserved, capacity } = this.tabCapacity(provider.id, owner.ownerId, held.length)
+    if (capacity === 0) {
       throw new BrowserError(
-        `cannot open a new tab: this conversation already holds ${String(held.length + reserved)} controlled tabs `
-        + `(hard limit ${String(this.maxOwnedTabs)}). Close the ones you no longer need — `
+        `${this.tabLimitReason('a new tab', held.length + reserved)}. Close the ones you no longer need — `
         + `session_id=${held.map(tab => tab.targetId).join(', ')} — with webpage_tabs(action=close, session_id=…), `
         + 'or use webpage_navigate on an existing tab instead. Retrying this open will fail the same way.',
         'BROWSER_TOO_MANY_TABS',
@@ -1100,7 +1108,7 @@ export class BrowserRuntime extends Service {
       const transport = request.transport ?? 'auto'
       const l0Concurrency = clampFetchConcurrency(request.concurrency, 6)
       const l1Concurrency = clampFetchConcurrency(request.concurrency, 3)
-      const reservationKey = `${provider.id}:${ownerId}`
+      const reservationKey = this.fetchReservationKey(provider.id, ownerId)
       const batchId = request.batchId ?? `fetch:${ownerId}:${++this.fetchSeq}`
       const batch = { sessionId: request.sessionId, providerId: provider.id, controller: new AbortController(), tabs: new Set<string>() }
       this.fetchBatches.set(batchId, batch)
@@ -1219,14 +1227,13 @@ export class BrowserRuntime extends Service {
         }
         if (upgrade.length > 0 && !effectiveSignal.aborted) {
           const heldCount = this.lease.listHeld(provider.id, ownerId).length
-          const reserved = this.fetchTabReservations.get(reservationKey) ?? 0
-          const capacity = Math.max(0, this.maxOwnedTabs - heldCount - reserved)
+          const { reserved, capacity } = this.tabCapacity(provider.id, ownerId, heldCount)
           const workerCount = Math.min(l1Concurrency, upgrade.length, capacity)
           if (workerCount === 0) {
             for (const task of upgrade) {
               const index = task.index
               pages[index] = failurePage(urls[index]!, task.escalated ? 'tab_escalated' : 'tab',
-                `cannot open an L1 fetch tab: this conversation already holds ${String(heldCount + reserved)} controlled tabs (hard limit ${String(this.maxOwnedTabs)})`,
+                this.tabLimitReason('an L1 fetch tab', heldCount + reserved),
                 { ...zeroTimings }, {
                   ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
                   errorCode: 'BROWSER_TOO_MANY_TABS',
@@ -1263,12 +1270,17 @@ export class BrowserRuntime extends Service {
                     } catch (error) {
                       if (effectiveSignal.aborted) break
                       const timedOut = pageSig.timedOut()
+                      const challengeUnresolved = error instanceof BrowserError
+                        && /challenge page remained unresolved/i.test(error.message)
                       pages[index] = failurePage(url, task.escalated ? 'tab_escalated' : 'tab',
-                        timedOut ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
+                        challengeUnresolved ? error.message
+                          : timedOut ? `timeout after ${timeoutMs}ms` : error instanceof Error ? error.message : String(error),
                         { queue, fetch_or_nav: Date.now() - started, wait: 0, parse: 0 },
                         {
                           ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
-                          errorCode: timedOut ? 'FETCH_TIMEOUT' : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
+                          errorCode: challengeUnresolved ? 'CHALLENGE_UNRESOLVED'
+                            : timedOut ? 'FETCH_TIMEOUT'
+                              : error instanceof BrowserError ? error.code : 'L1_FETCH_FAILED',
                         })
                     } finally {
                       pageSig.cleanup()
@@ -1347,31 +1359,40 @@ export class BrowserRuntime extends Service {
     let snapshot: BrowserSnapshot | undefined
     let ready = false
     let lastError: string | undefined
-    while (!ready) {
-      signal.throwIfAborted()
-      if (request.readySelector !== undefined) {
-        ready = await this.selectorReady(provider, tabId, request.readySelector, signal, owner)
-        if (!ready) lastError = `readySelector "${request.readySelector}" not found`
-      } else {
-        const observation = await abortable(
-          provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
-          signal,
-        )
-        if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
-        snapshot = observation
-        const text = observation.outline ?? ''
-        if (request.readyText !== undefined) {
-          ready = text.includes(request.readyText)
-          if (!ready) lastError = `readyText "${request.readyText}" not found`
+    let challengeObserved = false
+    try {
+      while (!ready) {
+        signal.throwIfAborted()
+        if (request.readySelector !== undefined) {
+          ready = await this.selectorReady(provider, tabId, request.readySelector, signal, owner)
+          if (!ready) lastError = `readySelector "${request.readySelector}" not found`
         } else {
-          ready = !looksLikeUnreadySnapshot(observation)
-          if (!ready) lastError = 'page content is still empty or an unrendered shell'
+          const observation = await abortable(
+            provider.observe({ kind: 'snapshot', sessionId: tabId, view: 'content' }, signal, owner.executionBatch),
+            signal,
+          )
+          if (observation.kind !== 'snapshot') throw new BrowserError('L1 fetch observation was not a snapshot', 'BROWSER_PROTOCOL_ERROR')
+          snapshot = observation
+          if (isChallengeSnapshot(observation)) challengeObserved = true
+          const text = observation.outline ?? ''
+          if (request.readyText !== undefined) {
+            ready = text.includes(request.readyText)
+            if (!ready) lastError = `readyText "${request.readyText}" not found`
+          } else {
+            ready = !looksLikeUnreadySnapshot(observation)
+            if (!ready) lastError = 'page content is still empty or an unrendered shell'
+          }
         }
+        if (ready) break
+        const elapsed = Date.now() - waitStarted
+        if (elapsed >= timeoutMs) break
+        await delay(Math.min(150, Math.max(10, timeoutMs - elapsed)), undefined, { signal }).catch(() => undefined)
       }
-      if (ready) break
-      const elapsed = Date.now() - waitStarted
-      if (elapsed >= timeoutMs) break
-      await delay(Math.min(150, Math.max(10, timeoutMs - elapsed)), undefined, { signal }).catch(() => undefined)
+    } catch (error) {
+      if (challengeObserved && snapshot !== undefined && isChallengeSnapshot(snapshot)) {
+        throw new BrowserError(`challenge page remained unresolved after ${timeoutMs}ms`, 'BROWSER_NAVIGATION_FAILED')
+      }
+      throw error
     }
     if (request.readySelector !== undefined) {
       // selectorReady 查的是实时 DOM，早先的观察可能还是空壳；就绪后必须重新取一份快照。
@@ -1383,6 +1404,9 @@ export class BrowserRuntime extends Service {
       snapshot = fresh
     }
     const waitMs = Date.now() - waitStarted
+    if (snapshot !== undefined && isChallengeSnapshot(snapshot)) {
+      throw new BrowserError(`challenge page remained unresolved after ${timeoutMs}ms`, 'BROWSER_NAVIGATION_FAILED')
+    }
     if (!ready) {
       throw new BrowserError(`L1 wait timed out after ${timeoutMs}ms: ${lastError ?? 'content not ready'}`, 'BROWSER_NAVIGATION_FAILED')
     }
@@ -1390,7 +1414,7 @@ export class BrowserRuntime extends Service {
     const rawText = snapshot?.outline ?? ''
     const truncated = Buffer.byteLength(rawText) > maxBytes
     const text = truncated ? Buffer.from(rawText).subarray(0, maxBytes).toString('utf8') : rawText
-    const parsed = parseSnapshotFetchBody(text, snapshot?.headings)
+    const parsed = parseSnapshotFetchBody(text, snapshot?.headings, snapshot?.url ?? url)
     const parseMs = Date.now() - parseStarted
     return {
       url,
