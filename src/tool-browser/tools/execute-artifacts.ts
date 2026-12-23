@@ -54,13 +54,13 @@ export class ExecuteArtifacts {
     return {path,name,sha256,mime,bytes:bytes.length}
   }
 
-  save(session: string, format: Format, value: unknown, filename?: string, options: { overwrite?: boolean } = {}) {
+  save(session: string, format: Format, value: unknown, filename?: string, options: { overwrite?: boolean; exclusive?: boolean } = {}) {
     if (filename !== undefined && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(filename) ||
       filename.includes('..') || filename.endsWith('.') ||
       /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(filename))) return invalid('Invalid artifact name')
     const bytes = format === 'binary' && Buffer.isBuffer(value) ? value : encode(value, format)
     let bucket = this.sessions.get(session)
-    if (bytes.length > EXECUTE_EXPORT_MAX_CHARS || (bucket?.bytes ?? 0) + bytes.length > 50_000_000)
+    if (bytes.length > EXECUTE_EXPORT_MAX_CHARS)
       return invalid('Artifact quota exceeded (10 MB per file, 50 MB per session).')
     if (!bucket) {
       const root = join(tmpdir(), 'webops-artifacts')
@@ -73,6 +73,10 @@ export class ExecuteArtifacts {
     if (lstatSync(bucket.dir).isSymbolicLink()) return invalid('Invalid session directory.')
     const name = filename ?? randomUUID() + '.' + ({ json: 'json', csv: 'csv', text: 'txt', binary: 'bin' })[format]
     const path = join(bucket.dir, name)
+    let priorSize: number | undefined
+    try { priorSize = statSync(path).size } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
     const result = (data: Buffer) => ({
       path, name, mime: mimeTypes[format], bytes: data.length,
       sha256: createHash('sha256').update(data).digest('hex'),
@@ -80,10 +84,8 @@ export class ExecuteArtifacts {
         : data.subarray(0, 2000).toString().split(/\r?\n/).slice(0, 20).join('\n'),
     })
     if (options.overwrite === true) {
-      let priorSize: number | undefined
-      try { priorSize = statSync(path).size } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
+      if (bucket.bytes - (priorSize ?? 0) + bytes.length > 50_000_000)
+        return invalid('Artifact quota exceeded (10 MB per file, 50 MB per session).')
       writeFileSync(path, bytes, { mode: 0o600 })
       if (!bucket.files.includes(path)) {
         bucket.files.push(path)
@@ -93,10 +95,13 @@ export class ExecuteArtifacts {
       }
       return result(bytes)
     }
+    if (priorSize === undefined && bucket.bytes + bytes.length > 50_000_000)
+      return invalid('Artifact quota exceeded (10 MB per file, 50 MB per session).')
     try {
       writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        if (options.exclusive) return invalid('文件名已存在，请用新文件名保存网络响应。')
         const existing = readFileSync(path)
         if (existing.equals(bytes)) return result(existing)
         throw new BrowserError(`文件名 ${name} 已存在，请换一个名字。同名且内容相同会直接复用；内容不同请换名，或传 {overwrite:true} 覆盖。`, 'BROWSER_INVALID_PARAMS')

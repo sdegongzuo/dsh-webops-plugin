@@ -47,6 +47,7 @@ class FakeHost implements TabHostChannel {
   readonly commands: { tabId: string; method: string; params: Record<string, unknown>; ticket?: unknown }[] = []
   readonly closedTabs: string[] = []
   readonly opened: string[] = []
+  readonly openOptions: unknown[] = []
   readonly activated: string[] = []
   disposed = false
   isClosed = false
@@ -62,10 +63,11 @@ class FakeHost implements TabHostChannel {
   readonly releasedTickets: string[] = []
   readonly cancelledInputs: string[] = []
 
-  open(url: string): Promise<BridgeTab> {
+  open(url: string, options?: { readonly keepAlive?: boolean; readonly foreground?: boolean; readonly ticket?: InputTicket }): Promise<BridgeTab> {
     if (this.isClosed) return Promise.reject(new Error('the window host channel closed'))
     const id = `t${String(this.opened.length + 1)}`
     this.opened.push(url)
+    this.openOptions.push(options)
     return Promise.resolve({ id, url, title: '', active: true })
   }
 
@@ -288,6 +290,12 @@ describe('ElectronWindowTransport', () => {
       title: '',
       webSocketDebuggerUrl: 'electron-tab://t1',
     })
+  })
+
+  it('后台 newTab 通知宿主不要把窗口切到前台', async () => {
+    const host = new FakeHost()
+    await transportFor(host).newTab('https://example.com/bg', undefined, undefined, true)
+    expect(host.openOptions[0]).toMatchObject({ foreground: false })
   })
 
   it('list 把宿主的窗口映射成 page target', async () => {

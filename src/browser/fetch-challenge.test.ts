@@ -1,83 +1,52 @@
-import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
-import BrowserRuntime from './index.ts'
-import type {
-  BrowserCaller, BrowserFetchRequest, BrowserFetchResource, BrowserObserveRequest,
-  BrowserOpenRequest, BrowserProvider, BrowserNavigateRequest, BrowserMutationRequest,
-  BrowserTabsRequest,
-} from './index.ts'
-
-const CALLER: BrowserCaller = { ownerId: 'challenge-owner' }
-const PAGE = { url: 'https://example.com/', title: 'Example', epoch: 1 }
-
-function makeProvider() {
-  let seq = 0
-  const snapshots = new Map<string, () => { title: string; outline: string }>()
-  let polls = 0
-  const provider: BrowserProvider & {
-    l0: (request: BrowserFetchRequest) => Promise<readonly BrowserFetchResource[]>
-    polls: () => number
-  } = {
-    id: 'cdp',
-    available: () => true,
-    fetchL0: async (request: BrowserFetchRequest) => provider.l0(request),
-    l0: async request => request.urls.map(url => ({
-      url, ok: true, status: 200, contentType: 'text/html',
-      title: '请稍候…',
-      text: '<html><head><title>请稍候…</title></head><body>## 正在进行安全验证 本网站使用安全服务防护恶意自动程序。</body></html>',
-    })),
-    polls: () => polls,
-    open: async (request: BrowserOpenRequest) => {
-      const id = 'tab' + (++seq)
-      return { id, url: request.url ?? 'about:blank', title: 'new', epoch: 1 }
-    },
-    navigate: async (request: BrowserNavigateRequest) => ({
-      id: request.sessionId, url: request.url ?? PAGE.url, title: PAGE.title, epoch: 1,
-    }),
-    observe: async (request: BrowserObserveRequest) => {
-      polls += 1
-      const view = snapshots.get((request as { sessionId: string }).sessionId)
-      const current = view ?? (() => ({ title: PAGE.title, outline: 'content' }))
-      const value = current()
-      return {
-        kind: 'snapshot' as const, sessionId: request.sessionId, epoch: 1,
-        url: 'https://challenge.example.org/book', title: value.title, outline: value.outline,
-        refs: [], truncated: false, outlineLines: 1,
-      }
-    },
-    tabs: async (_request: BrowserTabsRequest) => ({ action: 'list' as const, tabs: [] }),
-    mutate: async (request: BrowserMutationRequest) => ({
-      kind: 'mutation' as const, sessionId: 's1', action: request.kind,
-      epoch: 1, url: PAGE.url, title: PAGE.title, navigated: false,
-    }),
-    console: async () => ({
-      kind: 'console' as const, sessionId: 's1', entries: [], buffered: 0,
-      truncated: false, replayTruncated: false, document: 0, earlierDocuments: 0, truncatedByBudget: false,
-    }),
-    network: async () => ({ kind: 'network' as const, sessionId: 's1', action: 'list' as const, requests: [] }),
-    execute: async () => ({
-      kind: 'execute' as const, sessionId: 's1', method: 'Runtime.evaluate',
-      epoch: 1, url: PAGE.url, navigated: false, truncated: false,
-    }),
-    locate: async (request: { sessionId: string; ref: string }) => ({
-      kind: 'locate' as const, sessionId: request.sessionId, epoch: 1, ref: request.ref,
-      x: 0, y: 0, width: 1, height: 1, centered: false, scrollRequested: false,
-    }),
-    revalidate: async () => ({ kind: 'revalidate' as const, sessionId: 's1', epoch: 1, restored: [], failed: [] }),
-    close: async () => undefined,
-  }
-  return provider
-}
+import { CALLER, PAGE, mount as mountBrowser } from './fetch-fixture.ts'
+import type { BrowserObserveRequest, BrowserNavigateRequest } from './index.ts'
 
 async function mount() {
-  const ctx = new Context()
-  await ctx.plugin(BrowserRuntime, {} as never)
-  const browser = ctx.browser
-  const provider = makeProvider()
-  browser.registerProvider(provider)
-  const main = await browser.open({ url: PAGE.url }, CALLER)
-  return { browser, provider, main }
+  const fixture = await mountBrowser()
+  fixture.provider.l0 = async request => request.urls.map(url => ({
+    url, ok: true, status: 200, contentType: 'text/html',
+    text: '<title>请稍候…</title><body>正在进行安全验证 本网站使用安全服务防护恶意自动程序。</body>',
+  }))
+  return fixture
 }
+
+describe('批次边界', () => {
+  it('强制 L0 不把挑战当正文，技术文章提及验证码不误判', async () => {
+    const { browser, main, provider } = await mount()
+    const request = { sessionId: main.id, urls: [PAGE.url] }
+    const result = await browser.fetch({ ...request, transport: 'fetch' }, CALLER)
+    expect(result.pages[0]).toMatchObject({ ok: false, errorCode: 'CHALLENGE_UNRESOLVED' })
+    provider.l0 = async () => [{ url: PAGE.url, status: 200, ok: true, contentType: 'text/html',
+      text: '<title>Release notes</title><body>Added reCAPTCHA and Turnstile. ' + 'Product changes. '.repeat(20) + '</body>' }]
+    expect((await browser.fetch(request, CALLER)).pages[0]).toMatchObject({ ok: true, transport_used: 'fetch' })
+    expect(provider.opened).toEqual([])
+    await browser.dispose()
+  })
+
+  it('后台页导航前有归属，结束后释放，进度保留重复项', async () => {
+    const { browser, main, provider } = await mount()
+    const open = provider.open.bind(provider)
+    const navigate = provider.navigate.bind(provider)
+    const progress: number[] = []
+    provider.open = async req => {
+      expect(req.background).toBe(true)
+      return open(req)
+    }
+    provider.navigate = async req => {
+      expect(browser.assertHeld(req.sessionId, CALLER)).toBeTruthy()
+      expect(() => browser.assertHeld(req.sessionId, { ownerId: 'other' })).toThrow()
+      return navigate(req)
+    }
+    const r = await browser.fetch({ sessionId: main.id, urls: [PAGE.url, PAGE.url], concurrency: 1,
+      transport: 'tab', onProgress: result => progress.push(result.completed!.length) }, CALLER)
+    expect(r.pages.map(page => page.ok)).toEqual([true, true])
+    expect(progress).toContain(1)
+    expect(() => browser.assertHeld(provider.opened[0]!, CALLER)).toThrow()
+    expect(provider.closed).toEqual(provider.opened)
+    await browser.dispose()
+  })
+})
 
 describe('ops.fetch 统一挑战页升级与失败收敛', () => {
   it('L0 返回 200 中文 Cloudflare 挑战页时自动升级并在放行后返回正文', async () => {

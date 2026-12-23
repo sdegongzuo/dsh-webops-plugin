@@ -39,4 +39,18 @@ describe('执行存档幂等与覆盖策略', () => {
       store.release('s1')
     }
   })
+
+  it('会话配额已满时同名同内容仍幂等复用', () => {
+    const store = new ExecuteArtifacts()
+    const content = 'x'.repeat(10_000_000)
+    try {
+      const first = store.save('s1', 'text', content, 'same.txt')
+      for (let index = 0; index < 4; index++) {
+        store.save('s1', 'text', content, `full-${index}.txt`)
+      }
+      expect(store.save('s1', 'text', content, 'same.txt')).toMatchObject({ path: first.path, sha256: first.sha256 })
+    } finally {
+      store.release('s1')
+    }
+  })
 })

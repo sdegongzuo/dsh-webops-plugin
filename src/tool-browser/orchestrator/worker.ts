@@ -128,7 +128,8 @@ const bootstrap = String.raw`
       pending.delete(id)
       if (call) {
         if (error) {
-          const failure = Object.assign(Error(typeof error === 'string' ? error : String(error)), code ? {code} : {}, details && typeof details === 'object' ? details : {})
+          const failure = Object.assign(Error(typeof error === 'string' ? error : String(error)), code ? {code} : {},
+            details && typeof details === 'object' ? { details, ...details } : {})
           call.reject(failure)
         }
         else call.resolve(value)

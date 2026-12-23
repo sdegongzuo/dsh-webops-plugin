@@ -53,6 +53,7 @@ export function annotateExecuteFailure(error: BrowserError, state: ExecuteFailur
     `execute_state=${state}.${state === 'not_started' ? '' : ' result_state=execution_failed.'} ${error.message}\n${guidance}`,
     error.code,
     {
+      executeState: state,
       ...error.status !== undefined ? { status: error.status } : {},
       ...error.cause !== undefined ? { cause: error.cause } : {},
       ...error.reason !== undefined ? { reason: error.reason } : {},

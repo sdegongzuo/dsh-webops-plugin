@@ -146,20 +146,18 @@ export class PageNavigation {
         { signal, timeoutMs: this.config.commandTimeoutMs },
       )
       const transientNetwork = (errorText: string): boolean => /ERR_(?:NETWORK_CHANGED|INTERNET_DISCONNECTED)/i.test(errorText)
-      let result: NavigateResult
-      try {
-        result = await navigate()
-      } catch (error: unknown) {
-        if (signal?.aborted || !(error instanceof BrowserError) || error.code !== 'BROWSER_CDP_COMMAND_TIMEOUT') throw error
-        // 导航命令超时后请求可能仍在加载，先停止加载再由调用方收敛真实页面状态，避免标签停在未知导航中。
-        await connection.send('Page.stopLoading', {}, { timeoutMs: Math.min(this.config.commandTimeoutMs, 2_000) })
-          .catch(() => undefined)
-        return false
-      }
-      if (result.errorText !== undefined && result.errorText.length > 0 && transientNetwork(result.errorText)) {
+      let result: NavigateResult | undefined
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { result = await navigate() }
+        catch (error: unknown) {
+          if (signal?.aborted || !(error instanceof BrowserError) || error.code !== 'BROWSER_CDP_COMMAND_TIMEOUT') throw error
+          await connection.send('Page.stopLoading', {}, { timeoutMs: Math.min(this.config.commandTimeoutMs, 2_000) }).catch(() => undefined)
+          return false
+        }
+        if (result.errorText === undefined || !transientNetwork(result.errorText) || attempt === 1) break
         signal?.throwIfAborted()
-        result = await navigate()
       }
+      if (result === undefined) return false
       if (result.errorText !== undefined && result.errorText.length > 0) {
         const deterministicUnreachable = /ERR_(?:CONNECTION_REFUSED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|CONNECTION_RESET)/i.test(result.errorText)
         if (deterministicUnreachable) {

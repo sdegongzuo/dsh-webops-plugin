@@ -56,8 +56,9 @@ type Options = {
   maxOps: number
   signal?: AbortSignal | undefined
   foregroundBudgetMs?: number
+  onProgress?: (progress: Progress) => void
   assertHeld(): void
-  call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string, markDispatched?: () => void): Promise<unknown>
+  call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string, markDispatched?: () => void, markProgress?: (checkpoint: unknown) => void): Promise<unknown>
 }
 
 export function runScript(options: Options): Promise<Progress & { text?: string }> {
@@ -69,7 +70,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       reject(new BrowserError(
         `execute_state=not_started. error_kind=compile_error. compile_error: ${compileError}`,
         'BROWSER_EXECUTE_SCRIPT_ERROR',
-        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry' },
+        { executeState: 'not_started', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry' },
       ))
       return
     }
@@ -83,6 +84,14 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     let readLogs = 0
     function append(line: string) {
       if (progress.logs.length < 20 && JSON.stringify([...progress.logs,line]).length <= 4000) progress.logs.push(line)
+    }
+    let batchProgress: unknown
+    function checkpointForRecovery(): unknown {
+      if (batchProgress === undefined) return progress.checkpoint
+      return { ...(progress.checkpoint === undefined ? {} : { checkpoint: progress.checkpoint }), fetch: batchProgress }
+    }
+    function publishProgress() {
+      options.onProgress?.({ ...progress, checkpoint: checkpointForRecovery() })
     }
     function merge(lines: string[]) {
       for (const line of lines.slice(readLogs)) append(line)
@@ -101,7 +110,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const usedOps = Math.min(steps, options.maxOps)
       const elapsedMs = Date.now() - startedAt
       return new BrowserError(
-        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. Batch URLs with one ops.fetch([...urls]) call (1-50 URLs per call, counts as 1 op) instead of per-URL navigate/query loops; max_ops defaults to 100 and accepts 1-100 (raise max_ops if needed). If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_interact(action="wait") outside.`,
+        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. Batch URLs with one ops.fetch([...urls]) call (1-50 URLs per call, counts as 1 op) instead of per-URL navigate/query loops; max_ops defaults to 100 and accepts 1-100 (raise max_ops if needed). If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_snapshot.wait outside.`,
         'BROWSER_EXECUTE_BUDGET_EXCEEDED',
       )
     }
@@ -131,6 +140,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       for (const flag of ['cross_origin_write_detected', 'captcha_or_login_wall_detected'])
         if (e.message.includes(flag)) progress.audit_flags.push(flag)
       if (e.code === 'BROWSER_EXECUTE_CIRCUIT_OPEN') progress.audit_flags.push('circuit_breaker_open')
+      publishProgress()
       const finish = () => {
         clearTimeout(grace)
         if (finalHandler) worker.off('message', finalHandler)
@@ -154,12 +164,13 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
           ? `execute_state=not_started. error_kind=compile_error. `
           : `execute_state=threw. result_state=execution_failed. `
         const suffix = isCompile ? '' : `\nerror_kind=${kind}`
-        reject(new BrowserError(prefix + e.message + '\nUntrusted progress: ' + JSON.stringify(progress) + suffix, e.code, {
+        reject(new BrowserError(prefix + e.message + '\nUntrusted progress: ' + JSON.stringify({ ...progress, checkpoint: checkpointForRecovery() }) + suffix, e.code, {
           ...(e.cause !== undefined ? { cause: e.cause } : {}),
           ...(e.status !== undefined ? { status: e.status } : {}),
           ...(e.reason !== undefined ? { reason: e.reason } : {}),
           ...(e.timeoutMs !== undefined ? { timeoutMs: e.timeoutMs } : {}),
           ...(e.method !== undefined ? { method: e.method } : {}),
+          executeState: isCompile ? 'not_started' : 'threw',
           ...(isCompile || actionSent === 'false' || e.dispatchState === 'not_dispatched' ? { dispatchState: 'not_dispatched' as const } : {}),
           actionSent,
           ...(isCompile ? { retry: 'retry' as const } : e.retry !== undefined ? { retry: e.retry } : {}),
@@ -185,7 +196,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       if (!msg) throw new BrowserError('Invalid script response. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       if (typeof msg.compile_error === 'string') {
         throw new BrowserError('execute_state=not_started. error_kind=compile_error. compile_error: ' + msg.compile_error, 'BROWSER_EXECUTE_SCRIPT_ERROR', {
-          dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
+          executeState: 'not_started', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
         })
       }
       merge(msg.logs)
@@ -247,11 +258,15 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         stepController.abort(new Error('Step timeout'))
         progress.trace.push({ ...(tab ? {tab} : {}), step: steps, op, ms: Date.now()-started, ok: false, err_code: 'STEP_TIMEOUT' })
         if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
-        finishStep({ error: 'Step timeout: ' + op, code: 'STEP_TIMEOUT', details: { op, elapsedMs: Date.now()-started, retryable: true } })
+        finishStep({ error: 'Step timeout: ' + op, code: 'STEP_TIMEOUT', details: { op, elapsedMs: Date.now()-started, retryable: true, ...(op === 'fetch' ? { checkpoint: checkpointForRecovery() } : {}) } })
       }, timeout)
       try {
         if (failed || controller.signal.aborted) return
-        value = await options.call(op, args, stepController.signal, append, tab, () => { dispatched = true })
+        value = await options.call(op, args, stepController.signal, append, tab, () => { dispatched = true }, checkpoint => {
+          if (timedOut || failed || stepSettled) return
+          batchProgress = checkpoint
+          publishProgress()
+        })
         if (timedOut) {
           const signature = 'STEP_TIMEOUT:' + op
           same = signature === last ? same + 1 : 1
@@ -297,7 +312,8 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       last = signature
       if ((!polling || code) && same >= (code ? 3 : 5) && (code || op !== 'wait'))
         throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
-      finishStep({ value, error: previousError?.message, code })
+      finishStep({ value, error: previousError?.message, code,
+        ...(previousError === undefined || checkpointForRecovery() === undefined ? {} : { details: { checkpoint: checkpointForRecovery() } }) })
     }
     worker.on('message', raw => {
       if (ArrayBuffer.isView(raw)) { saved = raw as Uint16Array; return }
@@ -306,6 +322,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
           const msg = JSON.parse(raw)
           if (msg && msg['progress'] === true) {
             if (msg['checkpoint'] !== undefined) progress.checkpoint = msg['checkpoint']
+            publishProgress()
             return
           }
         } catch {  }

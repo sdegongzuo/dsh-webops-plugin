@@ -9,6 +9,7 @@ import type {
 export const GATEWAY_TASK_TTL_MS = 15 * 60 * 1000
 export const GATEWAY_TASK_MAX = 200
 export const GATEWAY_TASK_FAST_WINDOW_MS = 3000
+const PROGRESS_MAX_BYTES = 32_000
 
 export interface TaskTerminalInfo {
   readonly task: GatewayTaskView
@@ -48,6 +49,45 @@ function extractCheckpoint(response: GatewayInvokeResponse): { checkpoint?: unkn
   const record = data as Record<string, unknown>
   if (!Object.hasOwn(record, 'checkpoint')) return undefined
   return { checkpoint: record['checkpoint'], updatedAt: Date.now() }
+}
+
+function safeProgress(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value
+  const record = value as Record<string, unknown>
+  const fetch = record['fetch']
+  let normalized: unknown = value
+  if (fetch !== null && typeof fetch === 'object') {
+    const batch = fetch as Record<string, unknown>
+    const pages = Array.isArray(batch['pages']) ? batch['pages'].slice(0, 50).map(raw => {
+      if (raw === null || typeof raw !== 'object') return null
+      const page = raw as Record<string, unknown>
+      return {
+        ...(typeof page['url'] === 'string' ? { url: page['url'].slice(0, 2048) } : {}),
+        ...(typeof page['finalUrl'] === 'string' ? { finalUrl: page['finalUrl'].slice(0, 2048) } : {}),
+        ...(typeof page['ok'] === 'boolean' ? { ok: page['ok'] } : {}),
+        ...(typeof page['status'] === 'number' ? { status: page['status'] } : {}),
+        ...(typeof page['transport_used'] === 'string' ? { transport_used: page['transport_used'] } : {}),
+        ...(typeof page['content_len'] === 'number' ? { content_len: page['content_len'] } : {}),
+        ...(typeof page['errorCode'] === 'string' ? { errorCode: page['errorCode'].slice(0, 100) } : {}),
+        ...(typeof page['error'] === 'string' ? { error: page['error'].slice(0, 300) } : {}),
+      }
+    }) : []
+    normalized = {
+      ...(Object.hasOwn(record, 'checkpoint') ? { checkpoint: record['checkpoint'] } : {}),
+      fetch: {
+        ...(typeof batch['batchId'] === 'string' ? { batchId: batch['batchId'].slice(0, 200) } : {}),
+        ...(typeof batch['transport_used'] === 'string' ? { transport_used: batch['transport_used'] } : {}),
+        ...(Array.isArray(batch['completed']) ? { completed: batch['completed'].slice(0, 50).filter((url): url is string => typeof url === 'string').map(url => url.slice(0, 2048)) } : {}),
+        ...(Array.isArray(batch['remaining']) ? { remaining: batch['remaining'].slice(0, 50).filter((url): url is string => typeof url === 'string').map(url => url.slice(0, 2048)) } : {}),
+        pages,
+      },
+    }
+  }
+  try {
+    const json = JSON.stringify(normalized)
+    if (json === undefined || Buffer.byteLength(json) > PROGRESS_MAX_BYTES) return undefined
+    return JSON.parse(json) as unknown
+  } catch { return undefined }
 }
 
 function toView(task: InternalTask): GatewayTaskView {
@@ -175,6 +215,14 @@ export class GatewayTaskStore {
     return { handle, taskId, settled }
   }
 
+  updateProgress(taskId: string, update: { readonly checkpoint?: unknown }): void {
+    const task = this.tasks.get(taskId)
+    if (!task || task.finishedAt !== undefined) return
+    const checkpoint = safeProgress(update.checkpoint)
+    if (checkpoint === undefined) return
+    task.progress = { checkpoint, updatedAt: this.now() }
+  }
+
   private finish(task: InternalTask, response: GatewayInvokeResponse): void {
     if (task.finishedAt !== undefined) {
       // cancel() 超时或淘汰后底层 Promise 仍可能晚到落地；记录真实晚到结果供诊断，但不重复派发终态回调。
@@ -187,7 +235,10 @@ export class GatewayTaskStore {
     task.response = response
     task.status = task.cancelRequested ? 'cancelled' : response.ok ? 'completed' : 'failed'
     const checkpoint = extractCheckpoint(response)
-    if (checkpoint !== undefined) task.progress = checkpoint
+    if (checkpoint !== undefined) {
+      const safe = safeProgress(checkpoint.checkpoint)
+      if (safe !== undefined) task.progress = { checkpoint: safe, updatedAt: checkpoint.updatedAt }
+    }
     if (task.cancelRequested) {
       task.errorCode = 'GATEWAY_ABORTED'
       task.errorMessage = '任务已取消；若操作已派发，结果未知。'

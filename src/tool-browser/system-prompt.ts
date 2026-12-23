@@ -82,9 +82,9 @@ export function registerSystemPrompt(
         lines.push('长页优先复用已知 refs；find 只在最新缓存内搜索，区域零命中不代表不存在。缓存可 read 分片续读；truncated=true 时用 read/region 继续。')
       }
       if (visible('webpage_interact')) {
-        lines.push('webpage_interact 统一交互：鼠标 click/hover/drag/hold/scroll、输入 fill/select/press/compose、触摸 tap/long_press/swipe、wait。共享 session_id/action/ref/observe/wait_text/timeout_ms/region_ref；动作后内置被动收敛等待。已知本轮独有完成文本时可一次调用同时提交并局部观察（wait_text + region_ref）；未知时用 observe:true。完成标记必须属于当前轮，不能使用此前已有文本；stable/URL/输入清空不证明业务完成；completion 标 verified/unverified。scroll 不接受 observe。搜索框自动补全：fill 后在同一 ref 上 press Enter；compose 输入非空 IME 文本。')
+        lines.push('webpage_interact 统一交互：鼠标 click/hover/drag/hold/scroll、输入 fill/select/press/compose、触摸 tap/long_press/swipe。共享 session_id/action/ref/observe/wait_text/timeout_ms/region_ref；动作后内置被动收敛等待。已知本轮独有完成文本时可一次调用同时提交并局部观察（wait_text + region_ref）；未知时用 observe:true。完成标记必须属于当前轮，不能使用此前已有文本；stable/URL/输入清空不证明业务完成；completion 标 verified/unverified。scroll 不接受 observe。搜索框自动补全：fill 后在同一 ref 上 press Enter；compose 输入非空 IME 文本。')
         lines.push('点击确认的是指针派发而非业务成功；click_count=2 双击，button=right 菜单，drag 用 to_ref 或 delta，hold duration_ms 默认 500，scroll 为滚轮。可信输入不可用、遇到 captcha/MFA/硬件令牌时如实报告阻塞，勿伪造或用页内合成事件绕过。')
-        lines.push('等待也可用 webpage_snapshot.wait（或 interact action="wait"）：text、time_ms、ref_state、url、until="stable"，timeout_ms 控制上限。')
+        lines.push('等待用网页快照 webpage_snapshot.wait：text、time_ms、ref_state、url、until="stable"，timeout_ms 控制上限。')
         lines.push(CROSS_LAYER_WARNING)
       }
       if (visible('webpage_execute')) {

@@ -216,7 +216,7 @@ export class PageWait {
       ? [...session.knownFrames.keys()].slice(0, 3)
       : []
     const frameHint = frameIds.length > 0
-      ? `Target text was not found in the main document; if it lives inside an iframe, retry webpage_interact(action="wait") with frame_id (${frameIds.join(', ')}).`
+      ? `Target text was not found in the main document; if it lives inside an iframe, retry webpage_snapshot(wait={text, frame_id}) with frame_id (${frameIds.join(', ')}).`
       : undefined
     const result = await this.navigation.settleMutation(session, 'wait', beforeUrl, false, signal)
     return {

@@ -373,6 +373,13 @@ class FakeChrome {
             },
           }],
         }
+      case 'Network.loadNetworkResource':
+        return { resource: { stream: 'l0', success: false, httpStatusCode: 403,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Set-Cookie': 'redacted' } } }
+      case 'IO.read':
+        return { data: '跨源中文🙂结束', eof: true }
+      case 'IO.close':
+        return {}
       case 'Network.getResponseBody':
         return { body: this.responseBody, base64Encoded: false }
       case 'Page.navigate': {
@@ -719,6 +726,17 @@ describe('CdpBrowserProvider', () => {
     chrome = new FakeChrome()
     chrome.axeNodes = PAGE_TREE
     provider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+  })
+
+  it('L0 保留 403 和 UTF-8 字节，关闭流且不暴露会话响应头', async () => {
+    const session = await provider.open({})
+    const url = 'https://example.org/cross-origin'
+    const [page] = await provider.fetchL0({ sessionId: session.id, urls: [url], maxBytes: 16 })
+    expect(page).toMatchObject({ url, ok: false, status: 403, text: '跨源中文🙂', bytes: 22, truncated: true })
+    expect(page?.headers).toEqual({ 'content-type': 'text/plain; charset=utf-8' })
+    expect(chrome.calls.find(c => c.method === 'Network.loadNetworkResource')?.params)
+      .toMatchObject({ url, options: { includeCredentials: true } })
+    expect(chrome.calls.filter(c => c.method === 'IO.close')).toHaveLength(1)
   })
 
   it('opens a blank tab by default and enables the Page domain', async () => {
@@ -1279,6 +1297,18 @@ describe('CdpBrowserProvider', () => {
       (error: unknown) => error,
     )
     expect(failure).toMatchObject({ code: 'BROWSER_NAVIGATION_FAILED' })
+    expect(chrome.calls.some(call => call.method === 'Page.stopLoading')).toBe(true)
+    await expect(tight.observe({ kind: 'snapshot', sessionId: session.id })).resolves.toBeTruthy()
+  })
+
+  it('网络变化后的第二次导航命令超时仍停止加载并可继续观察', async () => {
+    const tight = new CdpBrowserProvider({ commandTimeoutMs: 120, navigationTimeoutMs: 300 }, chrome.transport())
+    const session = await tight.open({})
+    chrome.navigateErrorTexts = ['net::ERR_NETWORK_CHANGED']
+    chrome.onCall = method => { if (method === 'Page.navigate') chrome.hangNavigate = true }
+    await expect(tight.navigate({ sessionId: session.id, url: 'https://example.com/retry' }))
+      .rejects.toMatchObject({ code: 'BROWSER_NAVIGATION_FAILED' })
+    expect(chrome.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(2)
     expect(chrome.calls.some(call => call.method === 'Page.stopLoading')).toBe(true)
     await expect(tight.observe({ kind: 'snapshot', sessionId: session.id })).resolves.toBeTruthy()
   })

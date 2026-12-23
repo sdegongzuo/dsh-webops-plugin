@@ -228,13 +228,13 @@ export class CdpBrowserProvider implements BrowserProvider {
     const url = request.url === undefined ? 'about:blank' : validateTargetUrl(request.url)
     let lease: WindowInputLease | undefined
     try {
-      lease = await this.acquireWindowInput('', signal)
+      if (!request.background) lease = await this.acquireWindowInput('', signal)
     } catch (error: unknown) {
       if (!(error instanceof BrowserError && error.code === 'BROWSER_WINDOW_INPUT_TIMEOUT')) throw error
     }
     let target: CdpTarget
     try {
-      target = await this.createTarget('about:blank', signal, lease?.ticket)
+      target = await this.createTarget('about:blank', signal, lease?.ticket, request.background === true)
       request.onCreated?.(target.id)
     } finally {
       if (lease !== undefined) await lease.release()
@@ -436,9 +436,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     return this.sessions.get(sessionId)?.refs.findByBackend(backendNodeId)
   }
 
-  private async createTarget(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<CdpTarget> {
+  private async createTarget(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background = false): Promise<CdpTarget> {
     try {
-      return await this.transport.newTab(url, signal, ticket)
+      return await this.transport.newTab(url, signal, ticket, background)
     } catch (error: unknown) {
       if (!(error instanceof BrowserError) || error.code !== 'BROWSER_PROTOCOL_ERROR') throw error
       const pages = await this.transport.list(signal)
@@ -982,49 +982,49 @@ export class CdpBrowserProvider implements BrowserProvider {
     if (session === undefined) {
       return request.urls.map(url => ({ url, ok: false, error: 'No browser session is available for L0 fetch', errorCode: 'L0_UNAVAILABLE' }))
     }
-    const expression = `(async (urls, opts) => {
-      const out = [];
-      await Promise.all(urls.map(async (url) => {
-        try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
-          let response;
-          try {
-            response = await fetch(url, { credentials: 'include', redirect: 'follow', headers: opts.headers, signal: controller.signal });
-          } finally { clearTimeout(timer); }
-          const contentType = response.headers.get('content-type') || '';
-          const text = await response.text();
-          const bytes = new TextEncoder().encode(text).length;
-          const truncated = text.length > opts.maxBytes;
-          out.push({ url, finalUrl: response.url, status: response.status, ok: response.ok, contentType, text: truncated ? text.slice(0, opts.maxBytes) : text, bytes, truncated });
-        } catch (error) {
-          out.push({ url, ok: false, error: String(error && error.message || error), errorCode: 'L0_FETCH_FAILED' });
-        }
-      }));
-      return out;
-    })(${JSON.stringify(request.urls)}, ${JSON.stringify({ headers: request.headers ?? {}, maxBytes, timeoutMs })})`
+    if (request.method !== undefined && request.method !== 'GET') return request.urls.map(url => ({ url, ok: false, error: `CDP L0 does not support method ${request.method}`, errorCode: 'L0_UNAVAILABLE' }))
+    if (request.headers !== undefined && Object.keys(request.headers).length > 0) return request.urls.map(url => ({ url, ok: false, error: 'CDP L0 does not support custom request headers', errorCode: 'L0_UNAVAILABLE' }))
     try {
-      const raw = await session.connection.send('Runtime.evaluate', {
-        expression, awaitPromise: true, returnByValue: true, userGesture: false,
-      }, { signal, timeoutMs: timeoutMs + 2000 }) as { result?: { value?: unknown }; value?: unknown }
-      const value = raw?.result?.value ?? raw?.value
-      if (!Array.isArray(value)) {
-        return request.urls.map(url => ({ url, ok: false, error: 'L0 fetch returned no data', errorCode: 'L0_FETCH_FAILED' }))
-      }
-      const byUrl = new Map<string, BrowserFetchResource>()
-      for (const item of value) {
-        if (item !== null && typeof item === 'object' && typeof (item as BrowserFetchResource).url === 'string') {
-          byUrl.set((item as BrowserFetchResource).url, item as BrowserFetchResource)
-        }
-      }
-      return request.urls.map((url, index) => byUrl.get(url) ?? (value[index] as BrowserFetchResource) ?? {
-        url, ok: false, error: 'L0 fetch returned no result', errorCode: 'L0_FETCH_FAILED',
-      })
-    } catch (error) {
-      return request.urls.map(url => ({
-        url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'L0_FETCH_FAILED',
+      const tree = await session.connection.send<{ frameTree?: { frame?: { id?: string } } }>('Page.getFrameTree', {}, { signal })
+      const frameId = tree.frameTree?.frame?.id
+      if (frameId === undefined) throw new Error('No main frame is available')
+      return await Promise.all(request.urls.map(async url => {
+        let handle: string | undefined
+        try {
+          const loaded = await session.connection.send<{ resource?: { success?: boolean; netError?: number; httpStatusCode?: number; stream?: string; headers?: Record<string,string> } }>(
+            'Network.loadNetworkResource', { frameId, url, options: { disableCache: false, includeCredentials: true } }, { signal, timeoutMs })
+          const resource = loaded.resource
+          if (resource?.stream === undefined) return { url, ok: false, error: `Network resource load failed (${resource?.netError ?? 'unknown'})`, errorCode: 'L0_FETCH_FAILED' }
+          handle = resource.stream
+          let bytes = 0
+          let retainedBytes = 0
+          const kept: Buffer[] = []
+          let eof = false
+          while (!eof) {
+            const chunk = await session.connection.send<{ data?: string; base64Encoded?: boolean; eof?: boolean }>('IO.read', { handle, size: 64 * 1024 }, { signal, timeoutMs })
+            eof = chunk.eof === true
+            const part = chunk.base64Encoded ? Buffer.from(chunk.data ?? '', 'base64') : Buffer.from(chunk.data ?? '', 'utf8')
+            bytes += part.length
+            if (retainedBytes < maxBytes) {
+              const keptPart = part.subarray(0, maxBytes - retainedBytes)
+              kept.push(keptPart)
+              retainedBytes += keptPart.length
+            }
+          }
+          const headers: Record<string, string> = {}
+          for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
+            const value = Object.entries(resource.headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1]
+            if (value !== undefined) headers[name] = value
+          }
+          const contentType = headers['content-type'] ?? ''
+          const body = Buffer.concat(kept)
+          const textual = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
+          const status = resource.httpStatusCode ?? 200
+          return { url, status, ok: status >= 200 && status < 300, contentType, ...(textual ? { text: body.toString('utf8') } : { base64: body.toString('base64') }), bytes, truncated: bytes > maxBytes, headers }
+        } catch (error) { return { url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'L0_FETCH_FAILED' }
+        } finally { if (handle !== undefined) await session.connection.send('IO.close', { handle }, { timeoutMs: 1_000 }).catch(() => undefined) }
       }))
-    }
+    } catch (error) { return request.urls.map(url => ({ url, ok: false, error: error instanceof Error ? error.message : String(error), errorCode: 'L0_FETCH_FAILED' })) }
   }
 
   async dispose(): Promise<void> {

@@ -12,6 +12,7 @@
 
 | 日期 | 主题 | 记录位置 |
 |---|---|---|
+| 2026-12-23 | 网页批量复审修复与固定实例双端验收 | [回归与验收](2026-12-23-网页批量复审修复.md) |
 | 2026-12-22 | WebOps MCP V3（Gemini Helium 单跑）完整复测过程与服务端调用时间线 | [MCP V3 Helium 复测过程](2026-12-22-WebOps-MCP-V3-Helium复测过程.md) |
 | 2026-12-22 | IME 逐段组合、候选提交与取消保留原文：CDP 信任边界实测、compose steps/cancel/candidate_steps 回执、单测/构建/真实 Chrome 5/5；未更新固定实例、未跑真实模型复测 | [IME 逐段组合与取消](2026-12-22-ime-composition-controls.md) |
 | 2026-12-21 | 网页能力补齐：可信触摸/按住/IME、瞬态浮层回退、脚本 SDK 2.3、快照几何、截图 10s 超时；单测/构建/真实 Chrome 自测 16/16/固定实例真实模型复测通过 | [能力补齐实现与验收](2026-12-21-capabilities-completion.md) |

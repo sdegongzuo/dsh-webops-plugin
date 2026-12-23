@@ -47,4 +47,14 @@ describe('query 静态守卫：本地缓冲区写入与 DOM 写拦截', () => {
       "return await ops.query(() => { let o = {}; o = document.body; const k = 'value'; o[k] = 'x' })",
     )).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
   })
+
+  it('解构重绑定与循环重绑定后动态写入按 DOM 写入拒绝', async () => {
+    const cases = [
+      "return await ops.query(() => { let o = {}; ({o} = {o: document.body}); const k = 'value'; o[k] = 'x' })",
+      "return await ops.query(() => { let o = {}; for (o of [document.body]) { const k = 'value'; o[k] = 'x' } })",
+    ]
+    for (const code of cases) {
+      await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    }
+  })
 })

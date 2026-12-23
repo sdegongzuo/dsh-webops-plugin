@@ -36,7 +36,7 @@ export interface CdpTransport {
   projectTyping?(targetId: string, objectId: string): Promise<void>
   version(signal?: AbortSignal): Promise<CdpVersion>
   list(signal?: AbortSignal): Promise<readonly CdpTarget[]>
-  newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<CdpTarget>
+  newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background?: boolean): Promise<CdpTarget>
   closeTarget(targetId: string, signal?: AbortSignal): Promise<void>
   connect(webSocketDebuggerUrl: string, signal?: AbortSignal): Promise<CdpConnection>
   activateTarget?(targetId: string, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<void>
@@ -399,7 +399,25 @@ export class HttpCdpTransport implements CdpTransport {
     return body.filter(isCdpTarget).map(entry => this.toTarget(entry))
   }
 
-  async newTab(url: string, signal?: AbortSignal): Promise<CdpTarget> {
+  async newTab(url: string, signal?: AbortSignal, _ticket?: CdpWindowTicket, background = false): Promise<CdpTarget> {
+    if (background) {
+      const version = await this.version(signal)
+      const browser = await this.connect(version.webSocketDebuggerUrl, signal)
+      try {
+        signal?.throwIfAborted()
+        // 创建已派发后需取回标识，取消时才能精确关闭本次创建的目标。
+        const result = await browser.send<{ targetId?: string }>('Target.createTarget', { url, background: true })
+        if (typeof result.targetId !== 'string') throw new BrowserError('Target.createTarget returned no targetId', 'BROWSER_PROTOCOL_ERROR')
+        try {
+          const target = (await this.list(signal)).find(item => item.id === result.targetId)
+          if (target === undefined) throw new BrowserError('Created background target is not visible in /json/list', 'BROWSER_PROTOCOL_ERROR')
+          return target
+        } catch (error) {
+          await this.closeTarget(result.targetId)
+          throw error
+        }
+      } finally { browser.close() }
+    }
     const body = await this.request(`/json/new?${encodeURIComponent(url)}`, signal, 'PUT')
     if (!isCdpTarget(body)) {
       throw new BrowserError('/json/new did not return a target description', 'BROWSER_PROTOCOL_ERROR')

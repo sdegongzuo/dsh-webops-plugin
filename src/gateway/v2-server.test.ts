@@ -137,6 +137,13 @@ async function startServer(options: {
     }),
     webpage_wait: makeDefinition('webpage_wait', async (_args, exec) => {
       const signal = (exec as { signal?: AbortSignal }).signal
+      if (_args['progress_probe'] === true) {
+        ;(exec as { onProgress?: (value: { checkpoint?: unknown }) => void }).onProgress?.({ checkpoint: {
+          checkpoint: { cursor: 9 }, fetch: { batchId: 'probe-1', completed: ['https://example.com/a'], remaining: ['https://example.com/b'],
+            pages: [{ url: 'https://example.com/a', ok: true, transport_used: 'fetch', text: 'sensitive page text' }] },
+        } })
+        await new Promise<void>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+      }
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, 240)
         signal?.addEventListener('abort', () => {
@@ -278,6 +285,18 @@ describe('网关 v2 原生协议集成', () => {
       await waitFor(() => ctx.state.slowAborts >= 1)
       await waitFor(() => sse.events.some(e => e.name === 'task.failed' && e.data['taskId'] === cancelHandle.taskId))
       expect(sse.events.find(e => e.name === 'task.failed' && e.data['taskId'] === cancelHandle.taskId)?.data['status']).toBe('cancelled')
+
+      const progressStart = await httpCall(ctx.port, 'POST', '/v1/invoke', {
+        token, body: { requestId: 'progress-cancel', tool: 'webpage_wait', args: { session_id: 'tab-1', progress_probe: true }, asyncMode: 'auto' },
+      })
+      const progressHandle = progressStart.body as unknown as GatewayTaskHandle
+      await new Promise(resolve => setTimeout(resolve, 80))
+      const progressCancelled = await httpCall(ctx.port, 'POST', `/v1/tasks/${progressHandle.taskId}/cancel`, { token, body: {} })
+      expect(progressCancelled.body['progress']).toMatchObject({ checkpoint: {
+        checkpoint: { cursor: 9 }, fetch: { batchId: 'probe-1', completed: ['https://example.com/a'], remaining: ['https://example.com/b'],
+          pages: [{ url: 'https://example.com/a', ok: true, transport_used: 'fetch' }] },
+      } })
+      expect(JSON.stringify(progressCancelled.body['progress'])).not.toContain('sensitive page text')
       await sse.stop()
 
       // 快速工具在 auto 下仍直接返回普通回执

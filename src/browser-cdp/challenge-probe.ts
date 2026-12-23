@@ -1,3 +1,5 @@
+import { isChallengeText } from '../browser/challenge.ts'
+
 export interface ChallengeFrameFact {
   readonly src: string
   readonly title: string
@@ -137,6 +139,7 @@ export function classifyChallenge(
   for (const script of facts.scripts) {
     for (const kind of kindsIn(script)) if (!blocking.has(kind)) weak.add(kind)
   }
+  if (isChallengeText(facts.text)) blocking.add('verification')
   const mentioned = kindsIn(facts.text)
   for (const kind of mentioned) if (!blocking.has(kind)) weak.add(kind)
   const mfaText = /验证码|verification code|one-time code|两步验证/i.test(facts.text)

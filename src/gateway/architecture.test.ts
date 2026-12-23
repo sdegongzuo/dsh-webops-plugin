@@ -171,6 +171,27 @@ describe('architecture modules & root-cause fixes', () => {
     expect(terminals).toEqual(['cancelled'])
   })
 
+  it('保留取消中的结构化批次进度并移除网页正文', async () => {
+    const store = new GatewayTaskStore()
+    const started = store.start({
+      sessionId: 's1', requestId: 'r-progress', tool: 'webpage_execute', summary: 'batch',
+      controller: new AbortController(),
+      run: () => new Promise(() => {}),
+    })
+    store.updateProgress(started.taskId, { checkpoint: {
+      checkpoint: { cursor: 4 }, fetch: { batchId: 'b1', completed: ['https://example.com/a'], remaining: ['https://example.com/b'],
+        pages: [{ url: 'https://example.com/a', ok: true, transport_used: 'fetch', text: 'secret page body' }] },
+    } })
+    const task = store.get(started.taskId)
+    expect(task?.progress?.checkpoint).toMatchObject({
+      checkpoint: { cursor: 4 }, fetch: { batchId: 'b1', completed: ['https://example.com/a'], remaining: ['https://example.com/b'],
+        pages: [{ url: 'https://example.com/a', ok: true, transport_used: 'fetch' }] },
+    })
+    expect(JSON.stringify(task?.progress)).not.toContain('secret page body')
+    const cancelled = await store.cancel(started.taskId)
+    expect(cancelled?.progress).toEqual(task?.progress)
+  })
+
   it('updates CLI lastTab under alias lock without resurrecting deleted sessions', async () => {
     const root = tempDir()
     const env = { ...process.env, DSH_WEBOPS_SESSION_DIR: root }

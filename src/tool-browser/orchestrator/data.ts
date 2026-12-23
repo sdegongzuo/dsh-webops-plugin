@@ -33,7 +33,7 @@ export async function readData(browser: Context['browser'], caller: BrowserCalle
     const name = opts['saveAs']
     if (name !== undefined) {
       if (typeof name !== 'string' || result.truncated) invalid('Invalid filename or incomplete response body')
-      const file = files.save(owner, result.base64Encoded ? 'binary' : 'text', result.body, name)
+      const file = files.save(owner, result.base64Encoded ? 'binary' : 'text', result.body, name, { exclusive: true })
       audit.bytes += file.bytes
       return {truncated:false, artifact:{path:file.path,name:file.name,mime:file.mime,bytes:file.bytes,sha256:file.sha256}}
     }

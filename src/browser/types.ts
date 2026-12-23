@@ -26,6 +26,7 @@ export type BrowserErrorCode =
   | 'BROWSER_URL_BLOCKED'
   | 'BROWSER_ENDPOINT_UNREACHABLE'
   | 'BROWSER_NAVIGATION_FAILED'
+  | 'BROWSER_CHALLENGE_UNRESOLVED'
   | 'BROWSER_PROTOCOL_ERROR'
   | 'BROWSER_NETWORK_BODY_UNAVAILABLE'
   | 'BROWSER_CDP_COMMAND_TIMEOUT'
@@ -79,6 +80,8 @@ export type BrowserStaleRefReason =
   | 'identity_mismatch'
   | 'row_changed'
 export class BrowserError extends Error {
+  readonly executeState: 'not_started' | 'threw' | 'result_unavailable' | 'unknown' | undefined
+  readonly resultState: 'execution_failed' | undefined
   readonly code: BrowserErrorCode
   readonly status: number | undefined
   readonly reason: BrowserStaleRefReason | undefined
@@ -95,6 +98,7 @@ export class BrowserError extends Error {
     code: BrowserErrorCode,
     options?: {
       cause?: unknown
+      executeState?: NonNullable<BrowserError['executeState']>
       status?: number
       reason?: BrowserStaleRefReason
       timeoutMs?: number
@@ -106,6 +110,8 @@ export class BrowserError extends Error {
   ) {
     super(message, options)
     this.name = 'BrowserError'
+    this.executeState = options?.executeState
+    this.resultState = this.executeState && this.executeState !== 'not_started' ? 'execution_failed' : undefined
     this.code = code
     this.status = options?.status
     this.reason = options?.reason
@@ -205,6 +211,7 @@ export function presentBrowserError(error: unknown): unknown {
 }
 
 export interface BrowserOpenRequest {
+  readonly background?: boolean
   readonly url?: string
   readonly newTab?: boolean
   readonly onCreated?: (sessionId: string) => void
@@ -771,6 +778,8 @@ export interface BrowserExecuteResult {
 }
 
 export interface BrowserFetchRequest {
+  readonly onProgress?: (result: BrowserFetchResult) => void
+  readonly onDispatch?: () => void
   readonly sessionId: string
   readonly urls: readonly string[]
   readonly headers?: Readonly<Record<string, string>>
@@ -927,6 +936,7 @@ export interface BrowserRevalidateResult {
 }
 
 export interface BrowserLocateResult {
+  readonly occluded?: boolean
   readonly kind: 'locate'
   readonly sessionId: string
   readonly epoch: number

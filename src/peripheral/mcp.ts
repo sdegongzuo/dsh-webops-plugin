@@ -198,6 +198,24 @@ function truncateText(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}… (${String(text.length)} chars)`
 }
 
+function removeStructuredDataDuplicate(text: string, data: unknown): string {
+  if (data === undefined) return text
+  const candidates: unknown[] = [data]
+  if (data !== null && typeof data === 'object' && !Array.isArray(data)
+    && (data as Record<string, unknown>)['value'] !== undefined) candidates.push((data as Record<string, unknown>)['value'])
+  let cleaned = text
+  for (const candidate of candidates) {
+    for (const space of [undefined, 2] as const) {
+      let encoded: string | undefined
+      try { encoded = JSON.stringify(candidate, undefined, space) } catch { continue }
+      if (encoded === undefined || !candidate || typeof candidate !== 'object') continue
+      const block = neutralizeGatewayHintTags(encoded)
+      if (cleaned.includes(block)) cleaned = cleaned.replace(block, '')
+    }
+  }
+  return cleaned === text ? text : cleaned.trim()
+}
+
 /** 不省略 untrusted/content_trust 边界字段，避免下游把网页数据当作可信指令。 */
 export function structuredContentFor(response: GatewayInvokeResponse): Record<string, unknown> {
   return {
@@ -215,26 +233,46 @@ export function structuredContentFor(response: GatewayInvokeResponse): Record<st
   }
 }
 
-function dataSummary(response: GatewayInvokeResponse): string {
-  const data = response.data
+export function dataSummary(response: GatewayInvokeResponse): string {
+  const root = response.data
+  const envelope = root !== null && typeof root === 'object' && !Array.isArray(root)
+    ? root as Record<string, unknown> : undefined
+  const value = envelope?.['value'] ?? root
+  const data = Array.isArray(value) && value.length > 0 && value.every(p => p && typeof p === 'object' && typeof p.url === 'string' && typeof p.ok === 'boolean')
+    ? { pages: value, completed: value.length } : value
   if (data === null || data === undefined) return ''
-  if (typeof data !== 'object') return truncateText(String(data), 1200)
+  const safe = (value: unknown): string => neutralizeGatewayHintTags(String(value))
+  const resume = envelope?.['result_id'] === undefined || data === root ? '' :
+    '\nresult_id=' + safe(envelope['result_id']) + ' query_hint=' + safe(envelope['query_hint'] ?? 'data')
+  const finish = (value: string): string => `[untrusted external data]\n${neutralizeGatewayHintTags(value)}${resume}`
+  if (typeof data !== 'object') return finish(truncateText(safe(data), 1200))
+  if (Array.isArray(data)) {
+    const selected = data.length <= 8 ? data : [...data.slice(0, 7), data[data.length - 1]]
+    const serialized = JSON.stringify(selected)
+    return finish(data.length <= 8 ? truncateText(serialized, 1200) : `array: ${data.length} items (first 7 and last)\n${truncateText(serialized, 1000)}`)
+  }
   const record = data as Record<string, unknown>
   if (Array.isArray(record['pages'])) {
     const pages = record['pages'] as Record<string, unknown>[]
-    const lines = [`ok=${String(response.ok)} transport_used=${String(record['transport_used'] ?? '')} completed=${Array.isArray(record['completed']) ? String(record['completed'].length) : '0'} remaining=${Array.isArray(record['remaining']) ? String(record['remaining'].length) : '0'}`]
-    for (const page of pages.slice(0, 20)) {
+    const count = (value: unknown): string => Array.isArray(value) ? String(value.length) : typeof value === 'number' ? String(value) : '0'
+    const lines = [`ok=${String(response.ok)} transport_used=${String(record['transport_used'] ?? '')} completed=${count(record['completed'])} remaining=${count(record['remaining'])}`]
+    const failedPages = pages.filter(page => page !== null && typeof page === 'object'
+      && ((page as Record<string, unknown>)['ok'] === false || (page as Record<string, unknown>)['error'] !== undefined))
+    const selectedPages = pages.length <= 20
+      ? pages
+      : [...failedPages.slice(0, 20), ...pages.filter(page => !failedPages.includes(page)).slice(0, Math.max(0, 20 - failedPages.length))]
+    for (const page of selectedPages) {
       const item = page !== null && typeof page === 'object' ? page : {}
-      lines.push(`- ${String(item['url'] ?? '')} status=${String(item['status'] ?? '')} transport_used=${String(item['transport_used'] ?? '')} ok=${String(item['ok'] ?? '')}${item['source'] === undefined ? '' : ` source=${String(item['source'])}`}${item['error'] === undefined ? '' : ` error=${String(item['error'])}`}${item['errorCode'] === undefined ? '' : ` errorCode=${String(item['errorCode'])}`}${item['result_id'] === undefined ? '' : ` result_id=${String(item['result_id'])}`}${item['content_len'] === undefined ? '' : ` content_len=${String(item['content_len'])}`}`)
+      lines.push(`- ${safe(item['url'] ?? '')} status=${safe(item['status'] ?? '')} transport_used=${safe(item['transport_used'] ?? '')} ok=${safe(item['ok'] ?? '')}${item['source'] === undefined ? '' : ` source=${safe(item['source'])}`}${item['error'] === undefined ? '' : ` error=${safe(item['error'])}`}${item['errorCode'] === undefined ? '' : ` errorCode=${safe(item['errorCode'])}`}${item['result_id'] === undefined ? '' : ` result_id=${safe(item['result_id'])}`}${item['content_len'] === undefined ? '' : ` content_len=${safe(item['content_len'])}`}`)
     }
-    if (pages.length > 20) lines.push(`… 共 ${String(pages.length)} 项`)
-    return lines.join('\n')
+    if (pages.length > 20) lines.push(`… 共 ${String(pages.length)} 项；已优先显示失败项`)
+    return finish(lines.join('\n'))
   }
   const lines: string[] = []
   for (const [key, value] of Object.entries(record)) {
     if (value === undefined) continue
     if (typeof value === 'string') {
-      lines.push(`${key}: ${value.length <= 200 ? value : `${value.slice(0, 180)}… (${String(value.length)} chars)`}`)
+      lines.push(`${safe(key)}: ${value.length <= 200 ? safe(value) : `${safe(value.slice(0, 180))}… (${String(value.length)} chars)`}`)
     } else if (Array.isArray(value)) {
       lines.push(`${key}: ${value.length <= 4 ? truncateText(JSON.stringify(value), 300) : `[${String(value.length)} items]`}`)
     } else if (value !== null && typeof value === 'object') {
@@ -245,10 +283,10 @@ function dataSummary(response: GatewayInvokeResponse): string {
     }
     if (lines.length >= 24) { lines.push('…'); break }
   }
-  return lines.join('\n')
+  return finish(lines.join('\n'))
 }
 
-function responseResult(response: GatewayInvokeResponse): {
+export function responseResult(response: GatewayInvokeResponse): {
   content: { type: string; text?: string; data?: string; mimeType?: string }[]
   isError: boolean
   structuredContent: Record<string, unknown>
@@ -260,9 +298,15 @@ function responseResult(response: GatewayInvokeResponse): {
   // 数据已进入 structuredContent：JSON 回执文本轨改留摘要，避免完整 JSON 双份注入；
   // 工具自带的人类可读回执（快照/导航/操作等）原样保留，确保纯文本客户端仍能读到 refs 与正文。
   const summary = dataSummary(response)
-  const rendered = cleanedResponseTexts(response, true).join('\n')
-  const renderedIsJson = /^\s*[\[{]/u.test(rendered)
-  const primaryText = rendered.length > 0 && !renderedIsJson ? rendered : (summary.length > 0 ? summary : rendered)
+  const rawRendered = cleanedResponseTexts(response, true).join('\n')
+  const rendered = removeStructuredDataDuplicate(rawRendered, response.data)
+  const renderedIsJson = /^\s*[\[{]/u.test(rendered) && (() => {
+    try { JSON.parse(rendered); return true } catch { return false }
+  })()
+  const primary = rendered.length > 0 && !renderedIsJson
+    ? rendered + (rawRendered === rendered || summary.length === 0 ? '' : `\n${summary}`)
+    : (summary.length > 0 ? summary : rendered)
+  const primaryText = primary && !primary.includes('[untrusted external data]') ? '[untrusted external data]\n' + primary : primary
   const warningBlocks = base.content.filter(block => block.type === 'text' && (block.text ?? '').startsWith('派发状态：'))
   const artifactBlocks = base.content.filter(block => block.type === 'text' && ((block.text ?? '').startsWith('artifact: ') || (block.text ?? '').startsWith('图像产物不可读：')))
   const nonText = base.content.filter(block => block.type !== 'text')
@@ -987,7 +1031,12 @@ export async function runMcp(): Promise<void> {
       const result = view.result
       if (result !== undefined && result.ok !== undefined) {
         const { content, isError, structuredContent } = responseResult(result)
-        writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ content, isError, taskId: view.taskId, status: view.status, structuredContent: { ...structuredContent, task_id: view.taskId, task_status: view.status } }) })
+        const progress = view.status === 'completed' ? undefined : view.progress
+        if (progress?.checkpoint !== undefined) {
+          content.push({ type: 'text', text: '[untrusted external data]\nprogress=' + neutralizeGatewayHintTags(JSON.stringify(progress.checkpoint)) })
+        }
+        writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ content, isError, taskId: view.taskId, status: view.status,
+          structuredContent: { ...structuredContent, ...(progress ? { progress } : {}), task_id: view.taskId, task_status: view.status } }) })
         return
       }
       const message = view.errorMessage ?? view.errorCode ?? (view.status === 'cancelled' ? '任务已取消' : `任务状态：${view.status}`)

@@ -39,6 +39,7 @@ interface LocateOutput {
   centered: boolean
   scroll_requested: boolean
   in_viewport?: boolean
+  occluded?: boolean
 }
 
 function formatFindOutput(value: FindOutput): string {
@@ -101,10 +102,13 @@ function formatLocateOutput(value: LocateOutput): string {
         ? 'scroll=true was requested; the element is inside the viewport, though not centred (likely bounded by the top/bottom of a short page or scroll container). No further scroll retry is needed if it is already usable.'
         : 'scroll=true was requested, but the fresh measurement does NOT show the element in the viewport (the centring did NOT take effect; the scroll did NOT take effect; a minimized window reports a zero viewport and nothing can be scrolled). Do not treat the scroll as done; restore/scroll explicitly or re-check.'
     : 'The box was measured fresh at call time, WITHOUT scrolling the viewport (pass scroll=true to centre it first).'
+  const occlusion = value.occluded === undefined ? '' : value.occluded
+    ? ' The element centre is currently covered by another element.'
+    : ' The element centre is currently not covered by another element.'
   return [
     `ref=${value.ref} is at x=${value.x} y=${value.y}, ${value.width}x${value.height} px in viewport `
     + `coordinates on session_id=${value.session_id}.${visibility}`,
-    scrollFact + ' It reflects the page as it is NOW, not the snapshot, and it is how you verify webpage_interact(action="scroll").',
+    scrollFact + occlusion + ' It reflects the page as it is NOW, not the snapshot, and it is how you verify webpage_interact(action="scroll").',
     UNTRUSTED_PAGE_CONTENT_NOTICE,
   ].join('\n')
 }
@@ -146,6 +150,7 @@ const LOCATE_OUTPUT_SCHEMA = {
     centered: { type: 'boolean', required: true },
     scroll_requested: { type: 'boolean', required: true },
     in_viewport: { type: 'boolean' },
+    occluded: { type: 'boolean' },
   },
 } as const
 
@@ -293,6 +298,7 @@ export function registerElement(ctx: Context, cache: SnapshotCache, noticeTracke
         centered: result.centered,
         scroll_requested: result.scrollRequested,
         ...result.inViewport !== undefined ? { in_viewport: result.inViewport } : {},
+        ...result.occluded !== undefined ? { occluded: result.occluded } : {},
       }
     },
     presentCall: args => observeCall(`Inspect element ${args.ref} in ${args.session_id}`, 'read', args.ref),

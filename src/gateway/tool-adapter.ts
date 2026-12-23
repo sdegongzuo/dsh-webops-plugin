@@ -21,15 +21,11 @@ function extractErrorCode(message: string): string | undefined {
   return undefined
 }
 
-function extractExecuteState(message: string): string | undefined {
-  return /execute_state=([a-z_]+)/u.exec(message)?.[1]
+function extractState(message: string, key: 'execute_state' | 'result_state'): string | undefined {
+  return new RegExp(`${key}=([a-z_]+)`, 'u').exec(message)?.[1]
 }
 
-function extractResultState(message: string): string | undefined {
-  return /result_state=([a-z_]+)/u.exec(message)?.[1]
-}
-
-function normalizeError(error: unknown, signal: AbortSignal): {
+export function normalizeError(error: unknown, signal: AbortSignal): {
   readonly error: GatewayErrorBody
   readonly dispatchState: 'not_dispatched' | 'dispatched' | 'unknown'
 } {
@@ -54,8 +50,9 @@ function normalizeError(error: unknown, signal: AbortSignal): {
   }
   const actionSent = error instanceof BrowserError ? error.actionSent : undefined
   const retry = error instanceof BrowserError ? error.retry : undefined
-  const executeState = extractExecuteState(message)
-  const resultState = extractResultState(message)
+  const shaped = error !== null && typeof error === 'object' ? error as { executeState?: unknown; resultState?: unknown } : undefined
+  const executeState = typeof shaped?.executeState === 'string' ? shaped.executeState : extractState(message, 'execute_state')
+  const resultState = typeof shaped?.resultState === 'string' ? shaped.resultState : extractState(message, 'result_state')
   return {
     error: {
       code,
@@ -91,6 +88,7 @@ export async function executeSharedTool(input: {
   }>
   readonly imagePolicy?: 'path' | 'image' | 'both'
   readonly recordStore?: unknown
+  readonly onProgress?: (progress: { readonly checkpoint?: unknown }) => void
 }): Promise<AdapterResult> {
   const { definition, args, ownerId, signal } = input
   const token = Symbol('webops-gateway-exec')
@@ -101,6 +99,7 @@ export async function executeSharedTool(input: {
     signal,
     token,
     gatewayManaged: true,
+    ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
     ...(input.recordStore === undefined ? {} : { webopsRecordStore: input.recordStore }),
     ...(saveImage === undefined ? {} : { saveImage }),
   } as unknown as ToolRunContext

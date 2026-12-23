@@ -10,6 +10,8 @@ import type { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
 import { compileFailure, createExecuteMarker, unwrapExecuteEnvelope, wrapExecuteFunctionBody } from '../tools/execute-script.ts'
 import type { Config } from '../config.ts'
 import { validateTargetUrl } from '../../browser-cdp/url-policy.ts'
+import { validateFetchUrls } from '../../browser/fetch-types.ts'
+import type { BrowserFetchResult } from '../../browser/types.ts'
 import type { ExecuteAudit } from './audit.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { readData } from './data.ts'
@@ -23,6 +25,16 @@ function invalid(message: string): never {
 function string(value: unknown): string {
   return typeof value === 'string' ? value : invalid('Expected a string argument')
 }
+// 进度随错误回执返回，不能把整批网页正文重复塞进错误消息。
+function recoveryBatch(batch: BrowserFetchResult): BrowserFetchResult {
+  const pages = batch.pages.map(page => ({
+    url: page.url, ok: page.ok, status: page.status, transport_used: page.transport_used,
+    content_len: page.content_len, timings_ms: page.timings_ms, errorCode: page.errorCode,
+    error: page.error?.slice(0, 300),
+  }))
+  return { ...batch, pages } as BrowserFetchResult
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
@@ -114,10 +126,30 @@ function collectReassignedNames(root: unknown): Set<string> {
     if (!node) continue
     if (node.type === 'AssignmentExpression') {
       const left = asNode(node['left'])
-      if (left?.type === 'Identifier' && typeof left['name'] === 'string') names.add(left['name'])
+      if (left?.type === 'Identifier' || left?.type === 'ArrayPattern' || left?.type === 'ObjectPattern') {
+        const collected: string[] = []
+        patternNames(left, collected)
+        for (const name of collected) names.add(name)
+      }
     } else if (node.type === 'UpdateExpression') {
       const argument = asNode(node['argument'])
       if (argument?.type === 'Identifier' && typeof argument['name'] === 'string') names.add(argument['name'])
+    } else if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+      const left = asNode(node['left'])
+      if (left?.type === 'VariableDeclaration') {
+        const declarations = left['declarations']
+        if (Array.isArray(declarations)) for (const raw of declarations) {
+          const declaration = asNode(raw)
+          if (!declaration) continue
+          const collected: string[] = []
+          patternNames(declaration['id'], collected)
+          for (const name of collected) names.add(name)
+        }
+      } else if (left) {
+        const collected: string[] = []
+        patternNames(left, collected)
+        for (const name of collected) names.add(name)
+      }
     }
     for (const value of Object.values(node)) {
       if (Array.isArray(value) || asNode(value)) stack.push(value)
@@ -579,7 +611,8 @@ export class ScriptSessions {
     this.steps.delete(session)
   }
 
-  async run(sessionId: string, caller: BrowserCaller, code: string, timeout: number, maxOps: number, audit: ExecuteAudit, signal?: AbortSignal) {
+  async run(sessionId: string, caller: BrowserCaller, code: string, timeout: number, maxOps: number, audit: ExecuteAudit, signal?: AbortSignal,
+    onProgress?: (progress: { readonly checkpoint?: unknown }) => void) {
     const browser = this.ctx.browser
     const leaseGeneration = browser.assertHeld(sessionId, caller)
     const flags = audit.flags
@@ -620,7 +653,8 @@ export class ScriptSessions {
     }
     const result = await runScript({
       code, timeout, signal, maxOps, assertHeld,
-      call: async (op,args,stepSignal,log,sessionId = main,markDispatched = () => {}) => {
+      onProgress: progress => onProgress?.({ checkpoint: progress.checkpoint }),
+      call: async (op,args,stepSignal,log,sessionId = main,markDispatched = () => {},markProgress = () => {}) => {
         const currentStep = (this.steps.get(main) ?? 0) + 1
         this.steps.set(main, currentStep)
         audit.op(op)
@@ -662,15 +696,17 @@ export class ScriptSessions {
           const maxBytes = positive('maxBytes')
           const timeoutMs = positive('timeoutMs')
           const concurrency = positive('concurrency')
-          const urls = urlsInput.map((raw) => {
-            const url = raw.trim()
+          let urls: string[]
+          try { urls = validateFetchUrls(urlsInput) } catch (error) {
+            if (error instanceof BrowserError && error.code === 'BROWSER_URL_BLOCKED')
+              throw new BrowserError(error.message, 'BROWSER_EXECUTE_POLICY_BLOCKED')
+            throw error
+          }
+          for (const url of urls) {
             try { validateTargetUrl(url) } catch {
               throw new BrowserError('Fetch URL blocked by URL policy: ' + url, 'BROWSER_EXECUTE_POLICY_BLOCKED')
             }
-            if (!/^https?:\/\//i.test(url)) throw new BrowserError('ops.fetch only supports http(s) URLs', 'BROWSER_EXECUTE_POLICY_BLOCKED')
-            return url
-          })
-          markDispatched()
+          }
           const fetched = await browser.fetch({
             sessionId, urls,
             ...(headers !== undefined ? { headers } : {}),
@@ -681,6 +717,8 @@ export class ScriptSessions {
             ...(readySelector !== undefined ? { readySelector } : {}),
             ...(readyText !== undefined ? { readyText } : {}),
             batchId: `${fetchBatchPrefix}:${++fetchSeq}`,
+            onDispatch: markDispatched,
+            onProgress: result => markProgress(recoveryBatch(result)),
           }, caller, stepSignal)
           assertHeld()
           return fetched

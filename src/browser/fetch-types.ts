@@ -1,3 +1,30 @@
+import { BrowserError } from './types.ts'
+
+export function validateFetchUrls(urls: readonly string[]): string[] {
+  if (!Array.isArray(urls) || urls.length < 1 || urls.length > 50) {
+    throw new BrowserError('ops.fetch requires 1-50 URLs', 'BROWSER_INVALID_PARAMS',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+  }
+  return urls.map(raw => {
+    const parsed = typeof raw === 'string' ? URL.parse(raw.trim()) : null
+    if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+      throw new BrowserError('ops.fetch only supports http(s) URLs without credentials', 'BROWSER_URL_BLOCKED',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+    }
+    return parsed.href
+  })
+}
+
+export function validateFetchHeaders(headers: Readonly<Record<string, string>> | undefined): void {
+  for (const [key, value] of Object.entries(headers ?? {})) {
+    if (!/^[\w-]+$/.test(key) || /^(cookie|authorization|host|content-length|connection|proxy-.*|sec-.*)$/i.test(key)
+        || typeof value !== 'string' || /[\r\n]/.test(value)) {
+      throw new BrowserError('ops.fetch 请求头不受支持，请使用浏览器现有会话。', 'BROWSER_INVALID_PARAMS',
+        { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+    }
+  }
+}
+
 export interface FetchResourcesRequest {
   readonly urls: readonly string[]
   readonly headers?: Readonly<Record<string, string>>

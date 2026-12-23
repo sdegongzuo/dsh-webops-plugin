@@ -168,6 +168,18 @@ export class PageNodes {
         : box.x + box.width > 0 && box.y + box.height > 0
           && box.x < box.viewportWidth && box.y < box.viewportHeight
       const centered = scroll ? boxCenteredInViewport(box) === true : false
+      let occluded: boolean | undefined
+      if (inViewport === true) {
+        try {
+          const hit = await session.connection.send<EvaluateResult>('Runtime.callFunctionOn', {
+            objectId,
+            functionDeclaration: 'function (point) { const e=this.ownerDocument.elementFromPoint(point.x,point.y); return e ? e!==this && !this.contains(e) : null; }',
+            arguments: [{ value: { x: box.x + box.width / 2, y: box.y + box.height / 2 } }],
+            returnByValue: true,
+          }, options)
+          if (typeof hit.result?.value === 'boolean') occluded = hit.result.value
+        } catch { signal?.throwIfAborted() }
+      }
       return {
         kind: 'locate',
         sessionId: session.targetId,
@@ -180,6 +192,7 @@ export class PageNodes {
         centered,
         scrollRequested: scroll,
         ...inViewport !== undefined ? { inViewport } : {},
+        ...(occluded === undefined ? {} : { occluded }),
       }
     } finally {
       this.releaseObject(session, objectId, signal)

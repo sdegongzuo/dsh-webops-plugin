@@ -28,6 +28,12 @@ async function startFixture() {
       res.end(JSON.stringify({ id, kind: 'json', value: `JSON-OK-${id}`, pad: 'x'.repeat(200) }))
       return
     }
+    if (kind === 'unicode') {
+      const body = '跨源中文🙂结束'
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      res.end(body)
+      return
+    }
     if (kind === 'csr') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
       res.end(`<!doctype html><html><head><title>CSR ${id}</title></head><body><div id="app">loading</div><div id="ready-host"></div><script>setTimeout(()=>{document.title='CSR ${id}';const h=document.getElementById('ready-host');h.innerHTML='<h1>CSR ${id}</h1><p>CSR-READY-${id} ${'动态'.repeat(80)}</p>';h.setAttribute('data-ready','true')},120)</script></body></html>`)
@@ -53,6 +59,38 @@ async function startFixture() {
 }
 
 describe('ops.fetch 真实 Chrome 双通道', () => {
+  it.runIf(live)('CDP L0 用 Network.loadNetworkResource 读取跨源 JSON，绕过页面 CORS 且保留原始字节', async () => {
+    const { server: pageServer, port: pagePort } = await startFixture()
+    const { server: resourceServer, port: resourcePort } = await startFixture()
+    const provider = new CdpBrowserProvider({ endpoint: endpoint! })
+    const base = `http://127.0.0.1:${pagePort}`
+    let sessionId = ''
+    try {
+      sessionId = (await provider.open({ url: `${base}/static/l0` })).id
+      const jsonUrl = `http://localhost:${String(resourcePort)}/json/cross-origin`
+      const unicodeUrl = `http://localhost:${String(resourcePort)}/unicode/1`
+      const challengeUrl = `http://localhost:${String(resourcePort)}/challenge/denied`
+      const result = await provider.fetchL0({ sessionId, urls: [jsonUrl, challengeUrl], timeoutMs: 8_000 })
+      expect(result[0]).toMatchObject({ url: jsonUrl, ok: true, status: 200, contentType: expect.stringContaining('application/json') })
+      expect(result[0]?.text).toContain('JSON-OK-cross-origin')
+      expect(JSON.parse(result[0]?.text ?? '{}')).toMatchObject({ kind: 'json', id: 'cross-origin' })
+      expect(result[0]?.bytes).toBe(Buffer.byteLength(result[0]?.text ?? '', 'utf8'))
+      expect(result[1]).toMatchObject({ url: challengeUrl, ok: false, status: 403, headers: { 'content-type': expect.stringContaining('text/html') } })
+      const unicode = await provider.fetchL0({ sessionId, urls: [unicodeUrl], maxBytes: 16 })
+      expect(unicode[0]).toMatchObject({ url: unicodeUrl, ok: true, status: 200, bytes: Buffer.byteLength('跨源中文🙂结束'), truncated: true })
+      expect(unicode[0]?.text).toBe('跨源中文🙂')
+      const unsupported = await provider.fetchL0({ sessionId, urls: [jsonUrl], headers: { 'X-Test': 'blocked' } })
+      expect(unsupported[0]).toMatchObject({ ok: false, errorCode: 'L0_UNAVAILABLE' })
+    } finally {
+      if (sessionId !== '') await provider.close(sessionId).catch(() => undefined)
+      await provider.dispose()
+      pageServer.closeAllConnections()
+      resourceServer.closeAllConnections()
+      pageServer.close()
+      resourceServer.close()
+    }
+  }, 15000)
+
   it.runIf(live)('20 页混合集（静态/JSON/CSR 延迟/403 挑战升级）完整采集且不泄漏标签', async () => {
     const { server, port } = await startFixture()
     const ctx = new Context()

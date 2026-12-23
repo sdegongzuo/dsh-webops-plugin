@@ -156,7 +156,7 @@ export type TabCreatedListener = (tabId: string, openerTabId: string) => boolean
 
 export interface TabHostChannel {
   readonly isClosed: boolean
-  open: (url: string, options?: { readonly keepAlive?: boolean }) => Promise<BridgeTab>
+  open: (url: string, options?: { readonly keepAlive?: boolean; readonly foreground?: boolean; readonly ticket?: InputTicket }) => Promise<BridgeTab>
   showWindow: () => Promise<void>
   diagnose: () => Promise<Record<string, unknown>>
   reattach: () => Promise<number>

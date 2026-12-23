@@ -450,6 +450,7 @@ describe('registration', () => {
       webpage_tabs: ['one-time code', 'ends your access', 'kills every ref'],
       webpage_execute: ['async 函数体', 'return 普通 JSON', 'timeout_ms', '副作用'],
       webpage_interact: ['attached fresh snapshot', 'observe', 'wait_text', 'timeout_ms', 'BROWSER_STALE_REF'],
+      webpage_file: ['files 为绝对路径数组', '只选择文件，不提交表单', '宿主授权'],
     }
     for (const [name, phrases] of Object.entries(anchors)) {
       for (const phrase of phrases) expect(String(tool(harness, name).description), name).toContain(phrase)
@@ -462,6 +463,9 @@ describe('registration', () => {
     expect(String(tool(harness, 'webpage_execute').description)).toContain('单页提取优先 mode=page')
     expect(String(tool(harness, 'webpage_execute').description)).toContain('webpage_snapshot(read)')
     expect(String(tool(harness, 'webpage_interact').description)).toContain('scroll does not accept observe')
+    const interact = tool(harness, 'webpage_interact')
+    expect((interact.parameters as { properties: Record<string, unknown> }).properties).not.toHaveProperty('region_tail')
+    expect(((interact.parameters as { properties: Record<string, { enum?: string[] }> }).properties.action?.enum ?? [])).not.toContain('wait')
   })
 
   it('流式回复等待当前轮新文本，完成后局部观察，不默认全页重拍', () => {

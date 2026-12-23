@@ -13,6 +13,7 @@ import { discoveryFilePath, probeGateway, publishDiscovery, readDiscoveryFile, r
 import { GATEWAY_HISTORY_LIMIT, GatewayEventStore, sanitizeErrorMessage, sanitizeEventUrl, sanitizeSourceName, sanitizeSummary, sanitizeTabId, shortSessionId } from './events.ts'
 import { ensureCliSession } from './session-store.ts'
 import { GatewayServer } from './server.ts'
+import { normalizeError } from './tool-adapter.ts'
 import { STATIC_CATALOG } from './static-catalog.ts'
 import type { GatewayEventView, GatewayInvokeResponse } from './types.ts'
 
@@ -36,6 +37,15 @@ function tempDir(): string {
 }
 
 const cleanupDirs: string[] = []
+
+describe('gateway tool adapter error state', () => {
+  it('prefers structured execution state carried by BrowserError', () => {
+    const error = new BrowserError('opaque message without state markers', 'BROWSER_EXECUTE_TIMEOUT', { executeState: 'unknown' })
+    const normalized = normalizeError(error, new AbortController().signal)
+    expect(normalized.error.execute_state).toBe('unknown')
+    expect(normalized.error.result_state).toBe('execution_failed')
+  })
+})
 afterEach(() => {
   for (const dir of cleanupDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -112,7 +122,7 @@ describe('gateway events', () => {
     expect(sanitizeSummary('webpage_execute', { session_id: 't1', result_id: 'r1', code: 'data.length' })).toBe('webpage_execute query_cache')
     expect(sanitizeSummary('webpage_execute', { session_id: 't1', result_id: 'r1', offset: 0 })).toBe('webpage_execute read_chunk')
     expect(sanitizeSummary('webpage_execute', { session_id: 't1', code: 'return []', export_as: 'json' })).toBe('webpage_execute page export=json')
-    expect(sanitizeSummary('webpage_element', { session_id: 't1', ref: 'e3', scroll: true })).toBe('webpage_element scroll ref')
+    expect(sanitizeSummary('webpage_snapshot', { session_id: 't1', inspect_ref: 'e3' })).toBe('webpage_snapshot inspect_ref')
     expect(sanitizeSummary('webpage_input', { session_id: 't1', action: 'fill', ref: 'e1', value: 'x', observe: true })).toBe('webpage_input fill observe ref')
     expect(sanitizeEventUrl('https://user:pass@example.com/a/b?token=secret#frag')).toBe('https://example.com/a/b')
     expect(sanitizeEventUrl('javascript:alert(1)')).toBeUndefined()

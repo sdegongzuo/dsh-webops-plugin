@@ -61,9 +61,9 @@ export class ElectronWindowTransport implements CdpTransport {
     }))
   }
 
-  async newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket): Promise<CdpTarget> {
+  async newTab(url: string, signal?: AbortSignal, ticket?: CdpWindowTicket, background = false): Promise<CdpTarget> {
     const bridge = await this.requireBridge()
-    const tab = await bridge.open(url, { keepAlive: this.keepAlive, ...(ticket === undefined ? {} : { ticket }) })
+    const tab = await bridge.open(url, { keepAlive: this.keepAlive, foreground: !background, ...(ticket === undefined ? {} : { ticket }) })
     return {
       id: tab.id,
       type: 'page',

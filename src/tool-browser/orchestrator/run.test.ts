@@ -301,7 +301,7 @@ it('编译失败报告 compile_error、execute_state=not_started 且 action_sent
   let called = false
   const failure = await runScript({ ...options, code: 'const =;', async call() { called = true } }).catch(error => error)
   expect(failure).toMatchObject({
-    code: 'BROWSER_EXECUTE_SCRIPT_ERROR', actionSent: 'false', dispatchState: 'not_dispatched', retry: 'retry',
+    code: 'BROWSER_EXECUTE_SCRIPT_ERROR', executeState: 'not_started', actionSent: 'false', dispatchState: 'not_dispatched', retry: 'retry',
   })
   expect(String(failure.message)).toContain('execute_state=not_started')
   expect(String(failure.message)).toContain('error_kind=compile_error')

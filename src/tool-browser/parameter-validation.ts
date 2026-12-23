@@ -77,7 +77,7 @@ function unknownFieldHint(toolName: string, unknown: readonly string[]): string 
   switch (toolName) {
     case 'webpage_navigate':
       if (has('wait_ms', 'timeout_ms', 'wait_text', 'text')) {
-        hints.push('webpage_navigate 不接受等待字段；页面加载会自动等待，需等动态内容请用 webpage_snapshot({session_id, wait:{time_ms|text}}) 或 webpage_interact action="wait"；首屏观察用 observe:true。')
+        hints.push('webpage_navigate 不接受等待字段；页面加载会自动等待，需等动态内容请用 webpage_snapshot({session_id, wait:{time_ms|text}})；首屏观察用 observe:true。')
       }
       hints.push('示例：{"session_id":"t1","url":"https://example.com/","observe":true} 或 {"url":"https://example.com/"}。')
       break

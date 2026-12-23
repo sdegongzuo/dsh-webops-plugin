@@ -1040,6 +1040,8 @@ export class GatewayServer {
     readonly onPromote?: () => void
     readonly finalize?: (response: GatewayInvokeResponse) => GatewayInvokeResponse
   }): Promise<GatewayInvokeResponse | GatewayTaskHandle> {
+    let promotedTaskId: string | undefined
+    let latestProgress: { readonly checkpoint?: unknown } | undefined
     const corePromise = this.invokeCore(
       input.session,
       input.requestId,
@@ -1049,6 +1051,10 @@ export class GatewayServer {
       input.screenshotPolicy,
       input.caps,
       input.asyncMode,
+      progress => {
+        latestProgress = progress
+        if (promotedTaskId !== undefined) this.tasks.updateProgress(promotedTaskId, progress)
+      },
     ).then(response => input.finalize === undefined ? response : input.finalize(response))
     if (input.asyncMode !== 'auto') return corePromise
     return (async () => {
@@ -1074,6 +1080,8 @@ export class GatewayServer {
         pending: corePromise,
         startedAt: input.startedAt,
       })
+      promotedTaskId = adopted.taskId
+      if (latestProgress !== undefined) this.tasks.updateProgress(adopted.taskId, latestProgress)
       return adopted.handle
     })()
   }
@@ -1087,6 +1095,7 @@ export class GatewayServer {
     screenshotPolicy: 'path' | 'image' | 'both',
     caps: GatewayClientCapabilities,
     asyncMode: 'auto' | 'sync',
+    onProgress?: (progress: { readonly checkpoint?: unknown }) => void,
   ): Promise<GatewayInvokeResponse> {
     const definition = this.options.definitions.get(tool)
     if (definition === undefined) {
@@ -1123,6 +1132,7 @@ export class GatewayServer {
         args,
         ownerId: session.ownerId,
         signal: controller.signal,
+        ...(onProgress === undefined ? {} : { onProgress }),
         imagePolicy: screenshotPolicy,
         recordStore: this.records,
         ...(tool === 'webpage_screenshot' || (tool === 'webpage_debug' && args['action'] === 'screenshot') ? {

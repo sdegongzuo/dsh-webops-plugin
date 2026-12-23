@@ -56,6 +56,11 @@ function pick(args: AnyArgs, keys: readonly string[]): AnyArgs {
   return out
 }
 
+function routeTo(def: Def, args: AnyArgs): AnyArgs {
+  const properties = (def.parameters as { properties?: Record<string, unknown> }).properties
+  return properties === undefined ? args : pick(args, Object.keys(properties))
+}
+
 async function run(def: Def, args: AnyArgs, exec: Parameters<Def['execute']>[1], publicName?: string): Promise<unknown> {
   try {
     return await def.execute(args as never, exec)
@@ -268,25 +273,17 @@ export function registerUnifiedInteract(
   const mouse = defs.get('webpage_mouse')
   const touch = defs.get('webpage_touch')
   const input = defs.get('webpage_input')
-  const wait = defs.get('webpage_wait')
 
   const route = (args: AnyArgs): { def: Def; routed: AnyArgs } | undefined => {
     const action = args['action']
-    if (action === 'wait') {
-      if (wait === undefined) return undefined
-      return { def: wait, routed: { session_id: args['session_id'], ...pick(args, ['time_ms', 'text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'timeout_ms', 'region_ref', 'region_tail']) } }
-    }
     if (action === 'click' || action === 'hover' || action === 'drag' || action === 'hold' || action === 'scroll') {
-      return mouse === undefined ? undefined : { def: mouse, routed: { session_id: args['session_id'], ...pick(args, ['action', 'ref', 'button', 'click_count', 'duration_ms', 'to_ref', 'delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y', 'observe', 'wait_text', 'timeout_ms', 'region_ref']) } }
+      return mouse === undefined ? undefined : { def: mouse, routed: routeTo(mouse, args) }
     }
     if (action === 'tap' || action === 'long_press' || action === 'swipe') {
-      return touch === undefined ? undefined : { def: touch, routed: { session_id: args['session_id'], ...pick(args, ['action', 'ref', 'duration_ms', 'to_ref', 'delta_x', 'delta_y', 'from_x', 'from_y', 'to_x', 'to_y', 'observe', 'wait_text', 'timeout_ms', 'region_ref']) } }
+      return touch === undefined ? undefined : { def: touch, routed: routeTo(touch, args) }
     }
     if (action === 'fill' || action === 'compose' || action === 'press' || action === 'select') {
-      return input === undefined ? undefined : { def: input, routed: { session_id: args['session_id'], ...pick(args, ['action', 'ref', 'value', 'steps', 'cancel', 'key', 'modifiers', 'observe', 'wait_text', 'timeout_ms', 'region_ref']) } }
-    }
-    if (action === undefined && ['time_ms', 'text', 'ref_state', 'url', 'until'].some(key => args[key] !== undefined) && wait !== undefined) {
-      return { def: wait, routed: { session_id: args['session_id'], ...pick(args, ['time_ms', 'text', 'frame_id', 'ref', 'ref_state', 'url', 'until', 'timeout_ms', 'region_ref', 'region_tail']) } }
+      return input === undefined ? undefined : { def: input, routed: routeTo(input, args) }
     }
     return undefined
   }
@@ -294,13 +291,13 @@ export function registerUnifiedInteract(
   ctx.tools.register(defineTool({
     name: 'webpage_interact',
     description:
-      '统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）、wait（等待，也可用 webpage_snapshot.wait）。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.',
+      '统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。等待条件请用 webpage_snapshot.wait。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.',
     parameters: {
       session_id: { type: 'string', required: true },
       action: {
         type: 'string',
-        description: 'click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe/wait',
-        enum: ['click', 'hover', 'drag', 'hold', 'scroll', 'fill', 'select', 'press', 'compose', 'tap', 'long_press', 'swipe', 'wait'],
+        description: 'click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe',
+        enum: ['click', 'hover', 'drag', 'hold', 'scroll', 'fill', 'select', 'press', 'compose', 'tap', 'long_press', 'swipe'],
       },
       ref: { type: 'string' },
       button: { type: 'string', enum: ['left', 'right'] },
@@ -322,13 +319,6 @@ export function registerUnifiedInteract(
       wait_text: { type: 'string' },
       timeout_ms: { type: 'integer' },
       region_ref: { type: 'string', description: '已知区域 ref（不是按钮ref）。' },
-      region_tail: { type: 'boolean' },
-      time_ms: { type: 'integer' },
-      text: { type: 'string' },
-      frame_id: { type: 'string' },
-      ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
-      url: { type: 'string' },
-      until: { type: 'string', enum: ['stable'] },
     },
     output: {
       schema: GENERIC_OUTPUT_SCHEMA,
@@ -351,7 +341,7 @@ export function registerUnifiedInteract(
       const chosen = route(raw)
       if (chosen === undefined) {
         throw new BrowserError(
-          'webpage_interact 参数无效：需要受支持的 action（click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe/wait）及对应字段；未派发任何页面操作。',
+          'webpage_interact 参数无效：需要受支持的 action（click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe）及对应字段；未派发任何页面操作。',
           'BROWSER_INVALID_PARAMS',
           { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
         )
@@ -503,7 +493,7 @@ export function registerUnifiedFile(ctx: Context, enabled: { upload: boolean; do
   ctx.tools.register(defineTool({
     name: 'webpage_file',
     description:
-      '统一文件操作：上传（action="upload" 或直接给 files，绝对路径；优先 trigger_text/region_ref，或 ref）与下载（listen/status/cancel/reveal/save_link）。上传不提交表单。',
+      '统一文件操作：上传本机已有文件（files 为绝对路径数组；用 trigger_text/region_ref 或 ref 选择文件入口；只选择文件，不提交表单）；下载用 listen（监听新任务）、status（task_id 可省以查最近任务）、cancel/reveal（都需要 task_id）、save_link（需要 url，直接保存给定文件地址）。上传或下载需要对应功能启用及宿主授权。',
     parameters: {
       session_id: { type: 'string', required: true },
       action: { type: 'string', enum: ['upload', 'listen', 'status', 'cancel', 'reveal', 'save_link'] },
@@ -518,8 +508,7 @@ export function registerUnifiedFile(ctx: Context, enabled: { upload: boolean; do
       schema: GENERIC_OUTPUT_SCHEMA,
       render: (args, value) => {
         const raw = args as AnyArgs
-        const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
-        const chosen = v['stage'] !== undefined || raw['files'] !== undefined || raw['action'] === 'upload' ? route({ ...raw, action: 'upload' }) : route(raw)
+        const chosen = route(raw)
         return render(chosen.def, chosen.routed, value)
       },
     },

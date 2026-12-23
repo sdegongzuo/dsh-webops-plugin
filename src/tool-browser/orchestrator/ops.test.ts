@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
-import type { BrowserCaller, BrowserExecuteResult, BrowserMutationRequest, BrowserMutationResult, BrowserObserveRequest, BrowserSnapshot } from '../../browser/types.ts'
+import { BrowserError, type BrowserCaller, type BrowserExecuteResult, type BrowserFetchRequest, type BrowserMutationRequest, type BrowserMutationResult, type BrowserObserveRequest, type BrowserSnapshot } from '../../browser/types.ts'
 import { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
 import { ExecuteAudit } from './audit.ts'
 import { ScriptSessions } from './ops.ts'
@@ -45,6 +45,7 @@ interface FakeReceipts {
   observe?: (request: BrowserObserveRequest) => Promise<BrowserSnapshot>
   execute?: (request: unknown) => Promise<BrowserExecuteResult>
   mutate?: (request: BrowserMutationRequest) => Promise<BrowserMutationResult>
+  fetch?: (request: BrowserFetchRequest) => Promise<unknown>
 }
 
 function executeScript(code: string, receipts: FakeReceipts = {}) {
@@ -53,6 +54,7 @@ function executeScript(code: string, receipts: FakeReceipts = {}) {
     observe: receipts.observe ?? (async () => fakeSnapshot('普通正文')),
     execute: receipts.execute ?? (async () => executeResult('ok')),
     mutate: receipts.mutate ?? (async () => mutationResult()),
+    fetch: receipts.fetch,
   }
   const ctx = { browser } as unknown as Context
   const files = new ExecuteArtifacts()
@@ -491,6 +493,32 @@ describe('ops.navigate 跨 URL 批量导航', () => {
 })
 
 describe('ops.fetch 脚本入口', () => {
+  it('取消/失败回执包含最新批次 completed、remaining 与逐项结果', async () => {
+    const page = { url: 'https://example.com/a', ok: true, transport_used: 'fetch', content_len: 2,
+      timings_ms: { queue: 0, fetch_or_nav: 1, wait: 0, parse: 0 }, text: 'ok' } as const
+    const error = await executeScript("return await ops.fetch(['https://example.com/a','https://example.com/b'])", {
+      fetch: async request => {
+        request.onProgress?.({ batchId: 'b1', pages: [page], completed: [page.url], remaining: ['https://example.com/b'] })
+        throw new BrowserError('cancelled', 'BROWSER_INVALID_PARAMS')
+      },
+    }).catch(value => value)
+    expect(String((error as Error).message)).toContain('"fetch":{"batchId":"b1","pages":[{"url":"https://example.com/a"')
+    expect(String((error as Error).message)).toContain('"remaining":["https://example.com/b"]')
+  })
+
+  it('脚本捕获单步异常时 details.checkpoint 仍提供批次进度', async () => {
+    const page = { url: 'https://example.com/a', ok: true, transport_used: 'fetch', content_len: 2,
+      timings_ms: { queue: 0, fetch_or_nav: 1, wait: 0, parse: 0 }, text: 'ok' } as const
+    const result = await executeScript("try { await ops.fetch(['https://example.com/a','https://example.com/b']) } catch (error) { return error.details.checkpoint }", {
+      fetch: async request => {
+        request.onProgress?.({ batchId: 'b2', pages: [page], completed: [page.url], remaining: ['https://example.com/b'] })
+        throw new BrowserError('cancelled', 'BROWSER_INVALID_PARAMS')
+      },
+    })
+    expect(result.text).toContain('"fetch":{"batchId":"b2"')
+    expect(result.text).toContain('"remaining":["https://example.com/b"]')
+  })
+
   it('透传 URL、选项并返回逐项结果', async () => {
     let received: Record<string, unknown> | undefined
     const browser = {
