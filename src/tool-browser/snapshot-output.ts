@@ -120,7 +120,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     if (snapshot.preview !== undefined) {
       notes.unshift(
         `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars `
-        + 'to keep this receipt small. The full content view is cached for webpage_find and read continuation; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.'
+        + 'to keep this receipt small. The full content view is cached for webpage_snapshot(query=...) and read continuation; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.'
         + (snapshot.preview.total_lines > 300 && snapshot.observation_id !== undefined
           ? ` For a long document jump by line: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, start_line, end_line}}) (total_lines=${String(snapshot.preview.total_lines)}).`
           : '')
@@ -175,7 +175,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   ].filter(entry => entry !== '')
   const body = snapshot.outline.length > 0 ? snapshot.outline : '(the outline is empty — the page may still be loading)'
   const refRule = outlinePreview !== undefined && controls === 0 && totalControls > 0
-    ? `No actionable controls appear in this first-screen preview; the full observation has ${String(totalControls)} actionable control(s). Use webpage_find to locate one, or request more outline lines with webpage_snapshot.`
+    ? `No actionable controls appear in this first-screen preview; the full observation has ${String(totalControls)} actionable control(s). Use webpage_snapshot(query=...) to locate one, or request more outline lines with webpage_snapshot.`
     : controls === 0
     ? 'Actionable controls carry [ref=eN]; headings carry read-only [anchor=eN] (actions require a control ref, never a heading anchor; valid only for this epoch).'
     : currentFullSnapshotAttached
@@ -192,7 +192,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       notes.unshift(
         `First-screen preview: showing ${String(snapshot.preview.shown_lines)} of ${String(snapshot.preview.total_lines)} outline lines `
         + `(${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars) to keep this receipt small. `
-        + 'The full observation is cached: use webpage_find to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
+        + 'The full observation is cached: use webpage_snapshot(query=...) to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
         + (snapshot.preview.total_lines > 300 && snapshot.observation_id !== undefined
           ? ` For a long page jump by line: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, start_line, end_line}}) (total_lines=${String(snapshot.preview.total_lines)}).`
           : '')
@@ -208,7 +208,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       notes.unshift(
         `The outline was truncated${lines};${dropped === '' ? '' : dropped} — the refs above cover only the emitted part. `
         + `Re-run webpage_snapshot with a larger max_lines (up to ${String(MAX_SNAPSHOT_LINES)}) if you need the rest, `
-        + 'or use webpage_find to search the part that was emitted.',
+        + 'or use webpage_snapshot(query=...) to search the part that was emitted.',
       )
   }
   if (snapshot.outside_region !== undefined) {
@@ -220,7 +220,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   if (snapshot.folded_repeats !== undefined) {
     notes.unshift(
       `${String(snapshot.folded_repeats)} repeated row(s) were folded. `
-      + 'Nothing was lost; webpage_find lists every ref and section.',
+      + 'Nothing was lost; webpage_snapshot(query=...) lists every ref and section.',
     )
   }
   if (snapshot.deduped_lines !== undefined) {
@@ -267,7 +267,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     notes.unshift(
       `TAIL BOUNDED READ: last ${String(snapshot.tail_lines ?? 0)} outline lines (${String(snapshot.tail_omitted_lines ?? 0)} earlier lines omitted — that is NOT full-page truncation). `
       + 'Document tail, not a viewport: scrolling does not change which lines are read, and new reply text appends here. '
-      + 'Bounded preview, not verbatim or complete text (text_complete=false); use webpage_find(full_text=true) for exact text, or region_ref/full snapshot if absent.',
+      + 'Bounded preview, not verbatim or complete text (text_complete=false); use webpage_snapshot(query=..., full_text=true) for exact text, or region_ref/full snapshot if absent.',
     )
     if (snapshot.truncated || snapshot.scope_reason === 'tail_source_truncated') {
       notes.unshift(

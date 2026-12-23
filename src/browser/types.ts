@@ -169,7 +169,7 @@ const BROWSER_ERROR_RECOVERY: Readonly<Partial<Record<BrowserErrorCode, string>>
   BROWSER_READ_ONLY_ANCHOR: 'this [anchor=eN] only locates content for reading. Click/fill/press need an actionable [ref=eN] control (button/link/textbox) from your latest observation; choose that control without re-snapshotting if it is already present.',
   BROWSER_WINDOW_INPUT_TIMEOUT: 'the shared browser window was busy with another action and the input lease was not granted in time — nothing was dispatched; retry once (input critical sections are bounded).',
   BROWSER_WINDOW_INPUT_REVOKED: '输入权已撤销；以回执中的派发阶段和已派发事实为准，不能假定页面没有副作用。不要自动重放，先重新观察。',
-  BROWSER_JAVASCRIPT_DIALOG: 'a JavaScript dialog is open. Use webpage_dialog(action=status) and then accept or dismiss that generation. Do not evaluate page script to close it, and do not replay the write that met the dialog.',
+  BROWSER_JAVASCRIPT_DIALOG: 'a JavaScript dialog is open. Use webpage_debug(action="dialog", dialog_action="status") and then accept or dismiss that generation. Do not evaluate page script to close it, and do not replay the write that met the dialog.',
 }
 
 export function recoveryAdviceOf(code: string): string | undefined {

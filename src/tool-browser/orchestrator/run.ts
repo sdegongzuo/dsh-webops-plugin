@@ -77,7 +77,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const usedOps = Math.min(steps, options.maxOps)
       const elapsedMs = Date.now() - startedAt
       return new BrowserError(
-        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_wait outside.`,
+        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_interact(action="wait") outside.`,
         'BROWSER_EXECUTE_BUDGET_EXCEEDED',
       )
     }

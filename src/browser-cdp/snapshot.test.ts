@@ -252,7 +252,7 @@ describe('buildOutline：重复折叠（2026-09-18 任务 1）', () => {
     const outline = buildOutline(serp(12))
     const text = outline.lines.map(line => line.text).join('\n')
 
-    expect(text).toContain('(folded) button "翻译此页" ×12 — use webpage_find')
+    expect(text).toContain('(folded) button "翻译此页" ×12 — use webpage_snapshot(query=...)')
     expect(text.match(/button "翻译此页"/gu)).toHaveLength(2)
     expect(outline.foldedRepeats).toBe(33)
     expect(outline.truncated).toBe(false)
@@ -434,7 +434,7 @@ describe('buildOutline：小规模表格行内动作控件免折叠（AC-18）',
     const outline = buildOutline(tableWithRowButtons(13))
     const text = outline.lines.map(line => line.text).join('\n')
     expect(outline.foldedRepeats).toBe(12)
-    expect(text).toContain('(folded) button "详情" ×13 — use webpage_find')
+    expect(text).toContain('(folded) button "详情" ×13 — use webpage_snapshot(query=...)')
     expect(outline.unfoldedLines.filter(line => line.text === 'button "详情"')).toHaveLength(13)
     expect(outline.rows.filter(row => row.name === '详情')).toHaveLength(13)
   })
@@ -1306,7 +1306,7 @@ describe('buildOutline：真实网页快照无损压缩（AC-24）', () => {
     ]
     const outline = buildOutline(nodes)
     const printed = outline.lines.map(l => l.text)
-    expect(printed.some(t => t.startsWith('(folded) header/nav ×26 — use webpage_find'))).toBe(true)
+    expect(printed.some(t => t.startsWith('(folded) header/nav ×26 — use webpage_snapshot(query=...)'))).toBe(true)
     expect(printed).toContain('button "Search"')
     expect(printed).toContain('heading "Main Title"')
     expect(printed.some(t => t.includes('link "Nav 5"'))).toBe(false)

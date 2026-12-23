@@ -834,7 +834,7 @@ export class PageNodes {
     if (typeof width === 'number' && typeof height === 'number' && (x < 0 || y < 0 || x >= width || y >= height)) {
       throw new BrowserError(
         'the target centre is still outside the viewport after scrolling; no mouse event was dispatched. '
-          + 'Use webpage_element to verify its position or take a fresh snapshot before retrying.',
+          + 'Use webpage_snapshot(inspect_ref=...) to verify its position or take a fresh snapshot before retrying.',
         'BROWSER_PROTOCOL_ERROR',
       )
     }

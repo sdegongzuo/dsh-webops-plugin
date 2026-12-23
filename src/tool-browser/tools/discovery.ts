@@ -74,11 +74,11 @@ function formatFindOutput(value: FindOutput): string {
     ...rows,
   ]
   if (value.matches.some(match => match.anchor === true)) {
-    lines.push('Read-only anchors support webpage_snapshot(region_ref=...) / webpage_element / webpage_screenshot; click/fill/press fail with BROWSER_READ_ONLY_ANCHOR.')
+    lines.push('Read-only anchors support webpage_snapshot(region_ref=...), webpage_snapshot(inspect_ref=...), or webpage_debug(action="screenshot"); click/fill/press fail with BROWSER_READ_ONLY_ANCHOR.')
   }
   if (value.matches.length === 0 && value.scope !== undefined && value.scope !== 'full') {
     lines.push(value.full_cache_available === true
-      ? 'No match in this cached REGION does not mean absent elsewhere. A cached FULL-page outline is still available (no new full snapshot needed) — retry webpage_find with scope="full", or read another known region_ref.'
+      ? 'No match in this cached REGION does not mean absent elsewhere. A cached FULL-page outline is still available (no new full snapshot needed) — retry webpage_snapshot(query=..., scope="full"), or read another known region_ref.'
       : 'No match in this cached REGION does not mean absent elsewhere. Read another known region_ref, or take a full snapshot if its location is unknown.')
   }
   if (value.truncated) lines.push('More matches exist; raise limit or narrow the query.')
@@ -104,7 +104,7 @@ function formatLocateOutput(value: LocateOutput): string {
   return [
     `ref=${value.ref} is at x=${value.x} y=${value.y}, ${value.width}x${value.height} px in viewport `
     + `coordinates on session_id=${value.session_id}.${visibility}`,
-    scrollFact + ' It reflects the page as it is NOW, not the snapshot, and it is how you verify webpage_mouse action=scroll.',
+    scrollFact + ' It reflects the page as it is NOW, not the snapshot, and it is how you verify webpage_interact(action="scroll").',
     UNTRUSTED_PAGE_CONTENT_NOTICE,
   ].join('\n')
 }
@@ -183,7 +183,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
       if (cached === undefined) {
         throw new BrowserError(
           `no snapshot is cached for session "${args.session_id}"; run webpage_snapshot first `
-          + 'or webpage_navigate(view="content"), then webpage_find searches its cached text. '
+          + 'or webpage_navigate(view="content"), then webpage_snapshot(query=...) searches its cached text. '
           + 'The cache is dropped by navigation or release; '
           + 'a successful snapshot establishes a new cache, and a regional snapshot replaces its search scope',
           'BROWSER_SNAPSHOT_REQUIRED',

@@ -91,8 +91,8 @@ function formatTabsOutput(value: TabsOutput, scope?: 'held' | 'available'): stri
   const notes: string[] = []
   if (value.action === 'activate' && value.snapshot_cached === true) {
     const findHint = value.full_snapshot_cached === true
-      ? 'webpage_find (scope="full" for the whole page)'
-      : 'webpage_find'
+      ? 'webpage_snapshot(query=..., scope="full" for the whole page)'
+      : 'webpage_snapshot(query=...)'
     notes.push(`Cached snapshot exists on session_id=${value.session_id ?? ''} (if the page has not changed, use ${findHint} or webpage_snapshot(region_ref=...) instead of re-running a full webpage_snapshot).`)
   }
   if (value.action === 'claim') {

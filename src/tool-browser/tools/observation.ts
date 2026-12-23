@@ -403,7 +403,7 @@ function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] &
   if (value.snapshot !== undefined) {
     const dialog = value.dialog_generation === undefined
       ? ''
-      : `javascript_dialog generation=${value.dialog_generation} type=${value.dialog_type ?? 'unknown'}. Use webpage_dialog. The page message is not included here.`
+      : `javascript_dialog generation=${value.dialog_generation} type=${value.dialog_type ?? 'unknown'}. Use webpage_debug(action="dialog"). The page message is not included here.`
     const unlocked = formatUnlockedBaseTools(value.unlocked_tools)
     const prelude = [dialog, unlocked, value.quick_ref ?? ''].filter(part => part.length > 0).join('\n\n')
     const network = formatNetworkRequests(value.network_requests, 'navigation')
@@ -593,7 +593,7 @@ export function registerNavigate(
     description:
       'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. '
       + 'BROWSER_NAVIGATION_FAILED if unavailable. view="content" fills read-only find cache (no refs). '
-      + 'observe=true previews long pages; full observation cached for webpage_find. '
+      + 'observe=true previews long pages; full observation cached for webpage_snapshot(query=...). '
       + 'Batch: webpage_execute(help="script") + mode="script" (ops.navigate).',
     parameters: {
       session_id: {
@@ -700,7 +700,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'Full resets refs; regional does NOT invalidate other refs. Cache read: read:{observation_id?,offset?,limit?} pages cached content/outline without browser call — prefer it on preview/truncated/total_chars large. Read known region_ref; region_viewport reads only the visible fragment. Use webpage_find; truncated=true raise max_lines; view="content" text; geometry=true boxes (read-only).',
+      'Full resets refs; regional does NOT invalidate other refs. Cache read: read:{observation_id?,offset?,limit?} pages cached content/outline without browser call — prefer it on preview/truncated/total_chars large. Read known region_ref; region_viewport reads only the visible fragment. Use query for cached search; truncated=true raise max_lines; view="content" text; geometry=true boxes (read-only).',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {
@@ -763,6 +763,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
           throw new BrowserError(
             `no snapshot is cached for session "${args.session_id}"; run webpage_snapshot first or webpage_navigate(view="content"), then read the cached text. The cache is dropped by navigation or release.`,
             'BROWSER_SNAPSHOT_REQUIRED',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve' },
           )
         }
         const cachedView = cached.contentView === true ? 'content' : (cached.view ?? 'outline')

@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "793a399a2f4ec6af6afbffac46d8eedc21ff305472ea41e0c3ee47188f9ac37d",
+  "schemaHash": "664706a74da72700854b5cfe0d29561f0f2527c7329b7c60d81bf4d81b0081de",
   "warnings": [],
   "tools": [
     {
@@ -72,7 +72,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_navigate",
-      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. view=\"content\" fills read-only find cache (no refs). observe=true previews long pages; full observation cached for webpage_find. Batch: webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
+      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. view=\"content\" fills read-only find cache (no refs). observe=true previews long pages; full observation cached for webpage_snapshot(query=...). Batch: webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -483,7 +483,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "read": {
             "type": "object",
-            "description": "缓存续读：observation_id?, offset?, limit?, start_line?, end_line?；find full_text 续读带 line。",
+            "description": "缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?（query full_text 命中续读带 line）。",
             "additionalProperties": false,
             "properties": {
               "observation_id": {
@@ -508,7 +508,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "inspect_ref": {
             "type": "string",
-            "description": "查实时元素几何/可见性，替代原 webpage_element。"
+            "description": "查实时元素几何/可见性（原 element 能力）。"
           },
           "scroll": {
             "type": "boolean"

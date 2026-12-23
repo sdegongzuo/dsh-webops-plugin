@@ -1277,7 +1277,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     throw new BrowserError(
       `${action} needs an actionable element; ref=${target.ref} (${target.role} "${target.name}") is a `
         + 'read-only text anchor for locating content. Use it with webpage_snapshot(region_ref=...), '
-        + 'webpage_element or a screenshot; to interact, take a webpage_snapshot and use a '
+        + 'webpage_snapshot(inspect_ref=...) or a screenshot; to interact, take a webpage_snapshot and use a '
         + 'link/button/textbox ref instead. Nothing was dispatched.',
       'BROWSER_READ_ONLY_ANCHOR',
     )

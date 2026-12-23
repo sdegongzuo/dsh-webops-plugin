@@ -421,7 +421,7 @@ function mouseParameterErrors(
   if (action === 'scroll' && args.ref !== undefined) nonEmpty('ref')
   if (action === 'scroll') {
     if (OBSERVE_FIELDS.some(field => args[field] !== undefined)) {
-      errors.push('action=scroll 不接受观察或等待参数。滚动后请用 webpage_element 或 webpage_snapshot 确认页面位置。本次未派发任何浏览器操作。')
+      errors.push('action=scroll 不接受观察或等待参数。滚动后请用 webpage_snapshot(inspect_ref=...) 或 webpage_snapshot 确认页面位置。本次未派发任何浏览器操作。')
     }
     if (args.delta_x === undefined && args.delta_y === undefined) errors.push('必须提供 delta_x 或 delta_y')
   } else {

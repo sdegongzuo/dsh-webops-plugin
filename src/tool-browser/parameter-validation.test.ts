@@ -61,7 +61,7 @@ describe('网页工具统一参数边界', () => {
     ['webpage_navigate', { history: 'back' }, 'session_id'],
     ['webpage_navigate', { session_id: 's1' }, 'url 或 history'],
     ['webpage_input', { session_id: 's1', ref: 'e1', value: 'hi' }, 'action'],
-    ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: 200, observe: true }, 'webpage_element'],
+    ['webpage_mouse', { session_id: 's1', action: 'scroll', delta_y: 200, observe: true }, 'webpage_snapshot(inspect_ref=...)'],
     ['webpage_tabs', { action: 'close' }, 'session_id'],
     ['webpage_debug', { session_id: 's1', action: 'network_body' }, 'request_id'],
     ['webpage_debug', { session_id: 's1', action: 'network_body', request_id: 'r1', limit: 10 }, 'limit'],

@@ -20,7 +20,7 @@ const DENIED_PREFIXES: readonly { readonly prefix: string; readonly reason: stri
   { prefix: 'Emulation.', reason: 'Emulation.* writes target-level state shared across clients [V6][V9]' },
   { prefix: 'Fetch.', reason: 'Fetch.enable intercepts and can rewrite requests across clients' },
   { prefix: 'Overlay.', reason: 'Overlay.* is a visible side effect for the human eye: it pollutes screenshots and the human DevTools highlight, and highlightRect tints the whole viewport [V32]' },
-  { prefix: 'Input.', reason: 'Input.* bypasses the P1 read/mutate capability grading; to simulate keys, typing, scrolling, hover, clicks, or drags, use webpage_mouse or webpage_input instead' },
+  { prefix: 'Input.', reason: 'Input.* bypasses the P1 read/mutate capability grading; to simulate keys, typing, scrolling, hover, clicks, or drags, use webpage_interact instead' },
 ]
 
 const DENIED_METHODS: ReadonlyMap<string, string> = new Map([

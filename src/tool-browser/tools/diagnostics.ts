@@ -283,7 +283,7 @@ function formatNetworkBody(value: NetworkOutput): string {
     notes.push(
       'This body is base64-encoded, which means the resource is binary (an image, font, archive or media '
       + `file): the text below is not readable, and it is capped at ${String(NETWORK_MAX_BASE64_CHARS)} chars so it is also incomplete. `
-      + 'Do NOT request it again — use webpage_screenshot for a visual, or read the HTML/JSON/text resources '
+      + 'Do NOT request it again — use webpage_debug(action="screenshot") for a visual, or read the HTML/JSON/text resources '
       + 'instead.',
     )
   }

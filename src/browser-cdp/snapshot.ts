@@ -442,7 +442,7 @@ export function countReferenceableRows(
 export const FOLD_MARKER_PREFIX = '(folded) '
 
 function foldMarker(text: string, size: number): string {
-  return `${FOLD_MARKER_PREFIX}${text} ×${String(size)} — use webpage_find`
+  return `${FOLD_MARKER_PREFIX}${text} ×${String(size)} — use webpage_snapshot(query=...)`
 }
 
 export function buildOutline(
@@ -802,7 +802,7 @@ export function buildOutline(
       leadingFoldable.push(i)
     }
     if (leadingFoldable.length >= 15) {
-      leadingChromeMarker = `(folded) header/nav ×${String(leadingFoldable.length)} — use webpage_find`
+      leadingChromeMarker = `(folded) header/nav ×${String(leadingFoldable.length)} — use webpage_snapshot(query=...)`
       for (const i of leadingFoldable) {
         foldedInstances.add(i)
         hiddenRows.add(i)

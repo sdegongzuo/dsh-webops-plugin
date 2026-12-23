@@ -448,7 +448,7 @@ async function aim(
       || (box.viewportHeight !== undefined && (point.y < 0 || point.y >= box.viewportHeight)))) {
       throw new BrowserError(
         'the target point is still outside the viewport after scrolling; no mouse event was dispatched. '
-        + 'Use webpage_element to verify its position or take a fresh snapshot before retrying.',
+        + 'Use webpage_snapshot(inspect_ref=...) to verify its position or take a fresh snapshot before retrying.',
         'BROWSER_PROTOCOL_ERROR',
       )
     }

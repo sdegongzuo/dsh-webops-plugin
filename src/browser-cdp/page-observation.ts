@@ -772,7 +772,7 @@ export class PageObservation {
           controller.signal.addEventListener('abort', () => {
             if (timedOut) {
               reject(new BrowserError(
-                `Screenshot timed out after ${String(timeoutMs)} ms. Use webpage_snapshot for the current page structure, or retry webpage_screenshot later.`,
+                `Screenshot timed out after ${String(timeoutMs)} ms. Use webpage_snapshot for the current page structure, or retry webpage_debug(action="screenshot") later.`,
                 'BROWSER_CDP_COMMAND_TIMEOUT',
               ))
             }

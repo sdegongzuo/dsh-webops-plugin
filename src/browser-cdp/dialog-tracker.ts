@@ -88,7 +88,7 @@ export function attachDialogTracker(connection: CdpConnection): DialogTracker {
 
 export function dialogAlreadyOpen(fact: DialogFact): BrowserError {
   return new BrowserError(
-    `javascript dialog generation ${fact.generation} (${fact.type}) is already open; this command was not sent. Use webpage_dialog on that generation.`,
+    `javascript dialog generation ${fact.generation} (${fact.type}) is already open; this command was not sent. Use webpage_debug(action="dialog") on that generation.`,
     'BROWSER_JAVASCRIPT_DIALOG',
     { actionSent: 'false', retry: 'never', dispatchState: 'not_dispatched' },
   )
@@ -96,7 +96,7 @@ export function dialogAlreadyOpen(fact: DialogFact): BrowserError {
 
 export function dialogInterrupted(fact: DialogFact): BrowserError {
   return new BrowserError(
-    `javascript dialog generation ${fact.generation} (${fact.type}) opened while a page call was waiting. Waiting stopped. The page action was not cancelled. Use webpage_dialog on that generation before another write.`,
+    `javascript dialog generation ${fact.generation} (${fact.type}) opened while a page call was waiting. Waiting stopped. The page action was not cancelled. Use webpage_debug(action="dialog") on that generation before another write.`,
     'BROWSER_JAVASCRIPT_DIALOG',
     { actionSent: 'unknown', retry: 'reobserve' },
   )

@@ -72,7 +72,13 @@ type RenderResult = ReturnType<NonNullable<Def['output']['render']>>
 function render(def: Def, args: AnyArgs, value: unknown): RenderResult {
   const fn = def.output.render
   if (fn === undefined) return []
-  return fn(args as never, value as never) as unknown as RenderResult
+  const blocks = fn(args as never, value as never) as unknown as { type: string; text?: string }[]
+  // 旧定义已由 defineTool 包装并追加一次 duration_ms；统一工具外层还会追加，这里去掉尾块避免重复。
+  const last = blocks[blocks.length - 1]
+  if (last !== undefined && last.type === 'text' && /^duration_ms=\d+ \(this tool call\)$/u.test(String(last.text ?? ''))) {
+    return blocks.slice(0, -1) as unknown as RenderResult
+  }
+  return blocks as unknown as RenderResult
 }
 
 const GENERIC_OUTPUT_SCHEMA = {
@@ -184,7 +190,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
       read: {
         type: 'object',
         additionalProperties: false,
-        description: '缓存续读：observation_id?, offset?, limit?, start_line?, end_line?；find full_text 续读带 line。',
+        description: '缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?（query full_text 命中续读带 line）。',
         properties: {
           observation_id: { type: 'integer' },
           offset: { type: 'integer' },
@@ -194,7 +200,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
           line: { type: 'integer' },
         },
       },
-      inspect_ref: { type: 'string', description: '查实时元素几何/可见性，替代原 webpage_element。' },
+      inspect_ref: { type: 'string', description: '查实时元素几何/可见性（原 element 能力）。' },
       scroll: { type: 'boolean' },
       highlight: { type: 'boolean' },
       wait: {

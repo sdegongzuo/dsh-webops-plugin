@@ -64,7 +64,7 @@ export function registerDialog(ctx: Context, noticeTracker?: NoticeTracker): voi
     async execute(args, exec) {
       if ((args.action === 'accept' || args.action === 'dismiss') && args.generation === undefined) {
         throw new BrowserError(
-          'webpage_dialog accept/dismiss 需要传入 status 返回的 generation 整数（若尚未查询，请先执行 action="status"）。未派发关闭命令。',
+          'webpage_debug(action="dialog") accept/dismiss 需要传入 status 返回的 generation 整数（若尚未查询，请先执行 action="status"）。未派发关闭命令。',
           'BROWSER_INVALID_PARAMS',
           { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
         )

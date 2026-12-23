@@ -60,7 +60,7 @@ export function formatSessionOutput(session: SessionOutput): string {
     : 'title: (empty — the document sets no <title>, or it is still loading)'
   const dialog = session.dialog_generation === undefined
     ? ''
-    : `\njavascript_dialog generation=${session.dialog_generation} type=${session.dialog_type ?? 'unknown'}. Use webpage_dialog. The page message is not included here.`
+    : `\njavascript_dialog generation=${session.dialog_generation} type=${session.dialog_type ?? 'unknown'}. Use webpage_debug(action="dialog"). The page message is not included here.`
   const unlocked = formatUnlockedBaseTools(session.unlocked_tools)
   const unlockedBlock = (unlocked.length > 0 ? `\n\n${unlocked}` : '') + (session.quick_ref ? '\n' + session.quick_ref : '')
   return `${session.url}\n${title}\nsession_id=${session.session_id} (ref epoch ${session.epoch})${dialog}${unlockedBlock}\n\n${UNTRUSTED_PAGE_CONTENT_NOTICE}`
@@ -196,8 +196,8 @@ export function formatCompletionOutput(value: CompletionOutput): string {
       + `truncated=${String(value.truncated)}, text_complete=${String(value.text_complete)}.`,
   ]
   lines.push(value.completion === 'verified'
-    ? 'Outline is a bounded preview, not verbatim text; use webpage_find(full_text=true) for exact text.'
-    : 'Do NOT infer a complete answer from a truncated outline. Check with region_tail=true or region_ref; webpage_find(full_text=true) returns verbatim text.')
+    ? 'Outline is a bounded preview, not verbatim text; use webpage_snapshot(query=..., full_text=true) for exact text.'
+    : 'Do NOT infer a complete answer from a truncated outline. Check with region_tail=true or region_ref; webpage_snapshot(query=..., full_text=true) returns verbatim text.')
   return lines.join(' ')
 }
 
@@ -255,7 +255,7 @@ function formatNoNavigation(value: MutationOutput): string {
   const target = value.target
   if (target !== undefined && target.href !== undefined) {
     return `\nThe click did NOT navigate. Target: role=${target.role}, name="${target.name}", href=${target.href}. `
-      + 'Next step: press Enter via webpage_input action=press on the same ref — links that rewrite on mousedown or open in a new tab often need it — '
+      + 'Next step: press Enter via webpage_interact(action="press", ...) on the same ref — links that rewrite on mousedown or open in a new tab often need it — '
       + `or navigate straight to that href with webpage_navigate.`
   }
   const who = target === undefined
@@ -265,7 +265,7 @@ function formatNoNavigation(value: MutationOutput): string {
     return `\nThe click did NOT navigate — ${who}. Follow the document-change recovery above.`
   }
   return `\nThe click did NOT navigate — ${who}. `
-    + 'If expecting generated text, use webpage_wait(text=...) for this reply. Otherwise inspect with '
+    + 'If expecting generated text, use webpage_snapshot(wait={text:...}) for this reply. Otherwise inspect with '
     + 'webpage_snapshot(region_viewport=true) for a dialog or menu; use a full snapshot only if local '
     + 'observation cannot recover the structure. Check console/network only after observation.'
 }
@@ -316,7 +316,7 @@ export function formatReboundRefs(refs: { ref: string; role: string; name: strin
     + `${listed}${more}. A regional snapshot does not invalidate refs, so these kept their numbers — but each now `
     + 'points at a newly created node carrying the same role and name. That is what a plain re-render looks like, so '
     + 'it is usually harmless; it is also what a list reorder / replacement looks like, and those two cannot be told '
-    + 'apart from here. Verify one of them with webpage_element, or take a full webpage_snapshot, before acting on them.'
+    + 'apart from here. Verify one of them with webpage_snapshot(inspect_ref=...), or take a full webpage_snapshot, before acting on them.'
 }
 
 function formatPointerFact(pointer: MutationOutput['pointer']): string {
@@ -372,7 +372,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
     ? snapshotAttached
       ? '\nNAVIGATION DETECTED: refs from before this operation are invalid; use the new refs in the attached full snapshot.'
       : '\nNAVIGATION DETECTED: every ref from earlier snapshots is now invalid — run webpage_snapshot again before any ref-based call. '
-        + 'The next call is webpage_snapshot, NOT webpage_find: the cached outline was dropped with the navigation, so find has nothing to search.'
+        + 'The next call is webpage_snapshot: the cached outline was dropped with the navigation, so query has nothing to search.'
     : snapshotAttached
       ? `\nUse refs from the attached ${snapshotName}.`
       : value.observation_error !== undefined
@@ -384,7 +384,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
   const unconfirmed = value.unconfirmed !== true
     ? ''
     : '\nDELIVERED BUT NOT ACKNOWLEDGED: the wheel event was sent, but the browser did not answer in time — '
-      + 'the scroll may or may not have happened. Confirm the position with webpage_snapshot or webpage_element '
+      + 'the scroll may or may not have happened. Confirm the position with webpage_snapshot or webpage_snapshot(inspect_ref=...) '
       + 'instead of scrolling again (repeating it blindly overshoots).'
   const waitSignals = value.signals === undefined
     ? ''
@@ -415,7 +415,7 @@ export function formatMutationOutput(value: MutationOutput, snapshotAttached = f
         + (value.signals !== undefined
           && (value.signals.network === 'busy' || value.signals.readyState === 'loading')
           ? ' The page is still busy (network or document), so waiting longer for "stable" is unlikely to help: '
-            + 'switch to webpage_wait(text=...) for the text you actually expect, or wait for a specific ref.'
+            + 'switch to webpage_snapshot(wait={text:...}) for the text you actually expect, or wait for a specific ref.'
           : '')
   const pointer = formatPointerFact(value.pointer)
   const fillFeedback = value.target_warning !== undefined

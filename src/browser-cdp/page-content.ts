@@ -802,7 +802,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
         const headingList = headings.length > 0
           ? headings.map((h) => '- ' + h).join('\\n')
           : '(no headings found on this page)';
-        outputText = 'Section "' + opts.section + '" did not match any heading or <dt> term.\\n\\nTip: omit section to read full content (or use webpage_find after an outline snapshot).\\n\\nAvailable headings (' + headings.length + '):\\n' + headingList;
+        outputText = 'Section "' + opts.section + '" did not match any heading or <dt> term.\\n\\nTip: omit section to read full content (or use webpage_snapshot(query=...) after an outline snapshot).\\n\\nAvailable headings (' + headings.length + '):\\n' + headingList;
       }
     } else {
       sectionMatched = true;
