@@ -10,14 +10,14 @@ export function isChallengeTitle(title: string | undefined): boolean {
   return typeof title === 'string' && CHALLENGE_TITLE_PATTERN.test(title.slice(0, 200))
 }
 
-export function isChallengePage(page: { readonly title?: string; readonly text?: string }): boolean {
+export function isChallengePage(page: { readonly title?: string | undefined; readonly text?: string | undefined }): boolean {
   return isChallengeTitle(page.title) || isChallengeText(page.text)
 }
 
 export function isChallengeSnapshot(snapshot: {
-  readonly title?: string
-  readonly outline?: string
-  readonly challenge?: { readonly state?: string }
+  readonly title?: string | undefined
+  readonly outline?: string | undefined
+  readonly challenge?: { readonly state?: string | undefined } | undefined
 }): boolean {
   if (snapshot.challenge?.state === 'blocking') return true
   return isChallengePage({ title: snapshot.title, text: snapshot.outline })

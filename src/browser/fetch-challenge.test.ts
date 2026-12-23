@@ -65,7 +65,6 @@ function makeProvider() {
     }),
     revalidate: async () => ({ kind: 'revalidate' as const, sessionId: 's1', epoch: 1, restored: [], failed: [] }),
     close: async () => undefined,
-    setSnapshots: (value: Map<string, () => { title: string; outline: string }>) => snapshots,
   }
   return provider
 }
