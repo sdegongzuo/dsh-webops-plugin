@@ -135,8 +135,8 @@ const bootstrap = String.raw`
         else call.resolve(value)
       }
     }
-    const request = aborted || done !== undefined ? undefined : queue.shift()
-    return stringify({logs,checkpoint:progress,request,done})
+    const requests = aborted || done !== undefined ? [] : queue.splice(0, queue.length)
+    return stringify({logs,checkpoint:progress,requests,done})
   }
   const abort = () => {
     aborted = true
@@ -344,23 +344,49 @@ try {
   bridge.start(fn, value => {
     parentPort.postMessage(JSON.stringify({progress:true,checkpoint:value}))
   })
+  let pollTimer = null
+  let immediatePending = false
+  let stopped = false
+  function clearTimers() {
+    if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null }
+  }
+  function schedulePoll() {
+    if (stopped || pollTimer !== null) return
+    pollTimer = setTimeout(() => { pollTimer = null; tick() }, 10)
+  }
   function tick(reply) {
     try {
       if(reply==='abort'){
+        stopped = true
+        clearTimers()
         const last = bridge.abort()
         if(typeof last==='string' && last.length<10000)parentPort.postMessage(last)
         return
       }
+      if (stopped) return
       const text = bridge.pump(reply)
       if (typeof text !== 'string' || text.length>12000000) {
+        stopped = true
+        clearTimers()
         const limitError = Error('output limit exceeded')
         limitError.code = 'OUTPUT_LIMIT'
         throw limitError
       }
       const message = JSON.parse(text)
-      if (message.request || message.done) parentPort.postMessage(text)
-      else setTimeout(tick,10)
+      if (message.requests.length > 0 || message.done) parentPort.postMessage(text)
+      if (message.done) {
+        stopped = true
+        clearTimers()
+        return
+      }
+      if (reply && !immediatePending) {
+        immediatePending = true
+        setImmediate(() => { immediatePending = false; tick() })
+      }
+      schedulePoll()
     } catch (error) {
+      stopped = true
+      clearTimers()
       if (error && typeof error === 'object' && error.code === 'OUTPUT_LIMIT')
         parentPort.postMessage(JSON.stringify({ output_limit: true }))
       else parentPort.postMessage('null')

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
 import { BrowserError } from '../../browser/types.ts'
 import { scriptInput } from '../../browser/script-input.ts'
-import { resolveStepTimeoutMs, runScript } from './run.ts'
+import { resolveStepTimeoutMs, runScript, MAX_CONCURRENT_FETCH } from './run.ts'
 
 const options = { timeout: 2000, maxOps: 40, assertHeld() {}, async call() { return 1 } }
 
@@ -395,4 +395,96 @@ it('沙箱内可用纯 JS URL / URLSearchParams，且无法经 constructor.const
     c: '3',
     escaped: false,
   })
+})
+
+it('Promise.all 中的只读 ops.fetch 真正并发且遵守并发上限', async () => {
+  let active = 0
+  let peak = 0
+  const totalUrls = MAX_CONCURRENT_FETCH + 4
+  const start = Date.now()
+  const result = await runScript({
+    ...options,
+    timeout: 5000,
+    code: `
+      const urls = ${JSON.stringify(Array.from({ length: totalUrls }, (_, i) => `https://example.com/${i}`))}
+      return await Promise.all(urls.map(u => ops.fetch([u])))
+    `,
+    async call(op, args) {
+      expect(op).toBe('fetch')
+      active++
+      peak = Math.max(peak, active)
+      await new Promise(resolve => setTimeout(resolve, 40))
+      active--
+      return (args[0] as string[])[0]
+    },
+  })
+  const elapsed = Date.now() - start
+  expect(JSON.parse(result.text!)).toHaveLength(totalUrls)
+  expect(peak).toBe(MAX_CONCURRENT_FETCH)
+  // 10 个 40ms 请求串行需 ≥400ms，上限 6 并发只需 2 波约 80-180ms
+  expect(elapsed).toBeLessThan(350)
+})
+
+it('ops.fetch 并发不越过有状态屏障，且兄弟并发失败不互相覆盖错误码', async () => {
+  const events: string[] = []
+  let activeFetch = 0
+  let clickSawActiveFetch = false
+  const result = await runScript({
+    ...options,
+    timeout: 5000,
+    code: `
+      const p1 = ops.fetch(['https://example.com/1'])
+      const p2 = ops.fetch(['https://example.com/2'])
+      const c = ops.click('e1')
+      const p3 = ops.fetch(['https://example.com/3'])
+      return await Promise.all([p1, p2, c, p3])
+    `,
+    async call(op, args) {
+      const label = op === 'fetch' ? (args[0] as string[])[0]! : op
+      events.push('start:' + label)
+      if (op === 'fetch') {
+        activeFetch++
+        await new Promise(resolve => setTimeout(resolve, 35))
+        activeFetch--
+      } else {
+        if (activeFetch > 0) clickSawActiveFetch = true
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+      events.push('end:' + label)
+      return label
+    },
+  })
+  expect(clickSawActiveFetch).toBe(false)
+  const clickStart = events.indexOf('start:click')
+  const clickEnd = events.indexOf('end:click')
+  expect(events.indexOf('end:https://example.com/1')).toBeLessThan(clickStart)
+  expect(events.indexOf('end:https://example.com/2')).toBeLessThan(clickStart)
+  expect(events.indexOf('start:https://example.com/3')).toBeGreaterThan(clickEnd)
+  expect(JSON.parse(result.text!)).toEqual([
+    'https://example.com/1',
+    'https://example.com/2',
+    'click',
+    'https://example.com/3',
+  ])
+
+  const failure = await runScript({
+    ...options,
+    timeout: 5000,
+    code: `
+      return await Promise.all([
+        ops.fetch(['https://example.com/fail']),
+        ops.fetch(['https://example.com/ok']),
+      ])
+    `,
+    async call(_op, args) {
+      const url = (args[0] as string[])[0]
+      if (url?.endsWith('/fail')) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        throw new BrowserError('bad egress', 'BROWSER_INVALID_PARAMS')
+      }
+      await new Promise(resolve => setTimeout(resolve, 30))
+      return 'ok'
+    },
+  }).catch(error => error)
+  expect(failure).toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
 })

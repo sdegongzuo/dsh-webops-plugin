@@ -165,7 +165,9 @@ function printInvokeResponse(response: GatewayInvokeResponse, policy: string, js
   } else {
     err(`错误 [${response.error?.code ?? 'UNKNOWN'}]: ${response.error?.message ?? '调用失败'}`)
   }
-  if (response.error?.recovery !== undefined) err(`恢复建议：${response.error.recovery}`)
+  const recovery = response.error?.recovery
+  const recoveryAlreadyShown = recovery !== undefined && texts.some(text => text.trimEnd().endsWith(`Recovery: ${recovery.trim()}`))
+  if (recovery !== undefined && !recoveryAlreadyShown) err(`恢复建议：${recovery}`)
   if (response.dispatchState === 'unknown') err('派发状态：unknown — 结果未知，请先查看页面，不要自动重放。')
   else err(`派发状态：${response.dispatchState}`)
   const hintBlock = formatGatewayHintBlock(response.hints ?? [])
@@ -576,7 +578,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
     if (error instanceof GatewayClientError) {
       err(`错误 [${error.code}]: ${error.message}`)
-      if (error.recovery !== undefined) err(`恢复建议：${error.recovery}`)
+      if (error.recovery !== undefined && !error.message.trimEnd().endsWith(`Recovery: ${error.recovery.trim()}`)) err(`恢复建议：${error.recovery}`)
       return 1
     }
     err(`错误：${error instanceof Error ? error.message : String(error)}`)

@@ -61,6 +61,10 @@ type Options = {
   call(op: string, args: unknown[], signal: AbortSignal, log: (line:string)=>void, tab?: string, markDispatched?: () => void, markProgress?: (checkpoint: unknown) => void): Promise<unknown>
 }
 
+export const MAX_CONCURRENT_FETCH = 6
+
+type QueuedRpc = { op: string; args: unknown[]; id: number; tab?: string }
+
 export function runScript(options: Options): Promise<Progress & { text?: string }> {
   return new Promise((resolve, reject) => {
     options.signal?.throwIfAborted()
@@ -85,10 +89,16 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     function append(line: string) {
       if (progress.logs.length < 20 && JSON.stringify([...progress.logs,line]).length <= 4000) progress.logs.push(line)
     }
-    let batchProgress: unknown
+    const activeFetchProgress = new Map<number, unknown>()
+    let lastFetchProgress: unknown
     function checkpointForRecovery(): unknown {
-      if (batchProgress === undefined) return progress.checkpoint
-      return { ...(progress.checkpoint === undefined ? {} : { checkpoint: progress.checkpoint }), fetch: batchProgress }
+      const fetchProgress = activeFetchProgress.size === 1
+        ? activeFetchProgress.values().next().value
+        : activeFetchProgress.size > 1
+          ? { batches: [...activeFetchProgress.values()] }
+          : lastFetchProgress
+      if (fetchProgress === undefined) return progress.checkpoint
+      return { ...(progress.checkpoint === undefined ? {} : { checkpoint: progress.checkpoint }), fetch: fetchProgress }
     }
     function publishProgress() {
       options.onProgress?.({ ...progress, checkpoint: checkpointForRecovery() })
@@ -99,6 +109,10 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     }
     let previousError: BrowserError | undefined
     let callbackError: BrowserError | undefined
+    const recentErrorsByCode = new Map<string, BrowserError>()
+    const rpcQueue: QueuedRpc[] = []
+    let inFlightFetch = 0
+    let inFlightSerial = false
     let foreground = false, depth = 0
     scriptInput.set(controller.signal, waiting => {
       foreground = waiting
@@ -189,32 +203,45 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       worker.on('message', finalHandler)
       worker.postMessage('abort')
     }
-    async function handle(raw: string) {
+    function recordStepError(code: string | undefined, error: BrowserError) {
+      if (!code) return
+      recentErrorsByCode.delete(code)
+      recentErrorsByCode.set(code, error)
+      if (recentErrorsByCode.size > 16) {
+        const oldest = recentErrorsByCode.keys().next().value
+        if (oldest !== undefined) recentErrorsByCode.delete(oldest)
+      }
+    }
+    function drainQueue() {
+      while (!failed && !controller.signal.aborted && rpcQueue.length > 0) {
+        const next = rpcQueue[0]!
+        if (next.op === 'fetch') {
+          // 串行操作在途时不可让后续 fetch 越过屏障；并发上限控制对 Chromium 与目标站的瞬时压力。
+          if (inFlightSerial || inFlightFetch >= MAX_CONCURRENT_FETCH) break
+          rpcQueue.shift()
+          inFlightFetch++
+          void runStep(next).catch(fail).finally(() => {
+            inFlightFetch--
+            drainQueue()
+          })
+        } else {
+          // 所有有状态/非 fetch 操作都是严格屏障，必须等先前的在途 fetch 全部结束后独占执行。
+          if (inFlightSerial || inFlightFetch > 0) break
+          rpcQueue.shift()
+          inFlightSerial = true
+          void runStep(next).catch(fail).finally(() => {
+            inFlightSerial = false
+            drainQueue()
+          })
+        }
+      }
+    }
+    async function runStep(req: QueuedRpc) {
       if (failed || controller.signal.aborted) return
-      const msg = JSON.parse(raw)
-      if (msg?.output_limit === true) throw new BrowserError('Script output exceeded the worker limit. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_OUTPUT_LIMIT')
-      if (!msg) throw new BrowserError('Invalid script response. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
-      if (typeof msg.compile_error === 'string') {
-        throw new BrowserError('execute_state=not_started. error_kind=compile_error. compile_error: ' + msg.compile_error, 'BROWSER_EXECUTE_SCRIPT_ERROR', {
-          executeState: 'not_started', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
-        })
-      }
-      merge(msg.logs)
-      progress.checkpoint = msg.checkpoint
-      options.assertHeld()
-      if (msg.done && Object.hasOwn(msg.done,'error')) {
-        const cause = previousError ?? callbackError
-        throw cause && cause.code === msg.done.code ? cause :
-          new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
-      }
-      if (!msg.request && msg.done) {
-        stop()
-        resolve({ ...progress, text: msg.done.text })
-        return
-      }
       if (++steps > options.maxOps) throw budget('max_ops exceeded')
-      const { op, args, id, sessionId: tab } = JSON.parse(msg.request)
-      if (typeof op !== 'string' || !Array.isArray(args)) throw budget('Invalid RPC')
+      const stepNumber = steps
+      const { op, args, id, tab } = req
+      const isFetch = op === 'fetch'
       if (op === 'tab.enter' && depth >= 2) throw budget('withTab depth exceeded')
       const started = Date.now()
       const input = ['click','fill','compose','press','hover','drag','hold','tap','longPress','swipe'].includes(op)
@@ -223,13 +250,14 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       options.assertHeld()
       if (input) lastWrite = Date.now()
       const polling = op === 'network.waitForResponse' || op === 'popup.await' || op === 'download.await'
-      const opts = polling ? args[1] : op === 'query' ? args[2] : op === 'fetch' ? args[1] : args[0]
+      const opts = (polling ? args[1] : op === 'query' ? args[2] : op === 'fetch' ? args[1] : args[0]) as StepBudgetOpts
       if (opts?.timeoutMs !== undefined && opts?.timeoutMs !== null
         && (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0))
         throw new BrowserError('Invalid timeoutMs', 'BROWSER_INVALID_PARAMS')
       const inputTimeout = (options.foregroundBudgetMs ?? DEFAULT_CONFIG.inputQueueBudgetMs) + 1000
       const timeout = resolveStepTimeoutMs(op, opts, inputTimeout)
       let value: unknown
+      let stepError: BrowserError | undefined
       const stepController = new AbortController()
       const relayAbort = () => stepController.abort(controller.signal.reason)
       controller.signal.addEventListener('abort', relayAbort, { once: true })
@@ -256,15 +284,16 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         }
         timedOut = true
         stepController.abort(new Error('Step timeout'))
-        progress.trace.push({ ...(tab ? {tab} : {}), step: steps, op, ms: Date.now()-started, ok: false, err_code: 'STEP_TIMEOUT' })
+        progress.trace.push({ ...(tab ? {tab} : {}), step: stepNumber, op, ms: Date.now()-started, ok: false, err_code: 'STEP_TIMEOUT' })
         if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
-        finishStep({ error: 'Step timeout: ' + op, code: 'STEP_TIMEOUT', details: { op, elapsedMs: Date.now()-started, retryable: true, ...(op === 'fetch' ? { checkpoint: checkpointForRecovery() } : {}) } })
+        finishStep({ error: 'Step timeout: ' + op, code: 'STEP_TIMEOUT', details: { op, elapsedMs: Date.now()-started, retryable: true, ...(isFetch ? { checkpoint: checkpointForRecovery() } : {}) } })
       }, timeout)
       try {
         if (failed || controller.signal.aborted) return
         value = await options.call(op, args, stepController.signal, append, tab, () => { dispatched = true }, checkpoint => {
           if (timedOut || failed || stepSettled) return
-          batchProgress = checkpoint
+          activeFetchProgress.set(id, checkpoint)
+          lastFetchProgress = checkpoint
           publishProgress()
         })
         if (timedOut) {
@@ -274,11 +303,13 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
           if (same >= 3) throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
           return
         }
-        if (op === 'tab.enter') depth++
-        if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
-        callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel' || op === 'download.cancel'
-          ? previousError ?? callbackError : undefined
-        previousError = undefined
+        if (!isFetch) {
+          if (op === 'tab.enter') depth++
+          if (op === 'tab.leave' || op === 'tab.closeDerived') depth--
+          callbackError = op === 'tab.leave' || op === 'tab.closeDerived' || op === 'popup.cancel' || op === 'download.cancel'
+            ? previousError ?? callbackError : undefined
+          previousError = undefined
+        }
       } catch (error) {
         if (timedOut) {
           const signature = 'STEP_TIMEOUT:' + op
@@ -291,21 +322,24 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
           throw new BrowserError(error.message, 'BROWSER_EXECUTE_FOREGROUND_BUSY')
         if (!(error instanceof BrowserError) || ['BROWSER_HUMAN_HOLDING','BROWSER_EXECUTE_POLICY_BLOCKED',
           'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED'].includes(error.code)) throw error
-        previousError = error
+        stepError = error
+        recordStepError(error.code, error)
+        if (!isFetch) previousError = error
       } finally {
         clearTimeout(stepTimer)
         controller.signal.removeEventListener('abort', relayAbort)
         scriptInput.delete(stepController.signal)
+        if (isFetch) activeFetchProgress.delete(id)
       }
       if (controller.signal.aborted) return
       options.assertHeld()
-      const code = previousError?.code
+      const code = stepError?.code
       const artifact = code ? undefined : savedArtifact(op, value)
       if (artifact) {
         progress.artifacts ??= []
         if (!progress.artifacts.some(item => item.path === artifact.path)) progress.artifacts.push(artifact)
       }
-      progress.trace.push({ ...(tab ? {tab} : {}), step: steps, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
+      progress.trace.push({ ...(tab ? {tab} : {}), step: stepNumber, op, ms: Date.now()-started, ok: !code, ...(code ? { err_code: code } : {}) })
       if (progress.trace.length > 50) { progress.trace.shift(); progress.trace_truncated = true }
       const signature = code ?? stepSignature(tab ? tab + ":" + op : op, args, value)
       same = signature === last ? same + 1 : 1
@@ -314,14 +348,56 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         throw new BrowserError('Repeated step without progress: ' + op, 'BROWSER_EXECUTE_CIRCUIT_OPEN')
       const isStepTimeout = (code as string | undefined) === 'STEP_TIMEOUT'
       const stepDetails = isStepTimeout
-        ? { op, elapsedMs: Date.now() - started, retryable: true, ...(op === 'fetch' && checkpointForRecovery() !== undefined ? { checkpoint: checkpointForRecovery() } : {}) }
-        : (previousError === undefined || checkpointForRecovery() === undefined ? undefined : { checkpoint: checkpointForRecovery() })
+        ? { op, elapsedMs: Date.now() - started, retryable: true, ...(isFetch && checkpointForRecovery() !== undefined ? { checkpoint: checkpointForRecovery() } : {}) }
+        : (stepError === undefined || checkpointForRecovery() === undefined ? undefined : { checkpoint: checkpointForRecovery() })
       finishStep({
         value,
-        error: isStepTimeout ? 'Step timeout: ' + op : previousError?.message,
+        error: isStepTimeout ? 'Step timeout: ' + op : stepError?.message,
         code,
         ...(stepDetails === undefined ? {} : { details: stepDetails }),
       })
+    }
+    async function handle(raw: string) {
+      if (failed || controller.signal.aborted) return
+      const msg = JSON.parse(raw)
+      if (msg?.output_limit === true) throw new BrowserError('Script output exceeded the worker limit. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_OUTPUT_LIMIT')
+      if (!msg) throw new BrowserError('Invalid script response. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+      if (typeof msg.compile_error === 'string') {
+        throw new BrowserError('execute_state=not_started. error_kind=compile_error. compile_error: ' + msg.compile_error, 'BROWSER_EXECUTE_SCRIPT_ERROR', {
+          executeState: 'not_started', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
+        })
+      }
+      merge(msg.logs)
+      progress.checkpoint = msg.checkpoint
+      options.assertHeld()
+      if (msg.done && Object.hasOwn(msg.done,'error')) {
+        const doneCode = typeof msg.done.code === 'string' ? msg.done.code : undefined
+        const cause = (previousError && previousError.code === doneCode ? previousError : undefined)
+          ?? (callbackError && callbackError.code === doneCode ? callbackError : undefined)
+          ?? (doneCode ? recentErrorsByCode.get(doneCode) : undefined)
+        throw cause ?? new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+      }
+      const rawRequests: unknown[] = Array.isArray(msg.requests)
+        ? msg.requests
+        : msg.request ? [msg.request] : []
+      for (const rawReq of rawRequests) {
+        if (typeof rawReq !== 'string') throw budget('Invalid RPC')
+        const parsed = JSON.parse(rawReq) as { op?: unknown; args?: unknown; id?: unknown; sessionId?: unknown }
+        if (typeof parsed.op !== 'string' || !Array.isArray(parsed.args) || typeof parsed.id !== 'number')
+          throw budget('Invalid RPC')
+        rpcQueue.push({
+          op: parsed.op,
+          args: parsed.args,
+          id: parsed.id,
+          ...(typeof parsed.sessionId === 'string' ? { tab: parsed.sessionId } : {}),
+        })
+      }
+      if (rawRequests.length === 0 && msg.done) {
+        stop()
+        resolve({ ...progress, text: msg.done.text })
+        return
+      }
+      drainQueue()
     }
     worker.on('message', raw => {
       if (ArrayBuffer.isView(raw)) { saved = raw as Uint16Array; return }

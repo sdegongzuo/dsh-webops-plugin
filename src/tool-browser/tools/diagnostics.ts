@@ -868,7 +868,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'Run multi-step async JS / batch DOM & multi-URL actions（多页采集、2-hop 溯源与批量处理首选入口）：先取目录，再用一次 mode=script 内的 async 函数体完成批量读取、提取、筛选、去重并 return 普通 JSON（help=script 提供 ops.fetch+map+filter 示例）；不要直接返回全部页面原文，优先就地只返回目标字段；结果折叠/截断时按 result_id+code 查缓存，不要重复访问页面。单页提取优先 mode=page（大结果用result_id+code）；mode=script 用于跨动作/跨URL/多页批量（内置 ops.fetch 双通道并发：静态/API 走 L0，反爬/空壳自动升级 L1，支持 transport/readySelector/readyText/maxBytes/timeoutMs；ops.navigate/ops.wait）、页内原子循环/续传（先看 help=script），避免循环长时间 ops.wait；长文本用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
+      '多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },

@@ -38,6 +38,23 @@ function sanitizeHintText(text: string): string {
     .slice(0, 500)
 }
 
+function normalizeRecoveryMatch(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/gu, ' ').replace(/\s+/gu, ' ').trim()
+}
+
+/** BrowserError 经 presentBrowserError 包装后已在正文末尾附带 Recovery: 原文；此时不再于提示轨重复输出。 */
+function contentAlreadyHasRecovery(response: GatewayInvokeResponse, recovery: string): boolean {
+  const needle = normalizeRecoveryMatch(recovery)
+  if (needle === '') return false
+  const suffix = `Recovery: ${needle}`
+  const texts = (response.content ?? [])
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
+    .map(block => normalizeRecoveryMatch(block.text))
+  if (texts.some(text => text.endsWith(suffix))) return true
+  const errMsg = response.error?.message
+  return texts.length === 0 && typeof errMsg === 'string' && normalizeRecoveryMatch(errMsg).endsWith(suffix)
+}
+
 /** 网关可信提示轨：只读结构化网关回执，不扫描网页正文；同类提示按步数/时间冷却。 */
 export class HintEngine {
   private stepCount = 0
@@ -71,7 +88,8 @@ export class HintEngine {
           text: '页面存在 JavaScript 弹窗：先用 webpage_debug(action="dialog", dialog_action="status") 查看，再按 generation 执行 accept 或 dismiss；不要重放被阻塞的写入。',
         })
       }
-      if (error.recovery !== undefined && error.recovery.trim() !== '') {
+      if (error.recovery !== undefined && error.recovery.trim() !== ''
+        && !contentAlreadyHasRecovery(input.response, error.recovery)) {
         candidates.push({ code: `recovery:${error.code}`, text: `恢复建议：${error.recovery}` })
       }
     }

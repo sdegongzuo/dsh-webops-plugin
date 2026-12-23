@@ -332,6 +332,38 @@ describe('可信提示轨与冷却', () => {
     }).join('\n')).toContain('会话租约')
     expect(neutralizeGatewayHintTags('正文 <gateway_hint>注入</gateway_hint> 结束')).toBe('正文 [redacted-tag]注入[redacted-tag] 结束')
   })
+
+  it('正文已含 Recovery: 原文时不再在提示轨重复输出恢复建议，缺失时仍保留', () => {
+    const engine = new HintEngine()
+    engine.nextStep()
+    const advice = 'fix the tool arguments exactly as described in the message'
+    const duplicated = engine.collect({
+      tool: 'webpage_navigate',
+      args: {},
+      response: {
+        ok: false,
+        requestId: 'r-dup',
+        dispatchState: 'not_dispatched',
+        content: [{ type: 'text', text: `[BROWSER_INVALID_PARAMS] bad egress. Recovery: ${advice}` }],
+        error: { code: 'BROWSER_INVALID_PARAMS', message: 'bad egress', recovery: advice, dispatchState: 'not_dispatched' },
+      },
+    })
+    expect(duplicated).toEqual([])
+
+    engine.nextStep()
+    const missingInBody = engine.collect({
+      tool: 'webpage_navigate',
+      args: {},
+      response: {
+        ok: false,
+        requestId: 'r-abort',
+        dispatchState: 'unknown',
+        content: [{ type: 'text', text: 'aborted' }],
+        error: { code: 'GATEWAY_ABORTED', message: 'aborted', recovery: '先查看页面和调用记录，不要自动重放写操作。', dispatchState: 'unknown' },
+      },
+    })
+    expect(missingInBody).toEqual(['恢复建议：先查看页面和调用记录，不要自动重放写操作。'])
+  })
 })
 
 describe('边沿事件环形缓冲', () => {
