@@ -130,7 +130,21 @@ export function detectGatewayMismatch(input: {
   return `检测到 WebOps MCP 与目标网关存在${diffs.join('，')}；如刚部署更新，请重启 MCP 宿主或目标实例后重试。`
 }
 
-function responseText(response: GatewayInvokeResponse, mcp: boolean, extraNotice?: string): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
+export interface McpContentResult {
+  content: { type: string; text?: string; data?: string; mimeType?: string }[]
+  isError?: boolean
+  [key: string]: unknown
+}
+
+// 宿主缓存旧 schema 时，提醒必须跟随每一条可返回正文的回执，而不是只在同步成功路径出现一次。
+export function appendGatewayNotice<T extends McpContentResult>(result: T, notice: string | undefined): T {
+  if (notice === undefined) return result
+  const hintBlock = formatGatewayHintBlock([notice])
+  if (hintBlock === undefined) return result
+  return { ...result, content: [...result.content, { type: 'text', text: hintBlock }] }
+}
+
+function responseText(response: GatewayInvokeResponse, mcp: boolean): { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError: boolean } {
   const content: { type: string; text?: string; data?: string; mimeType?: string }[] = []
   const isError = !response.ok
   if (response.dispatchState === 'unknown') {
@@ -164,18 +178,14 @@ function responseText(response: GatewayInvokeResponse, mcp: boolean, extraNotice
       content.push({ type: 'text', text: `artifact: ${artifact.path} (${artifact.mime}, ${String(artifact.bytes)} bytes)` })
     }
   }
-  const mergedHints = [
-    ...(response.hints ?? []),
-    ...(extraNotice === undefined ? [] : [extraNotice]),
-  ]
-  if (mergedHints.length > 0) {
-    const hintBlock = formatGatewayHintBlock(mergedHints)
+  if ((response.hints ?? []).length > 0) {
+    const hintBlock = formatGatewayHintBlock(response.hints ?? [])
     if (hintBlock !== undefined) content.push({ type: 'text', text: hintBlock })
   }
   return { content, isError }
 }
 
-function taskHandleResult(handle: GatewayTaskHandle): Record<string, unknown> {
+function taskHandleResult(handle: GatewayTaskHandle): McpContentResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(handle) }],
     isError: false,
@@ -277,15 +287,17 @@ export async function runMcp(): Promise<void> {
         ...(LOCAL_PLUGIN_VERSION === undefined ? {} : { localVersion: LOCAL_PLUGIN_VERSION }),
         remoteVersion: next.file.pluginVersion,
       })
-      if (mismatch !== undefined && !warnedMismatchBoots.has(next.file.bootId)) {
-        if (warnedMismatchBoots.size >= MAX_MISMATCH_BOOTS) {
-          const oldest = warnedMismatchBoots.values().next().value
-          if (oldest !== undefined) warnedMismatchBoots.delete(oldest)
-        }
-        warnedMismatchBoots.add(next.file.bootId)
+      if (mismatch !== undefined) {
         mismatchNoticePending = mismatch
-        try { process.stderr.write(`[webops-mcp] ${mismatch}\n`) } catch { }
-      } else if (mismatch === undefined) {
+        if (!warnedMismatchBoots.has(next.file.bootId)) {
+          if (warnedMismatchBoots.size >= MAX_MISMATCH_BOOTS) {
+            const oldest = warnedMismatchBoots.values().next().value
+            if (oldest !== undefined) warnedMismatchBoots.delete(oldest)
+          }
+          warnedMismatchBoots.add(next.file.bootId)
+          try { process.stderr.write(`[webops-mcp] ${mismatch}\n`) } catch { }
+        }
+      } else {
         mismatchNoticePending = undefined
       }
       client = next
@@ -392,6 +404,12 @@ export async function runMcp(): Promise<void> {
     }],
   })
 
+  const finalizeResult = <T extends McpContentResult>(result: T): T => appendGatewayNotice(result, mismatchNoticePending)
+  const noticeError = (code: number, message: string): { code: number; message: string } => ({
+    code,
+    message: mismatchNoticePending === undefined ? message : `${message}\n${mismatchNoticePending}`,
+  })
+
   const handleEdgeEvent = (event: GatewayEdgeEvent): void => {
     if (event.name === 'elicitation.updated') {
       const elicitationId = event.data['elicitationId']
@@ -486,6 +504,7 @@ export async function runMcp(): Promise<void> {
         ...(view.result_id === undefined ? {} : { result_id: view.result_id }),
         ...(view.errorCode === undefined ? {} : { errorCode: view.errorCode }),
         ...(view.errorMessage === undefined ? {} : { errorMessage: view.errorMessage }),
+        ...(mismatchNoticePending === undefined ? {} : { notice: mismatchNoticePending }),
       },
     })
   }
@@ -725,34 +744,32 @@ export async function runMcp(): Promise<void> {
         const pendingCall = pending.get(callId)
         if (pendingCall !== undefined) pendingCall.taskId = finalValue.taskId
       }
-      writeFrame({ jsonrpc: '2.0', id, result: taskHandleResult(finalValue) })
+      writeFrame({ jsonrpc: '2.0', id, result: finalizeResult(taskHandleResult(finalValue)) })
       return
     }
     if (finalValue.ok && finalValue.data !== null && typeof finalValue.data === 'object') {
       const sessionId = (finalValue.data as Record<string, unknown>)['session_id']
       if (typeof sessionId === 'string') activeSession.lastTab = sessionId
     }
-    // 宿主可能缓存了旧工具 schema：不一致期间每次成功/错误回执都提醒，直到重新加载 MCP 或对齐目录。
-    const extraNotice = mismatchNoticePending
-    const { content, isError } = responseText(finalValue, true, extraNotice)
-    writeFrame({ jsonrpc: '2.0', id, result: { content, isError } })
+    const { content, isError } = responseText(finalValue, true)
+    writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ content, isError }) })
   }
 
   const handleCall = async (id: string | number | null | undefined, params: Record<string, unknown>): Promise<void> => {
     const name = params['name']
     const rawArgs = normalizeToolCallArguments(params['arguments'])
     if (typeof name !== 'string' || rawArgs === undefined) {
-      writeFrame({ jsonrpc: '2.0', id, error: { code: -32602, message: 'tools/call 参数无效' } })
+      writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32602, 'tools/call 参数无效') })
       return
     }
     if (!online || client === undefined) await refreshOnline()
     if (!online || client === undefined) {
-      writeFrame({ jsonrpc: '2.0', id, result: offlineContent() })
+      writeFrame({ jsonrpc: '2.0', id, result: finalizeResult(offlineContent()) })
       return
     }
     const active = await ensureSession(client)
     if (active === undefined) {
-      writeFrame({ jsonrpc: '2.0', id, result: offlineContent() })
+      writeFrame({ jsonrpc: '2.0', id, result: finalizeResult(offlineContent()) })
       return
     }
     const controller = new AbortController()
@@ -776,23 +793,23 @@ export async function runMcp(): Promise<void> {
           const pendingCall = pending.get(callId)
           if (pendingCall !== undefined) pendingCall.taskId = rawResponse.taskId
         }
-        writeFrame({ jsonrpc: '2.0', id, result: taskHandleResult(rawResponse) })
+        writeFrame({ jsonrpc: '2.0', id, result: finalizeResult(taskHandleResult(rawResponse)) })
         return
       }
       await writeInvokeResult(id, rawResponse, client, active, controller.signal, callId)
     } catch (error) {
       if (error instanceof GatewayClientError && error.code === 'GATEWAY_ABORTED') {
-        writeFrame({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: '调用已取消；若操作已派发，结果可能未知，请先查看页面和调用记录。' }] } })
+        writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ isError: true, content: [{ type: 'text', text: '调用已取消；若操作已派发，结果可能未知，请先查看页面和调用记录。' }] }) })
         return
       }
       if (error instanceof GatewayClientError && (error.code === 'GATEWAY_OFFLINE' || error.code === 'GATEWAY_TRANSPORT_ERROR')) {
         online = false
         client = undefined
         clearSession()
-        writeFrame({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: '网关连接中断：结果未知，禁止自动重放。请先查看网页和「外部调用」记录，恢复后再操作。' }] } })
+        writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ isError: true, content: [{ type: 'text', text: '网关连接中断：结果未知，禁止自动重放。请先查看网页和「外部调用」记录，恢复后再操作。' }] }) })
         return
       }
-      writeFrame({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `调用失败：${error instanceof Error ? error.message : String(error)}` }] } })
+      writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ isError: true, content: [{ type: 'text', text: `调用失败：${error instanceof Error ? error.message : String(error)}` }] }) })
     } finally {
       if (callId !== undefined) {
         const entry = pending.get(callId)
@@ -815,17 +832,17 @@ export async function runMcp(): Promise<void> {
   const handleTaskMethod = async (id: string | number | undefined, method: string, params: Record<string, unknown>): Promise<void> => {
     const taskId = resolveTaskId(params)
     if (taskId === undefined) {
-      writeFrame({ jsonrpc: '2.0', id, error: { code: -32602, message: 'taskId 参数无效' } })
+      writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32602, 'taskId 参数无效') })
       return
     }
     if (!online || client === undefined) await refreshOnline()
     if (!online || client === undefined) {
-      writeFrame({ jsonrpc: '2.0', id, error: { code: -32603, message: '网关离线' } })
+      writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32603, '网关离线') })
       return
     }
     const active = await ensureSession(client)
     if (active === undefined) {
-      writeFrame({ jsonrpc: '2.0', id, error: { code: -32603, message: '无法建立网关会话' } })
+      writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32603, '无法建立网关会话') })
       return
     }
     try {
@@ -866,37 +883,37 @@ export async function runMcp(): Promise<void> {
         writeFrame({
           jsonrpc: '2.0',
           id,
-          result: {
+          result: finalizeResult({
             content: [{ type: 'text', text: JSON.stringify({ taskId: view.taskId, status: view.status, error: '任务尚未完成' }) }],
             isError: false,
             taskId: view.taskId,
             status: view.status,
-          },
+          }),
         })
         return
       }
       const result = view.result
       if (result !== undefined && result.ok !== undefined) {
         const { content, isError } = responseText(result, true)
-        writeFrame({ jsonrpc: '2.0', id, result: { content, isError, taskId: view.taskId, status: view.status } })
+        writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ content, isError, taskId: view.taskId, status: view.status }) })
         return
       }
       const message = view.errorMessage ?? view.errorCode ?? (view.status === 'cancelled' ? '任务已取消' : `任务状态：${view.status}`)
       writeFrame({
         jsonrpc: '2.0',
         id,
-        result: {
+        result: finalizeResult({
           content: [{ type: 'text', text: message }],
           isError: view.status !== 'completed',
           taskId: view.taskId,
           status: view.status,
-        },
+        }),
       })
     } catch (error) {
       writeFrame({
         jsonrpc: '2.0',
         id,
-        error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
+        error: noticeError(-32603, error instanceof Error ? error.message : String(error)),
       })
     }
   }

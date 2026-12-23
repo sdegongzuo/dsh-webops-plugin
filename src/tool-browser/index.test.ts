@@ -465,6 +465,9 @@ describe('registration', () => {
     expect(JSON.stringify(snapshot.parameters)).toContain('max_lines')
     expect(JSON.stringify(snapshot.output.schema)).toContain('truncated')
     expect(JSON.stringify(snapshot.output.schema)).toContain('rebound_refs')
+    expect(String(tool(harness, 'webpage_execute').description)).toContain('单页提取优先 mode=page')
+    expect(String(tool(harness, 'webpage_execute').description)).toContain('webpage_snapshot(read)')
+    expect(String(tool(harness, 'webpage_wait').description)).toContain('不接受 observe')
   })
 
   it('流式回复等待当前轮新文本，完成后局部观察，不默认全页重拍', () => {
@@ -476,6 +479,8 @@ describe('registration', () => {
     const snapshot = String(tool(harness, 'webpage_snapshot').description)
     expect(snapshot).toContain('region_viewport reads only the visible fragment')
     expect(snapshot).toContain('known region_ref')
+    expect(snapshot).toContain('Cache read: read:{observation_id?,offset?,limit?}')
+    expect(JSON.stringify(tool(harness, 'webpage_snapshot').parameters)).toContain('首选续读')
     expect(snapshot).not.toContain('use it before deciding anything')
     const section = harness.sections[0]
     const text = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
@@ -3539,16 +3544,93 @@ describe('AC-28 view=content 契约与输出', () => {
     }
     const args = { url: 'https://example.com/long', observe: true }
     const value = await tool(harness, 'webpage_navigate').execute(args, exec())
-    const snapshot = (value as { snapshot?: { preview?: { shown_lines: number; total_lines: number }; refs: unknown[] } }).snapshot
-    expect(snapshot?.preview).toMatchObject({ kind: 'outline', total_lines: 300 })
+    const snapshot = (value as { snapshot?: { preview?: { shown_lines: number; total_lines: number; controls_shown: number; controls_total: number }; refs: unknown[]; truncated: boolean; outline_lines: number } }).snapshot
+    expect(snapshot?.preview).toMatchObject({ kind: 'outline', total_lines: 300, controls_total: 300 })
     expect(snapshot?.preview?.shown_lines).toBeLessThan(300)
+    expect(snapshot?.preview?.controls_shown).toBe(snapshot?.preview?.shown_lines)
     expect(snapshot?.refs.length).toBe(snapshot?.preview?.shown_lines)
+    expect(snapshot?.truncated).toBe(false)
+    expect(snapshot?.outline_lines).toBe(300)
     const rendered = renderText(harness, 'webpage_navigate', args, value)
     expect(rendered).toContain('First-screen preview: showing')
     expect(rendered).toContain('full observation is cached')
+    expect(rendered).toContain('actionable controls shown in preview')
     expect(rendered.length).toBeLessThan(12_000)
     const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'Control 299' }, exec())
     expect(found).toMatchObject({ matches: [expect.objectContaining({ ref: 'e300' })] })
+  })
+
+  it('首屏预览没有控件但完整观察有控件时，不误报整页无控件', async () => {
+    const harness = mount()
+    const lines = Array.from({ length: 300 }, (_, index) => index < 280
+      ? `- heading "Section ${String(index)}"`
+      : `- button "Later ${String(index)}" [ref=e${String(index + 1)}]`)
+    const outline = lines.join('\n')
+    harness.snapshotResponse = {
+      ...SNAPSHOT,
+      outline,
+      refs: Array.from({ length: 20 }, (_, index) => ({ ref: `e${String(index + 281)}`, role: 'button', name: `Later ${String(index + 280)}` })),
+      outlineLines: 300,
+      truncated: false,
+    }
+    const args = { url: 'https://example.com/long', observe: true }
+    const value = await tool(harness, 'webpage_navigate').execute(args, exec())
+    const snapshot = (value as { snapshot?: { preview?: { controls_shown: number; controls_total: number }; truncated: boolean; outline_lines: number } }).snapshot
+    expect(snapshot?.preview).toMatchObject({ kind: 'outline', controls_shown: 0, controls_total: 20 })
+    expect(snapshot?.truncated).toBe(false)
+    expect(snapshot?.outline_lines).toBe(300)
+    const rendered = renderText(harness, 'webpage_navigate', args, value)
+    expect(rendered).toContain('0 of 20 actionable controls shown in preview')
+    expect(rendered).toContain('No actionable controls appear in this first-screen preview')
+    expect(rendered).not.toContain('NO actionable elements')
+  })
+
+  it('首屏预览严格限制单行与字符预算，不把预览截断写成源截断', async () => {
+    const harness = mount()
+    const huge = `- text "${'x'.repeat(20_000)}" [ref=e1]`
+    harness.snapshotResponse = {
+      ...SNAPSHOT,
+      outline: huge,
+      refs: [{ ref: 'e1', role: 'link', name: 'huge' }],
+      outlineLines: 1,
+      truncated: false,
+    }
+    const args = { url: 'https://example.com/huge', observe: true }
+    const value = await tool(harness, 'webpage_navigate').execute(args, exec())
+    const snapshot = (value as { snapshot?: { outline: string; preview?: { shown_chars: number; total_chars: number; controls_shown: number; controls_total: number }; truncated: boolean; outline_lines: number } }).snapshot
+    expect(snapshot?.outline.length).toBeLessThanOrEqual(8000)
+    expect(snapshot?.preview).toMatchObject({ kind: 'outline', shown_lines: 0, shown_chars: 0, total_chars: huge.length, controls_shown: 0, controls_total: 1 })
+    expect(snapshot?.truncated).toBe(false)
+    expect(snapshot?.outline_lines).toBe(1)
+    const rendered = renderText(harness, 'webpage_navigate', args, value)
+    expect(rendered).toContain('First-screen preview: showing')
+    expect(rendered).not.toContain('NO actionable elements')
+
+    const manyLinesHarness = mount()
+    const manyLines = Array.from({ length: 80 }, (_, index) => `- text "${String(index)} ${'y'.repeat(150)}"`).join('\n')
+    manyLinesHarness.snapshotResponse = { ...SNAPSHOT, outline: manyLines, refs: [], outlineLines: 80, truncated: false }
+    const manyValue = await tool(manyLinesHarness, 'webpage_navigate').execute(args, exec())
+    const manySnapshot = (manyValue as { snapshot?: { outline: string; preview?: { shown_lines: number; total_lines: number }; truncated: boolean; outline_lines: number } }).snapshot
+    expect(manySnapshot?.outline.length).toBeLessThanOrEqual(8000)
+    expect(manySnapshot?.preview?.total_lines).toBe(80)
+    expect(manySnapshot?.preview?.shown_lines).toBeLessThan(80)
+    expect(manySnapshot?.truncated).toBe(false)
+    expect(manySnapshot?.outline_lines).toBe(80)
+  })
+
+  it('整页 content 视图缓存支持 scope=full 查找，section content 视图仍拒绝冒充全页', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    harness.snapshotResponse = { ...fullContent, scope: 'content' }
+    await tool(harness, 'webpage_navigate').execute({ url: 'https://example.com/docs', view: 'content' }, exec())
+    const full = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: 'pnpm dev', scope: 'full', full_text: true }, exec())
+    expect(full).toMatchObject({ scope: 'content', content_view: true, full_text: true, matches: [expect.objectContaining({ text: 'pnpm dev' })] })
+
+    const sectionHarness = mount()
+    sectionHarness.snapshotResponse = CONTENT_SNAPSHOT
+    await tool(sectionHarness, 'webpage_navigate').execute({ url: 'https://example.com/docs', section: '运行' }, exec())
+    await expect(tool(sectionHarness, 'webpage_find').execute({ session_id: 's1', query: 'pnpm dev', scope: 'full' }, exec()))
+      .rejects.toThrow(/section-scoped read-only content view/u)
   })
 
   it('webpage_snapshot(view="content") 不覆盖既有 SnapshotCache，截断时给出 section 提示', async () => {
@@ -3607,6 +3689,98 @@ describe('AC-28 view=content 契约与输出', () => {
     const text = renderText(harness, 'webpage_snapshot', args, contentValue)
     expect(text).toContain('Note: max_lines is ignored in view="content"')
     expect(text).toContain('view=content')
+  })
+
+  it('webpage_snapshot(read) 分片读取缓存正文且不派发浏览器操作，给出 next_offset 续读提示', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    const body = '## 运行\n\n' + 'x'.repeat(80) + '\nEND'
+    harness.snapshotResponse = { ...fullContent, scope: 'content', outline: body, totalChars: body.length }
+    const initial = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as {
+      observation_id?: number
+      read?: unknown
+    }
+    expect(initial.observation_id).toBeGreaterThan(0)
+    const observeCount = harness.browserCalls.filter(call => call.method === 'observe').length
+    const first = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: initial.observation_id, offset: 0, limit: 10 },
+    }, exec()) as { outline: string; observation_id: number; read: { observation_id: number; offset: number; limit: number; returned_chars: number; total_chars: number; next_offset?: number; kind: string } }
+    expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, first)).toEqual([])
+    expect(first.outline).toBe(body.slice(0, 10))
+    expect(first.read).toMatchObject({ observation_id: initial.observation_id, offset: 0, limit: 10, returned_chars: 10, total_chars: body.length, next_offset: 10, kind: 'content' })
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(observeCount)
+    const firstText = renderText(harness, 'webpage_snapshot', { session_id: 's1', read: { observation_id: initial.observation_id, offset: 0, limit: 10 } }, first)
+    expect(firstText).toContain('cached content read')
+    expect(firstText).toContain('More cached text remains')
+    expect(firstText).toContain(`offset:10, limit:10`)
+    expect(firstText).toContain('no browser call')
+    const rest = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: initial.observation_id, offset: 10, limit: 1000 },
+    }, exec()) as { outline: string; read: { next_offset?: number } }
+    expect(rest.outline).toBe(body.slice(10))
+    expect(rest.read.next_offset).toBeUndefined()
+    expect(renderText(harness, 'webpage_snapshot', { session_id: 's1', read: { observation_id: initial.observation_id, offset: 10, limit: 1000 } }, rest)).toContain('End of cached text')
+  })
+
+  it('webpage_snapshot(read) 也可读取预览缓存的完整大纲，并拒绝过期 observation_id 或空缓存', async () => {
+    const harness = mount()
+    const lines = Array.from({ length: 60 }, (_, index) => `- text "line ${String(index)} ${'z'.repeat(30)}"`)
+    harness.snapshotResponse = { ...SNAPSHOT, outline: lines.join('\n'), refs: [], outlineLines: lines.length }
+    const initial = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1' }, exec()) as { observation_id?: number }
+    expect(initial.observation_id).toBeGreaterThan(0)
+    const observeCount = harness.browserCalls.filter(call => call.method === 'observe').length
+    const page = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1', read: { observation_id: initial.observation_id, offset: 0, limit: 120 },
+    }, exec()) as { outline: string; read: { next_offset?: number; kind: string } }
+    expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, page)).toEqual([])
+    expect(page.read.kind).toBe('outline')
+    expect(page.read.next_offset).toBe(120)
+    expect(harness.browserCalls.filter(call => call.method === 'observe')).toHaveLength(observeCount)
+    await expect(tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1', read: { observation_id: 999, offset: 0, limit: 10 },
+    }, exec())).rejects.toThrow(/BROWSER_INVALID_PARAMS.*latest observation_id/)
+    const empty = mount()
+    await expect(tool(empty, 'webpage_snapshot').execute({
+      session_id: 's1', read: { instrument: true } as never,
+    }, exec())).rejects.toThrow('BROWSER_INVALID_PARAMS')
+    await expect(tool(empty, 'webpage_snapshot').execute({
+      session_id: 's1', read: { offset: 0, limit: 10 },
+    }, exec())).rejects.toThrow('BROWSER_SNAPSHOT_REQUIRED')
+  })
+
+  it('首屏正文预览与大纲预览都提示可用的 read 续读入口', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    harness.snapshotResponse = { ...fullContent, scope: 'content', outline: 'x'.repeat(7000), totalChars: 7000 }
+    const args = { url: 'https://example.com/docs', view: 'content' as const }
+    const nav = await tool(harness, 'webpage_navigate').execute(args, exec())
+    const contentText = renderText(harness, 'webpage_navigate', args, nav)
+    expect(contentText).toContain('read:{observation_id:')
+    expect(contentText).toContain('no browser call')
+    expect(contentText.indexOf('NEXT: webpage_snapshot(')).toBeGreaterThan(-1)
+    expect(contentText.indexOf('NEXT: webpage_snapshot(')).toBeLessThan(contentText.indexOf('x'.repeat(100)))
+
+    const outlineHarness = mount()
+    const longOutline = Array.from({ length: 300 }, (_, index) => `- button "Control ${String(index)} ${'x'.repeat(20)}" [ref=e${String(index + 1)}]`).join('\n')
+    outlineHarness.snapshotResponse = { ...SNAPSHOT, outline: longOutline, outlineLines: 300, truncated: false }
+    const outlineArgs = { url: 'https://example.com/long', observe: true }
+    const outlineNav = await tool(outlineHarness, 'webpage_navigate').execute(outlineArgs, exec())
+    const outlineText = renderText(outlineHarness, 'webpage_navigate', outlineArgs, outlineNav)
+    expect(outlineText).toContain('read:{observation_id:')
+    expect(outlineText).toContain('limit:4000')
+    expect(outlineText.indexOf('NEXT: webpage_snapshot(')).toBeGreaterThan(-1)
+    expect(outlineText.indexOf('NEXT: webpage_snapshot(')).toBeLessThan(outlineText.indexOf('button "Control 0'))
+
+    const truncatedHarness = mount()
+    truncatedHarness.snapshotResponse = { ...SNAPSHOT, outline: longOutline, outlineLines: 300, truncated: true }
+    const truncatedArgs = { session_id: 's1', max_lines: 900 }
+    const truncatedVal = await tool(truncatedHarness, 'webpage_snapshot').execute(truncatedArgs, exec())
+    const truncatedText = renderText(truncatedHarness, 'webpage_snapshot', truncatedArgs, truncatedVal)
+    expect(truncatedText).toContain('NEXT: webpage_snapshot({session_id:"s1", read:{observation_id:')
+    expect(truncatedText).toContain('no browser call')
+    expect(truncatedText.indexOf('NEXT: webpage_snapshot(')).toBeLessThan(truncatedText.indexOf('button "Control 0'))
   })
 
   it('webpage_navigate(observe=true) 不重复打印 NOTICE 与会话头', async () => {
@@ -3727,7 +3901,7 @@ describe('AC-28 view=content 契约与输出', () => {
     await expect(dialogTool.execute({ session_id: 's1', action: 'dismiss' }, exec()))
       .rejects.toThrow(/status 返回的 generation/)
     await expect(waitTool.execute({ session_id: 's1', time_ms: 100, observe: true }, exec()))
-      .rejects.toThrow(/默认返回观察/)
+      .rejects.toThrow(/始终自动附观察且没有 observe 字段[\s\S]*删除 observe/)
     const debugTool = tool(harness, 'webpage_debug')
     await expect(debugTool.execute({ session_id: 's1', action: 'network_list', request_id: 'r1' }, exec())).resolves.toBeTruthy()
   })

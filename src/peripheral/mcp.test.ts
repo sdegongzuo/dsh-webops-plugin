@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectGatewayMismatch, normalizeToolCallArguments, singleFlight, stripRedundantUntrustedNotice } from './mcp.ts'
+import { appendGatewayNotice, detectGatewayMismatch, normalizeToolCallArguments, singleFlight, stripRedundantUntrustedNotice } from './mcp.ts'
 import { toolMcpDescription } from './schema.ts'
 import { STATIC_CATALOG } from '../gateway/static-catalog.ts'
 import { SHORT_UNTRUSTED_NOTICE } from '../tool-browser/common-output.ts'
@@ -51,5 +51,15 @@ describe('webops-mcp review regressions', () => {
       .toContain('版本不一致')
     expect(detectGatewayMismatch({ localSchemaHash: 'aaa11111', remoteSchemaHash: 'bbb22222' }))
       .toContain('schemaHash 不一致')
+  })
+
+  it('appendGatewayNotice 在每条回执追加提醒且不修改原对象', () => {
+    const result = { content: [{ type: 'text', text: 'ok' }], isError: false }
+    const wrapped = appendGatewayNotice(result, '检测到 schemaHash 不一致')
+    expect(result.content).toHaveLength(1)
+    expect(wrapped.content).toHaveLength(2)
+    expect(wrapped.content[1]?.text).toContain('schemaHash 不一致')
+    expect(wrapped.isError).toBe(false)
+    expect(appendGatewayNotice(result, undefined)).toBe(result)
   })
 })

@@ -585,7 +585,7 @@ export function registerMutations(
     name: 'webpage_wait',
     action: 'wait',
     description:
-      'Wait for 恰好一种条件 (time_ms/text/ref/url/until="stable"): text=本轮独有完成文本,一次等待可同时确认提交; timeout_ms默认10s上限30s, 超时satisfied=false. 附观察. '
+      'Wait for 恰好一种条件 (time_ms/text/ref/url/until="stable"): text=本轮独有完成文本,一次等待可同时确认提交; timeout_ms默认10s上限30s, 超时satisfied=false. 始终附观察，不接受 observe（固定延时用 time_ms）。'
       + STALE_NOTICE,
     parameters: {
       session_id: SESSION_ID_PARAMETER,

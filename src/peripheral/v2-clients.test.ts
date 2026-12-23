@@ -332,6 +332,23 @@ describe('MCP 外围 v2 协议', () => {
   })
 })
 
+describe('CLI 帮助与目录一致性', () => {
+  it('默认 session_id 的例外工具列表来自同一来源且不提及不存在的工具', async () => {
+    const child = spawn(process.execPath, [
+      '--import', 'tsx', '--input-type=module', '-e',
+      "import('./src/peripheral/cli.ts').then(async m => { process.exitCode = await m.main(['--help']) })",
+    ], { cwd: process.cwd(), env: process.env, stdio: ['pipe', 'pipe', 'pipe'] })
+    children.push(child)
+    let stdoutText = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => { stdoutText += chunk })
+    const code = await new Promise<number | null>(resolve => { child.on('exit', code => resolve(code)) })
+    expect(code).toBe(0)
+    expect(stdoutText).toContain('（webpage_navigate/webpage_tabs 除外）')
+    expect(stdoutText).not.toContain('webpage_tools')
+  })
+})
+
 describe('CLI events 命令', () => {
   it('支持 --since/--wait 命中事件返回 0，--timeout 超时返回 1', async () => {
     const ctx = await startServer('all')

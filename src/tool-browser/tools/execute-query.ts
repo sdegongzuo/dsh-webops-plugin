@@ -61,7 +61,7 @@ export function queryResult(text: string, code: string, signal?: AbortSignal, ex
 
 export function tooLarge(dispatched = true): BrowserError {
   return new BrowserError(
-    'execute_state=result_unavailable. Result exceeds the size limit. Use export_as (up to 10 MB), filter or aggregate before returning.',
+    'execute_state=result_unavailable. Result exceeds the size limit. Use export_as (up to 10 MB), filter or aggregate before returning; for long page text prefer webpage_snapshot(view="content") + read slices instead of returning the whole DOM.',
     'BROWSER_EXECUTE_RESULT_TOO_LARGE', dispatched ? undefined : { actionSent: 'false', retry: 'retry' },
   )
 }

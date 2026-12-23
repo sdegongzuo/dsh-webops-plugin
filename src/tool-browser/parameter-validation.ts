@@ -3,7 +3,7 @@ import { BrowserError } from '../browser/index.ts'
 import { MAX_COMPOSE_STEPS, planComposition } from '../browser/compose.ts'
 import { MAX_P2_LIMIT, MAX_WAIT_TIME_MS } from '../browser-cdp/provider-config.ts'
 import { MAX_SNAPSHOT_LINES, MAX_TAIL_LINES } from '../browser-cdp/snapshot.ts'
-import { MAX_FIND_LIMIT } from './snapshot-cache.ts'
+import { MAX_FIND_LIMIT, MAX_SNAPSHOT_READ_CHARS } from './snapshot-cache.ts'
 import { EXECUTE_RESULT_PAGE_MAX_CHARS, EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../browser/execute-limits.ts'
 
 const BOOLEAN_TEXT: ReadonlyMap<string, boolean> = new Map([['true', true], ['false', false]])
@@ -33,14 +33,7 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
     const allowed = Object.keys(properties)
     const unknown = Object.keys(args).filter(key => !Object.hasOwn(properties, key))
     if (unknown.length > 0) {
-      const example = toolName === 'webpage_execute'
-        ? ' 示例：{"session_id":"t1","code":"return { title: document.title };","timeout_ms":5000}；传 ref 时函数体可用 element 形参。'
-        : toolName === 'webpage_wait'
-          ? (unknown.includes('observe')
-            ? ' webpage_wait 默认返回观察，请去掉 observe；若要等动作后的页面安静请改用 click/press/select 的 observe=true。'
-            : ' 示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。')
-          : ''
-      throwInvalidParams(toolName, `未知字段 ${unknown.map(key => `"${key}"`).join(', ')}；允许字段：${allowed.join(', ') || '(无)'}。${example}`)
+      throwInvalidParams(toolName, `未知字段 ${unknown.map(key => `"${key}"`).join(', ')}；允许字段：${allowed.join(', ') || '(无)'}。${unknownFieldHint(toolName, unknown)}`)
     }
   }
   const violations = validateJsonSchemaValue(schema as never, args, '')
@@ -50,11 +43,54 @@ export function validateToolArguments(toolName: string, schema: Record<string, u
 }
 
 function throwInvalidParams(toolName: string, detail: string): never {
+  const message = detail.replace(/。+$/u, '')
   throw new BrowserError(
-    `${toolName === 'webpage_execute' ? 'execute_state=not_started. ' : ''}${toolName} 参数无效：${detail}。请按工具参数 schema 修正输入；未派发任何浏览器操作。`,
+    `${toolName === 'webpage_execute' ? 'execute_state=not_started. ' : ''}${toolName} 参数无效：${message}。请按工具参数 schema 修正输入；未派发任何浏览器操作。`,
     'BROWSER_INVALID_PARAMS',
     { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
   )
+}
+
+function unknownFieldHint(toolName: string, unknown: readonly string[]): string {
+  const has = (...names: string[]): boolean => names.some(name => unknown.includes(name))
+  const hints: string[] = []
+  switch (toolName) {
+    case 'webpage_navigate':
+      if (has('wait_ms', 'timeout_ms', 'wait_text', 'text')) {
+        hints.push('webpage_navigate 不接受等待字段；页面加载会自动等待，需等动态内容请用 webpage_wait({session_id, time_ms|text})；首屏观察用 observe:true。')
+      }
+      hints.push('示例：{"session_id":"t1","url":"https://example.com/","observe":true} 或 {"url":"https://example.com/"}。')
+      break
+    case 'webpage_find':
+      if (has('text', 'pattern', 'keyword', 'search')) {
+        hints.push('字段名是 query（不是 text）；例：{"session_id":"t1","query":"Load more","full_text":true}。')
+      }
+      if (has('observation_id', 'line', 'offset')) {
+        hints.push('续读字段放在 read:{observation_id,line,offset} 中，且需 full_text:true。')
+      }
+      hints.push('示例：{"session_id":"t1","query":"Load more","full_text":true}。')
+      break
+    case 'webpage_snapshot':
+      if (has('content')) hints.push('正文用 view:"content" 或 section:"<标题>"，不是 content 字段。')
+      if (has('offset', 'limit')) hints.push('分片续读用 read:{observation_id,offset,limit}，不直接传 offset/limit。')
+      hints.push('示例：{"session_id":"t1"} 或 {"session_id":"t1","view":"content","section":"Comments"}。')
+      break
+    case 'webpage_wait':
+      if (has('observe')) {
+        hints.push('webpage_wait 始终自动附观察且没有 observe 字段；直接删除 observe 重试即可（等动作后页面安静用 click/press/select 的 observe=true）。')
+      } else if (has('wait_ms')) {
+        hints.push('固定延时字段是 time_ms（不是 wait_ms）；文本等待用 text。')
+      }
+      hints.push('示例：{"session_id":"t1","text":"完成","timeout_ms":15000} 或 {"session_id":"t1","time_ms":2000}。')
+      break
+    case 'webpage_execute':
+      if (has('observe', 'wait_text')) {
+        hints.push('webpage_execute 不接受 observe/wait_text；执行后按回执观察，或再调用 webpage_snapshot。')
+      }
+      hints.push('示例：{"session_id":"t1","code":"return { title: document.title };","timeout_ms":5000}；传 ref 时函数体可用 element 形参。')
+      break
+  }
+  return hints.join(' ')
 }
 
 function semanticParameterErrors(toolName: string, args: Record<string, unknown>): string[] {
@@ -114,6 +150,26 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
     case 'webpage_snapshot': {
       nonEmpty('session_id', 'region_ref', 'section')
       range('max_lines', 1, MAX_SNAPSHOT_LINES)
+      if (args.read !== undefined && args.read !== null && typeof args.read === 'object') {
+        const conflicts = ['max_lines', 'region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry', 'view', 'section']
+          .filter(field => args[field] !== undefined)
+        if (conflicts.length > 0) {
+          errors.push(`read 续读不能与 ${conflicts.join(', ')} 同用；只需 session_id 和 read:{observation_id,offset,limit}`)
+        }
+        const read = args.read as Record<string, unknown>
+        if (read['observation_id'] !== undefined
+          && (typeof read['observation_id'] !== 'number' || !Number.isSafeInteger(read['observation_id']) || read['observation_id'] < 1)) {
+          errors.push('read.observation_id 必须是大于 0 的整数')
+        }
+        if (read['offset'] !== undefined
+          && (typeof read['offset'] !== 'number' || !Number.isSafeInteger(read['offset']) || read['offset'] < 0)) {
+          errors.push('read.offset 必须是非负整数')
+        }
+        if (read['limit'] !== undefined
+          && (typeof read['limit'] !== 'number' || !Number.isSafeInteger(read['limit']) || read['limit'] < 1 || read['limit'] > MAX_SNAPSHOT_READ_CHARS)) {
+          errors.push(`read.limit 必须是 1 到 ${MAX_SNAPSHOT_READ_CHARS} 之间的整数`)
+        }
+      }
       if (args.view === 'outline' && args.section !== undefined) {
         errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
       }
@@ -121,7 +177,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
         const conflicts = ['region_ref', 'region_viewport', 'region_tail', 'region_box', 'incremental', 'full', 'geometry']
           .filter(field => args[field] !== undefined)
         if (conflicts.length > 0) {
-          errors.push(`view="content" / section 不能与 ${conflicts.join(', ')} 同用`)
+          errors.push(`view="content" / section 不能与 ${conflicts.join(', ')} 同用；请用 section="<标题>" 分节读取，或 read:{observation_id,offset,limit} 续读缓存`)
         }
       }
       if ([args.region_ref !== undefined, args.region_viewport === true, args.region_tail === true, args.region_box !== undefined].filter(Boolean).length > 1) {
@@ -229,7 +285,9 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       if (args.session_id === undefined) errors.push('需要 session_id')
       if (args.mode !== undefined && args.result_id !== undefined) errors.push('mode 与 result_id 互斥')
       if (args.mode === 'script' && args.ref !== undefined) errors.push('script 不接受 ref')
-      if (args.mode !== 'script' && args.max_ops !== undefined) errors.push('仅 script 可指定 max_ops')
+      if (args.mode !== 'script' && args.max_ops !== undefined) {
+        errors.push('仅 script 可指定 max_ops；page 模式请去掉 max_ops，或改用 mode="script"（先看 help="script"）')
+      }
       range('max_ops', 1, 100)
       if (args.export_as !== undefined && args.code === undefined) errors.push('export_as 需要 code')
       if (args.frame_id !== undefined && (args.result_id !== undefined || args.mode === 'script')) errors.push('frame_id 仅用于页面模式')
@@ -272,7 +330,7 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       nonEmpty('session_id', 'query')
       range('limit', 1, MAX_FIND_LIMIT)
       if (args.read !== undefined && args.read !== null && typeof args.read === 'object') {
-        if (args.full_text !== true) errors.push('read 续读仅在 full_text=true 时允许')
+        if (args.full_text !== true) errors.push('read 续读仅在 full_text=true 时允许；请保留原 query 并传 full_text:true')
         const read = args.read as Record<string, unknown>
         for (const field of ['observation_id', 'line', 'offset']) {
           if (typeof read[field] !== 'number' || !Number.isSafeInteger(read[field]) || (read[field] as number) < (field === 'observation_id' ? 1 : 0)) {

@@ -285,3 +285,42 @@ describe('AC-32 modifiers 参数契约', () => {
     expect(h.dispatched).toEqual(['mutate'])
   })
 })
+
+describe('参数自纠正与缓存续读契约', () => {
+  it.each([
+    ['webpage_navigate', { session_id: 's1', url: 'https://example.com', wait_ms: 1000 }, ['webpage_wait', 'observe:true', '示例']],
+    ['webpage_find', { session_id: 's1', text: 'Load more' }, ['query', '"full_text":true']],
+    ['webpage_find', { session_id: 's1', query: 'x', observation_id: 1, line: 0, offset: 0 }, ['read:{observation_id,line,offset}', 'full_text:true']],
+    ['webpage_snapshot', { session_id: 's1', content: true }, ['view:"content"', 'section']],
+    ['webpage_snapshot', { session_id: 's1', offset: 10, limit: 100 }, ['read:{observation_id,offset,limit}']],
+    ['webpage_wait', { session_id: 's1', time_ms: 100, observe: true }, ['始终自动附观察', '删除 observe']],
+    ['webpage_wait', { session_id: 's1', wait_ms: 1000 }, ['time_ms', '示例']],
+    ['webpage_execute', { session_id: 's1', code: 'return 1', wait_text: 'x' }, ['observe', 'webpage_snapshot']],
+  ] as const)('%s 未知字段错误给出可操作修正提示', async (name, args, hints) => {
+    const h = mount()
+    await expect(h.execute(name, args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
+    for (const hint of hints) await expect(h.execute(name, args)).rejects.toThrow(hint)
+    expect(h.dispatched).toEqual([])
+  })
+
+  it('execute page+max_ops 与 snapshot content+region_ref 给出替代做法', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_execute', { session_id: 's1', code: 'return 1', max_ops: 2 }))
+      .rejects.toThrow(/mode="script"/)
+    await expect(h.execute('webpage_snapshot', { session_id: 's1', view: 'content', region_ref: 'e1' }))
+      .rejects.toThrow(/section="<标题>"|read:\{observation_id,offset,limit\}/)
+    expect(h.dispatched).toEqual([])
+  })
+
+  it.each([
+    ['read 与其他参数同用', { session_id: 's1', view: 'content', read: { observation_id: 1, offset: 0, limit: 100 } }, 'read 续读不能与 view 同用'],
+    ['read.offset 为负', { session_id: 's1', read: { offset: -1 } }, 'read.offset'],
+    ['read.limit 过大', { session_id: 's1', read: { limit: 8001 } }, 'read.limit'],
+    ['read.observation_id 非法', { session_id: 's1', read: { observation_id: 0 } }, 'read.observation_id'],
+  ] as const)('%s 拒绝非法续读参数', async (_label, args, hint) => {
+    const h = mount()
+    await expect(h.execute('webpage_snapshot', args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
+    await expect(h.execute('webpage_snapshot', args)).rejects.toThrow(hint)
+    expect(h.dispatched).toEqual([])
+  })
+})

@@ -1250,12 +1250,17 @@ describe('CdpBrowserProvider', () => {
     expect(chrome.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(2)
   })
 
-  it('bounds transient navigation retries and returns retryable guidance', async () => {
+  it('bounds transient navigation retries and keeps unknown/reobserve failure semantics', async () => {
     const session = await provider.open({})
     chrome.navigateErrorTexts = ['net::ERR_NETWORK_CHANGED', 'net::ERR_NETWORK_CHANGED']
 
-    await expect(provider.navigate({ sessionId: session.id, url: 'https://example.com/retry' }))
-      .rejects.toMatchObject({ code: 'BROWSER_NAVIGATION_FAILED', actionSent: 'false', retry: 'retry', dispatchState: 'not_dispatched' })
+    const failure = await provider.navigate({ sessionId: session.id, url: 'https://example.com/retry' }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(failure).toMatchObject({ code: 'BROWSER_NAVIGATION_FAILED' })
+    expect(failure).not.toMatchObject({ actionSent: 'false', retry: 'retry', dispatchState: 'not_dispatched' })
+    expect((failure as Error).message).toContain('re-observe before retrying')
     expect(chrome.calls.filter(call => call.method === 'Page.navigate')).toHaveLength(2)
   })
 

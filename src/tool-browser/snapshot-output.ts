@@ -46,10 +46,45 @@ export interface SnapshotOutput extends SessionOutput {
     shown_chars: number
     total_chars: number
     source_truncated?: boolean
+    controls_shown?: number
+    controls_total?: number
+    anchors_shown?: number
+    anchors_total?: number
+  }
+  read?: {
+    observation_id: number
+    offset: number
+    limit: number
+    returned_chars: number
+    total_chars: number
+    next_offset?: number
+    kind: 'outline' | 'content'
   }
 }
 
 export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapshotAttached = false): string {
+  if (snapshot.read !== undefined) {
+    const read = snapshot.read
+    const header = [
+      `${snapshot.url}`,
+      snapshot.title.length > 0 ? `title: ${snapshot.title}` : 'title: (empty — the document sets no <title>, or it is still loading)',
+      `session_id=${snapshot.session_id} (cached ${read.kind} read, observation_id=${String(read.observation_id)}, offset=${String(read.offset)}, returned_chars=${String(read.returned_chars)}, total_chars=${String(read.total_chars)})`,
+      ...(snapshot.scope !== undefined ? [`scope=${snapshot.scope}`] : []),
+      ...(snapshot.section !== undefined ? [`section=${snapshot.section} (matched=${String(snapshot.section_matched ?? false)})`] : []),
+    ].join('\n')
+    const body = snapshot.outline.length > 0 ? snapshot.outline : '(empty slice)'
+    const notes = [
+      read.next_offset !== undefined
+        ? `More cached text remains. Continue with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, offset:${String(read.next_offset)}, limit:${String(read.limit)}}}) — no browser call; do not use webpage_execute to scrape the same text.`
+        : 'End of cached text for this observation.',
+      'Read-only cache read: no browser command was dispatched; live refs and page state were not refreshed.',
+      UNTRUSTED_PAGE_CONTENT_NOTICE,
+    ]
+    const next = read.next_offset === undefined
+      ? ''
+      : `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, offset:${String(read.next_offset)}, limit:${String(read.limit)}}}) — no browser call.`
+    return `${header}\n\n${next.length > 0 ? `${next}\n\n` : ''}${body}\n\n${notes.join('\n')}`
+  }
   if (snapshot.view === 'content') {
     const totalChars = snapshot.total_chars ?? snapshot.outline.length
     const headings = snapshot.headings ?? []
@@ -58,7 +93,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       snapshot.title.length > 0
         ? `title: ${snapshot.title}`
         : 'title: (empty — the document sets no <title>, or it is still loading)',
-      `session_id=${snapshot.session_id} (view=content, ref epoch ${snapshot.epoch}, total_chars=${String(totalChars)}${snapshot.truncated ? ', truncated=true' : ''})`,
+      `session_id=${snapshot.session_id} (view=content, ref epoch ${snapshot.epoch}, total_chars=${String(totalChars)}${snapshot.observation_id !== undefined ? `, observation_id=${String(snapshot.observation_id)}` : ''}${snapshot.truncated ? ', truncated=true' : ''})`,
       ...(snapshot.scope !== undefined ? [`scope=${snapshot.scope}`] : []),
       ...(snapshot.section !== undefined ? [`section=${snapshot.section} (matched=${String(snapshot.section_matched ?? false)})`] : []),
       ...(headings.length > 0
@@ -77,7 +112,8 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     if (snapshot.preview !== undefined) {
       notes.unshift(
         `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars `
-        + 'to keep this receipt small. The full content view is cached for webpage_find; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.',
+        + 'to keep this receipt small. The full content view is cached for webpage_find and read continuation; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.'
+        + (snapshot.preview.source_truncated === true ? ' The underlying content view also reached its source limit.' : ''),
       )
     }
     if (snapshot.truncated && snapshot.preview === undefined) {
@@ -91,16 +127,29 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     }
     const header = headerLines.join('\n')
     const head = warnings.length === 0 ? header : `${header}\n\n${warnings.join('\n\n')}`
-    return `${head}\n\n${body}\n\n${notes.join('\n')}`
+    const continuation = snapshot.observation_id === undefined
+      ? ''
+      : snapshot.preview !== undefined
+        ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:${String(snapshot.preview.shown_chars)}, limit:4000}}) reads the cached remainder (${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars shown) — no browser call; do not scrape the same text with webpage_execute.`
+        : snapshot.truncated
+          ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages the cached text (${String(totalChars)} chars) — no browser call.`
+          : ''
+    return `${head}\n\n${continuation.length > 0 ? `${continuation}\n\n` : ''}${body}\n\n${notes.join('\n')}`
   }
   const controls = snapshot.refs.filter(entry => entry.anchor !== true).length
   const anchors = snapshot.refs.length - controls
+  const outlinePreview = snapshot.preview?.kind === 'outline' ? snapshot.preview : undefined
+  const totalControls = outlinePreview?.controls_total ?? controls
+  const totalAnchors = outlinePreview?.anchors_total ?? anchors
+  const refSummary = outlinePreview === undefined
+    ? `${controls} actionable controls, ${anchors} read-only anchors`
+    : `${controls} of ${totalControls} actionable controls shown in preview, ${anchors} of ${totalAnchors} read-only anchors shown`
   const header = [
     `${snapshot.url}`,
     snapshot.title.length > 0
       ? `title: ${snapshot.title}`
       : 'title: (empty — the document sets no <title>, or it is still loading)',
-    `session_id=${snapshot.session_id} (ref epoch ${snapshot.epoch}, ${controls} actionable controls, ${anchors} read-only anchors)`,
+    `session_id=${snapshot.session_id} (ref epoch ${snapshot.epoch}, ${refSummary})`,
     ...(snapshot.scope !== undefined ? [`scope=${snapshot.scope}; observation_id=${String(snapshot.observation_id)}`] : []),
     ...(snapshot.scope_reason !== undefined ? [`scope_reason=${snapshot.scope_reason}`] : []),
     ...(snapshot.tail_lines !== undefined ? [`tail_lines=${String(snapshot.tail_lines)}; tail_omitted_lines=${String(snapshot.tail_omitted_lines ?? 0)}`] : []),
@@ -114,7 +163,9 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       : formatReboundRefs(snapshot.rebound_refs),
   ].filter(entry => entry !== '')
   const body = snapshot.outline.length > 0 ? snapshot.outline : '(the outline is empty — the page may still be loading)'
-  const refRule = controls === 0
+  const refRule = outlinePreview !== undefined && controls === 0 && totalControls > 0
+    ? `No actionable controls appear in this first-screen preview; the full observation has ${String(totalControls)} actionable control(s). Use webpage_find to locate one, or request more outline lines with webpage_snapshot.`
+    : controls === 0
     ? 'Actionable controls carry [ref=eN]; headings carry read-only [anchor=eN] (actions require a control ref, never a heading anchor; valid only for this epoch).'
     : currentFullSnapshotAttached
       ? `${String(controls)} control [ref=eN] are current; [anchor=eN] are read-only (actions require a control ref, never a heading anchor; valid only for this epoch). Use them directly.`
@@ -124,15 +175,18 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     UNTRUSTED_PAGE_CONTENT_NOTICE,
   ]
   if (snapshot.preview !== undefined) {
+    const readHint = snapshot.observation_id === undefined
+      ? ''
+      : ` Cached full outline (observation_id=${String(snapshot.observation_id)}, ${String(snapshot.preview.total_chars)} chars) can be paged with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}).`
     notes.unshift(
       `First-screen preview: showing ${String(snapshot.preview.shown_lines)} of ${String(snapshot.preview.total_lines)} outline lines `
       + `(${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars) to keep this receipt small. `
       + 'The full observation is cached: use webpage_find to search it, or webpage_snapshot(max_lines, region_ref) for more outline lines.'
+      + readHint
       + (snapshot.preview.source_truncated === true ? ' The underlying snapshot also reached its outline limit.' : ''),
     )
   }
-  if (snapshot.truncated) {
-    if (snapshot.preview === undefined) {
+  if (snapshot.truncated && outlinePreview === undefined) {
       const lines = snapshot.outline_lines === undefined ? '' : ` after ${String(snapshot.outline_lines)} lines`
       const dropped = snapshot.dropped_elements === undefined
         ? ''
@@ -142,7 +196,6 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
         + `Re-run webpage_snapshot with a larger max_lines (up to ${String(MAX_SNAPSHOT_LINES)}) if you need the rest, `
         + 'or use webpage_find to search the part that was emitted.',
       )
-    }
   }
   if (snapshot.outside_region !== undefined) {
     notes.unshift(
@@ -162,7 +215,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       + 'Nothing was lost; the retained row keeps the name and any actionable ref.',
     )
   }
-  if (controls === 0) {
+  if (controls === 0 && totalControls === 0 && snapshot.truncated !== true && outlinePreview?.source_truncated !== true) {
     notes.unshift(
       `${snapshot.scope !== undefined && snapshot.scope !== 'full' ? 'This region' : 'This page'} has NO actionable elements (no links, buttons, inputs or other controls in the outline), `
       + 'so there is nothing to click, fill or press here — ref-based tools have nothing to act on. '
@@ -212,7 +265,14 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     }
   }
   const head = warnings.length === 0 ? header : `${header}\n\n${warnings.join('\n\n')}`
-  return `${head}\n\n${body}\n\n${notes.join('\n')}`
+  const continuation = snapshot.observation_id === undefined
+    ? ''
+    : outlinePreview !== undefined
+      ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages the cached full outline (${String(snapshot.preview?.total_chars ?? snapshot.outline.length)} chars) — no browser call; do not scrape the same text with webpage_execute.`
+      : snapshot.truncated
+        ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages the cached outline — no browser call; do not scrape the same text with webpage_execute.`
+        : ''
+  return `${head}\n\n${continuation.length > 0 ? `${continuation}\n\n` : ''}${body}\n\n${notes.join('\n')}`
 }
 
 export const SNAPSHOT_BRIEF_SCHEMA = {
@@ -278,6 +338,19 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
       },
     },
     preview: { type: 'object', additionalProperties: true },
+    read: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        observation_id: { type: 'integer', required: true },
+        offset: { type: 'integer', required: true },
+        limit: { type: 'integer', required: true },
+        returned_chars: { type: 'integer', required: true },
+        total_chars: { type: 'integer', required: true },
+        next_offset: { type: 'integer' },
+        kind: { type: 'string', enum: ['outline', 'content'], required: true },
+      },
+    },
   },
 } as const
 
@@ -345,27 +418,39 @@ export function rememberContentSnapshot(cache: SnapshotCache, observation: Brows
   if (existing !== undefined && existing.contentView !== true) return output
   const lines = observation.outline.length === 0 ? [] : observation.outline.split('\n')
   const fullTexts = lines.map((text, line) => ({ line, text }))
+  // 只有整页正文视图才是全页缓存；section 正文视图仍带 region，不能冒充全页查找目标。
+  const scope = observation.scope ?? (observation.section === undefined ? 'content' : `content:${observation.section}`)
+  const region = observation.section === undefined && !scope.startsWith('content:') ? undefined : scope
   const cached = rememberSnapshot(cache, {
     session_id: observation.sessionId,
     epoch: observation.epoch,
     refs: [],
     truncated: observation.truncated,
-  }, observation.outline, observation.scope ?? 'content', fullTexts)
+    ...output.url !== undefined ? { url: output.url } : {},
+    ...output.title !== undefined ? { title: output.title } : {},
+    view: 'content',
+    ...output.scope !== undefined ? { scope: output.scope } : {},
+    ...output.scope_reason !== undefined ? { scopeReason: output.scope_reason } : {},
+    ...output.headings !== undefined ? { headings: output.headings } : {},
+    ...output.section !== undefined ? { section: output.section } : {},
+    ...output.section_matched !== undefined ? { sectionMatched: output.section_matched } : {},
+    ...output.total_chars !== undefined ? { totalChars: output.total_chars } : {},
+  }, observation.outline, region, fullTexts)
   cached.contentView = true
-  return { ...output, observation_id: cached.observationId, scope: cached.region ?? 'content' }
+  return { ...output, observation_id: cached.observationId, scope }
 }
 
 export function previewSnapshotOutput(
   snapshot: SnapshotOutput,
   options: { readonly maxLines?: number; readonly maxChars: number },
 ): SnapshotOutput {
+  const maxChars = Math.max(0, Math.floor(options.maxChars))
   if (snapshot.view === 'content') {
-    if (snapshot.outline.length <= options.maxChars) return snapshot
-    const shown = snapshot.outline.slice(0, options.maxChars)
+    if (snapshot.outline.length <= maxChars) return snapshot
+    const shown = snapshot.outline.slice(0, maxChars)
     return {
       ...snapshot,
       outline: shown,
-      truncated: true,
       preview: {
         kind: 'content',
         shown_lines: shown.length === 0 ? 0 : shown.split('\n').length,
@@ -379,25 +464,35 @@ export function previewSnapshotOutput(
   const lines = snapshot.outline.length === 0 ? [] : snapshot.outline.split('\n')
   const shown: string[] = []
   let chars = 0
-  const maxLines = options.maxLines ?? lines.length
+  const maxLines = Math.max(0, Math.floor(options.maxLines ?? lines.length))
+  let clipped = false
   for (const line of lines) {
-    if (shown.length >= maxLines || (shown.length > 0 && chars + line.length + 1 > options.maxChars)) break
-    shown.push(line)
-    chars += line.length + (shown.length > 1 ? 1 : 0)
-    if (chars >= options.maxChars) break
+    if (shown.length >= maxLines) { clipped = true; break }
+    const separator = shown.length > 0 ? 1 : 0
+    const room = maxChars - chars - separator
+    if (room <= 0) { clipped = true; break }
+    if (line.length <= room) {
+      shown.push(line)
+      chars += separator + line.length
+      continue
+    }
+    clipped = true
+    break
   }
-  if (shown.length === lines.length) return snapshot
+  if (!clipped && shown.length === lines.length) return snapshot
   const outline = shown.join('\n')
   const refIds = new Set<string>()
   for (const line of shown) {
     for (const match of line.matchAll(/\[(?:ref|anchor)=(e\d+)\]/gu)) refIds.add(match[1]!)
   }
+  const shownRefs = snapshot.refs.filter(entry => refIds.has(entry.ref))
+  const controlsTotal = snapshot.refs.filter(entry => entry.anchor !== true).length
+  const anchorsTotal = snapshot.refs.length - controlsTotal
+  const controlsShown = shownRefs.filter(entry => entry.anchor !== true).length
   return {
     ...snapshot,
     outline,
-    refs: snapshot.refs.filter(entry => refIds.has(entry.ref)),
-    truncated: true,
-    outline_lines: shown.length,
+    refs: shownRefs,
     preview: {
       kind: 'outline',
       shown_lines: shown.length,
@@ -405,6 +500,10 @@ export function previewSnapshotOutput(
       shown_chars: outline.length,
       total_chars: snapshot.outline.length,
       ...snapshot.truncated ? { source_truncated: true } : {},
+      controls_shown: controlsShown,
+      controls_total: controlsTotal,
+      anchors_shown: shownRefs.length - controlsShown,
+      anchors_total: anchorsTotal,
     },
   }
 }

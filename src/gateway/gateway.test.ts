@@ -82,6 +82,17 @@ describe('gateway catalog', () => {
     expect(STATIC_CATALOG.tools).toHaveLength(15)
     expect(STATIC_CATALOG.schemaHash).toBe(schemaHashOf(STATIC_CATALOG.tools, STATIC_CATALOG.guidance, STATIC_CATALOG.untrustedNotice))
   })
+
+  it('MCP guidance steers cache read, page mode, wait fields and tab cleanup', () => {
+    for (const phrase of [
+      'webpage_snapshot({session_id, read:{observation_id, offset, limit}}) 分片读取缓存（不派发浏览器操作）',
+      '纯读取/检索页面优先 webpage_navigate(view="content")（只读正文预览，不需再加 observe:true）',
+      '单页 DOM 提取优先 webpage_execute 默认/page 模式',
+      '避免循环长时间 ops.wait({stableMs})',
+      'webpage_wait 始终附观察且不接受 observe',
+      '关闭自建标签',
+    ]) expect(STATIC_CATALOG.guidance).toContain(phrase)
+  })
 })
 
 describe('gateway events', () => {

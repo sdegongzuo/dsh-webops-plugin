@@ -448,6 +448,29 @@ describe('逐步披露：工具按对话分阶段可见', () => {
     const bob = bed.createAgent('bob')
     await expect(bed.run(bob, 'webpage_tools', { tools: ['webpage_snapshot'] })).rejects.toThrow(/BROWSER_INVALID_PARAMS/)
   })
+
+  it('help=true 按需返回任意 webpage_* 工具的精简参数提示且不改变可见集', async () => {
+    const bed = mount()
+    const alice = bed.createAgent('alice')
+    const before = bed.visible(alice)
+    const value = await bed.run(alice, 'webpage_tools', {
+      tools: ['webpage_navigate', 'webpage_find', 'webpage_snapshot'],
+      help: true,
+    }) as { loaded: string[]; already_visible: string[]; help?: string[]; visible: string[] }
+    expect(value.loaded).toEqual([])
+    expect(value.already_visible).toEqual([])
+    expect(value.help).toHaveLength(3)
+    expect(value.help?.join('\n')).toContain('webpage_navigate:')
+    expect(value.help?.join('\n')).toContain('read?:{observation_id?,offset?,limit?}')
+    expect(value.help?.join('\n')).toContain('webpage_find:')
+    expect(bed.visible(alice)).toEqual(before)
+    const blocks = bed.tools.get('webpage_tools')!.output.render?.({ tools: ['webpage_find'], help: true } as never, value as never) ?? []
+    const rendered = String((blocks[0] as { text?: string } | undefined)?.text ?? '')
+    expect(rendered).toContain('Compact parameter help (nothing was loaded)')
+    await expect(bed.run(alice, 'webpage_tools', { tools: ['bash'], help: true }))
+      .rejects.toThrow(/BROWSER_INVALID_PARAMS/)
+    expect(bed.visible(alice)).toEqual(before)
+  })
 })
 
 describe('逐步披露：投影恢复（重启 / fork / 重载）', () => {

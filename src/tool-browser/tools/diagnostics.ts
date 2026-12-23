@@ -817,7 +817,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      'Run multi-step async JS / batch DOM & multi-URL actions: async 函数体，return 精简 JSON。timeout_ms 超时副作用不回滚。mode=page 单页批量DOM（大结果用result_id+code）；mode=script 跨动作/跨URL（ops.navigate）/弹窗循环与续传（先看 help=script）。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
+      'Run multi-step async JS / batch DOM & multi-URL actions: async 函数体，return 普通 JSON。timeout_ms 超时副作用不回滚。单页提取优先 mode=page（大结果用result_id+code）；mode=script 仅跨动作/跨URL（ops.navigate）/页内原子循环/续传（先看 help=script），避免循环长时间 ops.wait；长文本用 webpage_snapshot(read)。文件名用ops.saveArtifact，勿本地write。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
@@ -1014,7 +1014,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         }
         if (envelope.serialization_error !== undefined) {
           throw new BrowserError(
-            `execute_state=result_unavailable. webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Any side effects are not rolled back; inspect page state before deciding whether to run code again.${executeLogText(envelope)}`,
+            `execute_state=result_unavailable. webpage_execute ran once but could not serialize the returned value: ${envelope.serialization_error}. Return plain JSON data (strings, numbers, booleans, arrays, plain objects); convert DOM nodes, Map/Set, class instances and cycles explicitly (for example outerHTML/textContent or Array.from(...)). Any side effects are not rolled back; inspect page state before deciding whether to run code again.${executeLogText(envelope)}`,
             'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE',
           )
         }

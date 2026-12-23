@@ -15,7 +15,7 @@ import {
 import { BrowserError } from '../../browser/index.ts'
 import type { BrowserConsoleEntry, BrowserConsoleResult, BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
-import { type SnapshotCache } from '../snapshot-cache.ts'
+import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS } from '../snapshot-cache.ts'
 import type { ToolDisclosure } from '../disclosure.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
 import {
@@ -598,30 +598,24 @@ export function registerNavigate(
     parameters: {
       session_id: {
         type: 'string',
-        description: 'Omit to open/reuse.',
       },
-      url: { type: 'string', description: 'http(s) URL; excl. history.' },
+      url: { type: 'string' },
       history: {
         type: 'string',
         enum: ['back', 'forward', 'reload'],
-        description: 'Excl. url.',
       },
       new_tab: {
         type: 'boolean',
-        description: 'Force new tab.',
       },
       observe: {
         type: 'boolean',
-        description: 'Add first-screen snapshot.',
       },
       view: {
         type: 'string',
         enum: ['outline', 'content'],
-        description: 'outline|content.',
       },
       section: {
         type: 'string',
-        description: 'Heading filter.',
       },
       intent: {
         type: 'string',
@@ -706,7 +700,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      'Full resets refs; regional does NOT invalidate other refs. Read known region_ref; region_viewport reads only the visible fragment. Use webpage_find; truncated=true raise max_lines; view="content" text; geometry=true boxes (read-only).',
+      'Full resets refs; regional does NOT invalidate other refs. Cache read: read:{observation_id?,offset?,limit?} pages cached content/outline without browser call — prefer it on preview/truncated/total_chars large. Read known region_ref; region_viewport reads only the visible fragment. Use webpage_find; truncated=true raise max_lines; view="content" text; geometry=true boxes (read-only).',
     parameters: {
       session_id: SESSION_ID_PARAMETER,
       max_lines: {
@@ -715,15 +709,12 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
       },
       region_ref: {
         type: 'string',
-        description: 'Section or anchor.',
       },
       region_viewport: {
         type: 'boolean',
-        description: 'Visible fragment.',
       },
       region_tail: {
         type: 'boolean',
-        description: 'Document tail. Preview, not verbatim.',
       },
       region_box: {
         type: 'object',
@@ -734,13 +725,22 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
           width: { type: 'number', required: true },
           height: { type: 'number', required: true },
         },
-        description: 'CSS px rectangle.',
       },
-      incremental: { type: 'boolean', description: 'Changed lines only.' },
-      full: { type: 'boolean', description: 'Full outline.' },
-      geometry: { type: 'boolean', description: 'Viewport CSS-px boxes for up to 32 refs.' },
-      view: { type: 'string', enum: ['outline', 'content'], description: 'outline|content.' },
-      section: { type: 'string', description: 'Heading filter.' },
+      incremental: { type: 'boolean' },
+      full: { type: 'boolean' },
+      geometry: { type: 'boolean' },
+      view: { type: 'string', enum: ['outline', 'content'] },
+      section: { type: 'string' },
+      read: {
+        type: 'object',
+        additionalProperties: false,
+        description: '首选续读：不访问页面，按字符分片读缓存正文/大纲（observation_id?,offset?,limit?≤8000）；preview/truncated/total_chars 大时先用它，勿用 execute 抓整页。',
+        properties: {
+          observation_id: { type: 'integer' },
+          offset: { type: 'integer' },
+          limit: { type: 'integer' },
+        },
+      },
     },
     output: {
       schema: SNAPSHOT_OUTPUT_SCHEMA,
@@ -754,6 +754,65 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
     },
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
+      if (args.read !== undefined) {
+        ctx.browser.assertHeld(args.session_id, callerOf(exec))
+        const cached = cache.get(args.session_id)
+        if (cached === undefined) {
+          throw new BrowserError(
+            `no snapshot is cached for session "${args.session_id}"; run webpage_snapshot first or webpage_navigate(view="content"), then read the cached text. The cache is dropped by navigation or release.`,
+            'BROWSER_SNAPSHOT_REQUIRED',
+          )
+        }
+        const read = args.read
+        if (read.observation_id !== undefined && read.observation_id !== cached.observationId) {
+          throw new BrowserError(
+            `read.observation_id=${String(read.observation_id)} is not the cached observation (latest observation_id=${String(cached.observationId)}). Omit observation_id to read the latest cached text.`,
+            'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
+        const text = cached.outline
+        const total = text.length
+        const offset = read.offset ?? 0
+        if (offset > total) {
+          throw new BrowserError(
+            `read.offset=${String(offset)} exceeds cached text length ${String(total)}; use the returned next_offset or offset=0.`,
+            'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
+        const limit = Math.min(read.limit ?? DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS)
+        let end = Math.min(offset + limit, total)
+        if (end > offset && end < total
+          && /[\uD800-\uDBFF]/u.test(text[end - 1]!) && /[\uDC00-\uDFFF]/u.test(text[end]!)) end -= 1
+        const slice = text.slice(offset, end)
+        return {
+          session_id: cached.session_id,
+          url: cached.url ?? '',
+          title: cached.title ?? '',
+          epoch: cached.epoch ?? 0,
+          outline: slice,
+          truncated: cached.truncated,
+          refs: [],
+          observation_id: cached.observationId,
+          ...cached.view !== undefined ? { view: cached.view } : {},
+          ...cached.scope !== undefined ? { scope: cached.scope } : {},
+          ...cached.scopeReason !== undefined ? { scope_reason: cached.scopeReason } : {},
+          ...cached.headings !== undefined ? { headings: [...cached.headings] } : {},
+          ...cached.section !== undefined ? { section: cached.section } : {},
+          ...cached.sectionMatched !== undefined ? { section_matched: cached.sectionMatched } : {},
+          ...cached.totalChars !== undefined ? { total_chars: cached.totalChars } : {},
+          read: {
+            observation_id: cached.observationId,
+            offset,
+            limit,
+            returned_chars: slice.length,
+            total_chars: total,
+            ...(end < total ? { next_offset: end } : {}),
+            kind: cached.contentView === true ? 'content' : 'outline',
+          },
+        } as never
+      }
       const section = args.section === undefined ? undefined : String(args.section)
       const effectiveView: 'outline' | 'content' | undefined =
         args.view === 'content' || (args.view === undefined && section !== undefined)

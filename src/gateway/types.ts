@@ -6,7 +6,9 @@ export const GATEWAY_UNTRUSTED_NOTICE =
 export const GATEWAY_GUIDANCE =
   'WebOps 外部工具操作的是本机 DSH 桌面实例中的 Electron 网页窗口。'
   + '首次打开页面使用 webpage_navigate 并省略 session_id；需要保留原页时传 new_tab: true。'
-  + '多步交互、翻页或跨多个 URL 批量采集时，优先调用 webpage_execute(help="script") 查看 SDK，并在单次 mode="script"（支持 ops.navigate、ops.query、ops.snapshot、ops.click、ops.withTab 等）内完成循环并仅返回精简 JSON。'
+  + '纯读取/检索页面优先 webpage_navigate(view="content")（只读正文预览，不需再加 observe:true）；需要点击/展开/填表才用 observe:true 或默认 outline。长正文/大纲：遇到 preview、truncated=true 或 total_chars 较大时，优先用 webpage_snapshot({session_id, read:{observation_id, offset, limit}}) 分片读取缓存（不派发浏览器操作），不要用 webpage_execute 抓整页文本。'
+  + '单页 DOM 提取优先 webpage_execute 默认/page 模式（大结果用 result_id+code 过滤）；仅多步交互、翻页、跨 URL/弹窗循环才用 mode="script"（先看 help="script"），脚本内避免循环长时间 ops.wait({stableMs})（易耗尽超时预算），等待优先用 webpage_wait 或拆分脚本。'
+  + 'webpage_wait 始终附观察且不接受 observe，固定延时用 time_ms。任务结束前用 webpage_tabs(action="close", session_ids=[...]) 关闭自建标签。'
   + '旧会话、旧标签句柄和旧 ref 不会映射到重启后的新进程。'
 
 export const SENSITIVE_EXTERNAL_TOOLS = [

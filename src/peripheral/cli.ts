@@ -115,7 +115,7 @@ function printHelp(out: (line: string) => void): void {
   out('  tabs [--action list|claim|release|handoff|activate|close|records] [--scope held|available] [--tab id] [--lod 0|1|2] [--query 词] [--limit N] [--result-id id] [--offset N] [--artifact-id id]')
   out('  events [--since <cursor>] [--wait <name>] [--timeout <ms>]')
   out('  call <工具名> [JSON|-] [--args JSON|--file 路径] [--tab id]')
-  out('                     省略 session_id 时默认沿用本会话最近标签（webpage_navigate/webpage_tabs 除外）')
+  out(`                     省略 session_id 时默认沿用本会话最近标签（${SELF_SCOPED_SESSION_TOOLS.join('/')} 除外）`)
   out('  release            释放当前 CLI 会话持有的标签')
   out('')
   out('编排范式（优先文件/结构化输出，避免 here-string 与二次回读）：')
@@ -178,18 +178,28 @@ function isTaskHandle(value: GatewayInvokeResponse | GatewayTaskHandle): value i
 
 const MUTATING_OR_ANY_TOOL_HELP = '未知工具：使用 webops tools 查看当前实例允许的目录。'
 
-function toolParameterNames(tool: string): readonly string[] {
-  const parameters = STATIC_CATALOG.tools.find(item => item.name === tool)?.parameters as
-    | { readonly properties?: Record<string, unknown> }
+// 这两个工具的 session_id 省略时有独立语义：navigate 表示新开标签，tabs 表示操作本会话持有的全部标签。
+const SELF_SCOPED_SESSION_TOOLS = ['webpage_navigate', 'webpage_tabs'] as const
+const SELF_SCOPED_SESSION_TOOL_NAMES = new Set<string>(SELF_SCOPED_SESSION_TOOLS)
+
+function catalogParameters(tool: string): { readonly properties?: Record<string, unknown>; readonly required?: readonly unknown[] } | undefined {
+  return STATIC_CATALOG.tools.find(item => item.name === tool)?.parameters as
+    | { readonly properties?: Record<string, unknown>; readonly required?: readonly unknown[] }
     | undefined
+}
+
+function toolParameterNames(tool: string): readonly string[] {
+  const parameters = catalogParameters(tool)
   return parameters?.properties === undefined ? [] : Object.keys(parameters.properties)
 }
 
 function toolRequiresSessionId(tool: string): boolean {
-  const parameters = STATIC_CATALOG.tools.find(item => item.name === tool)?.parameters as
-    | { readonly required?: readonly unknown[] }
-    | undefined
+  const parameters = catalogParameters(tool)
   return Array.isArray(parameters?.required) && parameters.required.includes('session_id')
+}
+
+function toolDefaultsSessionId(tool: string): boolean {
+  return !SELF_SCOPED_SESSION_TOOL_NAMES.has(tool) && toolParameterNames(tool).includes('session_id')
 }
 
 export async function main(argv: readonly string[]): Promise<number> {
@@ -547,8 +557,7 @@ export async function main(argv: readonly string[]): Promise<number> {
         }
       }
       if (toolArgs['session_id'] === undefined
-        && tool !== 'webpage_navigate' && tool !== 'webpage_tabs' && tool !== 'webpage_tools'
-        && toolParameterNames(tool).includes('session_id')) {
+        && toolDefaultsSessionId(tool)) {
         const sessionId = flagString(parsed, 'tab') ?? lastTab
         if (sessionId !== undefined) toolArgs = { ...toolArgs, session_id: sessionId }
       }

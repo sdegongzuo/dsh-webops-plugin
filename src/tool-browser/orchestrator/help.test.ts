@@ -6,6 +6,8 @@ it('首次速查优先复用导航回执并避免重放，脚本示例按需提�
   expect(quickRef).toContain('network_requests')
   expect(quickRef).toContain('不可直接重放')
   expect(quickRef).toContain('help="script"')
+  expect(quickRef).toContain('webpage_snapshot(read={observation_id,offset,limit})')
+  expect(quickRef).toContain('单页提取优先默认/page 模式')
   expect(quickRef).not.toContain('ops.')
 })
 

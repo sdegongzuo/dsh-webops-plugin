@@ -99,7 +99,7 @@ function formatLocateOutput(value: LocateOutput): string {
       ? 'scroll=true was requested and the fresh measurement confirms the element is now centred in the viewport.'
       : value.in_viewport === true
         ? 'scroll=true was requested; the element is inside the viewport, though not centred (likely bounded by the top/bottom of a short page or scroll container). No further scroll retry is needed if it is already usable.'
-        : 'scroll=true was requested, but the fresh measurement does NOT show the element in the viewport (the scroll did NOT take effect; a minimized window reports a zero viewport and nothing can be scrolled). Do not treat the scroll as done; restore/scroll explicitly or re-check.'
+        : 'scroll=true was requested, but the fresh measurement does NOT show the element in the viewport (the centring did NOT take effect; the scroll did NOT take effect; a minimized window reports a zero viewport and nothing can be scrolled). Do not treat the scroll as done; restore/scroll explicitly or re-check.'
     : 'The box was measured fresh at call time, WITHOUT scrolling the viewport (pass scroll=true to centre it first).'
   return [
     `ref=${value.ref} is at x=${value.x} y=${value.y}, ${value.width}x${value.height} px in viewport `
@@ -196,7 +196,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
       if (target === undefined) {
         throw new BrowserError(
           cached.contentView === true
-            ? `the cached observation for session "${args.session_id}" is a read-only content view without refs; omit scope to search it, or take a full webpage_snapshot for a full-page outline`
+            ? `the cached observation for session "${args.session_id}" is a section-scoped read-only content view (${cached.region ?? 'content'}) without refs; omit scope to search it, or take a full webpage_snapshot / webpage_navigate(view="content") for a full-page cache`
             : `no full-page snapshot is cached for session "${args.session_id}"; run a full webpage_snapshot first, or omit scope to search the current cached region`,
           'BROWSER_SNAPSHOT_REQUIRED',
         )
@@ -245,7 +245,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
       return {
         session_id: args.session_id,
         observation_id: target.observationId,
-        scope: target.region ?? 'full',
+        scope: target.region ?? (target.contentView === true ? 'content' : 'full'),
         matches,
         truncated: candidates.length > limit,
         ...target.truncated ? { outline_truncated: true } : {},

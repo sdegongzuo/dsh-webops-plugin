@@ -10,6 +10,15 @@ interface SnapshotCacheEntry {
   observationId: number
   region?: string
   contentView?: boolean
+  url?: string
+  title?: string
+  view?: 'outline' | 'content'
+  scope?: string
+  scopeReason?: string
+  headings?: readonly string[]
+  section?: string
+  sectionMatched?: boolean
+  totalChars?: number
   outline: string
   refs: { ref: string; role: string; name: string }[]
   fullTexts?: readonly BrowserTextRead[]
@@ -26,6 +35,8 @@ const observationSequences = new WeakMap<SnapshotCache, number>()
 const DEFAULT_FIND_LIMIT = 20
 
 export const MAX_FIND_LIMIT = 100
+export const DEFAULT_SNAPSHOT_READ_CHARS = 4000
+export const MAX_SNAPSHOT_READ_CHARS = 8000
 
 const FIND_LINE_MAX_CHARS = 200
 
@@ -51,7 +62,8 @@ export interface FindMatch {
 
 export function rememberSnapshot(
   cache: SnapshotCache,
-  snapshot: Pick<SnapshotCacheEntry, 'session_id' | 'refs' | 'truncated' | 'epoch'>,
+  snapshot: Pick<SnapshotCacheEntry, 'session_id' | 'refs' | 'truncated' | 'epoch'>
+    & Partial<Pick<SnapshotCacheEntry, 'url' | 'title' | 'view' | 'scope' | 'scopeReason' | 'headings' | 'section' | 'sectionMatched' | 'totalChars'>>,
   searchOutline: string,
   region?: string,
   fullTexts?: readonly BrowserTextRead[],
@@ -93,6 +105,15 @@ export function rememberSnapshot(
     outline: searchOutline,
     refs: snapshot.refs,
     truncated: snapshot.truncated,
+    ...snapshot.url !== undefined ? { url: snapshot.url } : {},
+    ...snapshot.title !== undefined ? { title: snapshot.title } : {},
+    ...snapshot.view !== undefined ? { view: snapshot.view } : {},
+    ...snapshot.scope !== undefined ? { scope: snapshot.scope } : {},
+    ...snapshot.scopeReason !== undefined ? { scopeReason: snapshot.scopeReason } : {},
+    ...snapshot.headings !== undefined ? { headings: snapshot.headings } : {},
+    ...snapshot.section !== undefined ? { section: snapshot.section } : {},
+    ...snapshot.sectionMatched !== undefined ? { sectionMatched: snapshot.sectionMatched } : {},
+    ...snapshot.totalChars !== undefined ? { totalChars: snapshot.totalChars } : {},
     ...region !== undefined ? { region } : {},
     ...boundedFullTexts !== undefined ? { fullTexts: boundedFullTexts } : {},
     ...boundedBlocks !== undefined && boundedBlocks.length > 0 ? { textBlocks: boundedBlocks } : {},

@@ -70,7 +70,7 @@ export function registerSystemPrompt(
       return [
         'Use browser tools to read and operate controlled tabs. Fill user-specified text exactly, without shortening or paraphrasing.',
         UNTRUSTED_PAGE_CONTENT_NOTICE,
-        '并发与收尾：多只读页同轮 new_tab=true 并发并沿用返回 session_id（勿猜 ID）；写文件与 webpage_tabs(action="close", session_ids=[...]) 同轮完成（写完免回读）。',
+        '并发与收尾：多只读页同轮 new_tab=true 并发并沿用返回 session_id（勿猜 ID）；写文件与 webpage_tabs(action="close", session_ids=[...]) 同轮完成（写完免回读）；任务结束前关闭不再需要的自建标签。',
         'Tool receipts may include duration_ms: monotonic wall time of this tool call (excludes model thinking, includes all waits inside this call).',
         ...!visible('web_fetch') && visible('webpage_navigate')
           ? ['web_fetch is unavailable here: to read a page, use webpage_navigate(url, view="content") (add section="..." to narrow).']
@@ -121,10 +121,10 @@ export function registerSystemPrompt(
           ? ['Search boxes with autocomplete: webpage_input action=fill, then action=press key Enter on the SAME ref. A click can let the suggestion list overwrite the value you just filled. webpage_input action=compose types non-empty IME text (CDP compositionend is isTrusted=false); optional steps[] drives progressive candidates (<=32 total), cancel:true aborts and keeps existing text (value optional with steps); no candidate window/key-level IME.']
           : [],
         ...visible('webpage_find') || visible('webpage_snapshot')
-          ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find searches cached full text too; full_text=true returns original code/paragraphs; keep whitespace/tail unchanged. Continue without another regional read or execute when sufficient; raise max_lines only when truncated=true.']
+          ? ['Long pages: use known refs directly; find locates missing or ambiguous targets in the latest cache. Heading matches carry READ-ONLY anchors: snapshot(region_ref=anchor) reads that section, including duplicate headings. Find searches cached full text too; full_text=true returns original code/paragraphs; keep whitespace/tail unchanged. Cached outline/content can be paged with webpage_snapshot({session_id, read:{observation_id, offset, limit}}) without a browser call; prefer read slices over execute scraping full text. Continue without another regional read or execute when sufficient; raise max_lines only when truncated=true.']
           : [],
         ...visible('webpage_wait') || visible('webpage_mouse') || visible('webpage_input')
-          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次等待同时证明提交，不再单独等待输入回显。用 webpage_wait(text=..., region_ref=已知区域)，例：{session_id, text:"...", timeout_ms:15000} 或 {session_id, time_ms:2000}（局部加载传 region_ref 避开尾部噪声）；wait始终附观察，不接受observe参数，够用勿重复snapshot。标记未知时 mouse 的 click/hover/drag/hold、touch 的 tap/long_press/swipe 与 input 的 fill/select/press/compose 可用 observe=true；scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次/导航/交还/新浮层回全页。超时也附观察，使用其当前refs；需长原文用 find(full_text=true)。无有效区域用 region_tail=true；completion 标 verified/unverified。']
+          ? ['等待生成内容：完成标记必须属于当前轮，不能使用此前已有文本；一次等待同时证明提交，不再单独等待输入回显。用 webpage_wait(text=..., region_ref=已知区域)，例：{session_id, text:"...", timeout_ms:15000} 或 {session_id, time_ms:2000}（局部加载传 region_ref 避开尾部噪声）；wait始终附观察，不接受observe参数，够用勿重复snapshot。标记未知时仅 mouse 的 click/hover/drag/hold、touch 的 tap/long_press/swipe 与 input 的 press/compose 用 observe=true（fill/select 也支持）；scroll 不接受观察参数。stable、URL和输入清空不证明回复完成。默认附观察只回被操作元素所在区块，首次/导航/交还/新浮层回全页。超时也附观察，使用其当前refs；需长原文用 find(full_text=true)。无有效区域用 region_tail=true；completion 标 verified/unverified。']
           : [],
         ...visible('webpage_mouse') || visible('webpage_touch')
           ? ['webpage_mouse action=click confirms the pointer, not the business result. click_count=2 double-clicks; button=right opens the page menu. action=hover only moves. action=drag uses to_ref or delta_x/delta_y. action=hold keeps the primary mouse button down for duration_ms (default 500, max 30000). action=scroll is the wheel. BROWSER_TARGET_OCCLUDED and BROWSER_TAB_NOT_VISIBLE reject before dispatch. Never bypass them with DOM clicks or synthetic input in execute.',

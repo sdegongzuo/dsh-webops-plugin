@@ -1,10 +1,11 @@
 export const SDK_VERSION = '2.4'
 export const quickRef = `SDK ${SDK_VERSION} · 单页很多行也省略 mode，直接 return DOM 数据，result_id+code 过滤，export_as:"json" 导出。
-纯读无交互页直接 navigate(..., view="content")（section 匹配标题及 <dt>）；需点击/展开/填表首跳 observe:true 勿先 content（outline 已含 [ISO] 与 [ref]，勿再 execute 复核）；network_requests 用 network_body 读取。批量关标签用 webpage_tabs(action="close", session_ids=[...])。
-多步交互、翻页或跨多个 URL 采集时优先查 help="script"，在单次 mode="script" 内完成循环并仅返回精简 JSON。中断后核对已完成项，不确定是否派发的写操作不可直接重放。`
+纯读无交互页直接 navigate(..., view="content")（section 匹配标题及 <dt>）；长正文/大纲用 webpage_snapshot(read={observation_id,offset,limit}) 分片读缓存（不派发浏览器操作）；需点击/展开/填表首跳 observe:true 勿先 content（outline 已含 [ISO] 与 [ref]，勿再 execute 复核）；network_requests 用 network_body 读取。批量关标签用 webpage_tabs(action="close", session_ids=[...])。
+多步交互、翻页或跨多个 URL 采集时优先查 help="script"，在单次 mode="script" 内完成循环并仅返回精简 JSON；单页提取优先默认/page 模式，脚本内避免循环长时间 stableMs 等待。中断后核对已完成项，不确定是否派发的写操作不可直接重放。`
 
 export const help = {
   script: `SDK ${SDK_VERSION} · Put the full multi-page/popup loop in ONE script call; do not split 1 query per script. max_ops 60 (max 100). Resume from verified progress only. await ops methods. log(...args), checkpoint(data), signal.
+Avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for a single-page DOM read, or use webpage_wait; return compact JSON only.
 navigate(url | {url?, history?:"back"|"forward"|"reload", timeoutMs?}) => {epoch,url,title,navigated}
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
 snapshot({regionRef?, geometry?}?) => {refs,text,epoch,geometry?}

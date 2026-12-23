@@ -66,7 +66,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
       const usedOps = Math.min(steps, options.maxOps)
       const elapsedMs = Date.now() - startedAt
       return new BrowserError(
-        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes.`,
+        `${detail} (used_ops=${usedOps}/${options.maxOps}, elapsed_ms=${elapsedMs}/${options.timeout}). Check checkpoint/trace and current state before resuming. Skip completed items. Never replay uncertain writes. If a loop or wait timed out, avoid long ops.wait({stableMs}) inside loops: split the script, use mode="page" for single-page DOM reads, or use webpage_wait outside.`,
         'BROWSER_EXECUTE_BUDGET_EXCEEDED',
       )
     }
@@ -126,7 +126,7 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
     async function handle(raw: string) {
       if (failed || controller.signal.aborted) return
       const msg = JSON.parse(raw)
-      if (!msg) throw new BrowserError('Invalid script or output limit exceeded', 'BROWSER_EXECUTE_SCRIPT_ERROR')
+      if (!msg) throw new BrowserError('Invalid script or output limit exceeded. Return only needed fields as compact JSON; use result_id+offset for large cached results, or mode="page" for single-page DOM reads.', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       merge(msg.logs)
       progress.checkpoint = msg.checkpoint
       options.assertHeld()

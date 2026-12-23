@@ -13,6 +13,7 @@ interface LoaderOutput {
   loaded: string[]
   already_visible: string[]
   visible: string[]
+  help?: string[]
 }
 
 const LOADER_OUTPUT_SCHEMA = {
@@ -22,6 +23,7 @@ const LOADER_OUTPUT_SCHEMA = {
     loaded: { type: 'array', required: true, items: { type: 'string' } },
     already_visible: { type: 'array', required: true, items: { type: 'string' } },
     visible: { type: 'array', required: true, items: { type: 'string' } },
+    help: { type: 'array', items: { type: 'string' } },
   },
 } as const
 
@@ -35,8 +37,27 @@ const LOADABLE_PURPOSE: Readonly<Record<string, string>> = Object.freeze({
   webpage_download: '({session_id, action:"listen"|"status"|"cancel"|"reveal"|"save_link", task_id?, url?}) — arm or save a browser download; not the video downloader',
 })
 
+const TOOL_HELP: Readonly<Record<string, string>> = Object.freeze({
+  ...LOADABLE_PURPOSE,
+  webpage_navigate: '({session_id?, url?, history?:"back"|"forward"|"reload", new_tab?, observe?, view?:"outline"|"content", section?, intent?}) — open/reuse/navigate; observe=true adds first-screen preview; view="content" is read-only text; no wait_ms (use webpage_wait).',
+  webpage_snapshot: '({session_id, max_lines?, region_ref?, region_viewport?, region_tail?, region_box?, incremental?, full?, geometry?, view?:"outline"|"content", section?, read?:{observation_id?,offset?,limit?}}) — outline/refs or content; read pages cached text without a browser call; view="content" conflicts with region/geometry fields.',
+  webpage_mouse: '({session_id, action:"click"|"hover"|"drag"|"hold"|"scroll", ref?, to_ref?, delta_x?, delta_y?, button?, click_count?, duration_ms?, observe?, wait_text?, timeout_ms?, region_ref?}) — trusted pointer input; observe/wait_text only for click/hover/drag/hold; scroll has no observe.',
+  webpage_touch: '({session_id, action:"tap"|"long_press"|"swipe", ref?, to_ref?, delta_x?, delta_y?, duration_ms?, observe?, wait_text?, timeout_ms?, region_ref?}) — trusted touch input.',
+  webpage_input: '({session_id, action:"fill"|"select"|"press"|"compose", ref, value?, key?, steps?, cancel?, observe?, wait_text?, timeout_ms?, region_ref?}) — type/select/key; compose uses IME steps.',
+  webpage_wait: '({session_id, time_ms|text|ref|url|until, timeout_ms?, ref_state?, frame_id?, region_ref?, region_tail?}) — wait and observe; no observe field; fixed delay uses time_ms.',
+  webpage_execute: '({session_id, code?, mode?:"page"|"script", max_ops? (script only), result_id?, offset?, limit?, export_as?, ref?, frame_id?, timeout_ms?, help?}) — page DOM reads or script loops; result_id+offset/limit pages cached JSON; return plain JSON.',
+  webpage_tabs: '({action:"list"|"claim"|"release"|"handoff"|"activate"|"close"|"records", session_id?, session_ids?, scope?, handoff_code?, lod?, query?, intent?, limit?, offset?, result_id?, artifact_id?, artifactId?}) — manage owned tabs; close session_ids at task end.',
+  webpage_tools: '({tools:[...], help?:true}) — load extra tools by name, or pass help:true to print compact parameter hints without loading.',
+})
+
 function formatLoaderOutput(value: LoaderOutput): string {
   const lines: string[] = []
+  if (value.help !== undefined) {
+    lines.push('Compact parameter help (nothing was loaded):')
+    for (const entry of value.help) lines.push(`- ${entry}`)
+    lines.push(`Visible webpage tools now: ${value.visible.join(', ')}.`)
+    return lines.join('\n')
+  }
   if (value.loaded.length > 0) {
     lines.push(`Loaded ${value.loaded.join(', ')} — callable from your next request.`)
     for (const name of value.loaded) {
@@ -58,17 +79,20 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
   ctx.tools.register(defineTool({
     name: WEBPAGE_LOADER_TOOL,
     description:
-      'Load extra webpage tools by name: webpage_find, webpage_element, webpage_screenshot, webpage_debug, webpage_dialog, webpage_upload, webpage_download.',
+      'Load extra webpage tools by name: webpage_find, webpage_element, webpage_screenshot, webpage_debug, webpage_dialog, webpage_upload, webpage_download. help=true prints compact parameter hints for any webpage_* tool without loading.',
     parameters: {
       tools: {
         type: 'array',
         required: true,
-        description: `Tool names to load (${WEBPAGE_LOADABLE_TOOLS.join(', ')}).`,
+        description: `Names (${WEBPAGE_LOADABLE_TOOLS.join(', ')}).`,
         items: { type: 'string' },
+      },
+      help: {
+        type: 'boolean',
+        description: '只看提示，不加载。',
       },
       session_id: {
         type: 'string',
-        description: '可选，忽略。',
       },
     },
     output: {
@@ -78,6 +102,22 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
     timeoutMs: BROWSER_OBSERVE_TIMEOUT_MS,
     async execute(args, exec) {
       const requested = Array.isArray(args.tools) ? args.tools.map(entry => String(entry)) : []
+      if (args.help === true) {
+        const unknown = requested.filter(name => TOOL_HELP[name] === undefined)
+        if (unknown.length > 0) {
+          throw new BrowserError(
+            `webpage_tools help 只认识 webpage_* 工具名；不认识 ${unknown.map(n => `"${n}"`).join(', ')}。本次未加载任何工具。`,
+            'BROWSER_INVALID_PARAMS',
+            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
+          )
+        }
+        return {
+          loaded: [],
+          already_visible: [],
+          visible: [...disclosure.visible(exec.agent)],
+          help: requested.map(name => `${name}: ${TOOL_HELP[name]}`),
+        }
+      }
       const rejected = rejectedLoadNames(requested, disclosure.visible(exec.agent))
       if (rejected.length > 0) {
         throw new BrowserError(
@@ -93,7 +133,7 @@ export function registerToolLoader(ctx: Context, disclosure: ToolDisclosure): vo
       }
     },
     presentCall: args => observeCall(
-      `Load webpage tools: ${Array.isArray(args.tools) ? args.tools.join(', ') : ''}`,
+      `${args.help === true ? 'Show webpage tool help' : 'Load webpage tools'}: ${Array.isArray(args.tools) ? args.tools.join(', ') : ''}`,
       'read',
       args.tools,
     ),

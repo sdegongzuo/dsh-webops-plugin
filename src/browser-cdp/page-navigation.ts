@@ -162,9 +162,8 @@ export class PageNavigation {
         }
         if (transientNetwork(result.errorText)) {
           throw new BrowserError(
-            `navigation to ${url} still failed after one automatic retry: ${result.errorText} (transient network change; you may retry this navigation once later)`,
+            `navigation to ${url} failed after one automatic retry: ${result.errorText} (transient network change; the page may have changed — re-observe before retrying)`,
             'BROWSER_NAVIGATION_FAILED',
-            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry' },
           )
         }
         throw new BrowserError(`navigation to ${url} failed: ${result.errorText}`, 'BROWSER_NAVIGATION_FAILED')
