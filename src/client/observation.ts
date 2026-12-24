@@ -112,6 +112,21 @@ const SESSION_ID_PATTERN = /session_id=([^\s),]+)/
 
 const EPOCH_TAIL = /, ref epoch (\d+)\)?\.?$/
 
+// 首屏观察回执在固定前言之后才给出 URL/title/session_id；只跳过固定前言，
+// 避免把不可信页面正文当作回执头解析。
+const NAVIGATION_PREAMBLE = new Set([
+  '',
+  'First-screen observation after navigation:',
+  'Use visible facts and current refs here directly when sufficient. Read again only for missing evidence or changes, and verify writes.',
+])
+
+function receiptHeaderLines(lines: readonly string[]): string[] {
+  if (!/^http_status=\d+$/.test(lines[0] ?? '')) return lines.slice(0, 3)
+  let index = 1
+  while (index < lines.length && NAVIGATION_PREAMBLE.has(lines[index] ?? '')) index += 1
+  return lines.slice(index, index + 3)
+}
+
 function parseAtPayload(payload: string): { url: string; title: string | undefined; epoch: number | undefined } | undefined {
   const epochMatch = EPOCH_TAIL.exec(payload)
   const epoch = epochMatch === null ? undefined : Number(epochMatch[1])
@@ -126,12 +141,13 @@ function parseAtPayload(payload: string): { url: string; title: string | undefin
 // 只解析行首锚定的工具回执头；页面正文不可信，不能让它伪造 session_id / url / title。
 export function observedPage(call: BrowserCall): PageObservation | undefined {
   if (!call.settled || call.isError || call.resultText === '') return undefined
-  const firstLine = call.resultText.slice(0, call.resultText.indexOf('\n') === -1 ? undefined : call.resultText.indexOf('\n'))
+  const allLines = call.resultText.split('\n')
+  const firstLine = allLines[0] ?? ''
   switch (call.toolName) {
     case 'webpage_open':
     case 'webpage_navigate':
     case 'webpage_snapshot': {
-      const lines = call.resultText.split('\n', 3)
+      const lines = receiptHeaderLines(allLines)
       const url = lines[0] ?? ''
       if (!/^https?:\/\/\S+$/.test(url)) return undefined
       let title: string | undefined
@@ -204,8 +220,13 @@ export function callFromBlock(block: unknown, toolName: string): BrowserCall {
 }
 
 export function browserCallsFrom(chatSnapshot: unknown): readonly BrowserCall[] {
-  const legacy = asRecord(asRecord(chatSnapshot)?.legacy)
-  if (legacy === undefined) return []
+  const root = asRecord(chatSnapshot)
+  if (root === undefined) return []
+  // DSH 0.4+ 的 useTrajectory 快照直接给出 eventNodes/runningCalls；旧版 useChat 放在 legacy 下。
+  const legacy = asRecord(root.legacy)
+  const nodes = legacy?.nodes ?? root.eventNodes
+  const runningCalls = legacy?.runningCalls ?? root.runningCalls
+  if (nodes === undefined && runningCalls === undefined) return []
   const calls: BrowserCall[] = []
   const visited = new WeakSet<object>()
   const callIndices = new Map<string, number>()
@@ -243,10 +264,10 @@ export function browserCallsFrom(chatSnapshot: unknown): readonly BrowserCall[] 
     for (const child of asArray(record.subCalls)) visit(child, ptcBatchIndex)
   }
 
-  for (const node of asArray(legacy.nodes)) {
+  for (const node of asArray(nodes)) {
     if (asRecord(node)?.kind === 'tool-result') visit(node)
   }
-  for (const node of asArray(legacy.runningCalls)) visit(node)
+  for (const node of asArray(runningCalls)) visit(node)
   return calls
 }
 

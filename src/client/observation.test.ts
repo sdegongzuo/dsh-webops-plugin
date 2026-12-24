@@ -20,6 +20,10 @@ function snapshot(nodes: readonly unknown[], runningCalls: readonly unknown[] = 
   return { legacy: { nodes, runningCalls } }
 }
 
+function trajectorySnapshot(nodes: readonly unknown[], runningCalls: readonly unknown[] = []): unknown {
+  return { eventNodes: nodes, runningCalls }
+}
+
 function call(partial: Partial<BrowserCall> & Pick<BrowserCall, 'toolName'>): BrowserCall {
   return {
     callId: 'c', settled: true, isError: false, argsRaw: '', resultText: '', image: undefined,
@@ -168,11 +172,27 @@ describe('browserCallsFrom', () => {
     expect(browserCallsFrom({})).toEqual([])
     expect(browserCallsFrom({ legacy: 'nope' })).toEqual([])
     expect(browserCallsFrom({ legacy: { nodes: 'nope' } })).toEqual([])
+    expect(browserCallsFrom({ eventNodes: 'nope' })).toEqual([])
   })
 
   it('缺字段时按缺省值收窄，不抛错', () => {
     const calls = browserCallsFrom(snapshot([{ kind: 'tool-result', callId: 7, call: { name: 'webpage_open', argsRaw: 1 } }]))
     expect(calls).toEqual([{ callId: '', toolName: 'webpage_open', settled: true, isError: false, argsRaw: '', resultText: '', image: undefined }])
+  })
+
+  it('兼容 DSH 0.4+ 的 TrajectorySnapshot（eventNodes + runningCalls），含 PTC 子调用', () => {
+    const argsRaw = '{"url":"https://trajectory.test"}'
+    const resultText = receipt('https://trajectory.test', '轨迹页', 't1')
+    const calls = browserCallsFrom(trajectorySnapshot(
+      [{ ...settled('run_code', '{}'), subCalls: [settled('webpage_navigate', argsRaw, [{ type: 'text', text: resultText }])] }],
+      [running('webpage_snapshot', '{"session_id":"t1"}')],
+    ))
+    expect(calls).toEqual([
+      call({ ptcBatchIndex: 1, callId: 'call-webpage_navigate', toolName: 'webpage_navigate', argsRaw, resultText }),
+      call({ callId: 'live-webpage_snapshot', toolName: 'webpage_snapshot', settled: false, argsRaw: '{"session_id":"t1"}' }),
+    ])
+    expect(observeBrowser(calls)).toMatchObject({ calls: 2, running: true, url: 'https://trajectory.test', title: '轨迹页' })
+    expect(visitedPages(calls)).toEqual([{ url: 'https://trajectory.test', title: '轨迹页', sessionId: 't1', order: 0, ok: true }])
   })
 })
 
@@ -499,6 +519,27 @@ describe('observeBrowser', () => {
       ])
       expect(observation.title, title).toBe(title)
     }
+  })
+
+  it('带首屏观察前言的 navigate 回执能取到 URL、标题与 session_id', () => {
+    const resultText = [
+      'http_status=200',
+      '',
+      'First-screen observation after navigation:',
+      'Use visible facts and current refs here directly when sufficient. Read again only for missing evidence or changes, and verify writes.',
+      'https://quotes.toscrape.com/js/page/1/',
+      'title: Quotes to Scrape',
+      'session_id=t1 (ref epoch 0)',
+      '',
+      '(UNTRUSTED ...)',
+    ].join('\n')
+    const observation = observeBrowser([
+      call({ toolName: 'webpage_navigate', argsRaw: '{"url":"https://quotes.toscrape.com/js/page/1/"}', resultText }),
+    ])
+    expect(observation).toMatchObject({ url: 'https://quotes.toscrape.com/js/page/1/', title: 'Quotes to Scrape', sessionId: 't1' })
+    expect(visitedPages([call({ toolName: 'webpage_navigate', argsRaw: '{"url":"https://quotes.toscrape.com/js/page/1/"}', resultText })])).toEqual([
+      { url: 'https://quotes.toscrape.com/js/page/1/', title: 'Quotes to Scrape', sessionId: 't1', order: 0, ok: true },
+    ])
   })
 })
 

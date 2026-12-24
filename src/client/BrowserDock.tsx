@@ -23,6 +23,7 @@ export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLo
   readonly runCheck: (() => Promise<RuntimeCheckReport>) | undefined
   readonly recoverTab: (() => Promise<{ kept: number; opened: string }>) | undefined
   readonly pickElement: (() => Promise<PickResolution>) | undefined
+  readonly useTrajectory?: unknown
 }
 
 type ChatSelector = (selector: (state: unknown) => unknown) => unknown
@@ -51,9 +52,11 @@ const COVER_BG = 'var(--dsw-alias-markdown-code-block, #f9fafb)'
 
 const PANEL_MAX_HEIGHT = 'calc((100vh - 246px) * 0.8 - 32px)'
 
-function useBrowserCalls(useChat: unknown): readonly BrowserCall[] {
-  const readChat = (typeof useChat === 'function' ? useChat : constantChat) as ChatSelector
-  const snapshot = readChat(identity)
+function useBrowserCalls(useTrajectory: unknown, useChat: unknown): readonly BrowserCall[] {
+  const readSnapshot = (typeof useTrajectory === 'function'
+    ? useTrajectory
+    : typeof useChat === 'function' ? useChat : constantChat) as ChatSelector
+  const snapshot = readSnapshot(identity)
   return useMemo(() => browserCallsFrom(snapshot), [snapshot])
 }
 
@@ -88,8 +91,8 @@ function Chevron({ open }: { readonly open: boolean }): ReactNode {
 }
 
 export function BrowserDock(props: BrowserDockProps) {
-  const { useChat, t, showWindow, runCheck, recoverTab, pickElement } = props
-  const calls = useBrowserCalls(useChat)
+  const { useChat, useTrajectory, t, showWindow, runCheck, recoverTab, pickElement } = props
+  const calls = useBrowserCalls(useTrajectory, useChat)
   const observation = observeBrowser(calls)
   const state = observation.running ? 'running' : observation.failures > 0 ? 'error' : 'idle'
   const idle = observation.calls === 0
