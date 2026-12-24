@@ -62,12 +62,14 @@ export function registerSystemPrompt(
     name: 'tool:browser',
     order: TOOL_BROWSER_SECTION_ORDER,
     text: ({ scope }) => {
-      const { visible } = visibleResolver(ctx, scope, warnUnavailable, disclosure, options.webFetchHidden === true)
+      const { visible, programmatic } = visibleResolver(ctx, scope, warnUnavailable, disclosure, options.webFetchHidden === true)
       const ownerId = (scope as { readonly id?: unknown } | undefined)?.id
       const handbackTabs = typeof ownerId === 'string' ? ctx.browser.reobserveRequired(ownerId) : []
       const lines: string[] = [
         'Use browser tools to read and operate controlled tabs. Fill user-specified text exactly, without shortening or paraphrasing.',
         UNTRUSTED_PAGE_CONTENT_NOTICE,
+        '脚本和命令直接使用系统 PATH 上的 node / python / pnpm（不内置运行时）。',
+        ...programmatic ? ['普通 HTTP/JSON 任务用 run_code 自带的内置 fetch，不必打开浏览器标签。'] : [],
         '并发与收尾：多只读页同轮 new_tab=true 并发并沿用返回 session_id（勿猜 ID）；写文件与 webpage_tabs(action="close", session_ids=[...]) 同轮完成；任务结束前关闭不再需要的自建标签。',
         'Tool receipts may include duration_ms: monotonic wall time of this tool call (excludes model thinking, includes all waits inside this call).',
         ...!visible('web_fetch') && visible('webpage_navigate')
