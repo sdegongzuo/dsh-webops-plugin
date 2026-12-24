@@ -6,6 +6,7 @@ import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { expect, it } from 'vitest'
 import { registerExecute } from './diagnostics.ts'
+import { expandCompactTables } from './execute-compact.ts'
 
 const SESSION_ID = 's1'
 const OWNER = 'diagnostics-test-owner'
@@ -171,7 +172,8 @@ it('screenshot、waitForDownload 与 network.getBody(saveAs) 的落盘都进入 
     expect(readFileSync(records[2]!.path, 'utf8')).toBe('{"ok":true}')
     const bodyValue = output.value as { truncated?: boolean; artifact?: ArtifactRecord }
     expect(bodyValue.truncated).toBe(false)
-    expect(bodyValue.artifact).toEqual(records[2])
+    // AC-05：展示层纯 artifact 描述对象替换为 { artifact_ref, bytes }，完整路径/sha256 仍在 artifacts 与缓存原对象中。
+    expect(bodyValue.artifact).toEqual({ artifact_ref: 'body.json', bytes: records[2]!.bytes })
     expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
     expect(output.trace).toHaveLength(5)
     const text = renderOutputText(fixture.tool, output)
@@ -243,17 +245,22 @@ it('首包 result_id 的文本回执附一行可抄的缓存查询示例', async
   try {
     const rows = Array.from({ length: 400 }, (_, id) => ({ id, text: '🌍"\\'.repeat(30) }))
     fixture.setExecuteValue(rows)
-    const output = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, exec()) as unknown as ExecuteView
+    const mcpBudgetExec = { ...exec(), maxInlineChars: 6_900 } as unknown as ToolRunContext
+    const output = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return rows;' }, mcpBudgetExec) as unknown as ExecuteView
     expect(output.result_id).toBeTruthy()
     expect(output.folded).toBe(true)
     expect(output.value).toBeUndefined()
     expect(output.preview).toBeInstanceOf(Array)
-    expect(output.query_hint).toBe('data.slice(0, 10)')
+    expect(output.query_hint).toMatch(/^data\.slice\(0, \d+\)$/u)
+    // AC-07：按预算生成的 query_hint 直接执行一次 mode="query"，不得触发二次折叠。
+    const firstChunk = await fixture.tool.execute({ session_id: SESSION_ID, result_id: output.result_id, code: output.query_hint }, { ...exec(), maxInlineChars: 6_900 } as unknown as ToolRunContext) as unknown as ExecuteView
+    expect(firstChunk.folded).not.toBe(true)
+    expect(firstChunk.result_state).toBe('inline')
     expect(output).not.toHaveProperty('artifacts')
     expect(validateJsonSchemaValue(fixture.tool.output.schema, output)).toEqual([])
     const text = renderOutputText(fixture.tool, output)
     expect(text).toContain(`result_id=${String(output.result_id)}`)
-    expect(text).toContain(`Query cached data: webpage_execute({ session_id: "${SESSION_ID}", result_id: "${String(output.result_id)}", code: "data.slice(0, 10)" })`)
+    expect(text).toContain(`Query cached data: webpage_execute({ session_id: "${SESSION_ID}", result_id: "${String(output.result_id)}", code: ${JSON.stringify(output.query_hint)} })`)
     expect(text).not.toContain(TIP)
   } finally { fixture.release() }
 })
@@ -366,7 +373,8 @@ it('result_id+code 查询路径使用更小的外壳预留，避免 ~6.3K 查询
     ) as unknown as ExecuteView
     expect(queried.folded).toBeUndefined()
     expect(queried.result_state).toBe('inline')
-    expect((queried.value as unknown[]).length).toBe(33)
+    // AC-06：紧凑列式表可逆还原为原 33 条数组（零字段丢失）。
+    expect(expandCompactTables(queried.value)).toEqual(Array.from({ length: 33 }, (_, id) => ({ id, text: 'a'.repeat(180) })))
   } finally { fixture.release() }
 })
 
@@ -450,7 +458,7 @@ it('mode=script 在 6,900 渠道预算下可内联 ~6,200 字符结果（overhea
     ) as unknown as ExecuteView
     expect(res.folded).toBeUndefined()
     expect(res.result_state).toBe('inline')
-    expect((res.value as unknown[]).length).toBe(31)
+    expect(expandCompactTables(res.value)).toEqual(Array.from({ length: 31 }, (_, id) => ({ id, text: 'a'.repeat(180) })))
   } finally { fixture.release() }
 })
 

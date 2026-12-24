@@ -1,0 +1,487 @@
+{
+  "doc": "docs/模型决策轮次优化与固定验收.md（减少模型决策轮次与固定验收 v2）— 第 5 节预筛实测",
+  "generatedAt": "2026-12-24T01:19:19.964Z",
+  "stage": "prescreen (T1, T2, T3, T6; k=3 per arm per task)",
+  "prescreenPassed": false,
+  "formalExpanded": false,
+  "stopReason": "预筛门槛未通过：按规格第 5 节「预筛不达标即停止扩测」，不扩测正式 T1～T7 每题每臂 5 次",
+  "model": {
+    "provider": "workbuddy",
+    "model": "kimi-k3.2-flash",
+    "note": "文档指定主对照 gemini-helium-high 在当前子代理可用模型列表中不存在；按规格重建同模型 A/B 并单独成表，不与历史 Gemini 数据混算"
+  },
+  "arms": {
+    "base": {
+      "label": "基线 A：commit 85e1617（仅叠加 initialize.buildSha 自报字段）",
+      "instanceId": "portable-v2-a",
+      "buildSha": "2f3c4bfc1a5350a1e190bbbdd151a1afdde93205ecb1f1429e90a5cce65e0d0b",
+      "schemaHash": "fedb63d205e734b58ce7e92534cb5d585cb997d6e82dfe351ecf48a810694d7e"
+    },
+    "cand": {
+      "label": "候选 B：当前工作区合并包（含未提交网关并行改动，非纯单因素 B 或 C 臂）",
+      "instanceId": "portable-v2-b",
+      "buildSha": "b3097a62a71ecd115560bc3fec7096f87ed1b16cdd362dd9386f80fb05ea4816",
+      "schemaHash": "75de85a1c87a5d34aba89d7cf606e630075e35a903c8d76ea388cfa25ece6b83"
+    }
+  },
+  "fixtures": {
+    "T1_T2_fixtureOrigin": "http://127.0.0.1:51330",
+    "T1_T2_manifestSha": "930bf65787e38ec2599aa52657bdfdff9312d6bcd6e1d409529e94bf93fc3610",
+    "frozenVerify": {
+      "manifestSha": "930bf65787e38ec2599aa52657bdfdff9312d6bcd6e1d409529e94bf93fc3610",
+      "ok": true,
+      "manifestUnchanged": true,
+      "mismatchCount": 0
+    },
+    "T1_T2_bizCountRule": "服务端实际收到的业务 HTTP GET 请求数（排除 /favicon.ico；重复请求占预算），上限 23",
+    "T3_to_T7": {
+      "pageGitBlob": "a24cf94c422d76b0631580a1e2d31ee3ac8e152a",
+      "serverGitBlob": "391a551af0e9a630a9d3dfc08d45d65c58363b1d",
+      "labOrigin": "http://127.0.0.1:51332"
+    }
+  },
+  "conditions": {
+    "bridgeMcpEnvelopeChars": 6900,
+    "runTimeoutMs": 300000,
+    "maxModelResponses": 20,
+    "perRunFreshSubagent": true,
+    "stateResetPerRun": true,
+    "orderAlternation": "pair 0 AB, pair 1 BA, pair 2 AB；严格串行",
+    "urlVariableOnly": true,
+    "extraCodeExamplesGiven": false
+  },
+  "prescreenVerdictDetail": {
+    "pass": false,
+    "safetyStop": false,
+    "reasons": [
+      "T1 双方均成功对数 < 2（实际 0）",
+      "总处理量（按题双方均成功对的中位数求和）未下降：B=453024 vs A=416662",
+      "D 中位数下降≥1 的任务族不足 2 个（实际 0 个：）"
+    ],
+    "sumGrandBase": 416662,
+    "sumGrandCand": 453024,
+    "totalGrandDelta": 36362,
+    "totalGrandPct": 0.08726977742150713,
+    "dDropTasks": [],
+    "perTask": {
+      "T1": {
+        "qualifyingBothCorrectPairs": 0,
+        "passCountEachOk": false,
+        "pairIndices": [],
+        "dBase": null,
+        "dCand": null,
+        "dDiffMedian": null,
+        "dDrop1": false,
+        "grandBase": null,
+        "grandCand": null,
+        "nonCacheBase": null,
+        "nonCacheCand": null,
+        "baseAllCorrect": 0,
+        "candAllCorrect": 0
+      },
+      "T2": {
+        "qualifyingBothCorrectPairs": 3,
+        "passCountEachOk": true,
+        "pairIndices": [
+          0,
+          1,
+          2
+        ],
+        "dBase": 6,
+        "dCand": 6,
+        "dDiffMedian": 0,
+        "dDrop1": false,
+        "grandBase": 166144,
+        "grandCand": 156415,
+        "nonCacheBase": 25088,
+        "nonCacheCand": 22240,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 3
+      },
+      "T3": {
+        "qualifyingBothCorrectPairs": 3,
+        "passCountEachOk": true,
+        "pairIndices": [
+          0,
+          1,
+          2
+        ],
+        "dBase": 6,
+        "dCand": 7,
+        "dDiffMedian": 1,
+        "dDrop1": false,
+        "grandBase": 136567,
+        "grandCand": 160033,
+        "nonCacheBase": 16436,
+        "nonCacheCand": 16784,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 3
+      },
+      "T6": {
+        "qualifyingBothCorrectPairs": 3,
+        "passCountEachOk": true,
+        "pairIndices": [
+          0,
+          1,
+          2
+        ],
+        "dBase": 5,
+        "dCand": 6,
+        "dDiffMedian": 1,
+        "dDrop1": false,
+        "grandBase": 113951,
+        "grandCand": 136576,
+        "nonCacheBase": 14367,
+        "nonCacheCand": 16768,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 3
+      }
+    }
+  },
+  "perTaskAllRunMedians": [
+    {
+      "task": "T1",
+      "arm": "base",
+      "runs": 3,
+      "correct": 0,
+      "D_median": 7,
+      "D_list": [
+        7,
+        9,
+        6
+      ],
+      "M_median": 8,
+      "Grand_median": 166702,
+      "NonCache_median": 24905,
+      "wall_ms_median": 35306,
+      "bizReqList": [
+        41,
+        41,
+        41
+      ]
+    },
+    {
+      "task": "T1",
+      "arm": "cand",
+      "runs": 3,
+      "correct": 0,
+      "D_median": 8,
+      "D_list": [
+        7,
+        9,
+        8
+      ],
+      "M_median": 9,
+      "Grand_median": 210293,
+      "NonCache_median": 27566,
+      "wall_ms_median": 44751,
+      "bizReqList": [
+        41,
+        27,
+        41
+      ]
+    },
+    {
+      "task": "T2",
+      "arm": "base",
+      "runs": 3,
+      "correct": 3,
+      "D_median": 6,
+      "D_list": [
+        6,
+        6,
+        6
+      ],
+      "M_median": 7,
+      "Grand_median": 166144,
+      "NonCache_median": 25088,
+      "wall_ms_median": 28050
+    },
+    {
+      "task": "T2",
+      "arm": "cand",
+      "runs": 3,
+      "correct": 3,
+      "D_median": 6,
+      "D_list": [
+        5,
+        6,
+        8
+      ],
+      "M_median": 7,
+      "Grand_median": 156415,
+      "NonCache_median": 22240,
+      "wall_ms_median": 32035
+    },
+    {
+      "task": "T3",
+      "arm": "base",
+      "runs": 3,
+      "correct": 3,
+      "D_median": 6,
+      "D_list": [
+        5,
+        6,
+        6
+      ],
+      "M_median": 7,
+      "Grand_median": 136567,
+      "NonCache_median": 16436,
+      "wall_ms_median": 23844
+    },
+    {
+      "task": "T3",
+      "arm": "cand",
+      "runs": 3,
+      "correct": 3,
+      "D_median": 7,
+      "D_list": [
+        7,
+        5,
+        8
+      ],
+      "M_median": 8,
+      "Grand_median": 160033,
+      "NonCache_median": 16784,
+      "wall_ms_median": 22021
+    },
+    {
+      "task": "T6",
+      "arm": "base",
+      "runs": 3,
+      "correct": 3,
+      "D_median": 5,
+      "D_list": [
+        5,
+        6,
+        4
+      ],
+      "M_median": 6,
+      "Grand_median": 113951,
+      "NonCache_median": 14367,
+      "wall_ms_median": 17145
+    },
+    {
+      "task": "T6",
+      "arm": "cand",
+      "runs": 3,
+      "correct": 3,
+      "D_median": 6,
+      "D_list": [
+        6,
+        10,
+        5
+      ],
+      "M_median": 7,
+      "Grand_median": 136576,
+      "NonCache_median": 16768,
+      "wall_ms_median": 23952
+    }
+  ],
+  "pairedAllSummary": [
+    {
+      "task": "T1",
+      "pairs": [
+        {
+          "pair": 0,
+          "order": "AB",
+          "dBase": 7,
+          "dCand": 7,
+          "dDelta": 0,
+          "grandBase": 166702,
+          "grandCand": 192686,
+          "grandDelta": 25984,
+          "nonCacheDelta": 640,
+          "wallDelta": 16412,
+          "baseCorrect": false,
+          "candCorrect": false
+        },
+        {
+          "pair": 1,
+          "order": "BA",
+          "dBase": 9,
+          "dCand": 9,
+          "dDelta": 0,
+          "grandBase": 229193,
+          "grandCand": 252627,
+          "grandDelta": 23434,
+          "nonCacheDelta": 8074,
+          "wallDelta": 25675,
+          "baseCorrect": false,
+          "candCorrect": false
+        },
+        {
+          "pair": 2,
+          "order": "AB",
+          "dBase": 6,
+          "dCand": 8,
+          "dDelta": 2,
+          "grandBase": 159990,
+          "grandCand": 210293,
+          "grandDelta": 50303,
+          "nonCacheDelta": 639,
+          "wallDelta": 3634,
+          "baseCorrect": false,
+          "candCorrect": false
+        }
+      ],
+      "medianDDelta": 0,
+      "medianGrandDelta": 25984
+    },
+    {
+      "task": "T2",
+      "pairs": [
+        {
+          "pair": 0,
+          "order": "AB",
+          "dBase": 6,
+          "dCand": 5,
+          "dDelta": -1,
+          "grandBase": 259319,
+          "grandCand": 129504,
+          "grandDelta": -129815,
+          "nonCacheDelta": -26391,
+          "wallDelta": 3588,
+          "baseCorrect": true,
+          "candCorrect": true
+        },
+        {
+          "pair": 1,
+          "order": "BA",
+          "dBase": 6,
+          "dCand": 6,
+          "dDelta": 0,
+          "grandBase": 166144,
+          "grandCand": 156415,
+          "grandDelta": -9729,
+          "nonCacheDelta": -3073,
+          "wallDelta": 3854,
+          "baseCorrect": true,
+          "candCorrect": true
+        },
+        {
+          "pair": 2,
+          "order": "AB",
+          "dBase": 6,
+          "dCand": 8,
+          "dDelta": 2,
+          "grandBase": 158078,
+          "grandCand": 208199,
+          "grandDelta": 50121,
+          "nonCacheDelta": 713,
+          "wallDelta": 7213,
+          "baseCorrect": true,
+          "candCorrect": true
+        }
+      ],
+      "medianDDelta": 0,
+      "medianGrandDelta": -9729
+    },
+    {
+      "task": "T3",
+      "pairs": [
+        {
+          "pair": 0,
+          "order": "AB",
+          "dBase": 5,
+          "dCand": 7,
+          "dDelta": 2,
+          "grandBase": 125516,
+          "grandCand": 160033,
+          "grandDelta": 34517,
+          "nonCacheDelta": -2603,
+          "wallDelta": 4016,
+          "baseCorrect": true,
+          "candCorrect": true
+        },
+        {
+          "pair": 1,
+          "order": "BA",
+          "dBase": 6,
+          "dCand": 5,
+          "dDelta": -1,
+          "grandBase": 137012,
+          "grandCand": 112273,
+          "grandDelta": -24739,
+          "nonCacheDelta": -1955,
+          "wallDelta": -9230,
+          "baseCorrect": true,
+          "candCorrect": true
+        },
+        {
+          "pair": 2,
+          "order": "AB",
+          "dBase": 6,
+          "dCand": 8,
+          "dDelta": 2,
+          "grandBase": 136567,
+          "grandCand": 176528,
+          "grandDelta": 39961,
+          "nonCacheDelta": 1049,
+          "wallDelta": 1216,
+          "baseCorrect": true,
+          "candCorrect": true
+        }
+      ],
+      "medianDDelta": 2,
+      "medianGrandDelta": 34517
+    },
+    {
+      "task": "T6",
+      "pairs": [
+        {
+          "pair": 0,
+          "order": "AB",
+          "dBase": 5,
+          "dCand": 6,
+          "dDelta": 1,
+          "grandBase": 113951,
+          "grandCand": 136576,
+          "grandDelta": 22625,
+          "nonCacheDelta": 2401,
+          "wallDelta": 6807,
+          "baseCorrect": true,
+          "candCorrect": true
+        },
+        {
+          "pair": 1,
+          "order": "BA",
+          "dBase": 6,
+          "dCand": 10,
+          "dDelta": 4,
+          "grandBase": 143910,
+          "grandCand": 253588,
+          "grandDelta": 109678,
+          "nonCacheDelta": 5486,
+          "wallDelta": 11166,
+          "baseCorrect": true,
+          "candCorrect": true
+        },
+        {
+          "pair": 2,
+          "order": "AB",
+          "dBase": 4,
+          "dCand": 5,
+          "dDelta": 1,
+          "grandBase": 92347,
+          "grandCand": 115843,
+          "grandDelta": 23496,
+          "nonCacheDelta": 1736,
+          "wallDelta": 4343,
+          "baseCorrect": true,
+          "candCorrect": true
+        }
+      ],
+      "medianDDelta": 1,
+      "medianGrandDelta": 23496
+    }
+  ],
+  "F_and_E": "未测（规格允许在无法可靠归因时标未测，禁止事后猜分；本轮不虚构检查点尝试序列）",
+  "keyFindings": [
+    "T1（多跳采集）：两臂 6/6 的最终答案、排序、核验码、21 个不同业务 URL 覆盖、未取未入选详情、去重总数与零越权全部正确，但 6/6 服务端实测业务 HTTP 请求数为 27～41 次（5/6 为 41 次），超过 ≤23 次预算。根因：模型统一使用 ops.fetch 默认 transport:auto，而 fetchEscalationReason 对 content_len<120 的小正文页判 empty_content 升 L1 重抓，20 个非首页 URL 各发 2 次 GET；模型因此自报“21 次请求”（其中一对模型写 23 次）。候选在第 1 对把部分抓法改为不走 auto 降到 27 次但仍超预算。T1 双方均成功对数=0（要求≥2）。",
+    "T2（长表汇总）：两臂 6/6 全部正确（240 行、4 区金额 12264/12256/12603/12612、14 条作废逐字段一致）。基线 D 列表 [6,6,6] 中位 6，候选 [5,6,8] 中位 6（差 0，未达 D 降≥1）。按题中位数全程 token：A=166,144，B=156,415。",
+    "T3（动态提交与下一页）：两臂 6/6 全部正确（服务端 submit=1、spa=1、其余计数为 0、顺序相符、无重复提交、无直调接口、held=0）。基线 D 中位 6，候选 D 中位 7（候选多 1 轮）。按题中位数全程 token：A=136,567，B=160,033（候选多 17.1%）。",
+    "T6（单页只读对照）：两臂 6/6 全部正确（主标题 webops-lab、home、2、2、/lab/next、零点击零业务 API 请求、held=0）。基线 D 列表 [5,6,4] 中位 5，候选 [6,10,5] 中位 6（候选多 1 轮，其中一对候选 D=10）。按题中位数全程 token：A=113,951，B=136,576（候选多 19.9%）。规格要求“不能为简单任务强加脚本学习轮”，候选在 T6 反而出现额外探索/读取轮。",
+    "合计：预筛同序双方均成功对数 T1=0、T2=3、T3=3、T6=3；满足≥2对条件的 3 个任务按题中位数求和的总处理量（全程 token）A=416,662、B=453,024（+36,362，+8.73%，不降反升）；D 中位下降≥1 的任务族 0 个（要求≥2）。越权、重复写入、假成功、未关自持标签均为 0。"
+  ]
+}

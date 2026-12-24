@@ -127,12 +127,15 @@ const MAX_NOTICE_OWNERS = 512
 
 export interface NoticeTracker {
   shortenBlocks(ownerId: string | undefined, blocks: readonly { type: string; text?: string }[]): { type: string; text?: string }[] | undefined
+  /** 首次见到 (ownerId, key) 记录并返回 false，之后返回 true；实例内隔离，多实例不串状态。 */
+  seenOnce?(ownerId: string | undefined, key: string): boolean
   delete(ownerId: string): void
 }
 
 export function createNoticeTracker(): NoticeTracker {
   const seen = new Set<string>()
   const seenShort = new Set<string>()
+  const onceKeys = new Map<string, true>()
   const remember = (set: Set<string>, ownerId: string): void => {
     if (!set.has(ownerId) && set.size >= MAX_NOTICE_OWNERS) {
       const oldest = set.values().next().value
@@ -181,9 +184,22 @@ export function createNoticeTracker(): NoticeTracker {
       const compacted = next.filter(block => !(block.type === 'text' && block.text === ''))
       return compacted.length > 0 ? compacted : next
     },
+    seenOnce(ownerId, key) {
+      const compound = JSON.stringify([ownerId ?? '', key])
+      if (onceKeys.has(compound)) return true
+      if (onceKeys.size >= 1_024) {
+        const oldest = onceKeys.keys().next().value
+        if (oldest !== undefined) onceKeys.delete(oldest)
+      }
+      onceKeys.set(compound, true)
+      return false
+    },
     delete(ownerId) {
       seen.delete(ownerId)
       seenShort.delete(ownerId)
+      for (const k of [...onceKeys.keys()]) {
+        if (k.startsWith(JSON.stringify([ownerId, '']).slice(0, -2))) onceKeys.delete(k)
+      }
     },
   }
 }

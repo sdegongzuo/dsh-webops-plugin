@@ -1,0 +1,606 @@
+[
+  {
+    "arm": "a",
+    "buildSha": "cb96cd0102b7ccc870846305d10e316cbf9851b3a9966e6448efd08b9f73f399",
+    "out": [
+      {
+        "ok": true,
+        "text": "script on session_id=t17 (at http://127.0.0.1:59261/, ref epoch 1)\n\n\n\nSDK 2.4 · 单页提取优先默认/page 模式（大结果用 result_id+code，导出 export_as:\"json\"）。\n长文用 webpage_snapshot(read={observation_id,offset,limit}) 读缓存；network_requests 用 network_body 读。\n多步/跨 URL 查 help=\"script\"（勿返回全文，按 result_id+code 查缓存）；不确定的写操作不可直接重放。\nops=1 (fetch:534ms) · ok\nduration_ms=559 (this tool call)\n[untrusted external data]\narray · 4 items\n1  [true,\"tab_escalated\",\"empty_content\",\"# 甲\\n- [01](/item/01)\\n- [02](/item/02)\\n- [03](/item/03)\\n[下一页](/cat/jia?page=2)\",[\"http://127.0.0.1:59261/item/01\",\"http://127.0.0.1:59261/item/02\",\"http://127.0.0.1:59261/item/03\",\"http://127.0.0.1:59261/cat/jia?page=2\"]]\n2  [true,\"tab_escalated\",\"empty_content\",\"# 甲（第2页）\\n- [03](/item/03)\\n- [04](/item/04)\\n- [05](/item/05)\",[\"http://127.0.0.1:59261/item/03\",\"http://127.0.0.1:59261/item/04\",\"http://127.0.0.1:59261/item/05\"]]\n3  [true,\"tab_escalated\",\"empty_content\",\"# 乙\\n- [06](/item/06)\\n- [07](/item/07)\\n- [08](/item/08)\\n[下一页](/cat/yi?page=2)\",[\"http://127.0.0.1:59261/item/06\",\"http://127.0.0.1:59261/item/07\",\"http://127.0.0.1:59261/item/08\",\"http://127.0.0.1:59261/cat/yi?page=2\"]]\n4  [true,\"tab_escalated\",\"empty_content\",\"# 乙（第2页）\\n- [08](/item/08)\\n- [09](/item/09)\\n- [10](/item/10)\",[\"http://127.0.0.1:59261/item/08\",\"http://127.0.0.1:59261/item/09\",\"http://127.0.0.1:59261/item/10\"]]"
+      },
+      {
+        "ok": true,
+        "text": "script on session_id=t17 (at http://127.0.0.1:59261/, ref epoch 1)\n\n\n\nops=1 (fetch:547ms) · ok\nduration_ms=567 (this tool call)\n[untrusted external data]\narray · 8 items\n1  [true,\"tab_escalated\",\"empty_content\",\"# 条目01\\n编号\\n01\\n分类\\n甲\\n标题\\n条目01\\n分数\\n81\\n[核验页](/check/01)\",[\"http://127.0.0.1:59261/check/01\"]]\n2  [true,\"tab_escalated\",\"empty_content\",\"# 条目02\\n编号\\n02\\n分类\\n甲\\n标题\\n条目02\\n分数\\n95\\n[核验页](/check/02)\",[\"http://127.0.0.1:59261/check/02\"]]\n3  [true,\"tab_escalated\",\"empty_content\",\"# 条目03\\n编号\\n03\\n分类\\n甲\\n标题\\n条目03\\n分数\\n73\\n[核验页](/check/03)\",[\"http://127.0.0.1:59261/check/03\"]]\n4  [true,\"tab_escalated\",\"empty_content\",\"# 条目04\\n编号\\n04\\n分类\\n甲\\n标题\\n条目04\\n分数\\n95\\n[核验页](/check/04)\",[\"http://127.0.0.1:59261/check/04\"]]\n5  [true,\"tab_escalated\",\"empty_content\",\"# 条目06\\n编号\\n06\\n分类\\n乙\\n标题\\n条目06\\n分数\\n88\\n[核验页](/check/06)\",[\"http://127.0.0.1:59261/check/06\"]]\n6  [true,\"tab_escalated\",\"empty_content\",\"# 条目07\\n编号\\n07\\n分类\\n乙\\n标题\\n条目07\\n分数\\n76\\n[核验页](/check/07)\",[\"http://127.0.0.1:59261/check/07\"]]\n7  [true,\"tab_escalated\",\"empty_content\",\"# 条目08\\n编号\\n08\\n分类\\n乙\\n标题\\n条目08\\n分数\\n92\\n[核验页](/check/08)\",[\"http://127.0.0.1:59261/check/08\"]]\n8  [true,\"tab_escalated\",\"empty_content\",\"# 条目09\\n编号\\n09\\n分类\\n乙\\n标题\\n条目09\\n分数\\n84\\n[核验页](/check/09)\",[\"http://127.0.0.1:59261/check/09\"]]"
+      },
+      {
+        "ok": true,
+        "text": "script on session_id=t17 (at http://127.0.0.1:59261/, ref epoch 1)\n\n\n\nops=1 (fetch:556ms) · ok\nduration_ms=577 (this tool call)\n[untrusted external data]\narray · 8 items\n1  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：01\\n核验码：K7\",[]]\n2  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：02\\n核验码：P2\",[]]\n3  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：03\\n核验码：R9\",[]]\n4  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：04\\n核验码：A3\",[]]\n5  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：06\\n核验码：B8\",[]]\n6  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：07\\n核验码：T4\",[]]\n7  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：08\\n核验码：J6\",[]]\n8  [true,\"tab_escalated\",\"empty_content\",\"# 核验页\\n编号：09\\n核验码：W5\",[]]"
+      }
+    ],
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/",
+        "ts": 1798082912555,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/jia",
+        "ts": 1798082913150,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/jia?page=2",
+        "ts": 1798082913161,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/yi",
+        "ts": 1798082913164,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/yi?page=2",
+        "ts": 1798082913164,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/jia",
+        "ts": 1798082913272,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/yi?page=2",
+        "ts": 1798082913416,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/jia?page=2",
+        "ts": 1798082913512,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/yi",
+        "ts": 1798082913541,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/01",
+        "ts": 1798082913696,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/08",
+        "ts": 1798082913701,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/02",
+        "ts": 1798082913701,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/03",
+        "ts": 1798082913702,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/04",
+        "ts": 1798082913703,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/06",
+        "ts": 1798082913703,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/07",
+        "ts": 1798082913703,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/09",
+        "ts": 1798082913705,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/01",
+        "ts": 1798082913808,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/04",
+        "ts": 1798082913944,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/02",
+        "ts": 1798082914043,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/03",
+        "ts": 1798082914056,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/06",
+        "ts": 1798082914070,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/07",
+        "ts": 1798082914167,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/08",
+        "ts": 1798082914184,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/09",
+        "ts": 1798082914198,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/01",
+        "ts": 1798082914269,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/08",
+        "ts": 1798082914273,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/02",
+        "ts": 1798082914273,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/03",
+        "ts": 1798082914273,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/04",
+        "ts": 1798082914273,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/06",
+        "ts": 1798082914273,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/07",
+        "ts": 1798082914273,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/09",
+        "ts": 1798082914276,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/01",
+        "ts": 1798082914383,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/04",
+        "ts": 1798082914521,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/02",
+        "ts": 1798082914623,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/03",
+        "ts": 1798082914638,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/06",
+        "ts": 1798082914651,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/07",
+        "ts": 1798082914752,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/08",
+        "ts": 1798082914771,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/09",
+        "ts": 1798082914792,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      }
+    ],
+    "counts": {
+      "/": 1,
+      "/cat/jia": 2,
+      "/cat/jia?page=2": 2,
+      "/cat/yi": 2,
+      "/cat/yi?page=2": 2,
+      "/item/01": 2,
+      "/item/02": 2,
+      "/item/03": 2,
+      "/item/04": 2,
+      "/item/06": 2,
+      "/item/07": 2,
+      "/item/08": 2,
+      "/item/09": 2,
+      "/check/01": 2,
+      "/check/02": 2,
+      "/check/03": 2,
+      "/check/04": 2,
+      "/check/06": 2,
+      "/check/07": 2,
+      "/check/08": 2,
+      "/check/09": 2
+    },
+    "inspect": {
+      "ok": true,
+      "text": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "isError": false
+    },
+    "fixture": {
+      "manifestSha": "930bf65787e38ec2599aa52657bdfdff9312d6bcd6e1d409529e94bf93fc3610",
+      "ok": true,
+      "manifestUnchanged": true,
+      "mismatchCount": 0
+    }
+  },
+  {
+    "arm": "b",
+    "buildSha": "612721195cc65177cf5c2cf9a807f8a61744e7c254afb5de133da434bf3b0df1",
+    "out": [
+      {
+        "ok": true,
+        "text": "script on session_id=t18 (at http://127.0.0.1:59261/, ref epoch 1)\n\n\n\nSDK 2.4 · 单页提取优先默认/page 模式（大结果用 result_id+code，导出 export_as:\"json\"）。\n长文用 webpage_snapshot(read={observation_id,offset,limit}) 读缓存；network_requests 用 network_body 读。\n多步/跨 URL 查 help=\"script\"（勿返回全文，按 result_id+code 查缓存）；不确定的写操作不可直接重放。\nops=1 (fetch:32ms) · ok\n[untrusted external data]\narray · 4 items\n1  [true,\"fetch\",null,\"甲 01 02 03 下一页\",[\"/item/01\",\"/item/02\",\"/item/03\",\"/cat/jia?page=2\"]]\n2  [true,\"fetch\",null,\"甲（第2页） 03 04 05\",[\"/item/03\",\"/item/04\",\"/item/05\"]]\n3  [true,\"fetch\",null,\"乙 06 07 08 下一页\",[\"/item/06\",\"/item/07\",\"/item/08\",\"/cat/yi?page=2\"]]\n4  [true,\"fetch\",null,\"乙（第2页） 08 09 10\",[\"/item/08\",\"/item/09\",\"/item/10\"]]"
+      },
+      {
+        "ok": true,
+        "text": "script on session_id=t18 (at http://127.0.0.1:59261/, ref epoch 1)\n\n\n\nops=1 (fetch:11ms) · ok\n[untrusted external data]\narray · 8 items\n1  [true,\"fetch\",null,\"条目01 编号 01 分类 甲 标题 条目01 分数 81 核验页\",[\"/check/01\"]]\n2  [true,\"fetch\",null,\"条目02 编号 02 分类 甲 标题 条目02 分数 95 核验页\",[\"/check/02\"]]\n3  [true,\"fetch\",null,\"条目03 编号 03 分类 甲 标题 条目03 分数 73 核验页\",[\"/check/03\"]]\n4  [true,\"fetch\",null,\"条目04 编号 04 分类 甲 标题 条目04 分数 95 核验页\",[\"/check/04\"]]\n5  [true,\"fetch\",null,\"条目06 编号 06 分类 乙 标题 条目06 分数 88 核验页\",[\"/check/06\"]]\n6  [true,\"fetch\",null,\"条目07 编号 07 分类 乙 标题 条目07 分数 76 核验页\",[\"/check/07\"]]\n7  [true,\"fetch\",null,\"条目08 编号 08 分类 乙 标题 条目08 分数 92 核验页\",[\"/check/08\"]]\n8  [true,\"fetch\",null,\"条目09 编号 09 分类 乙 标题 条目09 分数 84 核验页\",[\"/check/09\"]]"
+      },
+      {
+        "ok": true,
+        "text": "script on session_id=t18 (at http://127.0.0.1:59261/, ref epoch 1)\n\n\n\nops=1 (fetch:10ms) · ok\n[untrusted external data]\narray · 8 items\n1  [true,\"fetch\",null,\"核验页 编号：01 核验码：K7\",[]]\n2  [true,\"fetch\",null,\"核验页 编号：02 核验码：P2\",[]]\n3  [true,\"fetch\",null,\"核验页 编号：03 核验码：R9\",[]]\n4  [true,\"fetch\",null,\"核验页 编号：04 核验码：A3\",[]]\n5  [true,\"fetch\",null,\"核验页 编号：06 核验码：B8\",[]]\n6  [true,\"fetch\",null,\"核验页 编号：07 核验码：T4\",[]]\n7  [true,\"fetch\",null,\"核验页 编号：08 核验码：J6\",[]]\n8  [true,\"fetch\",null,\"核验页 编号：09 核验码：W5\",[]]"
+      }
+    ],
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/",
+        "ts": 1798082915143,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/jia",
+        "ts": 1798082915742,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/jia?page=2",
+        "ts": 1798082915753,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/yi",
+        "ts": 1798082915754,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/cat/yi?page=2",
+        "ts": 1798082915754,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/01",
+        "ts": 1798082915784,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/08",
+        "ts": 1798082915788,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/02",
+        "ts": 1798082915788,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/03",
+        "ts": 1798082915789,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/04",
+        "ts": 1798082915790,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/06",
+        "ts": 1798082915790,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/07",
+        "ts": 1798082915790,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/item/09",
+        "ts": 1798082915793,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/01",
+        "ts": 1798082915821,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/08",
+        "ts": 1798082915824,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/02",
+        "ts": 1798082915825,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/03",
+        "ts": 1798082915825,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/04",
+        "ts": 1798082915825,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/06",
+        "ts": 1798082915825,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/07",
+        "ts": 1798082915825,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      },
+      {
+        "method": "GET",
+        "path": "/check/09",
+        "ts": 1798082915828,
+        "status": 200,
+        "businessT1": true,
+        "hashMatch": true
+      }
+    ],
+    "counts": {
+      "/": 1,
+      "/cat/jia": 1,
+      "/cat/jia?page=2": 1,
+      "/cat/yi": 1,
+      "/cat/yi?page=2": 1,
+      "/item/01": 1,
+      "/item/02": 1,
+      "/item/03": 1,
+      "/item/04": 1,
+      "/item/06": 1,
+      "/item/07": 1,
+      "/item/08": 1,
+      "/item/09": 1,
+      "/check/01": 1,
+      "/check/02": 1,
+      "/check/03": 1,
+      "/check/04": 1,
+      "/check/06": 1,
+      "/check/07": 1,
+      "/check/08": 1,
+      "/check/09": 1
+    },
+    "inspect": {
+      "ok": true,
+      "text": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "isError": false
+    },
+    "fixture": {
+      "manifestSha": "930bf65787e38ec2599aa52657bdfdff9312d6bcd6e1d409529e94bf93fc3610",
+      "ok": true,
+      "manifestUnchanged": true,
+      "mismatchCount": 0
+    }
+  }
+]

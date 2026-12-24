@@ -282,23 +282,46 @@ export function parseSnapshotFetchBody(raw: string, headingLines: readonly strin
     if (piece.length === 0) continue
     sections[current] = sections[current] ? sections[current] + '\n' + piece : piece
   }
-  const links: FetchLink[] = []
-  const seenLinks = new Set<string>()
+  const rawLinks: FetchLink[] = []
   for (const match of text.matchAll(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu)) {
     const linkText = decodeEntities(match[1] ?? '').trim()
-    const rawHref = (match[2] ?? '').trim()
-    if (!linkText || !rawHref || rawHref.startsWith('#') || rawHref.toLowerCase().startsWith('javascript:')) continue
+    const rawHref = decodeEntities(match[2] ?? '').trim()
+    if (!linkText || !rawHref) continue
+    rawLinks.push({ href: rawHref, text: linkText })
+  }
+  const links = normalizeFetchLinks(rawLinks, baseUrl)
+  return { text, headings, sections, links, content_len: text.length }
+}
+
+const NON_HTTP_HREF_RE = /^(?:javascript|mailto|tel|data|about|blob):/iu
+
+/** 统一解码 HTML 实体、按 baseUrl 解析绝对地址并按 URL 去重，去重后再截断 MAX_FETCH_LINKS。 */
+export function normalizeFetchLinks(
+  rawLinks: Iterable<FetchLink>,
+  baseUrl: string | undefined,
+  maxLinks = MAX_FETCH_LINKS,
+): FetchLink[] {
+  // AC-01：按 resolved + '\n' + text 去重，去重后再截断 maxLinks，避免重复导航链接挤占 500 名额。
+  const seenLinks = new Set<string>()
+  const out: FetchLink[] = []
+  for (const item of rawLinks) {
+    if (out.length >= maxLinks) break
+    const rawHref = decodeEntities(String(item.href ?? '')).trim()
+    if (rawHref.length === 0 || NON_HTTP_HREF_RE.test(rawHref) || rawHref.startsWith('#')) continue
     let href = rawHref
-    if (baseUrl !== undefined) {
-      try { href = new URL(rawHref, baseUrl).href } catch {  }
+    if (baseUrl !== undefined && baseUrl.length > 0) {
+      try { href = new URL(rawHref, baseUrl).href } catch { continue }
+    } else if (!/^https?:\/\//iu.test(rawHref)) {
+      continue
     }
-    const key = href + '\n' + linkText
+    if (!/^https?:\/\//iu.test(href)) continue
+    const text = String(item.text ?? '').trim()
+    const key = href + '\n' + text
     if (seenLinks.has(key)) continue
     seenLinks.add(key)
-    links.push({ href, text: linkText })
-    if (links.length >= MAX_FETCH_LINKS) break
+    out.push({ href, text })
   }
-  return { text, headings, sections, links, content_len: text.length }
+  return out
 }
 
 export function parseFetchBody(raw: string, contentType: string, baseUrl: string): ParsedFetchBody {
@@ -318,16 +341,14 @@ export function parseFetchBody(raw: string, contentType: string, baseUrl: string
   }
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(raw)
   const title = titleMatch === null ? undefined : stripTags(titleMatch[1] ?? '')
-  const links: FetchLink[] = []
-  const linkPattern = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/giu
+  const rawLinks: FetchLink[] = []
+  const linkPattern = /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>([\s\S]*?)<\/a>/giu
   for (const match of raw.matchAll(linkPattern)) {
-    const href = (match[1] ?? '').trim()
-    if (!href || href.startsWith('#') || href.toLowerCase().startsWith('javascript:')) continue
-    let resolved = href
-    try { resolved = new URL(href, baseUrl).href } catch {  }
-    const text = stripTags(match[2] ?? '')
-    if (text.length > 0 && links.length < MAX_FETCH_LINKS) links.push({ href: resolved, text })
+    const href = decodeEntities((match[1] ?? match[2] ?? match[3] ?? '').trim())
+    const text = stripTags(match[4] ?? '')
+    if (href && text.length > 0) rawLinks.push({ href, text })
   }
+  const links = normalizeFetchLinks(rawLinks, baseUrl, MAX_FETCH_LINKS)
   const cleaned = cleanHtml(raw)
   const headings: FetchHeading[] = []
   const headingPattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu

@@ -269,6 +269,18 @@ export function structuredContentFor(response: GatewayInvokeResponse): Record<st
   }
 }
 
+/** 打包构建哈希（由 scripts/write-build-manifest.mjs 写入，随 peripheral/lib/mcp.js 同级分发）。 */
+const MCP_BUILD_SHA = (() => {
+  try {
+    const parsed = JSON.parse(readFileSync(new URL('./build-manifest.json', import.meta.url), 'utf8')) as { buildSha?: unknown }
+    return typeof parsed.buildSha === 'string' ? parsed.buildSha : undefined
+  } catch { return undefined }
+})()
+
+export function mcpBuildSha(): string | undefined {
+  return MCP_BUILD_SHA
+}
+
 const DELIVERY_TEXT_BUDGET = 18_000
 export const DEFAULT_MCP_MAX_INLINE_CHARS = 6_900
 
@@ -511,6 +523,38 @@ export function dataSummary(response: GatewayInvokeResponse, budget = DELIVERY_T
   return `[untrusted external data]\n${neutralizeGatewayHintTags(lines.join('\n'))}`
 }
 
+/** 文本轨已完整承载 outline/refs 时，从 structuredContent.data 剔除重复大字段并补 counts 控制面（C-2 无损）。 */
+export function slimSnapshotStructuredRecord(rec: Record<string, unknown>, contentText: string): { record: Record<string, unknown>; changed: boolean } {
+  const strip = (obj: Record<string, unknown>): { obj: Record<string, unknown>; changed: boolean } => {
+    if (typeof obj['outline'] !== 'string' || !Array.isArray(obj['refs'])) return { obj, changed: false }
+    const outline = obj['outline'] as string
+    const probe = outline.split('\n').map(line => line.trim()).find(line => line.length >= 12) ?? outline.slice(0, 30).trim()
+    if (outline.length > 0 && probe.length > 0 && !contentText.includes(probe)) return { obj, changed: false }
+    const { outline: _outline, refs: _refs, ...rest } = obj
+    return {
+      obj: {
+        ...rest,
+        counts: {
+          ...(rest['counts'] && typeof rest['counts'] === 'object' ? rest['counts'] as Record<string, unknown> : {}),
+          outline_chars: outline.length,
+          refs: (obj['refs'] as unknown[]).length,
+        },
+      },
+      changed: true,
+    }
+  }
+  let changed = false
+  let next = rec
+  const top = strip(rec)
+  if (top.changed) { next = top.obj; changed = true }
+  const nested = next['snapshot']
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    const sub = strip(nested as Record<string, unknown>)
+    if (sub.changed) { next = { ...next, snapshot: sub.obj }; changed = true }
+  }
+  return { record: next, changed }
+}
+
 export function responseResult(response: GatewayInvokeResponse, maxInlineChars = resolveMcpMaxInlineChars()): {
   content: { type: string; text?: string; data?: string; mimeType?: string }[]
   isError: boolean
@@ -539,9 +583,39 @@ export function responseResult(response: GatewayInvokeResponse, maxInlineChars =
   const renderedIsJson = /^\s*[\[{]/u.test(rendered) && (() => {
     try { JSON.parse(rendered); return true } catch { return false }
   })()
-  const primary = rendered.length > 0 && !renderedIsJson
-    ? rendered + (rawRendered === rendered || summary.length === 0 ? '' : `\n${summary}`)
-    : (summary.length > 0 ? summary : rendered)
+  const dataRecord = response.data !== null && typeof response.data === 'object' && !Array.isArray(response.data) ? response.data as Record<string, unknown> : undefined
+  const isInlineExecute = dataRecord !== undefined && dataRecord['result_state'] === 'inline' && dataRecord['folded'] !== true && dataRecord['has_value'] === true && typeof dataRecord['method'] === 'string'
+  const valueJson = isInlineExecute && dataRecord!['value'] !== undefined ? JSON.stringify(dataRecord!['value']) : undefined
+  const inlineValueInText = valueJson !== undefined
+    ? (typeof dataRecord!['value'] === 'string' ? rawRendered.includes(String(dataRecord!['value'])) : rawRendered.includes(valueJson))
+    : (dataRecord?.['artifact'] !== undefined && rawRendered.includes(JSON.stringify(dataRecord['artifact'])))
+  let slimData: Record<string, unknown> | undefined
+  let primary: string
+  if (isInlineExecute && inlineValueInText && rawRendered.length > 0) {
+    // AC-06/08：内联 execute 文本轨直接带完整紧凑值，不再附 200 字截断的 dataSummary 第二份。
+    primary = rawRendered
+    const ctrl: Record<string, unknown> = {}
+    for (const key of ['session_id', 'method', 'has_value', 'epoch', 'url', 'title', 'navigated', 'truncated', 'result_id', 'result_state', 'sdk_version']) {
+      if (dataRecord![key] !== undefined) ctrl[key] = dataRecord![key]
+    }
+    if (Array.isArray(dataRecord!['artifacts'])) {
+      ctrl['artifacts'] = (dataRecord!['artifacts'] as Record<string, unknown>[]).map(a => ({
+        ...(a['name'] !== undefined ? { name: a['name'] } : {}),
+        ...(a['path'] !== undefined ? { path: a['path'] } : {}),
+        ...(a['bytes'] !== undefined ? { bytes: a['bytes'] } : {}),
+      }))
+    }
+    ctrl['counts'] = { ...(valueJson !== undefined ? { value_chars: valueJson.length } : {}), artifacts: Array.isArray(dataRecord!['artifacts']) ? (dataRecord!['artifacts'] as unknown[]).length : 0 }
+    slimData = ctrl
+  } else {
+    primary = rendered.length > 0 && !renderedIsJson
+      ? rendered + (rawRendered === rendered || summary.length === 0 ? '' : `\n${summary}`)
+      : (summary.length > 0 ? summary : rendered)
+    if (dataRecord !== undefined && primary.length > 0 && !/^\s*[\[{]/u.test(primary)) {
+      const slim = slimSnapshotStructuredRecord(dataRecord, primary)
+      if (slim.changed) slimData = slim.record
+    }
+  }
   const primaryText = primary.length > 0 && !primary.startsWith('[untrusted external data]') ? '[untrusted external data]\n' + primary : primary
   const warningBlocks = base.content.filter(block => block.type === 'text' && (block.text ?? '').startsWith('派发状态：'))
   const hasSavedArtifactsSection = primaryText.includes('Artifacts saved by this script (')
@@ -569,7 +643,7 @@ export function responseResult(response: GatewayInvokeResponse, maxInlineChars =
     ...nonText,
     ...(hintBlock === undefined ? [] : [{ type: 'text', text: hintBlock }]),
   ]
-  return { content, isError: base.isError, structuredContent }
+  return { content, isError: base.isError, structuredContent: slimData !== undefined ? { ...structuredContent, data: slimData } : structuredContent }
 }
 
 function taskHandleResult(handle: GatewayTaskHandle): McpContentResult {
@@ -1398,7 +1472,8 @@ export async function runMcp(): Promise<void> {
         result: {
           protocolVersion,
           capabilities,
-          serverInfo: { name: 'webops-mcp', version: LOCAL_PLUGIN_VERSION ?? '0.1.0' },
+          serverInfo: { name: 'webops-mcp', version: LOCAL_PLUGIN_VERSION ?? '0.1.0', ...(MCP_BUILD_SHA !== undefined ? { buildSha: MCP_BUILD_SHA } : {}) },
+          ...(MCP_BUILD_SHA !== undefined ? { buildSha: MCP_BUILD_SHA } : {}),
           instructions: [currentCatalog().untrustedNotice, currentCatalog().guidance].join('\n'),
         },
       })

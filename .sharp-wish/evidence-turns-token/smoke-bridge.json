@@ -1,0 +1,16 @@
+{
+  "bridge": {
+    "ok": true,
+    "url": "http://127.0.0.1:52026",
+    "port": 52026,
+    "buildSha": "b3097a62a71ecd115560bc3fec7096f87ed1b16cdd362dd9386f80fb05ea4816",
+    "expectedBuildSha": "b3097a62a71ecd115560bc3fec7096f87ed1b16cdd362dd9386f80fb05ea4816",
+    "buildShaMatched": true,
+    "schemaHash": "75de85a1c87a5d34aba89d7cf606e630075e35a903c8d76ea388cfa25ece6b83",
+    "logPath": "D:\\dev\\cli\\dsh-webops-plugin\\.sharp-wish\\evidence-turns-token\\bridges\\B-subsmoke-1798049643063.jsonl",
+    "instanceId": "portable-eval-b",
+    "arm": "B",
+    "tag": "subsmoke"
+  },
+  "origin": "http://127.0.0.1:57335"
+}

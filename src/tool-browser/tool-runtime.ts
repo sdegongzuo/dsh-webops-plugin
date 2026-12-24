@@ -20,6 +20,7 @@ import { BrowserError, type BrowserCaller, presentBrowserError } from '../browse
 import { type NoticeTracker } from './common-output.ts'
 import { normalizeToolArguments, validateToolArguments } from './parameter-validation.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
+import { collapseSnapshotTailBoilerplate } from './snapshot-output.ts'
 import { formatSnapshotOutput, rememberBrowserSnapshot } from './snapshot-output.ts'
 
 export function observeCall(title: string, kind: 'read' | 'fetch' | 'edit' | 'execute', rawInput: unknown): GenericCallView {
@@ -93,7 +94,23 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
       recoveryContent.delete(exec.token)
       if (result.isError && !exec.signal.aborted && text !== undefined) return [{ type: 'text', text }]
       if (!result.isError && noticeTracker !== undefined) {
-        const shortened = noticeTracker.shortenBlocks(callerOf(exec)?.ownerId, result.content as readonly { type: string; text?: string }[])
+        const ownerId = callerOf(exec)?.ownerId
+        const shortened = noticeTracker.shortenBlocks(ownerId, result.content as readonly { type: string; text?: string }[])
+        let content = (shortened ?? result.content) as readonly { type: string; text?: string }[]
+        if (typeof noticeTracker.seenOnce === 'function') {
+          let tailChanged = false
+          content = content.map((block) => {
+            if (block.type !== 'text' || typeof block.text !== 'string') return block
+            const text = block.text
+            if (!text.includes('ref=eN]') && !text.includes('First-screen preview:')) return block
+            const match = /session_id=([^\s,()]+)/u.exec(text)
+            if (match === null) return block
+            if (!noticeTracker.seenOnce!(ownerId, 'snap-tail:' + match[1]!)) return block
+            tailChanged = true
+            return { ...block, text: collapseSnapshotTailBoilerplate(text) }
+          })
+          if (tailChanged) return content as typeof result.content
+        }
         if (shortened !== undefined) return shortened as typeof result.content
       }
       return definition.projectContent?.(exec, result)

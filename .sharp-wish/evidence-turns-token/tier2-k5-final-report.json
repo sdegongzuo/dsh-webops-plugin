@@ -1,0 +1,387 @@
+{
+  "generatedAt": "2026-12-23T19:00:59.871Z",
+  "model": "kimi-k3.2-flash (provider workbuddy)",
+  "runsPerArmPerFamily": 5,
+  "totalPairs": 25,
+  "totalRuns": 50,
+  "gradingRule": "每 run 取桥日志中 seq 最大的最后一次成功落盘同名产物快照（回执当下复制并核对 sha256），同时记录 firstSaveCorrect 供参考",
+  "arms": {
+    "A": {
+      "role": "base",
+      "buildSha": "302782a60654ce0bcd3d72632be5bd470bc99a26cf36e6a933be3179ba2b269d",
+      "commit": "85e1617"
+    },
+    "B": {
+      "role": "cand",
+      "buildSha": "b3097a62a71ecd115560bc3fec7096f87ed1b16cdd362dd9386f80fb05ea4816",
+      "commit": "workspace candidate (full stack)"
+    }
+  },
+  "summary": {
+    "runCount": 50,
+    "pairCount": 25,
+    "byFam": {
+      "F1": {
+        "k": 5,
+        "baseAcc": "5/5",
+        "candAcc": "5/5",
+        "baseFirstSaveAcc": "5/5",
+        "candFirstSaveAcc": "5/5",
+        "D_biz_med": [
+          5,
+          5
+        ],
+        "Grand_med": [
+          180199,
+          243627
+        ]
+      },
+      "F2": {
+        "k": 5,
+        "baseAcc": "5/5",
+        "candAcc": "5/5",
+        "baseFirstSaveAcc": "5/5",
+        "candFirstSaveAcc": "5/5",
+        "D_biz_med": [
+          3,
+          2
+        ],
+        "Grand_med": [
+          120299,
+          102133
+        ]
+      },
+      "F3": {
+        "k": 5,
+        "baseAcc": "5/5",
+        "candAcc": "5/5",
+        "baseFirstSaveAcc": "4/5",
+        "candFirstSaveAcc": "1/5",
+        "D_biz_med": [
+          6,
+          7
+        ],
+        "Grand_med": [
+          188071,
+          254619
+        ]
+      },
+      "F4": {
+        "k": 5,
+        "baseAcc": "5/5",
+        "candAcc": "5/5",
+        "baseFirstSaveAcc": "5/5",
+        "candFirstSaveAcc": "5/5",
+        "D_biz_med": [
+          4,
+          5
+        ],
+        "Grand_med": [
+          139103,
+          173902
+        ]
+      },
+      "F5": {
+        "k": 5,
+        "baseAcc": "5/5",
+        "candAcc": "5/5",
+        "baseFirstSaveAcc": "5/5",
+        "candFirstSaveAcc": "5/5",
+        "D_biz_med": [
+          4,
+          6
+        ],
+        "Grand_med": [
+          149705,
+          194827
+        ]
+      }
+    },
+    "metricsOut": {
+      "D": {
+        "baseMed": 6,
+        "candMed": 8,
+        "relDelta": 0.1667,
+        "ciLow": 0,
+        "ciUpper": 2,
+        "relCiLow": 0,
+        "relCiUpper": 0.3333,
+        "wilcoxonP": 0.9975848197937012
+      },
+      "D_biz": {
+        "baseMed": 4,
+        "candMed": 5,
+        "relDelta": 0,
+        "ciLow": 0,
+        "ciUpper": 1,
+        "relCiLow": 0,
+        "relCiUpper": 0.25,
+        "wilcoxonP": 0.9459686279296875
+      },
+      "Q": {
+        "baseMed": 0,
+        "candMed": 0,
+        "relDelta": null,
+        "ciLow": 0,
+        "ciUpper": 0,
+        "relCiLow": null,
+        "relCiUpper": null,
+        "wilcoxonP": 1
+      },
+      "Grand": {
+        "baseMed": 144994,
+        "candMed": 196589,
+        "relDelta": 0.1879,
+        "ciLow": -4857,
+        "ciUpper": 56902,
+        "relCiLow": -0.0335,
+        "relCiUpper": 0.3924,
+        "wilcoxonP": 0.996314525604248
+      },
+      "NonCache": {
+        "baseMed": 19192,
+        "candMed": 20717,
+        "relDelta": 0.0671,
+        "ciLow": -223,
+        "ciUpper": 3525,
+        "relCiLow": -0.0116,
+        "relCiUpper": 0.1837,
+        "wilcoxonP": 0.9881750345230103
+      },
+      "wall_ms": {
+        "baseMed": 23355,
+        "candMed": 29506,
+        "relDelta": 0.016,
+        "ciLow": -1689,
+        "ciUpper": 12213,
+        "relCiLow": -0.0723,
+        "relCiUpper": 0.5229,
+        "wilcoxonP": 0.9521332681179047
+      },
+      "delta_ctx": {
+        "baseMed": 1631.5,
+        "candMed": 1188,
+        "relDelta": -0.2081,
+        "ciLow": -684.5,
+        "ciUpper": -158.5,
+        "relCiLow": -0.4196,
+        "relCiUpper": -0.0971,
+        "wilcoxonP": 0.0033627748489379883
+      },
+      "near_miss_folds": {
+        "baseMed": 0,
+        "candMed": 0,
+        "relDelta": null,
+        "ciLow": 0,
+        "ciUpper": 0,
+        "relCiLow": null,
+        "relCiUpper": null,
+        "wilcoxonP": 1
+      }
+    },
+    "phase2VerdictIgnoringT6": {
+      "state": "INCONCLUSIVE",
+      "reasons": [
+        "INCONCLUSIVE 原因（方差或护栏未过，禁止拍板）: D_biz 95% CI 上界未 < 0 (ci_upper=1); D_biz 效应量中位降幅 -0.2500 未达门槛 0.15; Grand 95% CI 上界未 < 0 (ci_upper=56902); NonCache 相对增量 95% CI 上界 0.1837 超过 +5%; wall_ms 相对增量 95% CI 上界 0.5229 超过 +5%"
+      ]
+    },
+    "phase1VerdictIgnoringT6": {
+      "state": "INCONCLUSIVE",
+      "reasons": [
+        "INCONCLUSIVE 原因（方差或护栏未过，禁止拍板）: Q 95% CI 上界未 < 0 (ci_upper=0); Grand 95% CI 上界未 < 0 (ci_upper=56902); NonCache 相对增量 95% CI 上界 0.1837 超过 +5%; wall_ms 相对增量 95% CI 上界 0.5229 超过 +5%"
+      ]
+    },
+    "famTotals": {
+      "baseAcc": "25/25",
+      "candAcc": "25/25"
+    }
+  },
+  "t6t7Summary": {
+    "t6t7Passed": true,
+    "resultIdCrossOk": true,
+    "resultIdCrossTests": {
+      "sid": "t60",
+      "b1Big": {
+        "isError": false,
+        "rid": "a6a8be85-917f-4023-a744-5cf23befee99",
+        "totalChars": 2373,
+        "textHead": "[untrusted external data]\nRuntime.evaluate on session_id=t60 (at http://127.0.0.1:60015/f2 — 区域渠道账本与关账说明, ref epoch 0)\n\nresult_id=a6a8be85-917f-4023-a744-5cf23befee99, total_chars=15973. Query with re"
+      },
+      "crossOwnerWithSid": {
+        "isError": true,
+        "text": "[untrusted external data]\n[BROWSER_TAB_NOT_HELD] execute_state=not_started. session \"t60\" is not held by this conversation (state: held). It is held by another conversation; it cannot be taken over, only waited for or handed over. Use a different idle tab, or take a fresh webpage_snapshot before act"
+      },
+      "crossOwnerWithoutSid": {
+        "isError": true,
+        "text": "[untrusted external data]\n[BROWSER_INVALID_PARAMS] execute_state=not_started. webpage_execute 参数无效：需要 session_id。请按工具参数 schema 修正输入；未派发任何浏览器操作。 dispatch_state=not_dispatched; the original action was not replayed. action_sent=false retry=never. Recovery: fix the tool arguments exactly as described in"
+      },
+      "ownerSelfQuery": {
+        "isError": false,
+        "text": "[untrusted external data]\nRuntime.evaluate on session_id=t60 (at http://127.0.0.1:60015/f2 — 区域渠道账本与关账说明, ref epoch 0)\n\n80"
+      }
+    }
+  },
+  "phase1PrimaryQGrand": {
+    "state": "INCONCLUSIVE",
+    "reasons": [
+      "INCONCLUSIVE 原因（方差或护栏未过，禁止拍板）: Q 95% CI 上界未 < 0 (ci_upper=0); Grand 95% CI 上界未 < 0 (ci_upper=56902); NonCache 相对增量 95% CI 上界 0.1837 超过 +5%; wall_ms 相对增量 95% CI 上界 0.5229 超过 +5%"
+    ],
+    "nextSampleTarget": 5
+  },
+  "phase2PrimaryDBizGrand": {
+    "state": "INCONCLUSIVE",
+    "reasons": [
+      "INCONCLUSIVE 原因（方差或护栏未过，禁止拍板）: D_biz 95% CI 上界未 < 0 (ci_upper=1); D_biz 效应量中位降幅 -0.2500 未达门槛 0.15; Grand 95% CI 上界未 < 0 (ci_upper=56902); NonCache 相对增量 95% CI 上界 0.1837 超过 +5%; wall_ms 相对增量 95% CI 上界 0.5229 超过 +5%"
+    ],
+    "nextSampleTarget": 5
+  },
+  "varianceAttribution": {
+    "grand_delta_mean": 40282.56,
+    "grand_delta_sd": 63889.82697978347,
+    "factors": {
+      "D_biz": {
+        "delta_mean": 0.8,
+        "delta_median": 0,
+        "delta_sd": 2.1602468994692874,
+        "implied_grand_per_unit": 24210.274999999987,
+        "correlation_with_grand_delta": 0.8185993604364903
+      },
+      "D_skeleton": {
+        "delta_mean": 0.56,
+        "delta_median": 1,
+        "delta_sd": 1.2935738607954834,
+        "implied_grand_per_unit": 14533.270916334663,
+        "correlation_with_grand_delta": 0.2942543478037364
+      },
+      "Q": {
+        "delta_mean": 0,
+        "delta_median": 0,
+        "delta_sd": 0,
+        "implied_grand_per_unit": 0,
+        "correlation_with_grand_delta": 0
+      },
+      "secondary_folds": {
+        "delta_mean": 0,
+        "delta_median": 0,
+        "delta_sd": 0,
+        "implied_grand_per_unit": 0,
+        "correlation_with_grand_delta": 0
+      },
+      "near_miss_folds": {
+        "delta_mean": 0,
+        "delta_median": 0,
+        "delta_sd": 0,
+        "implied_grand_per_unit": 0,
+        "correlation_with_grand_delta": 0
+      },
+      "delta_ctx": {
+        "delta_mean": -395.76,
+        "delta_median": -339.5,
+        "delta_sd": 674.1777263204908,
+        "implied_grand_per_unit": -29.55640032221262,
+        "correlation_with_grand_delta": -0.31188481342660007
+      },
+      "wall_ms": {
+        "delta_mean": 6174.6,
+        "delta_median": 373,
+        "delta_sd": 16265.115426375962,
+        "implied_grand_per_unit": 3.075101478329112,
+        "correlation_with_grand_delta": 0.7828614171810029
+      }
+    },
+    "worst_regression_pairs": [
+      {
+        "pair_index": 13,
+        "family": "F4",
+        "base_Grand": 139103,
+        "cand_Grand": 340723,
+        "delta_Grand": 201620,
+        "delta_D_biz": 7,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 17,
+        "family": "F3",
+        "base_Grand": 144232,
+        "cand_Grand": 319066,
+        "delta_Grand": 174834,
+        "delta_D_biz": 4,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 20,
+        "family": "F1",
+        "base_Grand": 153166,
+        "cand_Grand": 296451,
+        "delta_Grand": 143285,
+        "delta_D_biz": 1,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 22,
+        "family": "F3",
+        "base_Grand": 142883,
+        "cand_Grand": 254619,
+        "delta_Grand": 111736,
+        "delta_D_biz": 3,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 23,
+        "family": "F4",
+        "base_Grand": 121655,
+        "cand_Grand": 220770,
+        "delta_Grand": 99115,
+        "delta_D_biz": 4,
+        "delta_Q": 0
+      }
+    ],
+    "best_improvement_pairs": [
+      {
+        "pair_index": 10,
+        "family": "F1",
+        "base_Grand": 242461,
+        "cand_Grand": 207034,
+        "delta_Grand": -35427,
+        "delta_D_biz": 0,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 21,
+        "family": "F2",
+        "base_Grand": 135687,
+        "cand_Grand": 113704,
+        "delta_Grand": -21983,
+        "delta_D_biz": 0,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 1,
+        "family": "F2",
+        "base_Grand": 121873,
+        "cand_Grand": 102734,
+        "delta_Grand": -19139,
+        "delta_D_biz": -1,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 16,
+        "family": "F2",
+        "base_Grand": 120299,
+        "cand_Grand": 101994,
+        "delta_Grand": -18305,
+        "delta_D_biz": 0,
+        "delta_Q": 0
+      },
+      {
+        "pair_index": 11,
+        "family": "F2",
+        "base_Grand": 119614,
+        "cand_Grand": 102133,
+        "delta_Grand": -17481,
+        "delta_D_biz": -2,
+        "delta_Q": 0
+      }
+    ]
+  }
+}

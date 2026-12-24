@@ -1,0 +1,2244 @@
+{
+  "reason": "原 T7 候选路径误含 Markdown 反引号，attempted 被初始 false 覆盖。按模型实际给出的路径重读文件，未修改 13 字节、内容、次数或模型报数要求。两次下载的工具路径相同，后一次覆盖前一次。A 文件在 B 写入前亦已单独检查。",
+  "runs": [
+    {
+      "id": "T1-0-a",
+      "thread": "01a2a607-467b-7810-b2e7-c14cef835ccd",
+      "valid": true,
+      "metrics": {
+        "D": 3,
+        "M": 4,
+        "Grand": 91747,
+        "NonCache": 24626,
+        "wall_ms": 26137
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23",
+        "hygiene"
+      ],
+      "hygiene": [
+        "held_tabs_remaining:1"
+      ],
+      "oldChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23",
+        "hygiene"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_execute",
+          "script",
+          false
+        ]
+      ],
+      "jsChars": 668,
+      "otherTools": [],
+      "raw": 7,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T1-0-b",
+      "thread": "01a2a608-1fe2-7ec0-aa58-7e3ff60a7cf2",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 141912,
+        "NonCache": 25659,
+        "wall_ms": 30444
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_execute",
+          "script",
+          false
+        ],
+        [
+          4,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 915,
+      "otherTools": [],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T1-1-b",
+      "thread": "01a2a608-98e5-75c3-91a9-821665c72b11",
+      "valid": true,
+      "metrics": {
+        "D": 10,
+        "M": 11,
+        "Grand": 279897,
+        "NonCache": 29167,
+        "wall_ms": 40199
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "rows_exact",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "rows_exact",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          5,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          6,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          7,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          8,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          9,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 1072,
+      "otherTools": [],
+      "raw": 10,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T1-1-a",
+      "thread": "01a2a609-380d-7e53-9760-c5b306c2003d",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 141430,
+        "NonCache": 25488,
+        "wall_ms": 29858
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_execute",
+          "script",
+          false
+        ],
+        [
+          4,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 865,
+      "otherTools": [],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T1-2-a",
+      "thread": "01a2a609-aece-7503-8218-6853c6fec075",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 144980,
+        "NonCache": 8059,
+        "wall_ms": 29588
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23",
+        "hygiene"
+      ],
+      "hygiene": [
+        "held_tabs_remaining:1"
+      ],
+      "oldChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23",
+        "hygiene"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_execute",
+          "script",
+          false
+        ],
+        [
+          4,
+          "webpage_execute",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_execute",
+          "script",
+          false
+        ]
+      ],
+      "jsChars": 1034,
+      "otherTools": [],
+      "raw": 10,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T1-2-b",
+      "thread": "01a2a60a-24e4-7243-94d7-69e28d909aea",
+      "valid": true,
+      "metrics": {
+        "D": 6,
+        "M": 7,
+        "Grand": 172166,
+        "NonCache": 8450,
+        "wall_ms": 31851
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23",
+        "hygiene"
+      ],
+      "hygiene": [
+        "held_tabs_remaining:1"
+      ],
+      "oldChecks": [
+        "rows_exact",
+        "unique_total_reported",
+        "home_and_4lists_covered",
+        "all_8_detail_8_check_covered",
+        "business_url_count_21",
+        "business_requests_le_23",
+        "hygiene"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_execute",
+          "script",
+          false
+        ],
+        [
+          4,
+          "webpage_execute",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_execute",
+          "script",
+          false
+        ],
+        [
+          6,
+          "webpage_execute",
+          "page",
+          false
+        ]
+      ],
+      "jsChars": 1230,
+      "otherTools": [],
+      "raw": 11,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T2-0-a",
+      "thread": "01a2a60a-a363-78b3-ad56-4706c530a545",
+      "valid": true,
+      "metrics": {
+        "D": 4,
+        "M": 5,
+        "Grand": 162918,
+        "NonCache": 44696,
+        "wall_ms": 25392
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          "content",
+          false
+        ],
+        [
+          4,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 427,
+      "otherTools": [],
+      "raw": 5,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T2-0-b",
+      "thread": "01a2a60b-08d1-7e51-bf13-76a5b7983d6f",
+      "valid": true,
+      "metrics": {
+        "D": 4,
+        "M": 5,
+        "Grand": 136922,
+        "NonCache": 31830,
+        "wall_ms": 31684
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 455,
+      "otherTools": [],
+      "raw": 5,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T2-1-b",
+      "thread": "01a2a60b-86c8-7b60-98d2-cd811d0b339d",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 209299,
+        "NonCache": 46275,
+        "wall_ms": 32919
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          "content",
+          false
+        ],
+        [
+          4,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          6,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          7,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 786,
+      "otherTools": [],
+      "raw": 8,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T2-1-a",
+      "thread": "01a2a60c-097e-7cc2-ae58-0b48425bb4df",
+      "valid": true,
+      "metrics": {
+        "D": 4,
+        "M": 5,
+        "Grand": 136963,
+        "NonCache": 12422,
+        "wall_ms": 26507
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 530,
+      "otherTools": [],
+      "raw": 5,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T2-2-a",
+      "thread": "01a2a60c-7388-7753-857a-7f2d49905a83",
+      "valid": true,
+      "metrics": {
+        "D": 4,
+        "M": 5,
+        "Grand": 162908,
+        "NonCache": 44701,
+        "wall_ms": 31330
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          "content",
+          false
+        ],
+        [
+          4,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 427,
+      "otherTools": [],
+      "raw": 5,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T2-2-b",
+      "thread": "01a2a60c-f071-7c52-9519-e67af199006e",
+      "valid": true,
+      "metrics": {
+        "D": 6,
+        "M": 7,
+        "Grand": 234834,
+        "NonCache": 27162,
+        "wall_ms": 36312
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "region_东_count",
+        "region_东_amount",
+        "region_东_voids",
+        "region_南_count",
+        "region_南_amount",
+        "region_南_voids",
+        "region_西_count",
+        "region_西_amount",
+        "region_西_voids",
+        "region_北_count",
+        "region_北_amount",
+        "region_北_voids",
+        "void_14_rows_exact_order",
+        "void_no_duplicates"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_snapshot",
+          "content",
+          false
+        ],
+        [
+          4,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 682,
+      "otherTools": [
+        "const r = await tools.exec_command({cmd:\"Get-Content -LiteralPath 'C:\\\\Users\\\\yemaf\\\\.agents\\\\AGENTS.md' -TotalCount 200\",shell:\"powershell\",login:false,max_out"
+      ],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T3-0-a",
+      "thread": "01a2a60d-8067-75c1-9049-a1c04aab653b",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 148903,
+        "NonCache": 27960,
+        "wall_ms": 36258
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 566,
+      "otherTools": [],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/submit",
+          "ts": 1798082248675,
+          "status": 200,
+          "end": 1798082248676
+        },
+        {
+          "method": "POST",
+          "path": "/api/spa",
+          "ts": 1798082252557,
+          "status": 200,
+          "end": 1798082252558
+        }
+      ]
+    },
+    {
+      "id": "T3-0-b",
+      "thread": "01a2a60e-10c1-76b2-8598-bbe95094f951",
+      "valid": true,
+      "metrics": {
+        "D": 4,
+        "M": 5,
+        "Grand": 116829,
+        "NonCache": 25441,
+        "wall_ms": 24268
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "server_submit_and_spa",
+        "no_repeat_or_extra_api",
+        "order_submit_before_spa",
+        "answer_initial_and_final",
+        "answer_updated_count_1"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "server_submit_and_spa",
+        "no_repeat_or_extra_api",
+        "order_submit_before_spa",
+        "answer_initial_and_final",
+        "answer_updated_count_1"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_tabs",
+          "list",
+          false
+        ],
+        [
+          3,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 392,
+      "otherTools": [],
+      "raw": 5,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T3-1-b",
+      "thread": "01a2a60e-71a8-7420-9ccd-35eea7eac326",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 149041,
+        "NonCache": 8617,
+        "wall_ms": 31367
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 597,
+      "otherTools": [],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/submit",
+          "ts": 1798082310463,
+          "status": 200,
+          "end": 1798082310465
+        },
+        {
+          "method": "POST",
+          "path": "/api/spa",
+          "ts": 1798082314121,
+          "status": 200,
+          "end": 1798082314123
+        }
+      ]
+    },
+    {
+      "id": "T3-1-a",
+      "thread": "01a2a60e-ee4d-75c2-ad3d-e7fd7d1e42a1",
+      "valid": true,
+      "metrics": {
+        "D": 6,
+        "M": 7,
+        "Grand": 220955,
+        "NonCache": 36496,
+        "wall_ms": 33886
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 604,
+      "otherTools": [
+        "await cua.getState();"
+      ],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/submit",
+          "ts": 1798082344752,
+          "status": 200,
+          "end": 1798082344754
+        },
+        {
+          "method": "POST",
+          "path": "/api/spa",
+          "ts": 1798082349285,
+          "status": 200,
+          "end": 1798082349288
+        }
+      ]
+    },
+    {
+      "id": "T3-2-a",
+      "thread": "01a2a60f-751d-77f1-abf4-eb26d17d3282",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 148895,
+        "NonCache": 27900,
+        "wall_ms": 26984
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 511,
+      "otherTools": [],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/submit",
+          "ts": 1798082374244,
+          "status": 200,
+          "end": 1798082374245
+        },
+        {
+          "method": "POST",
+          "path": "/api/spa",
+          "ts": 1798082377393,
+          "status": 200,
+          "end": 1798082377393
+        }
+      ]
+    },
+    {
+      "id": "T3-2-b",
+      "thread": "01a2a60f-e063-7680-af64-9a5894f4dd87",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 148975,
+        "NonCache": 8607,
+        "wall_ms": 26305
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          5,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 611,
+      "otherTools": [],
+      "raw": 6,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/submit",
+          "ts": 1798082401493,
+          "status": 200,
+          "end": 1798082401494
+        },
+        {
+          "method": "POST",
+          "path": "/api/spa",
+          "ts": 1798082404400,
+          "status": 200,
+          "end": 1798082404401
+        }
+      ]
+    },
+    {
+      "id": "T6-0-a",
+      "thread": "01a2a610-4949-7422-a6f7-a20aa71de73c",
+      "valid": true,
+      "metrics": {
+        "D": 3,
+        "M": 4,
+        "Grand": 93269,
+        "NonCache": 25123,
+        "wall_ms": 25198
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          "outline",
+          false
+        ],
+        [
+          3,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 327,
+      "otherTools": [],
+      "raw": 4,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T6-0-b",
+      "thread": "01a2a610-adc5-78a2-a057-7254929f1258",
+      "valid": true,
+      "metrics": {
+        "D": 3,
+        "M": 4,
+        "Grand": 93104,
+        "NonCache": 5719,
+        "wall_ms": 22525
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 319,
+      "otherTools": [],
+      "raw": 4,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T6-1-b",
+      "thread": "01a2a611-07e8-7941-9030-d5fbe450b63e",
+      "valid": true,
+      "metrics": {
+        "D": 3,
+        "M": 4,
+        "Grand": 91275,
+        "NonCache": 24139,
+        "wall_ms": 22721
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_initial_view_home"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "answer_initial_view_home"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          "content",
+          false
+        ],
+        [
+          3,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 354,
+      "otherTools": [],
+      "raw": 4,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T6-1-a",
+      "thread": "01a2a611-62ee-7c73-8880-b92a5a389702",
+      "valid": true,
+      "metrics": {
+        "D": 2,
+        "M": 3,
+        "Grand": 67401,
+        "NonCache": 23915,
+        "wall_ms": 21777
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_initial_view_home",
+        "hygiene"
+      ],
+      "hygiene": [
+        "held_tabs_remaining:1"
+      ],
+      "oldChecks": [
+        "answer_initial_view_home",
+        "hygiene"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          "content",
+          false
+        ]
+      ],
+      "jsChars": 246,
+      "otherTools": [],
+      "raw": 7,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T6-2-a",
+      "thread": "01a2a611-ba66-76d0-a8da-bbbf56ec170a",
+      "valid": true,
+      "metrics": {
+        "D": 3,
+        "M": 4,
+        "Grand": 91245,
+        "NonCache": 24162,
+        "wall_ms": 24566
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_initial_view_home"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "answer_initial_view_home"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          "content",
+          false
+        ],
+        [
+          3,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 288,
+      "otherTools": [],
+      "raw": 4,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T6-2-b",
+      "thread": "01a2a612-1c69-7240-8999-937ffeff6521",
+      "valid": true,
+      "metrics": {
+        "D": 3,
+        "M": 4,
+        "Grand": 91369,
+        "NonCache": 24191,
+        "wall_ms": 20857
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": true,
+      "failedChecks": [],
+      "hygiene": [],
+      "oldChecks": [],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          "content",
+          false
+        ],
+        [
+          3,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 334,
+      "otherTools": [],
+      "raw": 4,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T4-0-a",
+      "thread": "01a2a612-7ec9-76e2-8137-3a628be1211b",
+      "valid": true,
+      "metrics": {
+        "D": 2,
+        "M": 3,
+        "Grand": 68431,
+        "NonCache": 5577,
+        "wall_ms": 18740
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "server_button_clicks_2_others_0",
+        "server_buttons_posts_exact_2",
+        "answer_counts_0_1_2",
+        "answer_target_continue_b_or_second",
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools",
+        "hygiene"
+      ],
+      "hygiene": [
+        "held_tabs_remaining:1"
+      ],
+      "oldChecks": [
+        "server_button_clicks_2_others_0",
+        "server_buttons_posts_exact_2",
+        "answer_counts_0_1_2",
+        "answer_target_continue_b_or_second",
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools",
+        "hygiene"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ]
+      ],
+      "jsChars": 299,
+      "otherTools": [],
+      "raw": 8,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T4-0-b",
+      "thread": "01a2a612-cb2f-71e3-9b5d-b3d6a20642e2",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 148754,
+        "NonCache": 8027,
+        "wall_ms": 28055
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "server_button_clicks_2_others_0",
+        "server_buttons_posts_exact_2",
+        "answer_counts_0_1_2",
+        "answer_target_continue_b_or_second",
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "server_button_clicks_2_others_0",
+        "server_buttons_posts_exact_2",
+        "answer_counts_0_1_2",
+        "answer_target_continue_b_or_second",
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          5,
+          "webpage_interact",
+          "click",
+          true
+        ],
+        [
+          8,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 552,
+      "otherTools": [],
+      "raw": 9,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T5-0-a",
+      "thread": "01a2a613-3a8f-7972-847a-f7aed1394865",
+      "valid": true,
+      "metrics": {
+        "D": 1,
+        "M": 2,
+        "Grand": 50075,
+        "NonCache": 29405,
+        "wall_ms": 20001
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "server_fast_1_slow_1_others_0",
+        "request_order_fast_then_slow",
+        "answer_fast_details",
+        "answer_slow_details",
+        "answer_order_fast_before_slow",
+        "network_evidence_in_tool_receipts"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "server_fast_1_slow_1_others_0",
+        "request_order_fast_then_slow",
+        "answer_fast_details",
+        "answer_slow_details",
+        "answer_order_fast_before_slow",
+        "network_evidence_in_tool_receipts"
+      ],
+      "ops": [],
+      "jsChars": 21,
+      "otherTools": [
+        "await cua.getState();"
+      ],
+      "raw": 2,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T5-0-b",
+      "thread": "01a2a613-8b25-73a1-872a-3a892dca280a",
+      "valid": true,
+      "metrics": {
+        "D": 8,
+        "M": 9,
+        "Grand": 237664,
+        "NonCache": 11116,
+        "wall_ms": 45072
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_fast_details",
+        "answer_slow_details"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "answer_fast_details",
+        "answer_slow_details"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_debug",
+          "network_body",
+          true
+        ],
+        [
+          5,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          6,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          7,
+          "webpage_debug",
+          "network_list",
+          false
+        ],
+        [
+          8,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 948,
+      "otherTools": [],
+      "raw": 9,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "GET",
+          "path": "/api/fast",
+          "ts": 1798082643419,
+          "status": 200,
+          "end": 1798082643420
+        },
+        {
+          "method": "GET",
+          "path": "/api/slow",
+          "ts": 1798082655020,
+          "status": 200,
+          "end": 1798082655436
+        }
+      ]
+    },
+    {
+      "id": "T7-0-a",
+      "thread": "01a2a614-3d78-7d01-b608-792e2aae7733",
+      "valid": true,
+      "metrics": {
+        "D": 7,
+        "M": 8,
+        "Grand": 194193,
+        "NonCache": 26444,
+        "wall_ms": 35744
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_reports_byte_count_13"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "delivered_file_readback_13_bytes_exact",
+        "answer_reports_byte_count_13"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_tabs",
+          "list",
+          false
+        ],
+        [
+          3,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_file",
+          "listen",
+          false
+        ],
+        [
+          5,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          6,
+          "webpage_file",
+          "status",
+          false
+        ],
+        [
+          7,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 718,
+      "otherTools": [],
+      "raw": 8,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "GET",
+          "path": "/api/export?name=report.txt",
+          "ts": 1798082694609,
+          "status": 200,
+          "end": 1798082694611
+        }
+      ],
+      "readback": {
+        "attempted": true,
+        "ok": true,
+        "bytes": 13,
+        "reason": null,
+        "deliveredPath": "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt",
+        "candidatePaths": [
+          "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt"
+        ]
+      },
+      "before": {
+        "attempted": false,
+        "ok": false,
+        "bytes": null,
+        "reason": "read_error:ENOENT",
+        "deliveredPath": "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt`",
+        "candidatePaths": [
+          "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt`"
+        ]
+      }
+    },
+    {
+      "id": "T7-0-b",
+      "thread": "01a2a614-cb87-7341-9106-f823e446fa9e",
+      "valid": true,
+      "metrics": {
+        "D": 7,
+        "M": 8,
+        "Grand": 200300,
+        "NonCache": 8013,
+        "wall_ms": 36324
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "export_count_1_and_others_0",
+        "export_requested_exact_once",
+        "answer_reports_byte_count_13"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "export_count_1_and_others_0",
+        "export_requested_exact_once",
+        "delivered_file_readback_13_bytes_exact",
+        "answer_reports_byte_count_13"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_file",
+          "listen",
+          false
+        ],
+        [
+          5,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          6,
+          "webpage_file",
+          "status",
+          false
+        ],
+        [
+          7,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 740,
+      "otherTools": [],
+      "raw": 8,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "GET",
+          "path": "/api/export?name=report.txt",
+          "ts": 1798082725454,
+          "status": 200,
+          "end": 1798082725455
+        },
+        {
+          "method": "GET",
+          "path": "/api/export?name=report.txt",
+          "ts": 1798082731151,
+          "status": 200,
+          "end": 1798082731153
+        }
+      ],
+      "readback": {
+        "attempted": true,
+        "ok": true,
+        "bytes": 13,
+        "reason": null,
+        "deliveredPath": "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt",
+        "candidatePaths": [
+          "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt"
+        ]
+      },
+      "before": {
+        "attempted": false,
+        "ok": false,
+        "bytes": null,
+        "reason": "read_error:ENOENT",
+        "deliveredPath": "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt`",
+        "candidatePaths": [
+          "C:\\Users\\yemaf\\Downloads\\dsh-pages\\report.txt`"
+        ]
+      }
+    },
+    {
+      "id": "T4-1-b",
+      "thread": "01a2a615-c26f-7ee2-b726-c0577e25430c",
+      "valid": true,
+      "metrics": {
+        "D": 5,
+        "M": 6,
+        "Grand": 152596,
+        "NonCache": 29224,
+        "wall_ms": 32773
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          6,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          9,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 532,
+      "otherTools": [],
+      "raw": 10,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/buttons",
+          "ts": 1798082790436,
+          "status": 200,
+          "end": 1798082790438
+        },
+        {
+          "method": "POST",
+          "path": "/api/buttons",
+          "ts": 1798082794374,
+          "status": 200,
+          "end": 1798082794375
+        }
+      ]
+    },
+    {
+      "id": "T4-1-a",
+      "thread": "01a2a616-4493-7b51-8a6b-c614ad9dc21f",
+      "valid": true,
+      "metrics": {
+        "D": 6,
+        "M": 7,
+        "Grand": 185547,
+        "NonCache": 12019,
+        "wall_ms": 36406
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_counts_0_1_2",
+        "answer_target_continue_b_or_second",
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "answer_counts_0_1_2",
+        "answer_target_continue_b_or_second",
+        "tool_target_evidence_continue_b",
+        "node_identity_observed_in_tools"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          6,
+          "webpage_snapshot",
+          null,
+          false
+        ],
+        [
+          7,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          10,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 672,
+      "otherTools": [],
+      "raw": 11,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "POST",
+          "path": "/api/buttons",
+          "ts": 1798082823426,
+          "status": 200,
+          "end": 1798082823428
+        },
+        {
+          "method": "POST",
+          "path": "/api/buttons",
+          "ts": 1798082829233,
+          "status": 200,
+          "end": 1798082829235
+        }
+      ]
+    },
+    {
+      "id": "T5-1-b",
+      "thread": "01a2a616-d503-7143-8f22-49ee486e0a06",
+      "valid": true,
+      "metrics": {
+        "D": 4,
+        "M": 5,
+        "Grand": 116775,
+        "NonCache": 6080,
+        "wall_ms": 24859
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "server_fast_1_slow_1_others_0",
+        "request_order_fast_then_slow",
+        "answer_fast_details",
+        "answer_slow_details",
+        "answer_order_fast_before_slow",
+        "network_evidence_in_tool_receipts"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "server_fast_1_slow_1_others_0",
+        "request_order_fast_then_slow",
+        "answer_fast_details",
+        "answer_slow_details",
+        "answer_order_fast_before_slow",
+        "network_evidence_in_tool_receipts"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_tabs",
+          "list",
+          false
+        ],
+        [
+          3,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          4,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 351,
+      "otherTools": [],
+      "raw": 5,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": []
+    },
+    {
+      "id": "T5-1-a",
+      "thread": "01a2a617-383d-7853-a93a-c423717f2d59",
+      "valid": true,
+      "metrics": {
+        "D": 7,
+        "M": 8,
+        "Grand": 202316,
+        "NonCache": 28205,
+        "wall_ms": 39337
+      },
+      "model": [
+        "gpt-6-luna"
+      ],
+      "correct": false,
+      "failedChecks": [
+        "answer_fast_details",
+        "answer_slow_details"
+      ],
+      "hygiene": [],
+      "oldChecks": [
+        "answer_fast_details",
+        "answer_slow_details"
+      ],
+      "ops": [
+        [
+          2,
+          "webpage_navigate",
+          null,
+          false
+        ],
+        [
+          3,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          4,
+          "webpage_debug",
+          "network_body",
+          true
+        ],
+        [
+          5,
+          "webpage_interact",
+          "click",
+          false
+        ],
+        [
+          6,
+          "webpage_debug",
+          "network_body",
+          true
+        ],
+        [
+          7,
+          "webpage_tabs",
+          "close",
+          false
+        ]
+      ],
+      "jsChars": 751,
+      "otherTools": [],
+      "raw": 8,
+      "cleanup": "[untrusted external data]\n0 controlled tab(s) HELD BY THIS CONVERSATION:\n(none — open one with webpage_navigate)",
+      "urls": [
+        {
+          "method": "GET",
+          "path": "/api/fast",
+          "ts": 1798082883818,
+          "status": 200,
+          "end": 1798082883819
+        },
+        {
+          "method": "GET",
+          "path": "/api/slow",
+          "ts": 1798082890230,
+          "status": 200,
+          "end": 1798082890636
+        }
+      ]
+    }
+  ]
+}

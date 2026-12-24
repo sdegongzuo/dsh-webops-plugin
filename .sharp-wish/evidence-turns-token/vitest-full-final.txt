@@ -1,0 +1,260 @@
+Already up to date
+Done in 39ms using pnpm v11.12.0
+
+ RUN  v3.2.7 D:/dev/cli/dsh-webops-plugin
+
+(node:2572) TimeoutNaNWarning: NaN is not a number.
+Timeout duration was set to 1.
+(Use `node --trace-warnings ...` to show where the warning was created)
+ ✓ src/tool-browser/tools/execute-query.test.ts (6 tests) 1602ms
+   ✓ 缓存查询没有宿主对象，拒绝动态编译和空转  1119ms
+ ✓ src/tool-browser/orchestrator/popup.test.ts (4 tests) 1543ms
+   ✓ 触发异常在同一脚本内释放，等待超时后其他脚本可继续  1276ms
+D:\Temp\webops-dev-reload-bad-e8HXtK\mcp.js:1
+this is not valid js {{{
+     ^^
+
+SyntaxError: Unexpected identifier 'is'
+    at wrapSafe (node:internal/modules/cjs/loader:1900:18)
+    at Module._compile (node:internal/modules/cjs/loader:1942:20)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)
+    at node:internal/main/run_main_module:33:47
+
+Node.js v26.13.1
+D:\Temp\webops-dev-reload-bad-e8HXtK\mcp.js:1
+this is not valid js {{{
+     ^^
+
+SyntaxError: Unexpected identifier 'is'
+    at wrapSafe (node:internal/modules/cjs/loader:1900:18)
+    at Module._compile (node:internal/modules/cjs/loader:1942:20)
+    at Object..js (node:internal/modules/cjs/loader:2108:10)
+    at Module.load (node:internal/modules/cjs/loader:1690:32)
+    at Module._load (node:internal/modules/cjs/loader:1480:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)
+    at node:internal/main/run_main_module:33:47
+
+Node.js v26.13.1
+ ✓ src/tool-browser/index.test.ts (188 tests) 1350ms
+ ✓ src/peripheral/dev-reload.test.ts (5 tests) 2742ms
+   ✓ webops-mcp dev reload launcher > 注入 listChanged 能力，等待在途请求完成后热切换，并重放 initialize 且发出 tools/list_changed  351ms
+   ✓ webops-mcp dev reload launcher > active worker 意外退出时给在途宿主请求回 -32603 错误帧  656ms
+   ✓ webops-mcp dev reload launcher > candidate 握手探测期间 shutdown 会终止候选进程，不留下孤儿进程  787ms
+   ✓ webops-mcp dev reload launcher > 新产物损坏时回退保留旧 worker，后续修复后仍可正常重载  551ms
+   ✓ webops-mcp dev reload launcher > 监视目录被删除重建后仍能通过父目录监听与调用前指纹复核自动重载  396ms
+ ✓ src/tool-browser/tools/eval-harness.test.ts (9 tests) 2548ms
+   ✓ AC-16 eval-paired-stats 统计与 Null Test > Step 0 Null Test：A vs A 全同序列与 30 组随机噪声空对照稳定输出 INCONCLUSIVE，零假阳性  1735ms
+   ✓ AC-16 mcp-session-bridge 常驻会话、指标日志与 AC-04 buildSha 门禁 > 桥启动校验 buildSha 不一致拒绝启动；一致时正常初始化 7 工具并落盘完整回执与 folded 标记  314ms
+ ✓ src/tool-browser/orchestrator/script-data.test.ts (11 tests) 2452ms
+   ✓ 网络等待受总预算约束  308ms
+   ✓ 下载等待超时关闭捕获并保留进度  1231ms
+ ✓ src/tool-browser/orchestrator/audit-summary.test.ts (4 tests) 1092ms
+   ✓ 离线审计汇总跨日、损坏行、空目录和 UTC 日期过滤  408ms
+   ✓ 离线审计汇总支持 --days/等号参数、失败码 Top 10 与非法参数退出码  379ms
+ ✓ src/gateway/architecture.test.ts (12 tests) 952ms
+   ✓ architecture modules & root-cause fixes > records lateOutcome when cancelled task settles after cancel timeout  412ms
+   ✓ architecture modules & root-cause fixes > 保留取消中的结构化批次进度并移除网页正文  404ms
+ ✓ src/package-portable.test.ts (23 tests) 3878ms
+   ✓ 纯插件包保留模式的真实 ZIP > 创建缺失父目录，保留含单引号路径的完整生产载荷，并拒绝覆盖  761ms
+ ✓ src/browser/fetch-status.test.ts (19 tests) 744ms
+ ✓ src/tool-browser/orchestrator/throw-instrument.test.ts (22 tests) 634ms
+ ✓ src/tool-browser/orchestrator/ops-contracts.test.ts (7 tests) 690ms
+ ✓ src/tool-browser/orchestrator/ops.test.ts (73 tests) 3684ms
+   ✓ 脚本原子交互 ops 与快照几何 > hover/drag/hold/tap/longPress/swipe/compose 映射到对应请求  901ms
+ ✓ src/gateway/v2-server.test.ts (6 tests) 3786ms
+   ✓ 网关 v2 原生协议集成 > tasks: 慢调用 3s 内返回 taskId，完成可查并推事件；取消上报 dispatchState；同步客户端拿完整结果  1181ms
+   ✓ 网关 v2 原生协议集成 > events: SSE 回放/去重/过滤/sessionId 绑定，并覆盖下载、标签崩溃、任务与会话到期事件  2257ms
+ ✓ src/tool-browser/tools/causal-interact.test.ts (4 tests) 946ms
+   ✓ webpage_interact 被动因果取证 > 正常交互零额外输出，仅等待短 settle 且不附加 causal_evidence  321ms
+   ✓ webpage_interact 被动因果取证 > 异常时附加最多 5 条精简 causal_evidence 并渲染到文本回执  309ms
+   ✓ webpage_interact 被动因果取证 > 动作因果起点不回看前 25ms，避免吸入上一动作尾部的报错  309ms
+ ✓ src/tool-browser/parameter-validation.test.ts (149 tests) 502ms
+ ✓ src/tool-browser/tools/diagnostics.test.ts (18 tests) 708ms
+ ✓ src/browser/fetch-pool.test.ts (4 tests) 210ms
+ ✓ src/browser/fetch-challenge.test.ts (4 tests) 188ms
+ ✓ src/browser-cdp/pointer-dispatch.test.ts (16 tests) 402ms
+ ✓ src/browser-cdp/page-wait.test.ts (5 tests) 198ms
+ ✓ src/browser-cdp/protocol.test.ts (35 tests) 126ms
+ ✓ src/browser/fetch.test.ts (16 tests) 473ms
+   ✓ ops.fetch 双通道并发引擎 > L1 遇到 CF 安全验证页时不当作就绪，等放行后再返回正文  309ms
+ ✓ src/tool-browser/orchestrator/query-guard.test.ts (3 tests) 138ms
+ ✓ src/gateway/gateway.test.ts (27 tests) 4612ms
+   ✓ gateway discovery > treats a dead-PID discovery record as stale even when its old port blackholes  1636ms
+   ✓ gateway server protocol > waits out a fresh empty alias lock instead of deleting it immediately, then recovers an old one  575ms
+   ✓ gateway server protocol > keeps a session alive during a long call when heartbeats continue  1618ms
+ ✓ src/browser-electron/index.test.ts (77 tests) 438ms
+ ✓ src/browser-cdp/script-download.test.ts (4 tests) 147ms
+ ✓ src/tool-browser/tools/network-json-reuse.test.ts (8 tests) 172ms
+ ✓ src/tool-browser/tools/execute-artifacts.test.ts (4 tests) 101ms
+ ✓ src/browser-electron/prompt-bridge.test.ts (2 tests) 103ms
+ ✓ src/gateway/records-hints.test.ts (15 tests) 213ms
+ ✓ src/browser/index.test.ts (90 tests) 153ms
+ ✓ src/browser-electron/browser-history.test.ts (7 tests) 112ms
+ ✓ src/webops-lab/server.test.ts (3 tests) 79ms
+ ✓ src/loopback.test.ts (10 tests) 93ms
+ ✓ src/browser-electron/video-download-manager.test.ts (3 tests) 93ms
+ ✓ src/browser-electron/video-download-config.test.ts (3 tests) 52ms
+ ✓ src/webpage-audit.test.ts (20 tests) 106ms
+ ✓ src/peripheral/mcp.test.ts (19 tests) 73ms
+ ✓ src/tool-browser/tools/optimization-contracts.test.ts (12 tests) 157ms
+ ✓ src/tool-browser/tools/execute-script.test.ts (30 tests) 74ms
+ ✓ src/browser-electron/window-input-queue.test.ts (36 tests) 60ms
+ ✓ src/gateway/runtime.test.ts (5 tests) 41ms
+ ✓ src/browser-cdp/refs.test.ts (40 tests) 48ms
+ ✓ src/browser-cdp/page-content.test.ts (17 tests) 38ms
+ ✓ src/browser-electron/history-controller.test.ts (5 tests) 66ms
+ ✓ src/browser-cdp/snapshot.test.ts (64 tests) 52ms
+ ✓ src/browser-electron/video-download-runner.test.ts (4 tests) 48ms
+ ✓ src/browser-cdp/metrics.test.ts (8 tests) 55ms
+ ✓ src/tool-browser/disclosure.test.ts (11 tests) 78ms
+ ✓ src/client/diagnostics.test.ts (115 tests) 37ms
+ ✓ src/browser-cdp/console.test.ts (16 tests) 23ms
+ ✓ src/tool-browser/tools/action-network.test.ts (13 tests) 33ms
+ ✓ src/browser-electron/video-download-history.test.ts (3 tests) 27ms
+ ✓ src/browser-cdp/network.test.ts (23 tests) 20ms
+ ✓ src/peripheral/mcp-slim.test.ts (4 tests) 18ms
+ ✓ src/tool-browser/tools/execute-fold.test.ts (11 tests) 22ms
+ ✓ src/tool-browser/tools/execute-error-location.test.ts (30 tests) 16ms
+ ✓ src/browser/tab-lease-concurrency.test.ts (5 tests) 12ms
+ ✓ src/local-llm-credentials.test.ts (7 tests) 16ms
+ ✓ src/client/observation.test.ts (59 tests) 9ms
+ ✓ src/browser/lease.test.ts (31 tests) 19ms
+ ✓ src/browser-electron/browser-download.test.ts (5 tests) 23ms
+ ✓ src/browser-electron/egress-proxy.test.ts (6 tests) 18ms
+ ✓ src/browser-cdp/execute-result-refs.test.ts (8 tests) 13ms
+ ✓ src/browser-cdp/page-execution.test.ts (3 tests) 12ms
+ ✓ src/tool-browser/orchestrator/run.test.ts (36 tests) 7398ms
+   ✓ 输入单步超时按前台预算收缩，人工占前台时报前台忙  1089ms
+   ✓ 同步空转仍能交回已保存进度  824ms
+   ✓ checkpoint 值未超 4000 字符时，同步死循环仍应带回进度  803ms
+   ✓ 恰好 4000 字符的 checkpoint 应可回读  808ms
+   ✓ 强制终止空转脚本，区分超步和无进展  485ms
+   ✓ 单步 wait 超时可被 .catch() 捕获并继续后续步骤，整批预算仍不可绕过  1557ms
+ ✓ src/browser-electron/l0-fetch.test.ts (4 tests) 13ms
+ ✓ src/tool-browser/snapshot-cache.test.ts (16 tests) 7ms
+ ✓ src/bundle-patch.test.ts (20 tests) 9ms
+ ✓ src/browser-cdp/page-scripts.test.ts (14 tests) 7ms
+ ✓ src/browser-cdp/dirty.test.ts (17 tests) 14ms
+ ✓ src/browser/fetch-links-ac01.test.ts (3 tests) 10ms
+ ✓ src/browser/ref-recovery.test.ts (9 tests) 6ms
+ ✓ src/browser-electron/screenshot.test.ts (4 tests) 14ms
+ ✓ src/browser-electron/ui-scripts.test.ts (2 tests) 8ms
+ ✓ src/client/clipboard.test.ts (11 tests) 9ms
+ ✓ src/browser-electron/video-download-target.test.ts (18 tests) 7ms
+ ✓ src/browser-electron/gateway-host.test.ts (5 tests) 9ms
+ ✓ src/browser-cdp/page-files.test.ts (22 tests) 15ms
+ ✓ src/browser-cdp/execute.test.ts (14 tests) 7ms
+ ✓ src/browser-cdp/frame-snapshot.test.ts (3 tests) 9ms
+ ✓ src/browser-cdp/state.test.ts (11 tests) 10ms
+ ✓ src/tool-browser/find-read.test.ts (5 tests) 4ms
+ ✓ src/tool-browser/tools/execute-result-store.test.ts (3 tests) 7ms
+ ✓ src/browser-cdp/screenshot-marks.test.ts (3 tests) 7ms
+ ✓ src/tool-browser/tools/unified-regressions.test.ts (1 test) 15ms
+ ✓ src/fake-llm/index.test.ts (11 tests) 5ms
+ ✓ src/browser-cdp/network-evidence.test.ts (4 tests) 4ms
+ ✓ src/browser-cdp/challenge-probe.test.ts (5 tests) 4ms
+ ✓ src/tool-browser/orchestrator/help.test.ts (4 tests) 5ms
+ ✓ src/browser-electron/address-bar.test.ts (2 tests) 6ms
+ ✓ src/browser-electron/child-environment.test.ts (7 tests) 5ms
+ ✓ src/tool-browser/common-output.test.ts (3 tests) 5ms
+ ✓ src/browser-electron/fetch-decode.test.ts (3 tests) 3ms
+ ✓ src/browser-cdp/editable-visibility.test.ts (4 tests) 5ms
+ ✓ src/tool-browser/tools/files.test.ts (2 tests) 5ms
+ ✓ src/browser/runtime-check.test.ts (4 tests) 5ms
+ ✓ src/browser-electron/host-idle.test.ts (9 tests) 6ms
+ ✓ src/browser/challenge.test.ts (5 tests) 4ms
+ ✓ src/browser-electron/action-overlay.test.ts (6 tests) 6ms
+ ✓ src/browser-electron/user-agent.test.ts (3 tests) 3ms
+ ✓ src/browser-cdp/navigation-response.test.ts (5 tests) 3ms
+ ✓ src/browser/file-transfer.test.ts (4 tests) 3ms
+ ✓ src/browser-cdp/dialog-tracker.test.ts (5 tests) 6ms
+ ✓ src/peripheral/v2-clients.test.ts (11 tests) 9588ms
+   ✓ MCP 外围 v2 协议 > 能力协商、静态 7 工具无 list_changed、Tasks 通知/查询/取消、原位审批与人工接管  1176ms
+   ✓ MCP 外围 v2 协议 > events 能力走 SSE 并推送 notifications/events，task.completed 后仍可 tasks/result  588ms
+   ✓ MCP 外围 v2 协议 > 未声明 tasks 的客户端同步拿完整结果，不返回任务句柄  587ms
+   ✓ MCP 外围 v2 协议 > 常驻 MCP 进程在网关重启（bootId 变化）后停止旧轮询并清空任务缓存，tasks/result 不返回旧结果  1794ms
+   ✓ MCP 外围 v2 协议 > 任务句柄跨会话隔离，且网关重启后旧句柄失效不重放  1180ms
+   ✓ CLI events 命令 > 支持 --since/--wait 命中事件返回 0，--timeout 超时返回 1  1126ms
+   ✓ CLI events 命令 > execute 与 call 支持 --file/stdin（剥离 UTF-8 BOM）、--timeout-ms 及编排范式帮助  2079ms
+ ✓ src/browser-cdp/overlay-probe.test.ts (15 tests) 4ms
+ ✓ src/browser-electron/diagnose-probe.test.ts (4 tests) 4ms
+ ✓ src/browser/action-receipt.test.ts (6 tests) 5ms
+ ✓ src/browser-cdp/url-policy.test.ts (7 tests) 3ms
+ ✓ src/browser-cdp/index.test.ts (4 tests) 4ms
+ ✓ src/browser-cdp/causal.test.ts (4 tests) 3ms
+ ✓ src/browser-electron/diagnose.test.ts (4 tests) 5ms
+ ✓ src/browser-cdp/incremental-snapshot.test.ts (5 tests) 4ms
+ ✓ src/browser/tab-call-queue.test.ts (1 test) 3ms
+ ✓ src/browser-electron/command-guard.test.ts (2 tests) 2ms
+ ✓ src/browser-electron/tab-sleeper.test.ts (3 tests) 3ms
+ ✓ src/tool-browser/capability-output.test.ts (2 tests) 2ms
+ ✓ src/tool-browser/cross-layer.test.ts (1 test) 2ms
+ ✓ src/browser-electron/memory-pressure.test.ts (5 tests) 2ms
+ ✓ src/tool-browser/stall-hint.test.ts (1 test) 2ms
+stdout | src/browser-cdp/live.test.ts
+[live] skipping the real-browser group: nothing listening at http://127.0.0.1:9222.
+
+ ↓ src/browser-cdp/live.test.ts (15 tests | 15 skipped)
+ ↓ src/browser/fetch-live.test.ts (4 tests | 4 skipped)
+ ↓ src/tool-browser/orchestrator/live-script.test.ts (2 tests | 2 skipped)
+ ✓ src/browser-cdp/provider.test.ts (252 tests) 52689ms
+   ✓ CdpBrowserProvider.mutate (P1) > clicks the element center with real mouse events  802ms
+   ✓ CdpBrowserProvider.mutate (P1) > names what was clicked, so a no-navigation result can say what to try next (B2-a · J5)  806ms
+   ✓ CdpBrowserProvider.mutate (P1) > clicks through when the point really is the target (反向验证 · 不误拒)  814ms
+   ✓ CdpBrowserProvider.mutate (P1) > still clicks when the hit test itself cannot answer (命中校验失败不许把 click 打成失败)  805ms
+   ✓ CdpBrowserProvider.mutate (P1) > blocks the action when the element was detached but the url is unchanged (写前门 · 细门)  811ms
+   ✓ CdpBrowserProvider.mutate (P1) > reports an unacknowledged wheel instead of blocking the tool for 30s (B1-e · J6)  2007ms
+   ✓ CdpBrowserProvider.mutate (P1) > lets an untouched page through, costing exactly one extra round-trip (零回归)  813ms
+   ✓ CdpBrowserProvider.mutate (P1) > compares the top document url, so refs inside an iframe are not false positives (J2 不误伤)  814ms
+   ✓ CdpBrowserProvider.mutate (P1) > lets an iframe ref through when the top document url is unreadable (跨源 · 没证据就放行)  806ms
+   ✓ CdpBrowserProvider.mutate (P1) > reports a tab the page popped open during the click (openedTabs)  809ms
+   ✓ CdpBrowserProvider.mutate (P1) > marks the popped-open tab as foreground when the transport can tell (openedTabs active)  806ms
+   ✓ CdpBrowserProvider.mutate (P1) > omits openedTabs when the click opened nothing (反向验证)  810ms
+   ✓ CdpBrowserProvider.mutate (P1) > presses a named key after focusing the element, and rejects unknown keys  812ms
+   ✓ CdpBrowserProvider.mutate (P1) > presses a printable character with its text payload  812ms
+   ✓ CdpBrowserProvider.mutate (P1) > accepts both "Space" and " " as the space key ([2026-09-18]: the advertised name was rejected)  1617ms
+   ✓ CdpBrowserProvider.mutate (P1) > waits for a duration, for text to appear, or for an element to disappear  764ms
+   ✓ CdpBrowserProvider.mutate (P1) > keeps stable wait probes, including observer setup, inside timeout_ms  310ms
+   ✓ CdpBrowserProvider 新增按住、触摸、IME、几何与截图超时 > hold 按住指定毫秒并释放，回执带 pointerType 与 duration  830ms
+   ✓ CdpBrowserProvider 新增按住、触摸、IME、几何与截图超时 > touch tap 与 long_press 派发可信触摸事件且不发鼠标事件  1689ms
+   ✓ CdpBrowserProvider 新增按住、触摸、IME、几何与截图超时 > touch swipe 沿偏移分步移动，缺少目标与偏移时在派发前拒绝  926ms
+   ✓ 归属通报与 ref 纪元作废（多会话防冲突 · A4） > invalidateSession 只动被点名的会话；未知 id 是 no-op  812ms
+   ✓ P2: console / network / execute > never lets timeout_ms lengthen the provider budget (B5-d · 反向)  739ms
+   ✓ P2: console / network / execute > runs a navigation command through the existing epoch path ([Page.navigate])  810ms
+   ✓ P3: locate > re-measures a multi-frame smooth scroll (several outside frames) until centred, then reports the final box  322ms
+   ✓ P3: locate > gives up re-measuring within a bounded budget and reports the centring as NOT achieved  625ms
+   ✓ P3: locate > re-measures after a smooth scroll until the element is CENTRED, then reports the final box  312ms
+   ✓ P3: locate > never claims centred from a merely-visible frame: budget may end NOT centred (诚实判据)  625ms
+   ✓ P3: locate > prepares a hidden (background-reloaded) tab before dispatching real click input (L2 · 2026-10-08)  806ms
+   ✓ P3: locate > 滚动预算结束后落点仍在视口外时拒绝真实点击，不能报告假成功  626ms
+   ✓ P3: locate > covers press with the same prepare→dispatch gate, and skips it on visible tabs (L2)  1862ms
+   ✓ P3: locate > wait(ref) timeout reports the element state: hidden vs visible (项 2 · 2026-10-07)  515ms
+   ✓ P3: locate > wait(ref_state="hidden") timeout distinguishes visible vs removed, and rejects a bare ref_state  529ms
+   ✓ §6.5 控制权（人工接管按钮） > 交还后恢复可写，但接管前的 ref 一律失效 —— 必须重拍快照（J6）  813ms
+   ✓ §6.5 控制权（人工接管按钮） > 接管只作废本会话 —— 别的会话照常可写（不误伤）  811ms
+   ✓ §6.5 控制权（人工接管按钮） > 「开着 DevTools」那条（takeover）不拒写 —— 两条线不合并（防回归）  809ms
+   ✓ §6.5 控制权（人工接管按钮） > PTC 批次内完成交还全页观察后，同批次写入被 BROWSER_OBSERVATION_UNREVIEWED 拦截，读操作放行，跨批次自动放行  813ms
+   ✓ §6.2 决策时通知（P2）+ D-5 + D-19 > mutate 回执也带（人工的操作落在两轮之间时，模型下一轮往往是 click 而不是 snapshot）  805ms
+   ✓ §6.2 决策时通知（P2）+ D-5 + D-19 > D-19：同 host+path 只换了 query（遥测令牌抖动）不作废纪元、不拦动作，只如实标脏  1077ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > click：临界区内 Input.* 带票，结束即清票并释放票据  806ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > click：派发前同步双帧，等帧带票且先于解析、测量和鼠标事件（双窗口漏点击候选）  812ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > 没有窗口输入权（外部 Chrome）时不加等帧往返  810ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > press：keyDown/keyUp 在同一张票的临界区内派发  816ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > locate：scroll=false 纯读不申请输入权；scroll=true 才申请  624ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > 宿主迟迟不颁票：provider 按 budgetMs 等，不自己提前超时  807ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > 输入权预算可配置：inputQueueBudgetMs 原样传给宿主申请  811ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > transport 没有输入权能力（外部 Chrome）：回退老路径照旧派发，不宣称窗口级保护  807ms
+   ✓ CdpBrowserProvider 窗口输入权（并发网页操作方案 §4） > 两个对话共享一个窗口：申请各自排队，宿主按序颁票，provider 只等不抢  1612ms
+   ✓ 本轮回复完成证据：只有本轮独有文本标记才 verified > 页面安静、固定延时、节点变化都只能 unverified  778ms
+   ✓ AC-27 view=content 只读正文提取安全不变式 > press 支持组合键 modifiers，无 modifiers 保持旧两次派发不变，异常时仍在 finally 逆序抬起（AC-32）  4855ms
+
+ Test Files  122 passed | 3 skipped (125)
+      Tests  2140 passed | 21 skipped (2161)
+   Start at  03:01:22
+   Duration  54.52s (transform 5.67s, setup 0ms, collect 26.17s, tests 109.16s, environment 16ms, prepare 18.40s)
+

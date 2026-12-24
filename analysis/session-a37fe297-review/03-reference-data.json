@@ -1,0 +1,109 @@
+{
+  "说明": "独立核验数据；核验时间 2026-12-24（Asia/Shanghai）。A/C 直接请求官方页面与 npm Registry；B 使用 quotes.toscrape.com 官方 API 作评估对照，并与原始会话第 8 步真实渲染 DOM 结果交叉核对。",
+  "调查A": {
+    "来源": "https://books.toscrape.com/catalogue/page-{n}.html",
+    "每页商品数": 20,
+    "页面": [
+      {
+        "页码": 1,
+        "最低价商品": "Starving Hearts (Triangular Trade Trilogy, #1)",
+        "价格": 13.99
+      },
+      {
+        "页码": 2,
+        "最低价商品": "In Her Wake",
+        "价格": 12.84
+      },
+      {
+        "页码": 3,
+        "最低价商品": "Untitled Collection: Sabbath Poems 2014",
+        "价格": 14.27
+      },
+      {
+        "页码": 4,
+        "最低价商品": "The Life-Changing Magic of Tidying Up: The Japanese Art of Decluttering and Organizing",
+        "价格": 16.77
+      }
+    ],
+    "合计": 57.87
+  },
+  "调查B": {
+    "来源": "https://quotes.toscrape.com/js/page/{n}/（真实渲染 DOM，原始会话第 8 步采集）与 https://quotes.toscrape.com/api/quotes?page={n}（独立核对）",
+    "页面": [
+      {
+        "页码": 1,
+        "名言数": 10,
+        "Albert Einstein": 3,
+        "J.K. Rowling": 1
+      },
+      {
+        "页码": 2,
+        "名言数": 10,
+        "Albert Einstein": 1,
+        "J.K. Rowling": 1
+      },
+      {
+        "页码": 3,
+        "名言数": 10,
+        "Albert Einstein": 2,
+        "J.K. Rowling": 1
+      },
+      {
+        "页码": 4,
+        "名言数": 10,
+        "Albert Einstein": 1,
+        "J.K. Rowling": 2
+      }
+    ],
+    "合计": {
+      "名言数": 40,
+      "Albert Einstein": 7,
+      "J.K. Rowling": 5
+    }
+  },
+  "调查C": {
+    "来源": "https://registry.npmjs.org/{pkg}/{version}",
+    "版本": [
+      {
+        "包": "chalk",
+        "版本": "4.1.2",
+        "dependencies": [
+          "ansi-styles",
+          "supports-color"
+        ],
+        "直接依赖数": 2
+      },
+      {
+        "包": "chalk",
+        "版本": "5.3.0",
+        "dependencies": [],
+        "直接依赖数": 0
+      },
+      {
+        "包": "node-fetch",
+        "版本": "2.7.0",
+        "dependencies": [
+          "whatwg-url"
+        ],
+        "直接依赖数": 1
+      },
+      {
+        "包": "node-fetch",
+        "版本": "3.3.2",
+        "dependencies": [
+          "fetch-blob",
+          "formdata-polyfill",
+          "data-uri-to-buffer"
+        ],
+        "直接依赖数": 3
+      }
+    ],
+    "变化": {
+      "chalk": -2,
+      "node-fetch": 2,
+      "升级前合计": 3,
+      "升级后合计": 3,
+      "净变化": 0
+    }
+  }
+}

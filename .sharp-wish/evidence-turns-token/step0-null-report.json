@@ -1,0 +1,381 @@
+{
+  "pairs": [
+    {
+      "family": "F1",
+      "base": {
+        "D": 8,
+        "D_skeleton": 3,
+        "D_biz": 5,
+        "Q": 0,
+        "secondary_folds": 0,
+        "Grand": 204529,
+        "NonCache": 24049,
+        "delta_ctx": 1727,
+        "last_ctx": 28168,
+        "wall_ms": 28717,
+        "near_miss_folds": 0,
+        "model": "kimi-k3.2-flash",
+        "provider": "workbuddy",
+        "mcpCalls": 8,
+        "toolErrors": 0,
+        "skeletonDetail": [
+          {
+            "turn": 1,
+            "step": 1,
+            "reason": "no-mcp-business-round"
+          },
+          {
+            "turn": 1,
+            "step": 7,
+            "reason": "tabs-only"
+          },
+          {
+            "turn": 1,
+            "step": 8,
+            "reason": "no-mcp-business-round"
+          }
+        ],
+        "correct": false
+      },
+      "cand": {
+        "D": 6,
+        "D_skeleton": 2,
+        "D_biz": 4,
+        "Q": 0,
+        "secondary_folds": 0,
+        "Grand": 165462,
+        "NonCache": 25174,
+        "delta_ctx": 2876,
+        "last_ctx": 29573,
+        "wall_ms": 27873,
+        "near_miss_folds": 0,
+        "model": "kimi-k3.2-flash",
+        "provider": "workbuddy",
+        "mcpCalls": 7,
+        "toolErrors": 0,
+        "skeletonDetail": [
+          {
+            "turn": 1,
+            "step": 1,
+            "reason": "no-mcp-business-round"
+          },
+          {
+            "turn": 1,
+            "step": 6,
+            "reason": "tabs-only"
+          }
+        ],
+        "correct": false
+      }
+    },
+    {
+      "family": "F2",
+      "base": {
+        "D": 3,
+        "D_skeleton": 1,
+        "D_biz": 2,
+        "Q": 0,
+        "secondary_folds": 0,
+        "Grand": 72999,
+        "NonCache": 14887,
+        "delta_ctx": 2526,
+        "last_ctx": 21257,
+        "wall_ms": 15200,
+        "near_miss_folds": 0,
+        "model": "kimi-k3.2-flash",
+        "provider": "workbuddy",
+        "mcpCalls": 5,
+        "toolErrors": 1,
+        "skeletonDetail": [
+          {
+            "turn": 1,
+            "step": 1,
+            "reason": "no-mcp-business-round"
+          }
+        ],
+        "correct": false
+      },
+      "cand": {
+        "D": 5,
+        "D_skeleton": 3,
+        "D_biz": 2,
+        "Q": 0,
+        "secondary_folds": 0,
+        "Grand": 125061,
+        "NonCache": 18821,
+        "delta_ctx": 2921,
+        "last_ctx": 24413,
+        "wall_ms": 19796,
+        "near_miss_folds": 0,
+        "model": "kimi-k3.2-flash",
+        "provider": "workbuddy",
+        "mcpCalls": 5,
+        "toolErrors": 0,
+        "skeletonDetail": [
+          {
+            "turn": 1,
+            "step": 1,
+            "reason": "no-mcp-business-round"
+          },
+          {
+            "turn": 1,
+            "step": 4,
+            "reason": "tabs-only"
+          },
+          {
+            "turn": 1,
+            "step": 5,
+            "reason": "no-mcp-business-round"
+          }
+        ],
+        "correct": false
+      }
+    },
+    {
+      "family": "F4",
+      "base": {
+        "D": 19,
+        "D_skeleton": 1,
+        "D_biz": 18,
+        "Q": 0,
+        "secondary_folds": 0,
+        "Grand": 554443,
+        "NonCache": 44491,
+        "delta_ctx": 998,
+        "last_ctx": 38007,
+        "wall_ms": 100419,
+        "near_miss_folds": 0,
+        "model": "kimi-k3.2-flash",
+        "provider": "workbuddy",
+        "mcpCalls": 40,
+        "toolErrors": 6,
+        "skeletonDetail": [
+          {
+            "turn": 1,
+            "step": 1,
+            "reason": "no-mcp-business-round"
+          }
+        ],
+        "correct": false
+      },
+      "cand": {
+        "D": 13,
+        "D_skeleton": 3,
+        "D_biz": 10,
+        "Q": 0,
+        "secondary_folds": 0,
+        "Grand": 369776,
+        "NonCache": 35952,
+        "delta_ctx": 1579,
+        "last_ctx": 35032,
+        "wall_ms": 65248,
+        "near_miss_folds": 0,
+        "model": "kimi-k3.2-flash",
+        "provider": "workbuddy",
+        "mcpCalls": 18,
+        "toolErrors": 3,
+        "skeletonDetail": [
+          {
+            "turn": 1,
+            "step": 1,
+            "reason": "no-mcp-business-round"
+          },
+          {
+            "turn": 1,
+            "step": 4,
+            "reason": "no-mcp-business-round"
+          },
+          {
+            "turn": 1,
+            "step": 13,
+            "reason": "tabs-only"
+          }
+        ],
+        "correct": false
+      }
+    }
+  ],
+  "verdict": {
+    "state": "NO-GO",
+    "label": "负收益或安全/正确率回退（立即止损）",
+    "reasons": [
+      "NO-GO: 存在任务族正确率 < 4/5"
+    ],
+    "analyses": {
+      "D_biz": {
+        "key": "D_biz",
+        "n": 3,
+        "deltas": [
+          -1,
+          0,
+          -8
+        ],
+        "base_median": 5,
+        "cand_median": 4,
+        "median_delta": -1,
+        "ci_low": -8,
+        "ci_upper": 0,
+        "base_median_value": -1,
+        "rel_ci_low": -1.6,
+        "rel_ci_upper": 0,
+        "rel_median_delta": -0.2,
+        "wilcoxon_p_less": 0.25,
+        "wilcoxon_method": "exact-dp"
+      },
+      "Grand": {
+        "key": "Grand",
+        "n": 3,
+        "deltas": [
+          -39067,
+          52062,
+          -184667
+        ],
+        "base_median": 204529,
+        "cand_median": 165462,
+        "median_delta": -39067,
+        "ci_low": -184667,
+        "ci_upper": 52062,
+        "base_median_value": -39067,
+        "rel_ci_low": -0.9028890768546269,
+        "rel_ci_upper": 0.25454581012961486,
+        "rel_median_delta": -0.191009587882403,
+        "wilcoxon_p_less": 0.375,
+        "wilcoxon_method": "exact-dp"
+      },
+      "NonCache": {
+        "key": "NonCache",
+        "n": 3,
+        "deltas": [
+          1125,
+          3934,
+          -8539
+        ],
+        "base_median": 24049,
+        "cand_median": 25174,
+        "median_delta": 1125,
+        "ci_low": -8539,
+        "ci_upper": 3934,
+        "base_median_value": 1125,
+        "rel_ci_low": -0.3550667387417356,
+        "rel_ci_upper": 0.16358268535074225,
+        "rel_median_delta": 0.046779491870763856,
+        "wilcoxon_p_less": 0.625,
+        "wilcoxon_method": "exact-dp"
+      },
+      "wall_ms": {
+        "key": "wall_ms",
+        "n": 3,
+        "deltas": [
+          -844,
+          4596,
+          -35171
+        ],
+        "base_median": 28717,
+        "cand_median": 27873,
+        "median_delta": -844,
+        "ci_low": -35171,
+        "ci_upper": 4596,
+        "base_median_value": -844,
+        "rel_ci_low": -1.2247449246091167,
+        "rel_ci_upper": 0.16004457290106905,
+        "rel_median_delta": -0.029390256642406937,
+        "wilcoxon_p_less": 0.375,
+        "wilcoxon_method": "exact-dp"
+      },
+      "Q": {
+        "key": "Q",
+        "n": 3,
+        "deltas": [
+          0,
+          0,
+          0
+        ],
+        "base_median": 0,
+        "cand_median": 0,
+        "median_delta": 0,
+        "ci_low": 0,
+        "ci_upper": 0,
+        "base_median_value": 0,
+        "rel_ci_low": null,
+        "rel_ci_upper": null,
+        "rel_median_delta": null,
+        "wilcoxon_p_less": 1,
+        "wilcoxon_method": "all-zero"
+      },
+      "delta_ctx": {
+        "key": "delta_ctx",
+        "n": 3,
+        "deltas": [
+          1149,
+          395,
+          581
+        ],
+        "base_median": 1727,
+        "cand_median": 2876,
+        "median_delta": 581,
+        "ci_low": 395,
+        "ci_upper": 1149,
+        "base_median_value": 581,
+        "rel_ci_low": 0.22872032426172553,
+        "rel_ci_upper": 0.6653155761436016,
+        "rel_median_delta": 0.3364215402431963,
+        "wilcoxon_p_less": 1,
+        "wilcoxon_method": "exact-dp"
+      },
+      "near_miss_folds": {
+        "key": "near_miss_folds",
+        "n": 3,
+        "deltas": [
+          0,
+          0,
+          0
+        ],
+        "base_median": 0,
+        "cand_median": 0,
+        "median_delta": 0,
+        "ci_low": 0,
+        "ci_upper": 0,
+        "base_median_value": 0,
+        "rel_ci_low": null,
+        "rel_ci_upper": null,
+        "rel_median_delta": null,
+        "wilcoxon_p_less": 1,
+        "wilcoxon_method": "all-zero"
+      }
+    },
+    "accuracy": {
+      "base": 0,
+      "cand": 0,
+      "diff": 0
+    },
+    "family_accuracy": {
+      "F1": {
+        "base": 0,
+        "cand": 0,
+        "pairs": 1,
+        "candCorrectCount": 0,
+        "baseCorrectCount": 0
+      },
+      "F2": {
+        "base": 0,
+        "cand": 0,
+        "pairs": 1,
+        "candCorrectCount": 0,
+        "baseCorrectCount": 0
+      },
+      "F4": {
+        "base": 0,
+        "cand": 0,
+        "pairs": 1,
+        "candCorrectCount": 0,
+        "baseCorrectCount": 0
+      }
+    },
+    "near_miss_folds": {
+      "base_mean_near_miss_folds": 0,
+      "cand_mean_near_miss_folds": 0,
+      "base_mean_secondary_folds": 0,
+      "cand_mean_secondary_folds": 0
+    }
+  }
+}

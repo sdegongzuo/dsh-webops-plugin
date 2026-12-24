@@ -1,0 +1,596 @@
+{
+  "source": "85e1617611a6e8595281bdf5c64c9515fd395717",
+  "sourceDiff": [
+    "diff --git a/D:/Temp/wops-v3/A/src/browser/index.ts b/D:/Temp/wops-v3/B/src/browser/index.ts",
+    "index b13417a..8c32683 100644",
+    "--- a/D:/Temp/wops-v3/A/src/browser/index.ts",
+    "+++ b/D:/Temp/wops-v3/B/src/browser/index.ts",
+    "@@ -1158,10 +1158,16 @@ export class BrowserRuntime extends Service {",
+    "       signal?.addEventListener('abort', onAbort, { once: true })",
+    "       const effectiveSignal = controller.signal",
+    "       const pages: (BrowserFetchPage | undefined)[] = new Array(urls.length)",
+    "+      // 只在本批次内记住完整的短静态正文，进度发布与最终升级必须使用同一判定。",
+    "+      const staticPages = new Set<number>()",
+    "+      const escalation = (page: BrowserFetchPage, index: number) => {",
+    "+        const reason = fetchEscalationReason(page, request.method)",
+    "+        return reason === 'empty_content' && staticPages.has(index) ? undefined : reason",
+    "+      }",
+    "       const publish = () => {",
+    "         if (!request.onProgress) return",
+    "-        const done = pages.filter((page): page is BrowserFetchPage => page !== undefined &&",
+    "-          !(transport === 'auto' && page.transport_used === 'fetch' && fetchEscalationReason(page, request.method)))",
+    "+        const done = pages.filter((page, index): page is BrowserFetchPage => page !== undefined &&",
+    "+          !(transport === 'auto' && page.transport_used === 'fetch' && escalation(page, index)))",
+    "         const completed = new Set(done)",
+    "         request.onProgress({ batchId, pages: done, completed: done.map(p => p.url),",
+    "           remaining: urls.filter((_, i) => !pages[i] || !completed.has(pages[i]!)) })",
+    "@@ -1301,6 +1307,12 @@ export class BrowserRuntime extends Service {",
+    "                         ...(diagnostic !== undefined ? { diagnostic } : {}),",
+    "                       })",
+    "                   } else {",
+    "+                    if (challengeReason === 'empty_content' && resource.ok && resource.status === 200 &&",
+    "+                      !resource.truncated && parsed?.headings.length && Object.values(parsed.sections).some(s => s.trim()) &&",
+    "+                      /<\\/body\\s*>\\s*<\\/html\\s*>\\s*$/iu.test(resource.text ?? '') &&",
+    "+                      !/<(?:script|iframe|noscript)\\b|\\son\\w+\\s*=|http-equiv\\s*=/iu.test(resource.text ?? '')) {",
+    "+                      staticPages.add(index)",
+    "+                    }",
+    "                     pages[index] = pageWithUnknown",
+    "                   }",
+    "                 } catch (error) {",
+    "@@ -1332,7 +1344,7 @@ export class BrowserRuntime extends Service {",
+    "           for (let i = 0; i < urls.length; i++) {",
+    "             const page = pages[i]",
+    "             if (page === undefined) continue",
+    "-            const reason = fetchEscalationReason(page, request.method)",
+    "+            const reason = escalation(page, i)",
+    "             if (reason !== undefined) upgrade.push({ index: i, escalated: true, reason })",
+    "           }",
+    "         }",
+    "diff --git a/D:/Temp/wops-v3/A/src/tool-browser/tools/observation.ts b/D:/Temp/wops-v3/B/src/tool-browser/tools/observation.ts",
+    "index dfb6666..5b126b8 100644",
+    "--- a/D:/Temp/wops-v3/A/src/tool-browser/tools/observation.ts",
+    "+++ b/D:/Temp/wops-v3/B/src/tool-browser/tools/observation.ts",
+    "@@ -408,7 +408,7 @@ function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] &",
+    "     const prelude = [dialog, status, value.quick_ref ?? ''].filter(part => part.length > 0).join('\\n\\n')",
+    "     const network = formatNetworkRequests(value.network_requests, 'navigation')",
+    "     const errors = formatRuntimeErrors(value.page_errors, value.failed_requests)",
+    "-    return `${prelude.length > 0 ? `${prelude}\\n\\n` : ''}First-screen observation after navigation:\\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`",
+    "+    return `${prelude.length > 0 ? `${prelude}\\n\\n` : ''}First-screen observation after navigation:\\nUse visible facts and current refs here directly when sufficient. Read again only for missing evidence or changes, and verify writes.\\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`",
+    "   }",
+    "   const base = formatSessionOutput(value)",
+    "   if (value.observation_error !== undefined) {"
+  ],
+  "handshake": [
+    "const MCP_BUILD_SHA = (() => {",
+    "    const parsed = JSON.parse(readFileSync(new URL('./build-manifest.json', import.meta.url), 'utf8')) as { buildSha?: unknown }",
+    "  return MCP_BUILD_SHA",
+    "          serverInfo: { name: 'webops-mcp', version: LOCAL_PLUGIN_VERSION ?? '0.1.0', ...(MCP_BUILD_SHA !== undefined ? { buildSha: MCP_BUILD_SHA } : {}) },",
+    "          ...(MCP_BUILD_SHA !== undefined ? { buildSha: MCP_BUILD_SHA } : {}),"
+  ],
+  "files": [
+    {
+      "arm": "A",
+      "file": "lib\\browser-fqu_n6R-.js",
+      "sha": "034DA205F90DF3C5750E44B6B2BDED0DCB4329EA198885BC8B9A607E3CC886FE"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\build-manifest.json",
+      "sha": "BBAA5B45EDA1B492A45AAF5E14086DFBCE1030E62E8F7FAEFB73C556D1E50B0B"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\client.js",
+      "sha": "F96B00E7D8AB7A27A4E46B0C515629424C6A8165B2C214A97196063349A2643B"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\client.js.map",
+      "sha": "C26230D87C2D26EEAF936F2BF558B0E6B7DB89CA8750CBB0C897C3A0D72E306A"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\debug-BMfP9eVc.js",
+      "sha": "271FDE511067B1F779EA3A3A4C4B3C46EA20E2A9170B614EC99DDE7B8D61D303"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\gateway-channel-EDsGZOvw.js",
+      "sha": "ADDB91FB1D09B6E7AF998EEFEA2155EB3F0DBA18EAE1E3056DE99F34062836A3"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\index.js",
+      "sha": "0B839C9EFC0470C9232D65A9BCF76DFB3AF83B07C96E8F5CD2D7F89AAEBA424C"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\navigation-DBOhgmZu.js",
+      "sha": "F6C90E6F980E03A3F2D9112E8DFCFD95F99B6A4604C3A81E8D204E4F743992AD"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\provider-CLA5bf17.js",
+      "sha": "CF7ECF972E830AA061109BB4D23C0EC3C049C154C9FE2802E1B1BB6CB093B9D6"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser\\index.js",
+      "sha": "FF7D852333E5A85C3ECB0B4E394F30FDA52818A4CBB2D75DEB9A5201ED6454F7"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-cdp\\index.js",
+      "sha": "88F48FF05FA6F5448BB9CF0A3AD9794F899DF96627B703585C7323B9AE4F3AFD"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\action-overlay.cjs",
+      "sha": "8CFD8E491AE9E5507C463430CDDA0123902CCE43F683815C2E387F28313897D0"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\action-overlay.html",
+      "sha": "F09122EFE57D3C423F084CCBCE364B9EB725FDBB9616D9D0A174A2E144CF1328"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\browser-download.cjs",
+      "sha": "DA6A3A388CFD93EA5AB25D5A071238A57E459799A14FA94FA0BD3756B50FCABD"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\browser-history.cjs",
+      "sha": "1A48308627884D99AB79CC4752EB41C9337BF548C789F50D7FDD58B864773A7E"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\child-environment.cjs",
+      "sha": "2C6D48AB36B2626BF00234C36351718D950A43E5804F8A167B506E7761A70314"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\command-guard.cjs",
+      "sha": "F5058EED187C57790F613733F17CBD90B54D5E9BCB1FF36BF2575CD974012663"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\diagnose-probe.cjs",
+      "sha": "130B301BB1E005BAB1092EF99994FCB8538C153326333882EAC7AAF494C1A2D1"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\egress-proxy.cjs",
+      "sha": "AC4E15ACEDE22D46C00EE570D3882B5E07A9C3CE87AD08C125338542E24E0AB7"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\fetch-decode.cjs",
+      "sha": "380BDDB199E2AC5C4FD942C64171AF2229DF6C45816EB597015B284A9DD08249"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\gateway-host.cjs",
+      "sha": "77017BEA70CF3ED054A850754A55AC16696534D2A3E41A05E33C9E473F598FF0"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\gateway-panel.html",
+      "sha": "3D9501899EC94267AC9192D7DD9BE51271D7B69147EBCB1EE3ADDF7E6AB6A7E9"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\history-controller.cjs",
+      "sha": "9C9F026210283AB38A9A209FB251F42C8D26FF9D9D1677DA08BF59890B6EE3D3"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\history-panel.html",
+      "sha": "C3C95320C16641ACD4AAE1E5B7616DE4B377B74F5C34FB73EE632251CB1AAACF"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\host-commands.cjs",
+      "sha": "36FC9AF89B7DDD59B808C91067BD06016E1EE7193AFC29F9D996AE147291F999"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\host-egress.cjs",
+      "sha": "DE2031B6A4382E9C8549D0F502D59500C04B2399FC057A706FEDAF52E629CAAF"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\host-idle.cjs",
+      "sha": "2CF6B57F2C0B53B964AC43D8C3A642A2D7CC5CBB39C697AFD3AB746ABFA41008"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\host.cjs",
+      "sha": "1D54C0DFB5D23D67CA67EFAEB2F231416939AC95712D2DF5FD7603E66A958D09"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\index.js",
+      "sha": "3866307E7F0122B88C0372B16C1B1E7853B8AF11B3D1471805ABF96FDED5F6F5"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\memory-pressure.cjs",
+      "sha": "0765C0EA4BC617440F75DC202F67701C93572F6AE57B61D1AA24004A481DBFDD"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\prompt-bridge.cjs",
+      "sha": "4B7F137275BD587EC77BD5BD8104B2634CF78872EDDAE46497B91F95DE8CB32A"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\tab-sleeper.cjs",
+      "sha": "3A7F19675B0C3208C8CE9551D147FEF5079FD6FF7607B727879F9AAEE68B555D"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\tabbar-preload.cjs",
+      "sha": "FAE4B49566A58706CDD62C0A4B9AE832665CF1CA2D86F602C776A72098149128"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\tabbar.html",
+      "sha": "6BD1B2B31573184C1E92F8343D477E6120A25556632B9F939AAEE3CBF70AB7FB"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\url-suggest.html",
+      "sha": "20EE1FB746F7A87A1C2C21E9550F705BE7DAB0F5AE9DA96C279CBA2BCE5C3941"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\user-agent.cjs",
+      "sha": "72C6010E71FD92E5C906B87DE0C46ECABC0AA8C37F8C5229DA52FD914826F9DC"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-config.cjs",
+      "sha": "6910185EBDF9B6B95B5E47E41C4F3395C52DAF222F68B6922A4979575F737A3E"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-history.cjs",
+      "sha": "332FF049A730F3479C490EBF2DAE74844BBDF3EC37469C7DE294A527922D71D5"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-manager.cjs",
+      "sha": "CED0E2B14F106F6542198FD0F8D60B04220D189B48BF6B1B090E5DAA4316D06E"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-panel-controller.cjs",
+      "sha": "4110D1BD0631145AA950E4AF59DAFD8F91E3911C0AAF258F535E363A52E08D00"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-panel.html",
+      "sha": "DFE531C0093989E386BDC966F3BD90207DB395DF995FA6E633FFA1DD7C8182D2"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-runner.cjs",
+      "sha": "7B2C4B54E81E797C65E736C52A4262DB38FBD2181902095A8FDBC6DB8A008D14"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\video-download-target.cjs",
+      "sha": "A7EC2297D5B6FC0E65F059F776E5858D4DA96F307ED8A89C4DCC10C5071DD294"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\browser-electron\\window-input-queue.cjs",
+      "sha": "B6270D55B56B0C58DC788992DE2653C696E0C2857EE063C0D9233375A8F98D67"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\fake-llm\\index.js",
+      "sha": "C24A9EF2A26F14A98AEBB8AC612B50F3CDA86E49954F2AF969EFEBFF3970A2E7"
+    },
+    {
+      "arm": "A",
+      "file": "lib\\tool-browser\\index.js",
+      "sha": "95185AEEA6548F56C20B53A16D05630D8414EAEAC17B292CC07B5B73FF7B89C0"
+    },
+    {
+      "arm": "A",
+      "file": "peripheral\\lib\\build-manifest.json",
+      "sha": "BBAA5B45EDA1B492A45AAF5E14086DFBCE1030E62E8F7FAEFB73C556D1E50B0B"
+    },
+    {
+      "arm": "A",
+      "file": "peripheral\\lib\\cli.js",
+      "sha": "941F74E79798E5F3C14BBD7BEB14372DED8569C3F03E6E46BFB114FC33417F46"
+    },
+    {
+      "arm": "A",
+      "file": "peripheral\\lib\\mcp.js",
+      "sha": "C3CA8595A879D6D9BCBF8B57AB5E2E035FD118D1AE4AC955159E2F11EE9E55B7"
+    },
+    {
+      "arm": "A",
+      "file": "peripheral\\lib\\static-catalog-DoaaTf1X.js",
+      "sha": "51CBBA9272D2E384532E57695BA41C9B9654CEAE1C8E7AC349ED5162F8F26019"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-tTMKD7fb.js",
+      "sha": "84813702A7D24AA82754AF67F5385AB81AE34C042B40E3176ABA900ECC49D9CE"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\build-manifest.json",
+      "sha": "38BC821E6D5F2C101D1F7992959B64C158EF534E4BA1EB40FB030CE7CEF245F8"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\client.js",
+      "sha": "F96B00E7D8AB7A27A4E46B0C515629424C6A8165B2C214A97196063349A2643B"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\client.js.map",
+      "sha": "C26230D87C2D26EEAF936F2BF558B0E6B7DB89CA8750CBB0C897C3A0D72E306A"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\debug-BMfP9eVc.js",
+      "sha": "271FDE511067B1F779EA3A3A4C4B3C46EA20E2A9170B614EC99DDE7B8D61D303"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\gateway-channel-EDsGZOvw.js",
+      "sha": "ADDB91FB1D09B6E7AF998EEFEA2155EB3F0DBA18EAE1E3056DE99F34062836A3"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\index.js",
+      "sha": "0B839C9EFC0470C9232D65A9BCF76DFB3AF83B07C96E8F5CD2D7F89AAEBA424C"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\navigation-DBOhgmZu.js",
+      "sha": "F6C90E6F980E03A3F2D9112E8DFCFD95F99B6A4604C3A81E8D204E4F743992AD"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\provider-CLA5bf17.js",
+      "sha": "CF7ECF972E830AA061109BB4D23C0EC3C049C154C9FE2802E1B1BB6CB093B9D6"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser\\index.js",
+      "sha": "8E051EA190F49DCE396E886F997970C0D079C626CA606C3DF6B54253371D1A8C"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-cdp\\index.js",
+      "sha": "88F48FF05FA6F5448BB9CF0A3AD9794F899DF96627B703585C7323B9AE4F3AFD"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\action-overlay.cjs",
+      "sha": "8CFD8E491AE9E5507C463430CDDA0123902CCE43F683815C2E387F28313897D0"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\action-overlay.html",
+      "sha": "F09122EFE57D3C423F084CCBCE364B9EB725FDBB9616D9D0A174A2E144CF1328"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\browser-download.cjs",
+      "sha": "DA6A3A388CFD93EA5AB25D5A071238A57E459799A14FA94FA0BD3756B50FCABD"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\browser-history.cjs",
+      "sha": "1A48308627884D99AB79CC4752EB41C9337BF548C789F50D7FDD58B864773A7E"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\child-environment.cjs",
+      "sha": "2C6D48AB36B2626BF00234C36351718D950A43E5804F8A167B506E7761A70314"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\command-guard.cjs",
+      "sha": "F5058EED187C57790F613733F17CBD90B54D5E9BCB1FF36BF2575CD974012663"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\diagnose-probe.cjs",
+      "sha": "130B301BB1E005BAB1092EF99994FCB8538C153326333882EAC7AAF494C1A2D1"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\egress-proxy.cjs",
+      "sha": "AC4E15ACEDE22D46C00EE570D3882B5E07A9C3CE87AD08C125338542E24E0AB7"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\fetch-decode.cjs",
+      "sha": "380BDDB199E2AC5C4FD942C64171AF2229DF6C45816EB597015B284A9DD08249"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\gateway-host.cjs",
+      "sha": "77017BEA70CF3ED054A850754A55AC16696534D2A3E41A05E33C9E473F598FF0"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\gateway-panel.html",
+      "sha": "3D9501899EC94267AC9192D7DD9BE51271D7B69147EBCB1EE3ADDF7E6AB6A7E9"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\history-controller.cjs",
+      "sha": "9C9F026210283AB38A9A209FB251F42C8D26FF9D9D1677DA08BF59890B6EE3D3"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\history-panel.html",
+      "sha": "C3C95320C16641ACD4AAE1E5B7616DE4B377B74F5C34FB73EE632251CB1AAACF"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\host-commands.cjs",
+      "sha": "36FC9AF89B7DDD59B808C91067BD06016E1EE7193AFC29F9D996AE147291F999"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\host-egress.cjs",
+      "sha": "DE2031B6A4382E9C8549D0F502D59500C04B2399FC057A706FEDAF52E629CAAF"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\host-idle.cjs",
+      "sha": "2CF6B57F2C0B53B964AC43D8C3A642A2D7CC5CBB39C697AFD3AB746ABFA41008"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\host.cjs",
+      "sha": "1D54C0DFB5D23D67CA67EFAEB2F231416939AC95712D2DF5FD7603E66A958D09"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\index.js",
+      "sha": "3866307E7F0122B88C0372B16C1B1E7853B8AF11B3D1471805ABF96FDED5F6F5"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\memory-pressure.cjs",
+      "sha": "0765C0EA4BC617440F75DC202F67701C93572F6AE57B61D1AA24004A481DBFDD"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\prompt-bridge.cjs",
+      "sha": "4B7F137275BD587EC77BD5BD8104B2634CF78872EDDAE46497B91F95DE8CB32A"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\tab-sleeper.cjs",
+      "sha": "3A7F19675B0C3208C8CE9551D147FEF5079FD6FF7607B727879F9AAEE68B555D"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\tabbar-preload.cjs",
+      "sha": "FAE4B49566A58706CDD62C0A4B9AE832665CF1CA2D86F602C776A72098149128"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\tabbar.html",
+      "sha": "6BD1B2B31573184C1E92F8343D477E6120A25556632B9F939AAEE3CBF70AB7FB"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\url-suggest.html",
+      "sha": "20EE1FB746F7A87A1C2C21E9550F705BE7DAB0F5AE9DA96C279CBA2BCE5C3941"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\user-agent.cjs",
+      "sha": "72C6010E71FD92E5C906B87DE0C46ECABC0AA8C37F8C5229DA52FD914826F9DC"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-config.cjs",
+      "sha": "6910185EBDF9B6B95B5E47E41C4F3395C52DAF222F68B6922A4979575F737A3E"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-history.cjs",
+      "sha": "332FF049A730F3479C490EBF2DAE74844BBDF3EC37469C7DE294A527922D71D5"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-manager.cjs",
+      "sha": "CED0E2B14F106F6542198FD0F8D60B04220D189B48BF6B1B090E5DAA4316D06E"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-panel-controller.cjs",
+      "sha": "4110D1BD0631145AA950E4AF59DAFD8F91E3911C0AAF258F535E363A52E08D00"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-panel.html",
+      "sha": "DFE531C0093989E386BDC966F3BD90207DB395DF995FA6E633FFA1DD7C8182D2"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-runner.cjs",
+      "sha": "7B2C4B54E81E797C65E736C52A4262DB38FBD2181902095A8FDBC6DB8A008D14"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\video-download-target.cjs",
+      "sha": "A7EC2297D5B6FC0E65F059F776E5858D4DA96F307ED8A89C4DCC10C5071DD294"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\browser-electron\\window-input-queue.cjs",
+      "sha": "B6270D55B56B0C58DC788992DE2653C696E0C2857EE063C0D9233375A8F98D67"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\fake-llm\\index.js",
+      "sha": "C24A9EF2A26F14A98AEBB8AC612B50F3CDA86E49954F2AF969EFEBFF3970A2E7"
+    },
+    {
+      "arm": "B",
+      "file": "lib\\tool-browser\\index.js",
+      "sha": "9DA69CC7A3515F91E5E77757BA717F157F1198B4FBEF64CD7D819445861B8E6E"
+    },
+    {
+      "arm": "B",
+      "file": "peripheral\\lib\\build-manifest.json",
+      "sha": "38BC821E6D5F2C101D1F7992959B64C158EF534E4BA1EB40FB030CE7CEF245F8"
+    },
+    {
+      "arm": "B",
+      "file": "peripheral\\lib\\cli.js",
+      "sha": "941F74E79798E5F3C14BBD7BEB14372DED8569C3F03E6E46BFB114FC33417F46"
+    },
+    {
+      "arm": "B",
+      "file": "peripheral\\lib\\mcp.js",
+      "sha": "C3CA8595A879D6D9BCBF8B57AB5E2E035FD118D1AE4AC955159E2F11EE9E55B7"
+    },
+    {
+      "arm": "B",
+      "file": "peripheral\\lib\\static-catalog-DoaaTf1X.js",
+      "sha": "51CBBA9272D2E384532E57695BA41C9B9654CEAE1C8E7AC349ED5162F8F26019"
+    }
+  ],
+  "labBlobs": [
+    "a24cf94c422d76b0631580a1e2d31ee3ac8e152a",
+    "391a551af0e9a630a9d3dfc08d45d65c58363b1d"
+  ],
+  "node": "v26.13.1",
+  "codex": "codex-cli 0.179.0-alpha.5.1",
+  "buildA": "cb96cd0102b7ccc870846305d10e316cbf9851b3a9966e6448efd08b9f73f399",
+  "buildB": "612721195cc65177cf5c2cf9a807f8a61744e7c254afb5de133da434bf3b0df1",
+  "red": [
+    " Test Files  2 failed (2)",
+    "      Tests  2 failed | 203 passed (205)",
+    "   Start at  11:06:21",
+    "   Duration  3.56s (transform 1.18s, setup 0ms, collect 2.05s, tests 1.59s, environment 0ms, prepare 281ms)",
+    ""
+  ],
+  "green": [
+    " ✓ src/tool-browser/index.test.ts (188 tests) 1129ms",
+    "",
+    " Test Files  4 passed (4)",
+    "      Tests  223 passed (223)",
+    "   Start at  11:06:57",
+    "   Duration  3.78s (transform 1.56s, setup 0ms, collect 3.98s, tests 1.86s, environment 1ms, prepare 498ms)",
+    ""
+  ]
+}

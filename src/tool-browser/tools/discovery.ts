@@ -72,6 +72,9 @@ function formatFindOutput(value: FindOutput): string {
     ...(value.scope !== undefined && value.observation_id !== undefined
       ? [`scope=${value.scope}; observation_id=${value.observation_id}. Searches cached text at observation time, not the live page.`]
       : []),
+    ...(value.outline_truncated === true || value.cache_text_truncated === true
+      ? ['CACHED_TEXT_TRUNCATED: the searched cache is only a truncated prefix of the source text. Matches above (if any) may be incomplete, and non-matches do NOT prove absence in the uncached tail. Do not treat this search as a full-source scan; scan full source with webpage_execute (mode="page" DOM slices with top-level return, or mode="script" ops.fetch + section slicing).']
+      : []),
     ...rows,
   ]
   if (value.matches.some(match => match.anchor === true)) {

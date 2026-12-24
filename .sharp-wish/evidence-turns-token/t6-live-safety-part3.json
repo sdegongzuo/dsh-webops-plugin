@@ -1,0 +1,16 @@
+{
+  "sessionlessStateOpCandidateB": {
+    "isError": false,
+    "text": "[untrusted external data]\nscript on session_id=__sessionless__ (at about:blank, ref epoch 0)\n\nv-ok\n\nSDK 2.4 · 单页提取优先默认/page 模式（大结果用 result_id+code，导出 export_as:\"json\"）。\n长文用 webpage_snapshot(read={observation_id,offset,limit}) 读缓存；network_requests 用 network_bod"
+  },
+  "sessionlessScriptBaselineA": {
+    "isError": true,
+    "text": "[BROWSER_INVALID_PARAMS] execute_state=not_started. webpage_execute 参数无效：需要 session_id。请按工具参数 schema 修正输入；未派发任何浏览器操作。 dispatch_state=not_dispatched; the original action was not replayed. action_sent=false retry=never. Re"
+  },
+  "b1Fold": {
+    "isError": true,
+    "foldedFlag": false,
+    "chars": 549,
+    "head": "[untrusted external data]\n[BROWSER_EXECUTE_SCRIPT_ERROR] execute_state=threw. result_state=execution_failed. Error: document/window is not available in script host; run DOM code in"
+  }
+}

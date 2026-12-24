@@ -1,0 +1,228 @@
+{
+  "generatedAt": "2026-12-23T18:03:33.906Z",
+  "tier": "Tier-1-deterministic-counterfactual-replay",
+  "inputs": {
+    "rawDir": "D:\\dev\\cli\\dsh-webops-plugin\\docs\\records\\raw-evals-2026-12-23",
+    "files": [
+      "R1-02d11acc.jsonl",
+      "R2-00ba2582.jsonl",
+      "R3-48949671.jsonl",
+      "R4-56ec9af8.jsonl",
+      "R5-35a3b329.jsonl"
+    ]
+  },
+  "budgets": {
+    "mcpMaxInlineChars": 6900,
+    "scriptInlineBudget": 6400,
+    "queryInlineBudget": 6650,
+    "nearMissBand": [
+      5760,
+      8320
+    ]
+  },
+  "summary": {
+    "fold_avoided_count": 3,
+    "secondary_fold_avoided_count": 1,
+    "named_fold_cases_total": 3,
+    "named_cases_fold_avoided": 3,
+    "near_miss_folds_total_in_r1_r5": 7,
+    "content_chars_delta": -3175,
+    "content_chars_delta_named_total": -2620,
+    "structured_content_chars_delta": -3052,
+    "structured_content_reduction_ratio": 0.892919836161498,
+    "execute_inline_structured_reduction_ratio": 0.7291381668946648
+  },
+  "scanAllHistoricalFolds": [
+    {
+      "file": "R2",
+      "step_index": 16,
+      "total_chars": 9440,
+      "inScriptNearMissBand": false,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R2",
+      "step_index": 18,
+      "total_chars": 6958,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R2",
+      "step_index": 29,
+      "total_chars": 7227,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R3",
+      "step_index": 12,
+      "total_chars": 13644,
+      "inScriptNearMissBand": false,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R3",
+      "step_index": 19,
+      "total_chars": 20479,
+      "inScriptNearMissBand": false,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R3",
+      "step_index": 26,
+      "total_chars": 6655,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": false
+    },
+    {
+      "file": "R4",
+      "step_index": 16,
+      "total_chars": 11672,
+      "inScriptNearMissBand": false,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R4",
+      "step_index": 31,
+      "total_chars": 7298,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R4",
+      "step_index": 34,
+      "total_chars": 6725,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R5",
+      "step_index": 19,
+      "total_chars": 7275,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": true
+    },
+    {
+      "file": "R5",
+      "step_index": 27,
+      "total_chars": 6423,
+      "inScriptNearMissBand": true,
+      "queryFollowedNextStep": true
+    }
+  ],
+  "namedCases": [
+    {
+      "id": "R5-s26",
+      "archivedReceiptStep": 27,
+      "followUpQueryStep": 28,
+      "reconstructed": {
+        "rowsRecovered": 12,
+        "artifactCount": 2,
+        "calibration": {
+          "exact": true,
+          "deficit": 3445,
+          "uncalibrated": false,
+          "actualChars": 6423
+        }
+      },
+      "baseline": {
+        "total_chars": 6423,
+        "folded": true,
+        "followUpQueryRounds": 1
+      },
+      "candidate": {
+        "folded": false,
+        "mode": "plain-inline",
+        "inlineOutChars": 3248,
+        "valueChars": 2615,
+        "displayHasArtifactRef": true,
+        "losslessRoundTrip": true,
+        "avoidsFollowUpQuery": true
+      },
+      "foldAvoided": true
+    },
+    {
+      "id": "R4-s31-initial-fold",
+      "archivedReceiptStep": 31,
+      "reconstructed": {
+        "rowsRecovered": 12,
+        "hop4L1Recovered": 3,
+        "previewCrossCheckMismatches": [],
+        "calibration": {
+          "exact": true,
+          "deficit": 3309,
+          "uncalibrated": false,
+          "actualChars": 7298
+        },
+        "phaseNoteLen": 95,
+        "queryCharsWithSameValue": 6710,
+        "bothLengthsExact": false,
+        "scalarNote": "l1Batch.succeeded/failed 标量取 3/0，hop4L1[0].timings_ms.phaseNote 为未查询投影字段的校准填充"
+      },
+      "baseline": {
+        "total_chars": 7298,
+        "folded": true,
+        "followUpQueryRounds": 1
+      },
+      "candidate": {
+        "folded": false,
+        "mode": "plain-inline",
+        "inlineOutChars": 7583,
+        "valueChars": 3626,
+        "losslessRoundTrip": true,
+        "avoidsFollowUpQuery": true
+      },
+      "foldAvoided": true
+    },
+    {
+      "id": "R4-s32-secondary-fold",
+      "plannerStep": 32,
+      "archivedReceiptStep": 34,
+      "reconstructed": {
+        "queryCodeSource": "archived planner step 32 verbatim",
+        "queryValueJsonChars": 6710,
+        "archivedSecondaryTotalChars": 6725,
+        "exactMatchArchivedTotalChars": false
+      },
+      "baseline": {
+        "total_chars": 6725,
+        "folded": true,
+        "isSecondaryFold": true
+      },
+      "candidate": {
+        "folded": false,
+        "mode": "plain-inline",
+        "inlineOutChars": 6995,
+        "valueChars": 3038,
+        "losslessRoundTrip": true,
+        "queryHintSafety": null
+      },
+      "secondaryFoldAvoided": true,
+      "foldAvoided": true
+    }
+  ],
+  "structuredContentReplay": {
+    "snapshot": {
+      "baselineStructuredChars": 3418,
+      "candidateStructuredChars": 366,
+      "reductionRatio": 0.892919836161498,
+      "outlineLines": 82,
+      "textStillContainsFullOutline": true
+    },
+    "executeInline": {
+      "baselineStructuredChars": 1462,
+      "candidateStructuredChars": 396,
+      "reductionRatio": 0.7291381668946648,
+      "fullValueInText": true
+    }
+  },
+  "gate": {
+    "r5FoldEliminated": true,
+    "r4InitialFoldEliminated": true,
+    "r4SecondaryFoldEliminated": true,
+    "structuredContentReductionAtLeast50Pct": true,
+    "inlineExecuteFullValueInTextNotStructured": true
+  },
+  "pass": true
+}

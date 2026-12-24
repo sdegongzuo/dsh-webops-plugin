@@ -4,6 +4,28 @@ import { clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from '
 import { parseFetchBody } from './fetch-parse.ts'
 
 describe('ops.fetch 双通道并发引擎', () => {
+  it('自动通道复用完整短静态正文，动态、截断与空壳仍升级', async () => {
+    const { browser, provider, main } = await mount()
+    const urls = ['list', 'detail', 'script', 'truncated', 'empty'].map(p => 'https://example.com/' + p)
+    provider.l0 = async request => request.urls.map(url => ({
+      url, ok: true, status: 200, contentType: 'text/html',
+      text: '<html><body><h1>索引</h1>' +
+        (url.endsWith('/empty') ? '' : url.endsWith('/list') ? '<a href="/detail">详情</a>' : '<p>编号 12</p>') +
+        (url.endsWith('/script') ? '<script src="/load.js"></script>' : '') + '</body></html>',
+      truncated: url.endsWith('/truncated'), bytes: 95,
+    }))
+    for (const url of urls.slice(2)) provider.snapshots.set(url, 'rendered content')
+    try {
+      const result = await browser.fetch({ sessionId: main.id, urls }, CALLER)
+      expect(result.pages.map(p => p.transport_used)).toEqual(['fetch', 'fetch', 'tab_escalated', 'tab_escalated', 'tab_escalated'])
+      expect(result.pages[0]?.links?.[0]?.href).toBe(urls[1])
+      expect(result.pages[1]?.text).toContain('编号 12')
+      expect(provider.navigated).toHaveLength(3)
+    } finally {
+      await browser.dispose()
+    }
+  })
+
   it('自定义请求头不会被 L1 静默丢弃，敏感头在派发前拒绝', async () => {
     const { browser, provider, main } = await mount()
     const request = { sessionId: main.id, urls: [PAGE.url] }

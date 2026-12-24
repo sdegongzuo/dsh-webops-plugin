@@ -54,7 +54,7 @@
   },
   "scripts": {
     "audit:summary": "node scripts/audit-summary.mjs",
-    "build": "tsdown && node scripts/copy-assets.mjs",
+    "build": "tsdown && node scripts/copy-assets.mjs && node scripts/write-build-manifest.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -83,9 +83,9 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh-attachment": "^0.3.0-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.5",
-    "@deepseek-ai/dsh-tools": "^0.3.0-rc.5",
+    "@deepseek-ai/dsh-attachment": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-system-prompt": "^0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tools": "^0.4.0-alpha.1",
     "@deepseek-ai/schemastery": "^3.20.0"
   },
   "devDependencies": {

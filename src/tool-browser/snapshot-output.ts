@@ -57,6 +57,9 @@ export interface SnapshotOutput extends SessionOutput {
     limit: number
     returned_chars: number
     total_chars: number
+    source_truncated?: boolean
+    source_total_chars?: number
+    end_of_cached_text?: boolean
     next_offset?: number
     start_line?: number
     end_line?: number
@@ -82,7 +85,16 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
         ? `More cached lines remain. Continue with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, start_line:${String(read.next_start_line)}}}) — no browser call.`
       : read.next_offset !== undefined
         ? `More cached text remains. Continue with webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(read.observation_id)}, offset:${String(read.next_offset)}, limit:${String(read.limit)}}}) — no browser call; do not use webpage_execute to scrape the same text.`
-        : 'End of cached text for this observation.',
+        : `End of cached text for this observation.${read.source_truncated === true ? ' (This is the end of the cached prefix ONLY, not the end of the source text.)' : ''}`,
+      ...(read.returned_chars === 0 && read.offset >= read.total_chars
+        ? ['Requested offset is at or beyond cached_chars; returning an empty slice instead of an error.']
+        : []),
+      ...(read.source_truncated === true
+        ? [
+            `SOURCE_TRUNCATED: cache holds only ${String(read.total_chars)} of ${String(read.source_total_chars ?? snapshot.total_chars ?? read.total_chars)} source chars; the uncached source tail is NOT in cache and CANNOT be paged with offset.`,
+            'Do not pass offsets derived from source total_chars past cached_chars. To read the remaining source, scan live DOM in bounded slices with webpage_execute mode="page" (must return JSON via top-level return) or mode="script" with ops.fetch + section slicing; a single oversized section cannot be paged past this cache prefix.',
+          ]
+        : []),
       'Read-only cache read: no browser command was dispatched; live refs and page state were not refreshed.',
       UNTRUSTED_PAGE_CONTENT_NOTICE,
     ]
@@ -129,8 +141,10 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     }
     if (snapshot.truncated && snapshot.preview === undefined) {
       notes.unshift(
-        `Content was truncated (showing ${String(snapshot.outline.length)} of ${String(totalChars)} chars). `
-        + 'Pass section="<heading>" to read a specific section without truncation.',
+        `Content was truncated (cache holds ${String(snapshot.outline.length)} of ${String(totalChars)} source chars). `
+        + (snapshot.section !== undefined
+          ? 'The requested section itself exceeds the content cache limit; its tail is NOT in cache and cannot be paged with offset past cached_chars. Use webpage_execute mode="page" on DOM slices (top-level return JSON) or mode="script" ops.fetch section slicing to read the rest.'
+          : 'Pass section="<heading>" for a narrower section, or use webpage_execute mode="page" / mode="script" ops.fetch for text beyond the cached prefix.'),
       )
     }
     if (snapshot.takeover === true) {
@@ -143,7 +157,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       : snapshot.preview !== undefined
         ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:${String(snapshot.preview.shown_chars)}, limit:4000}}) reads the cached remainder (${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars shown) — no browser call; do not scrape the same text with webpage_execute.`
         : snapshot.truncated
-          ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages the cached text (${String(totalChars)} chars) — no browser call.`
+          ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages ONLY the cached ${String(snapshot.outline.length)}-char prefix — no browser call.`
           : ''
     return `${head}\n\n${continuation.length > 0 ? `${continuation}\n\n` : ''}${body}\n\n${notes.join('\n')}`
   }
@@ -289,6 +303,29 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
   return `${head}\n\n${continuation.length > 0 ? `${continuation}\n\n` : ''}${body}\n\n${notes.join('\n')}`
 }
 
+/**
+ * AC-14：同 owner 同 session_id 第二次起的快照尾部操作样板折叠。
+ * 仅删通用重复指引（ref 规则说明、NEXT 长指引、首屏缓存续读套话），保留安全警告、截断事实、大纲正文与一行极简续读提示。
+ */
+export function collapseSnapshotTailBoilerplate(text: string): string {
+  const outLines: string[] = []
+  for (const line of text.split('\n')) {
+    if (/^(?:No actionable controls appear in this first-screen preview;|Actionable controls carry \[ref=eN\];|[0-9]+ control \[ref=eN\])/u.test(line)) continue
+    if (line.startsWith('NEXT: webpage_snapshot({session_id:')) continue
+    if (line.startsWith('First-screen preview: showing ')) {
+      const marker = 'to keep this receipt small.'
+      const shortEnd = line.indexOf(marker)
+      if (shortEnd > 0) {
+        outLines.push(line.slice(0, shortEnd + marker.length) + ' 完整大纲已缓存，续读用 read/query。')
+        continue
+      }
+    }
+    outLines.push(line)
+  }
+  const joined = outLines.join('\n').replace(/\n\n(\n)+/gu, '\n\n').trimEnd()
+  return joined + '\n续读：webpage_snapshot(read={observation_id,...}) 或 query；refs 仅当前 epoch 有效。'
+}
+
 export const SNAPSHOT_BRIEF_SCHEMA = {
   type: 'object',
   additionalProperties: true,
@@ -360,6 +397,9 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
         limit: { type: 'integer', required: true },
         returned_chars: { type: 'integer', required: true },
         total_chars: { type: 'integer', required: true },
+        source_truncated: { type: 'boolean' },
+        source_total_chars: { type: 'integer' },
+        end_of_cached_text: { type: 'boolean' },
         next_offset: { type: 'integer' },
         start_line: { type: 'integer' },
         end_line: { type: 'integer' },

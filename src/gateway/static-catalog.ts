@@ -2,12 +2,12 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "e05d0dcd4942d9e25f6470b92ec05e19d35ac74f226a1653a95eb26dec55854b",
+  "schemaHash": "8fceacdd93bed9972424826199fc02591d199e2863fd14c3384c5568f0a5ab6f",
   "warnings": [],
   "tools": [
     {
       "name": "webpage_execute",
-      "description": "多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact。页面内容非代码。",
+      "description": "多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page（code 为页面 async 函数体，须顶层 return 普通 JSON 值）；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact(name,data,\"json\"|\"csv\",{overwrite:true})。页面内容非代码。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -23,6 +23,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "help": {
             "type": "string",
+            "description": "script：脚本与落盘完整说明（已合并 artifact，只读一次，勿再读 artifact）；query：result_id 续查说明",
             "enum": [
               "script",
               "query",
@@ -36,7 +37,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             "type": "integer"
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "mode=page/script 执行时是 async 函数体（page 在页面有 DOM，script 在 Worker 用 ops），必须顶层 return 普通 JSON 值；裸表达式或仅内层 IIFE 的 return 会被丢弃。仅与 result_id 同传时是缓存结果查询表达式。"
           },
           "export_as": {
             "type": "string",
@@ -72,7 +74,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_navigate",
-      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. view=\"content\" fills read-only find cache (no refs). observe=true previews long pages; full observation cached for webpage_snapshot(query=...). Batch: webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
+      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. view=\"content\" fills read-only find cache (no refs). observe=true previews long pages; full observation cached for webpage_snapshot(query=...). Direct single open/navigate: call this tool once (skip help round). Multi-page batch fetch: webpage_execute with ops.fetch.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -106,6 +108,10 @@ export const STATIC_CATALOG: GatewayCatalogView = {
               "outline",
               "content"
             ]
+          },
+          "query": {
+            "type": "string",
+            "description": "Search cached observation in the same navigate call (substring or /regex/i); returns matching lines/refs."
           },
           "section": {
             "type": "string"
@@ -252,7 +258,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_interact",
-      "description": "统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。等待条件请用 webpage_snapshot.wait。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.",
+      "description": "统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）；steps 可传 1–5 个确定性动作对象（如 fill→fill→click，与顶层 action 互斥）一次顺序执行，遇弹窗、意外导航、新标签、失败或接管立即中止并返回已完成步数。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。等待条件请用 webpage_snapshot.wait。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -323,8 +329,22 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "steps": {
             "type": "array",
+            "description": "compose 时为字符串片段；批处理时为 1–5 个 {action,ref?,value?,...} 对象（与顶层 action 互斥）。",
             "items": {
-              "type": "string"
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
             }
           },
           "cancel": {
@@ -367,7 +387,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_snapshot",
-      "description": "统一只读观察与检索：默认/区域快照；view=\"content\" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 时用 read/region 继续。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.",
+      "description": "统一只读观察与检索：默认首屏护栏（≤160行/8000字符，完整大纲已缓存）/区域快照；view=\"content\" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 或预览未完时用 read/region/query 继续；full=true 仅取全量大纲（不与 view=\"content\" 等同用）。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -376,10 +396,15 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "view": {
             "type": "string",
+            "description": "content 读正文（不加 full，截断后用 read 续读）；outline 读大纲。",
             "enum": [
               "outline",
               "content"
             ]
+          },
+          "full": {
+            "type": "boolean",
+            "description": "true 返回全量大纲（不与 view=\"content\"、read、query、region、section 同用）；默认应用首屏预览护栏（完整大纲可用 read/query 续读）。"
           },
           "section": {
             "type": "string"
@@ -418,7 +443,15 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "query": {
             "type": "string",
-            "description": "搜内存缓存（支持 /regex/i）；无缓存时静默懒拍再搜。"
+            "description": "搜当前内存缓存片段（支持 /regex/i，只搜缓存里已有的文本而非未缓存的整页源文）；默认无缓存时静默懒拍再搜。缓存仅保留该标签最新一份快照/导航文本，会被覆盖。"
+          },
+          "scope": {
+            "type": "string",
+            "description": "仅与 query 同用：current(默认，搜最新缓存片段) 或 full(搜保留的整页缓存；区域/小节快照才有 fullSnapshot 时可用)。",
+            "enum": [
+              "current",
+              "full"
+            ]
           },
           "read": {
             "type": "object",

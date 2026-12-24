@@ -35,7 +35,7 @@ const observationSequences = new WeakMap<SnapshotCache, number>()
 const DEFAULT_FIND_LIMIT = 20
 
 export const MAX_FIND_LIMIT = 100
-export const DEFAULT_SNAPSHOT_READ_CHARS = 4000
+export const DEFAULT_SNAPSHOT_READ_CHARS = 8000
 export const MAX_SNAPSHOT_READ_CHARS = 8000
 
 const FIND_LINE_MAX_CHARS = 200

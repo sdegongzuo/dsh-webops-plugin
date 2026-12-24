@@ -171,6 +171,9 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       break
     case 'webpage_snapshot': {
       nonEmpty('session_id', 'section', 'region')
+      if (args.full === true && (args.view === 'content' || args.read !== undefined || args.query !== undefined || args.region !== undefined || args.section !== undefined)) {
+        errors.push('full=true 仅用于全量大纲快照，不能与 view=content、read、query、region 或 section 同用；读正文用 view="content"（不加 full，截断后用 read 续读），读全量大纲用 full:true（不加 view/read/query）')
+      }
       if (args.read !== undefined && args.read !== null && typeof args.read === 'object') {
         const conflicts = ['region', 'section']
           .filter(field => args[field] !== undefined)
@@ -187,8 +190,8 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
           errors.push('read.offset 必须是非负整数')
         }
         if (read['limit'] !== undefined
-          && (typeof read['limit'] !== 'number' || !Number.isSafeInteger(read['limit']) || read['limit'] < 1 || read['limit'] > MAX_SNAPSHOT_READ_CHARS)) {
-          errors.push(`read.limit 必须是 1 到 ${MAX_SNAPSHOT_READ_CHARS} 之间的整数`)
+          && (typeof read['limit'] !== 'number' || !Number.isSafeInteger(read['limit']) || read['limit'] < 1)) {
+          errors.push(`read.limit 必须是大于等于 1 的整数（单次最多返回 ${MAX_SNAPSHOT_READ_CHARS} 字符，超出部分自动忽略）`)
         }
         for (const field of ['start_line', 'end_line']) {
           if (read[field] !== undefined
@@ -314,7 +317,8 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
     }
     case 'webpage_execute':
       if (args.help !== undefined) break
-      if (args.session_id === undefined) errors.push('需要 session_id')
+      // AC-10：纯 mode="script"（非 result_id 续查）可省略 session_id，由脚本内 fetch/saveArtifact/state 自行运行。
+      if (args.session_id === undefined && !(args.mode === 'script' && args.result_id === undefined)) errors.push('需要 session_id')
       if (args.mode !== undefined && args.result_id !== undefined) errors.push('mode 与 result_id 互斥')
       if (args.mode === 'script' && args.ref !== undefined) errors.push('script 不接受 ref')
       if (args.mode !== 'script' && args.max_ops !== undefined) {

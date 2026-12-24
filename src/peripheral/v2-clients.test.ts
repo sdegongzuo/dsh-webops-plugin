@@ -382,7 +382,7 @@ describe('MCP 外围 v2 协议', () => {
     }
   })
 
-  it('快照的人类可读文本保留 outline 与 refs，structuredContent 保留完整数据', async () => {
+  it('快照的人类可读文本保留 outline 与 refs，structuredContent 按 AC-08 保留控制面', async () => {
     const outline = '- button "提交" [ref=e1]\n- text "正文内容，不能被摘要截断"'
     const refs = [{ ref: 'e1', role: 'button', name: '提交' }]
     const data = {
@@ -410,7 +410,14 @@ describe('MCP 外围 v2 协议', () => {
       expect(text).toContain('1 actionable control')
       expect(text).not.toContain('[2 items]')
       const structured = call.result?.['structuredContent'] as Record<string, unknown>
-      expect(structured['data']).toEqual(data)
+      // AC-08：文本轨已完整携带 outline/refs，structuredContent.data 保留控制面与 counts，剔除重复大字段。
+      const slim = structured['data'] as Record<string, unknown>
+      expect(slim['session_id']).toBe('tab-1')
+      expect(slim['url']).toBe(data.url)
+      expect(slim['epoch']).toBe(1)
+      expect(slim).not.toHaveProperty('outline')
+      expect(slim).not.toHaveProperty('refs')
+      expect(slim['counts']).toMatchObject({ refs: data.refs.length })
     } finally {
       ctx.restoreEnv()
       await ctx.server.dispose()

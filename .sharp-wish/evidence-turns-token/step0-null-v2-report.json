@@ -1,0 +1,305 @@
+{
+  "summary": {
+    "pairsCount": 3,
+    "runCount": 6,
+    "coreMetricsCIsCrossZero": true,
+    "rawVerdictState": "INCONCLUSIVE",
+    "rawVerdictReasons": [
+      "INCONCLUSIVE 原因（方差或护栏未过，禁止拍板）: D_biz 95% CI 上界未 < 0 (ci_upper=1); Grand 95% CI 上界未 < 0 (ci_upper=67219); NonCache 相对增量 95% CI 上界 0.1758 超过 +5%; wall_ms 相对增量 95% CI 上界 0.3531 超过 +5%"
+    ],
+    "dBiz": {
+      "bMed": 7,
+      "cMed": 5,
+      "ciLow": -2,
+      "ciUp": 1,
+      "wilP": 0.5
+    },
+    "grand": {
+      "bMed": 189747,
+      "cMed": 185067,
+      "ciLow": -83360,
+      "ciUp": 67219,
+      "wilP": 0.625
+    },
+    "familyAcc": {
+      "F1": {
+        "base": 1,
+        "cand": 1,
+        "pairs": 1,
+        "candCorrectCount": 1,
+        "baseCorrectCount": 1
+      },
+      "F2": {
+        "base": 1,
+        "cand": 1,
+        "pairs": 1,
+        "candCorrectCount": 1,
+        "baseCorrectCount": 1
+      },
+      "F4": {
+        "base": 1,
+        "cand": 1,
+        "pairs": 1,
+        "candCorrectCount": 1,
+        "baseCorrectCount": 1
+      }
+    },
+    "runsSummary": [
+      {
+        "fam": "F1",
+        "arm": "A",
+        "D_biz": 7,
+        "Q": 1,
+        "Grand": 268427,
+        "NonCache": 29835,
+        "ok": true,
+        "bridgeFolds": 1,
+        "held": 0
+      },
+      {
+        "fam": "F1",
+        "arm": "A",
+        "D_biz": 5,
+        "Q": 0,
+        "Grand": 185067,
+        "NonCache": 26347,
+        "ok": true,
+        "bridgeFolds": 0,
+        "held": 0
+      },
+      {
+        "fam": "F2",
+        "arm": "A",
+        "D_biz": 3,
+        "Q": 0,
+        "Grand": 95738,
+        "NonCache": 15866,
+        "ok": true,
+        "bridgeFolds": 0,
+        "held": 0
+      },
+      {
+        "fam": "F2",
+        "arm": "A",
+        "D_biz": 4,
+        "Q": 0,
+        "Grand": 162957,
+        "NonCache": 19341,
+        "ok": true,
+        "bridgeFolds": 0,
+        "held": 0
+      },
+      {
+        "fam": "F4",
+        "arm": "A",
+        "D_biz": 7,
+        "Q": 0,
+        "Grand": 189747,
+        "NonCache": 19763,
+        "ok": true,
+        "bridgeFolds": 0,
+        "held": 0
+      },
+      {
+        "fam": "F4",
+        "arm": "A",
+        "D_biz": 7,
+        "Q": 0,
+        "Grand": 226096,
+        "NonCache": 22832,
+        "ok": true,
+        "bridgeFolds": 0,
+        "held": 0
+      }
+    ]
+  },
+  "verdict": {
+    "state": "INCONCLUSIVE",
+    "label": "方差过大/证据不足（禁止拍板，禁止早停 p-hacking）",
+    "reasons": [
+      "INCONCLUSIVE 原因（方差或护栏未过，禁止拍板）: D_biz 95% CI 上界未 < 0 (ci_upper=1); Grand 95% CI 上界未 < 0 (ci_upper=67219); NonCache 相对增量 95% CI 上界 0.1758 超过 +5%; wall_ms 相对增量 95% CI 上界 0.3531 超过 +5%"
+    ],
+    "analyses": {
+      "D_biz": {
+        "key": "D_biz",
+        "n": 3,
+        "deltas": [
+          -2,
+          1,
+          0
+        ],
+        "base_median": 7,
+        "cand_median": 5,
+        "median_delta": 0,
+        "ci_low": -2,
+        "ci_upper": 1,
+        "base_median_value": 0,
+        "rel_ci_low": -0.2857142857142857,
+        "rel_ci_upper": 0.14285714285714285,
+        "rel_median_delta": 0,
+        "wilcoxon_p_less": 0.5,
+        "wilcoxon_method": "exact-dp"
+      },
+      "Grand": {
+        "key": "Grand",
+        "n": 3,
+        "deltas": [
+          -83360,
+          67219,
+          36349
+        ],
+        "base_median": 189747,
+        "cand_median": 185067,
+        "median_delta": 36349,
+        "ci_low": -83360,
+        "ci_upper": 67219,
+        "base_median_value": 36349,
+        "rel_ci_low": -0.4393218338102842,
+        "rel_ci_upper": 0.35425593026503716,
+        "rel_median_delta": 0.1915656110505041,
+        "wilcoxon_p_less": 0.625,
+        "wilcoxon_method": "exact-dp"
+      },
+      "NonCache": {
+        "key": "NonCache",
+        "n": 3,
+        "deltas": [
+          -3488,
+          3475,
+          3069
+        ],
+        "base_median": 19763,
+        "cand_median": 22832,
+        "median_delta": 3069,
+        "ci_low": -3488,
+        "ci_upper": 3475,
+        "base_median_value": 3069,
+        "rel_ci_low": -0.17649142336689774,
+        "rel_ci_upper": 0.1758336284976977,
+        "rel_median_delta": 0.15529018873652786,
+        "wilcoxon_p_less": 0.625,
+        "wilcoxon_method": "exact-dp"
+      },
+      "wall_ms": {
+        "key": "wall_ms",
+        "n": 3,
+        "deltas": [
+          -4718,
+          10102,
+          4577
+        ],
+        "base_median": 28607,
+        "cand_median": 32952,
+        "median_delta": 4577,
+        "ci_low": -4718,
+        "ci_upper": 10102,
+        "base_median_value": 4577,
+        "rel_ci_low": -0.16492466878735973,
+        "rel_ci_upper": 0.35313035271087495,
+        "rel_median_delta": 0.15999580522249798,
+        "wilcoxon_p_less": 0.75,
+        "wilcoxon_method": "exact-dp"
+      },
+      "Q": {
+        "key": "Q",
+        "n": 3,
+        "deltas": [
+          -1,
+          0,
+          0
+        ],
+        "base_median": 0,
+        "cand_median": 0,
+        "median_delta": 0,
+        "ci_low": -1,
+        "ci_upper": 0,
+        "base_median_value": 0,
+        "rel_ci_low": null,
+        "rel_ci_upper": null,
+        "rel_median_delta": null,
+        "wilcoxon_p_less": 0.5,
+        "wilcoxon_method": "exact-dp"
+      },
+      "delta_ctx": {
+        "key": "delta_ctx",
+        "n": 3,
+        "deltas": [
+          325.5,
+          -992,
+          275.5
+        ],
+        "base_median": 2061.5,
+        "cand_median": 1164,
+        "median_delta": 275.5,
+        "ci_low": -992,
+        "ci_upper": 325.5,
+        "base_median_value": 275.5,
+        "rel_ci_low": -0.48120300751879697,
+        "rel_ci_upper": 0.15789473684210525,
+        "rel_median_delta": 0.1336405529953917,
+        "wilcoxon_p_less": 0.625,
+        "wilcoxon_method": "exact-dp"
+      },
+      "near_miss_folds": {
+        "key": "near_miss_folds",
+        "n": 3,
+        "deltas": [
+          0,
+          0,
+          0
+        ],
+        "base_median": 0,
+        "cand_median": 0,
+        "median_delta": 0,
+        "ci_low": 0,
+        "ci_upper": 0,
+        "base_median_value": 0,
+        "rel_ci_low": null,
+        "rel_ci_upper": null,
+        "rel_median_delta": null,
+        "wilcoxon_p_less": 1,
+        "wilcoxon_method": "all-zero"
+      }
+    },
+    "goBlockers": [
+      "D_biz 95% CI 上界未 < 0 (ci_upper=1)",
+      "Grand 95% CI 上界未 < 0 (ci_upper=67219)",
+      "NonCache 相对增量 95% CI 上界 0.1758 超过 +5%",
+      "wall_ms 相对增量 95% CI 上界 0.3531 超过 +5%"
+    ],
+    "accuracy": {
+      "base": 1,
+      "cand": 1,
+      "diff": 0
+    },
+    "family_accuracy": {
+      "F1": {
+        "base": 1,
+        "cand": 1,
+        "pairs": 1,
+        "candCorrectCount": 1,
+        "baseCorrectCount": 1
+      },
+      "F2": {
+        "base": 1,
+        "cand": 1,
+        "pairs": 1,
+        "candCorrectCount": 1,
+        "baseCorrectCount": 1
+      },
+      "F4": {
+        "base": 1,
+        "cand": 1,
+        "pairs": 1,
+        "candCorrectCount": 1,
+        "baseCorrectCount": 1
+      }
+    },
+    "near_miss_folds": {
+      "base_mean_near_miss_folds": 0,
+      "cand_mean_near_miss_folds": 0,
+      "base_mean_secondary_folds": 0,
+      "cand_mean_secondary_folds": 0
+    }
+  }
+}

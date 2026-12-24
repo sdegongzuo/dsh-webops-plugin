@@ -1158,10 +1158,16 @@ export class BrowserRuntime extends Service {
       signal?.addEventListener('abort', onAbort, { once: true })
       const effectiveSignal = controller.signal
       const pages: (BrowserFetchPage | undefined)[] = new Array(urls.length)
+      // 只在本批次内记住完整的短静态正文，进度发布与最终升级必须使用同一判定。
+      const staticPages = new Set<number>()
+      const escalation = (page: BrowserFetchPage, index: number) => {
+        const reason = fetchEscalationReason(page, request.method)
+        return reason === 'empty_content' && staticPages.has(index) ? undefined : reason
+      }
       const publish = () => {
         if (!request.onProgress) return
-        const done = pages.filter((page): page is BrowserFetchPage => page !== undefined &&
-          !(transport === 'auto' && page.transport_used === 'fetch' && fetchEscalationReason(page, request.method)))
+        const done = pages.filter((page, index): page is BrowserFetchPage => page !== undefined &&
+          !(transport === 'auto' && page.transport_used === 'fetch' && escalation(page, index)))
         const completed = new Set(done)
         request.onProgress({ batchId, pages: done, completed: done.map(p => p.url),
           remaining: urls.filter((_, i) => !pages[i] || !completed.has(pages[i]!)) })
@@ -1301,6 +1307,12 @@ export class BrowserRuntime extends Service {
                         ...(diagnostic !== undefined ? { diagnostic } : {}),
                       })
                   } else {
+                    if (challengeReason === 'empty_content' && resource.ok && resource.status === 200 &&
+                      !resource.truncated && parsed?.headings.length && Object.values(parsed.sections).some(s => s.trim()) &&
+                      /<\/body\s*>\s*<\/html\s*>\s*$/iu.test(resource.text ?? '') &&
+                      !/<(?:script|iframe|noscript)\b|\son\w+\s*=|http-equiv\s*=/iu.test(resource.text ?? '')) {
+                      staticPages.add(index)
+                    }
                     pages[index] = pageWithUnknown
                   }
                 } catch (error) {
@@ -1338,7 +1350,7 @@ export class BrowserRuntime extends Service {
               }
               continue
             }
-            const reason = fetchEscalationReason(page, request.method)
+            const reason = escalation(page, i)
             if (reason !== undefined) upgrade.push({ index: i, escalated: true, reason })
           }
         }
@@ -1710,7 +1722,7 @@ export class BrowserRuntime extends Service {
     const rawText = snapshot?.outline ?? ''
     const truncated = Buffer.byteLength(rawText) > maxBytes
     const text = truncated ? Buffer.from(rawText).subarray(0, maxBytes).toString('utf8') : rawText
-    const parsed = parseSnapshotFetchBody(text, snapshot?.headings, snapshot?.url ?? url)
+    const parsed = parseSnapshotFetchBody(text, snapshot?.headings, navigation?.finalUrl ?? snapshot?.url ?? url)
     const parseMs = Date.now() - parseStarted
     return {
       url,

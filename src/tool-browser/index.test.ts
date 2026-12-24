@@ -462,7 +462,14 @@ describe('registration', () => {
     expect(JSON.stringify(snapshot.output.schema)).toContain('truncated')
     expect(JSON.stringify(snapshot.output.schema)).toContain('rebound_refs')
     expect(String(tool(harness, 'webpage_execute').description)).toContain('单页提取优先 mode=page')
+    expect(String(tool(harness, 'webpage_execute').description)).toContain('须顶层 return 普通 JSON 值')
     expect(String(tool(harness, 'webpage_execute').description)).toContain('webpage_snapshot(read)')
+    const execCode = (tool(harness, 'webpage_execute').parameters as { properties: Record<string, { description?: string }> }).properties.code
+    expect(String(execCode?.description)).toContain('必须顶层 return 普通 JSON 值')
+    expect(String(execCode?.description)).toContain('仅与 result_id 同传时是缓存结果查询表达式')
+    const snapProps = (snapshot.parameters as { properties: Record<string, { description?: string }> }).properties
+    expect(String(snapProps.view?.description)).toContain('content 读正文（不加 full')
+    expect(String(snapProps.full?.description)).toContain('不与 view="content"')
     expect(String(tool(harness, 'webpage_interact').description)).toContain('scroll does not accept observe')
     const interact = tool(harness, 'webpage_interact')
     expect((interact.parameters as { properties: Record<string, unknown> }).properties).not.toHaveProperty('region_tail')
@@ -485,7 +492,7 @@ describe('registration', () => {
     expect(text).toContain('未知时用 observe:true')
     expect(text).toContain('webpage_interact')
     const snapshotParams = tool(harness, 'webpage_snapshot').parameters as { properties: Record<string, unknown> }
-    expect(Object.keys(snapshotParams.properties).sort()).toEqual(['inspect_ref', 'query', 'read', 'region', 'section', 'session_id', 'view', 'wait'])
+    expect(Object.keys(snapshotParams.properties).sort()).toEqual(['full', 'inspect_ref', 'query', 'read', 'region', 'scope', 'section', 'session_id', 'view', 'wait'])
     expect(JSON.stringify(snapshotParams)).toContain('viewport')
     expect(JSON.stringify(tool(harness, 'webpage_interact').parameters)).toContain('region_ref')
     expect(JSON.stringify(tool(harness, 'webpage_interact').parameters)).not.toContain('Add a full snapshot')
@@ -741,7 +748,7 @@ describe('argument and output contracts', () => {
     expect(value.observation_error).toBeUndefined()
     expect(validateJsonSchemaValue(nav.output.schema, value)).toEqual([])
     const text = (nav.output.render({ url: 'https://example.com/', observe: true }, value as never) as { text: string }[])[0]!.text
-    expect(text).toContain('First-screen observation after navigation:')
+    expect(text).toContain('First-screen observation after navigation:\nUse visible facts and current refs here directly when sufficient. Read again only for missing evidence or changes, and verify writes.\n')
     expect(text).toContain('Submit')
     expect(text).toContain('Recent API requests after navigation')
     expect(text).toContain('request_id=req-1 GET 200 application/json https://api.example.com/x')
@@ -1377,6 +1384,8 @@ describe('webpage_debug / webpage_execute', () => {
 
     expect(rendered).toContain('returned undefined as its top-level value')
     expect(rendered).toContain('either no return was executed')
+    expect(rendered).toContain('a bare expression or an IIFE without an outer return is discarded')
+    expect(rendered).toContain('use top-level return {...}')
     expect(rendered).toContain('return page.missing')
     expect(rendered).toContain('?? null')
     expect(rendered).not.toContain('Use return when you need data')
@@ -1645,7 +1654,7 @@ describe('webpage_debug / webpage_execute', () => {
     expect(first.result_id).toBeTruthy()
     expect(first.value).toBeUndefined()
     expect(first.preview).toBeInstanceOf(Array)
-    expect(first.query_hint).toBe('data.slice(0, 10)')
+    expect(first.query_hint).toMatch(/^data\.slice\(0, \d+\)$/u)
     expect(first.total_chars).toBe(JSON.stringify(original).length)
     expect(validateJsonSchemaValue(definition.output.schema, first)).toEqual([])
     expect(first.chunk).toBeUndefined()
@@ -3101,11 +3110,12 @@ describe('本轮回复完成证据与有界读取的回执契约', () => {
     expect(found).toMatchObject({ scope: 'tail' })
   })
 
-  it('incremental 与 full 旧字段已移除，公开快照拒绝它们', async () => {
+  it('incremental 旧字段已移除，公开快照拒绝它；full:true 取全量大纲', async () => {
     const harness = mount()
-    await expect(tool(harness, 'webpage_snapshot').execute({ session_id: 's1', incremental: true, full: true }, exec()))
-      .rejects.toThrow(/未知字段 "incremental", "full"/u)
+    await expect(tool(harness, 'webpage_snapshot').execute({ session_id: 's1', incremental: true }, exec()))
+      .rejects.toThrow(/未知字段 "incremental"/u)
     expect(harness.browserCalls).toEqual([])
+    await expect(tool(harness, 'webpage_snapshot').execute({ session_id: 's1', full: true }, exec())).resolves.toBeTruthy()
   })
 
   it('请求 tail 但 provider 因浮层回退全页时，find 缓存按实际 full 记录', async () => {
@@ -3819,6 +3829,61 @@ describe('AC-28 view=content 契约与输出', () => {
     expect(page.read.next_offset).toBeUndefined()
   })
 
+  it('read.limit 超限自动夹紧，offset 越过缓存末尾返回空片而不报错', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    const body = 'x'.repeat(9000)
+    harness.snapshotResponse = { ...fullContent, scope: 'content', outline: body, totalChars: body.length }
+    const initial = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as { observation_id: number }
+    const bigLimit = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: initial.observation_id, offset: 0, limit: 20000 },
+    }, exec()) as { outline: string; read: { limit: number; returned_chars: number; next_offset?: number } }
+    expect(bigLimit.read.limit).toBe(8000)
+    expect(bigLimit.read.returned_chars).toBe(8000)
+    expect(bigLimit.read.next_offset).toBe(8000)
+
+    const pastEnd = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: initial.observation_id, offset: 9500, limit: 8000 },
+    }, exec()) as { outline: string; read: { offset: number; returned_chars: number; next_offset?: number; end_of_cached_text?: boolean } }
+    expect(pastEnd.outline).toBe('')
+    expect(pastEnd.read).toMatchObject({ offset: 9000, returned_chars: 0, end_of_cached_text: true })
+    expect(pastEnd.read.next_offset).toBeUndefined()
+  })
+
+  it('源正文截断的 content 缓存续读明确区分缓存长度与源总长', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    const cached = 'c'.repeat(15871)
+    harness.snapshotResponse = { ...fullContent, scope: 'content:Changelog', section: 'Changelog', sectionMatched: true, outline: cached, truncated: true, totalChars: 31699 }
+    const initial = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content', section: 'Changelog' }, exec()) as { observation_id: number }
+    const tail = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: initial.observation_id, offset: 15800, limit: 20000 },
+    }, exec())
+    const text = renderText(harness, 'webpage_snapshot', { session_id: 's1', read: { observation_id: initial.observation_id, offset: 15800 } }, tail)
+    expect(text).toContain('End of cached text for this observation.')
+    expect(text).toContain('SOURCE_TRUNCATED')
+    expect(text).toContain('15871 of 31699')
+    expect(text).not.toContain('More cached text remains')
+    expect(text).toContain('mode="page"')
+  })
+
+  it('query 命中匹配时若缓存源文截断仍给出显著截断警告并支持 scope 参数', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    const cached = 'mcp bullet\n' + 'c'.repeat(15800)
+    harness.snapshotResponse = { ...fullContent, scope: 'content:Changelog', section: 'Changelog', sectionMatched: true, outline: cached, truncated: true, totalChars: 31699 }
+    await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content', section: 'Changelog' }, exec())
+    const query = { session_id: 's1', query: '/mcp/i', scope: 'current' as const }
+    const found = await tool(harness, 'webpage_snapshot').execute(query, exec())
+    const text = renderText(harness, 'webpage_snapshot', query, found)
+    expect(text).toContain('match(es) in the latest cached outline and text')
+    expect(text).toContain('CACHED_TEXT_TRUNCATED')
+    expect(text).toContain('non-matches do NOT prove absence')
+  })
+
   it('首屏正文预览与大纲预览都提示可用的 read 续读入口', async () => {
     const harness = mount()
     const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
@@ -3828,6 +3893,8 @@ describe('AC-28 view=content 契约与输出', () => {
     const contentText = renderText(harness, 'webpage_navigate', args, nav)
     expect(contentText).toContain('read:{observation_id:')
     expect(contentText).toContain('no browser call')
+    // AC-03：navigate(view="content") 整份回执（含链接样本）严格 ≤ NAVIGATE_PREVIEW_CONTENT_CHARS=3200。
+    expect(contentText.length).toBeLessThanOrEqual(3200)
     expect(contentText.indexOf('NEXT: webpage_snapshot(')).toBeGreaterThan(-1)
     expect(contentText.indexOf('NEXT: webpage_snapshot(')).toBeLessThan(contentText.indexOf('x'.repeat(100)))
 

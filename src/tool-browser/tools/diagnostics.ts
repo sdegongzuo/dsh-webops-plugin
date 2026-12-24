@@ -34,6 +34,7 @@ import { help, quickRef, SDK_VERSION } from '../orchestrator/help.ts'
 import { ExecuteArtifacts } from './execute-artifacts.ts'
 import { queryResult, tooLarge } from './execute-query.ts'
 import { cachedQueryHint, foldExecuteValue } from './execute-fold.ts'
+import { compactHomogeneousTables, safeBatchQueryHint } from './execute-compact.ts'
 import {
   ExecuteResultStore,
   type ExecuteResultPage,
@@ -171,6 +172,46 @@ function formatTraceLine(trace: ExecuteTraceStep[] | undefined, auditFlags?: str
   return `ops=${trace.length} (${parts.join(', ')}) · ok`
 }
 
+export const SESSIONLESS_SCOPE_ID = '__sessionless__'
+export const SESSIONLESS_SCRIPT_OPS: readonly string[] = ['fetch', 'saveArtifact', 'state.get', 'state.set', 'state.delete']
+/** MCP 文本回执在插件输出之外再包的 [untrusted] 标记、duration_ms 等开销预留。 */
+export const EXECUTE_RECEIPT_MARGIN_CHARS = 160
+
+export function executeInlineFits(out: ExecuteOutput, inlineBudget: number): boolean {
+  return formatExecuteOutput(out).length + EXECUTE_RECEIPT_MARGIN_CHARS <= inlineBudget
+}
+
+/** 展示层去重：与已落盘 artifacts 相同（path + sha256/bytes）的对象替换为 { artifact_ref: basename, bytes }；不改缓存对象。 */
+export function dedupeArtifactDisplay(value: unknown, artifacts: readonly SerializableJson[] | undefined): unknown {
+  const byPath = new Map<string, Record<string, unknown>>()
+  for (const item of artifacts ?? []) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    if (typeof rec['path'] === 'string') byPath.set(rec['path'], rec)
+  }
+  if (byPath.size === 0) return value
+  const ARTIFACT_DESCRIPTOR_KEYS = new Set(['path', 'name', 'mime', 'bytes', 'sha256', 'sample'])
+  const visit = (node: unknown, depth: number): unknown => {
+    if (node === null || typeof node !== 'object' || depth > 24) return node
+    if (Array.isArray(node)) return node.map(item => visit(item, depth + 1))
+    const rec = node as Record<string, unknown>
+    const hit = typeof rec['path'] === 'string' ? byPath.get(rec['path']) : undefined
+    const onlyArtifactKeys = Object.keys(rec).every(key => ARTIFACT_DESCRIPTOR_KEYS.has(key))
+    if (hit !== undefined && onlyArtifactKeys
+      && (rec['sha256'] !== undefined || rec['bytes'] !== undefined)
+      && (rec['sha256'] === undefined || rec['sha256'] === hit['sha256'])
+      && (rec['bytes'] === undefined || rec['bytes'] === hit['bytes'])) {
+      const path = String(hit['path'])
+      const base = path.split(/[\\/]/u).pop() || path
+      return { artifact_ref: base, ...(typeof hit['bytes'] === 'number' ? { bytes: hit['bytes'] } : {}) }
+    }
+    const out: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(rec)) out[key] = visit(child, depth + 1)
+    return out
+  }
+  return visit(value, 0)
+}
+
 function storeCachedExecute<T extends ExecuteOutput>(
   results: ExecuteResultStore<ExecuteOutput>,
   scope: ExecuteResultScope,
@@ -179,20 +220,32 @@ function storeCachedExecute<T extends ExecuteOutput>(
   base: T,
   metadata: ExecuteOutput = base,
   inlineBudget = EXECUTE_RESULT_INLINE_CHARS,
+  queryBudget = EXECUTE_RESULT_INLINE_CHARS,
 ): T & { value?: SerializableJson; result_id: string; total_chars: number; folded: boolean; result_state: 'cached' } {
   const { result_id, total_chars } = results.put(scope, text, metadata)
-  const folded = foldExecuteValue(value, inlineBudget)
-  return {
-    ...base,
-    ...(folded.value !== undefined ? { value: folded.value as SerializableJson } : {}),
-    ...(folded.preview !== undefined ? { preview: folded.preview as SerializableJson } : {}),
-    ...(folded.preview_total !== undefined ? { preview_total: folded.preview_total } : {}),
-    ...(folded.preview_shown !== undefined ? { preview_shown: folded.preview_shown } : {}),
-    ...(folded.preview_remaining !== undefined ? { preview_remaining: folded.preview_remaining } : {}),
-    ...(folded.folded_fields !== undefined ? { folded_fields: folded.folded_fields as unknown as SerializableJson } : {}),
-    ...(folded.query_hint !== undefined ? { query_hint: folded.query_hint } : {}),
-    result_id, total_chars, folded: folded.folded, result_state: 'cached',
+  const envelopeOverhead = formatExecuteOutput({ ...base, has_value: false, folded: true, result_id, total_chars, result_state: 'cached' } as T).length
+  let foldBudget = Math.max(1_200, Math.floor(inlineBudget - envelopeOverhead - EXECUTE_RECEIPT_MARGIN_CHARS - 400))
+  const build = (fb: number) => {
+    const folded = foldExecuteValue(value, fb)
+    const safeHint = safeBatchQueryHint(value, queryBudget)?.hint ?? folded.query_hint
+    return {
+      ...base,
+      ...(folded.value !== undefined ? { value: folded.value as SerializableJson } : {}),
+      ...(folded.preview !== undefined ? { preview: folded.preview as SerializableJson } : {}),
+      ...(folded.preview_total !== undefined ? { preview_total: folded.preview_total } : {}),
+      ...(folded.preview_shown !== undefined ? { preview_shown: folded.preview_shown } : {}),
+      ...(folded.preview_remaining !== undefined ? { preview_remaining: folded.preview_remaining } : {}),
+      ...(folded.folded_fields !== undefined ? { folded_fields: folded.folded_fields as unknown as SerializableJson } : {}),
+      ...(safeHint !== undefined ? { query_hint: safeHint } : {}),
+      result_id, total_chars, folded: folded.folded, result_state: 'cached' as const,
+    }
   }
+  let out = build(foldBudget)
+  if (!executeInlineFits(out, inlineBudget) && foldBudget > 900) {
+    foldBudget = Math.max(800, Math.floor(foldBudget * 0.6))
+    out = build(foldBudget)
+  }
+  return out as T & { value?: SerializableJson; result_id: string; total_chars: number; folded: boolean; result_state: 'cached' }
 }
 
 function formatConsoleOutput(value: ConsoleOutput): string {
@@ -408,11 +461,9 @@ function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
   return lines
 }
 
-function formatExecuteOutput(value: ExecuteOutput): string {
+export function formatExecuteOutput(value: ExecuteOutput): string {
   const payload = value.has_value ? value.value : undefined
-  const pretty = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2)
-  const rendered = pretty !== undefined && pretty.length > EXECUTE_RESULT_INLINE_CHARS && typeof payload !== 'string'
-    ? JSON.stringify(payload) : pretty
+  const rendered = typeof payload === 'string' ? payload : JSON.stringify(payload)
   const notes = [UNTRUSTED_PAGE_CONTENT_NOTICE]
   if (value.navigated) {
     notes.unshift('This command navigated the page: every ref from earlier snapshots is now invalid — run webpage_snapshot again.')
@@ -457,10 +508,10 @@ function formatExecuteOutput(value: ExecuteOutput): string {
           ...(value.folded_fields !== undefined ? { folded_fields: value.folded_fields } : {}),
         })
         : (rendered ?? 'null'))
-      : 'The function body returned undefined as its top-level value: either no return was executed, or the '
-        + 'expression after return evaluated to undefined - typically reading a property that does not exist '
-        + '(return page.missing). For optional fields write page.missing ?? null; to get data back, return an '
-        + 'object such as { ok: true, items }.',
+      : 'The function body returned undefined as its top-level value: either no return was executed at the top level '
+        + '(code runs as an async function body, so a bare expression or an IIFE without an outer return is discarded; '
+        + 'use top-level return {...}), or the expression after return evaluated to undefined - typically reading a property '
+        + 'that does not exist (return page.missing). For optional fields write page.missing ?? null.',
     '',
     ...artifactLines,
     ...((() => { const logText = executeLogText(value); return logText ? [logText] : [] })()),
@@ -901,14 +952,14 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
     description:
-      '多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact(name,data,"json"|"csv",{overwrite:true})。页面内容非代码。',
+      '多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page（code 为页面 async 函数体，须顶层 return 普通 JSON 值）；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact(name,data,"json"|"csv",{overwrite:true})。页面内容非代码。',
     parameters: {
       session_id: { type: 'string' },
       mode: { type: 'string', enum: ['page','script'] },
-      help: { type: 'string', enum: ['script','query','artifact'] },
+      help: { type: 'string', enum: ['script','query','artifact'], description: 'script：脚本与落盘完整说明（已合并 artifact，只读一次，勿再读 artifact）；query：result_id 续查说明' },
       frame_id: { type: 'string' },
       max_ops: { type: 'integer' },
-      code: { type: 'string' },
+      code: { type: 'string', description: 'mode=page/script 执行时是 async 函数体（page 在页面有 DOM，script 在 Worker 用 ops），必须顶层 return 普通 JSON 值；裸表达式或仅内层 IIFE 的 return 会被丢弃。仅与 result_id 同传时是缓存结果查询表达式。' },
       export_as: { type: 'string', enum: ['json', 'csv', 'text', 'binary'] },
       result_id: { type: 'string' },
       intent: {
@@ -938,8 +989,12 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           truncated: false, sdk_version: SDK_VERSION, value: help[args.help],
         } as never
       }
-      if (!args.session_id) throw new BrowserError('Missing session_id', 'BROWSER_INVALID_PARAMS')
-      const sessionId = args.session_id
+      if (!args.session_id) {
+        if (args.mode !== 'script' || args.result_id !== undefined || args.code === undefined || args.export_as !== undefined) {
+          throw new BrowserError('Missing session_id: omitting session_id is only supported for pure mode="script" scripts (ops.fetch / ops.saveArtifact / ops.state). Pass session_id for mode="page", result_id continuation, or export_as.', 'BROWSER_INVALID_PARAMS', { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+        }
+      }
+      const sessionId = args.session_id ?? SESSIONLESS_SCOPE_ID
       const audit = new ExecuteAudit()
       const execute = async (): Promise<ExecuteOutput> => {
         const caller = callerOf(exec)
@@ -948,53 +1003,89 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           const maxOps = args.max_ops ?? 100
           if (!Number.isInteger(maxOps) || maxOps < 1 || maxOps > 100)
             throw new BrowserError('max_ops must be an integer between 1 and 100 (default 100)', 'BROWSER_INVALID_PARAMS')
-          const run = await scripts.run(sessionId, caller, args.code!, args.timeout_ms ?? 30000, maxOps, audit, exec.signal,
-            (exec as typeof exec & { onProgress?: (progress: { checkpoint?: unknown }) => void }).onProgress)
-            .catch(error => {
-              const card = teach(caller.ownerId, true)
-              if (card && error instanceof BrowserError) error.message += '\n' + card
-              throw error
-            })
-          const card = teach(caller.ownerId)
-          const base: ExecuteOutput = {
-            session_id: sessionId, method: 'script', has_value: run.text !== undefined,
-            epoch: run.epoch, url: run.url, navigated: run.navigated, truncated: false, sdk_version: SDK_VERSION,
-            trace: run.trace, audit_flags: run.audit_flags, logs: run.logs,
-            ...(run.note !== undefined ? { note: run.note } : {}),
-            ...(run.trace_truncated ? { trace_truncated: true } : {}),
-            ...(run.artifacts !== undefined && run.artifacts.length > 0 ? { artifacts: run.artifacts } : {}),
-            ...(card ? { quick_ref: card } : {}),
-            ...(run.checkpoint !== undefined ? { checkpoint: run.checkpoint as SerializableJson } : {}),
+          const sessionless = args.session_id === undefined
+          let anchorSessionId = sessionId
+          let closeAnchor = false
+          if (sessionless) {
+            const listed = await ctx.browser.tabs({ kind: 'list' }, caller, exec.signal)
+            const heldId = listed.tabs[0]?.sessionId
+            if (heldId !== undefined) {
+              anchorSessionId = heldId
+            } else {
+              const opened = await ctx.browser.open({ url: 'about:blank' }, caller, exec.signal)
+              anchorSessionId = opened.id
+              closeAnchor = true
+            }
           }
-          if (run.text === undefined) return { ...base, result_state: 'no_return_value' }
-          const value = JSON.parse(run.text) as SerializableJson
-          if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
-          if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
-          const inlineBudget = executeInlineBudget(exec)
-          if (run.text.length <= inlineBudget) return { ...base, value, result_state: 'inline' }
-          const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: run.leaseGeneration }
-          const { quick_ref: _card, trace: _trace, logs: _logs, checkpoint: _progress, ...metadata } = base
-          return storeCachedExecute(results, scope, run.text, value, base, metadata, inlineBudget)
+          try {
+            const run = await scripts.run(anchorSessionId, caller, args.code!, args.timeout_ms ?? 30000, maxOps, audit, exec.signal,
+              (exec as typeof exec & { onProgress?: (progress: { checkpoint?: unknown }) => void }).onProgress,
+              sessionless ? { allowedOps: SESSIONLESS_SCRIPT_OPS, artifactSessionId: SESSIONLESS_SCOPE_ID + ':' + caller.ownerId } : undefined)
+              .catch(error => {
+                const card = teach(caller.ownerId, true)
+                if (card && error instanceof BrowserError) error.message += '\n' + card
+                throw error
+              })
+            const card = teach(caller.ownerId)
+            const base: ExecuteOutput = {
+              session_id: sessionless ? SESSIONLESS_SCOPE_ID : anchorSessionId, method: 'script', has_value: run.text !== undefined,
+              epoch: run.epoch, url: run.url, navigated: run.navigated, truncated: false, sdk_version: SDK_VERSION,
+              trace: run.trace, audit_flags: run.audit_flags, logs: run.logs,
+              ...(run.note !== undefined ? { note: run.note } : {}),
+              ...(run.trace_truncated ? { trace_truncated: true } : {}),
+              ...(run.artifacts !== undefined && run.artifacts.length > 0 ? { artifacts: run.artifacts } : {}),
+              ...(card ? { quick_ref: card } : {}),
+              ...(run.checkpoint !== undefined ? { checkpoint: run.checkpoint as SerializableJson } : {}),
+            }
+            if (run.text === undefined) return { ...base, result_state: 'no_return_value' }
+            const value = JSON.parse(run.text) as SerializableJson
+            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionless ? SESSIONLESS_SCOPE_ID + ':' + caller.ownerId : anchorSessionId, args.export_as, value) }
+            if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
+            const inlineBudget = executeInlineBudget(exec)
+            const queryBudget = executeInlineBudget(exec, 250)
+            const displayValue = dedupeArtifactDisplay(value, run.artifacts) as SerializableJson
+            const plainOut: ExecuteOutput = { ...base, value: displayValue, result_state: 'inline' }
+            if (executeInlineFits(plainOut, inlineBudget)) return plainOut
+            const compacted = compactHomogeneousTables(displayValue)
+            if (compacted.compacted) {
+              const tableOut: ExecuteOutput = { ...base, value: compacted.value as SerializableJson, result_state: 'inline' }
+              if (executeInlineFits(tableOut, inlineBudget)) return tableOut
+            }
+            const scope = { sessionId: sessionless ? SESSIONLESS_SCOPE_ID : anchorSessionId, ownerId: caller.ownerId, leaseGeneration: sessionless ? 'sessionless' : run.leaseGeneration }
+            const { quick_ref: _card, trace: _trace, logs: _logs, checkpoint: _progress, ...metadata } = base
+            return storeCachedExecute(results, scope, run.text, value, base, metadata, inlineBudget, queryBudget)
+          } finally {
+            if (closeAnchor) await ctx.browser.close(anchorSessionId, caller).catch(() => undefined)
+          }
         }
         if (args.result_id !== undefined) {
           try {
             if (caller === undefined) throw new BrowserError('execute result continuation requires caller identity', 'BROWSER_CALLER_REQUIRED')
-            const leaseGeneration = ctx.browser.assertHeld(sessionId, caller)
+            const isSessionlessScope = sessionId === SESSIONLESS_SCOPE_ID
+            const leaseGeneration = isSessionlessScope ? 'sessionless' : ctx.browser.assertHeld(sessionId, caller)
             const scope = { sessionId, ownerId: caller.ownerId, leaseGeneration }
             if (args.code === undefined) {
               return results.read(scope, args.result_id, args.offset ?? 0, args.limit ?? EXECUTE_RESULT_PAGE_MAX_CHARS)
             }
             const entry = results.lookup(scope, args.result_id)
             const text = await queryResult(entry.text, args.code, exec.signal, args.export_as !== undefined)
-            const current = ctx.browser.assertHeld(sessionId, caller)
+            const current = isSessionlessScope ? 'sessionless' : ctx.browser.assertHeld(sessionId, caller)
             results.lookup({ ...scope, leaseGeneration: current }, args.result_id)
             const value = JSON.parse(text) as SerializableJson
             const base = entry.metadata
-            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionId, args.export_as, value) }
+            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(isSessionlessScope ? SESSIONLESS_SCOPE_ID + ':' + caller.ownerId : sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec, 250)
-            if (text.length <= inlineBudget) return { ...base, value, result_state: 'inline' }
-            return storeCachedExecute(results, scope, text, value, base, base, inlineBudget)
+            const queryBudget = executeInlineBudget(exec, 250)
+            const displayValue = dedupeArtifactDisplay(value, base.artifacts) as SerializableJson
+            const plainOut: ExecuteOutput = { ...base, value: displayValue, result_state: 'inline' }
+            if (executeInlineFits(plainOut, inlineBudget)) return plainOut
+            const compacted = compactHomogeneousTables(displayValue)
+            if (compacted.compacted) {
+              const tableOut: ExecuteOutput = { ...base, value: compacted.value as SerializableJson, result_state: 'inline' }
+              if (executeInlineFits(tableOut, inlineBudget)) return tableOut
+            }
+            return storeCachedExecute(results, scope, text, value, base, base, inlineBudget, queryBudget)
           } catch (error) {
             if (error instanceof BrowserError && error.executeState === undefined && !error.message.startsWith('execute_state=')) {
               throw annotateExecuteFailure(error, 'not_started')
@@ -1148,14 +1239,14 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
         }
         const scope = { sessionId: sessionId, ownerId: caller.ownerId, leaseGeneration: result.leaseGeneration }
         const { logs: _logs, log_ms: _times, logs_truncated: _logsTruncated, ...metadata } = output
-        return storeCachedExecute(results, scope, serialized, envelope.value, output, metadata, inlineBudget)
+        return storeCachedExecute(results, scope, serialized, envelope.value, output, metadata, inlineBudget, executeInlineBudget(exec, 250))
       }
       try {
         const output = await execute()
         audit.visit(output.url)
         if (output.artifact && typeof output.artifact === 'object' && 'bytes' in output.artifact)
           audit.bytes += Number(output.artifact.bytes)
-        audit.write(args.session_id, args.mode ?? 'page', config.pluginDataDir)
+        audit.write(sessionId, args.mode ?? 'page', config.pluginDataDir)
         return output as never
       } catch (error) {
         if (error instanceof BrowserError) {
@@ -1165,7 +1256,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           for (const flag of ['cross_origin_write_detected','captcha_or_login_wall_detected'])
             if (error.message.includes(flag)) audit.flags.add(flag)
         }
-        audit.write(args.session_id, args.mode ?? 'page', config.pluginDataDir, error)
+        audit.write(sessionId, args.mode ?? 'page', config.pluginDataDir, error)
         throw error
       }
     },

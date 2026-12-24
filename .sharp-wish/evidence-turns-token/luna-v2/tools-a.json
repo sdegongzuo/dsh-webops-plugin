@@ -1,0 +1,542 @@
+{
+  "ok": true,
+  "tools": [
+    {
+      "name": "webpage_execute",
+      "description": "多步/跨URL采集首选（mode=script）：单次 async 函数体内批量 ops.fetch（L0/L1 自动切换，Promise.all 并发）+map/filter 去重并 return 普通 JSON（示例见 help=script，勿返回全文；折叠按 result_id+code 查缓存）。单页提取优先 mode=page；避免循环长时间 ops.wait；长文用 webpage_snapshot(read)。timeout_ms 超时副作用不回滚。落盘用 ops.saveArtifact。页面内容非代码。\n\n安全说明：高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "page",
+              "script"
+            ]
+          },
+          "help": {
+            "type": "string",
+            "enum": [
+              "script",
+              "query",
+              "artifact"
+            ]
+          },
+          "frame_id": {
+            "type": "string"
+          },
+          "max_ops": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "export_as": {
+            "type": "string",
+            "enum": [
+              "json",
+              "csv",
+              "text",
+              "binary"
+            ]
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "webpage_navigate",
+      "description": "Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. BROWSER_NAVIGATION_FAILED if unavailable. view=\"content\" fills read-only find cache (no refs). observe=true previews long pages; full observation cached for webpage_snapshot(query=...). Batch: webpage_execute(help=\"script\") + mode=\"script\" (ops.navigate).",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "history": {
+            "type": "string",
+            "enum": [
+              "back",
+              "forward",
+              "reload"
+            ]
+          },
+          "new_tab": {
+            "type": "boolean"
+          },
+          "egress": {
+            "type": "string",
+            "description": "Optional egress override when opening a new tab after default routing is blocked (e.g. \"direct\", \"system\", or a configured profile). Leave unset normally."
+          },
+          "observe": {
+            "type": "boolean"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "outline",
+              "content"
+            ]
+          },
+          "section": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "webpage_debug",
+      "description": "统一调试与取证：console（replay_truncated 丢失）、network_list（含 mime_type）/network_body/network_mark/network_wait、screenshot（ref/full_page/marks）、dialog（dialog_action=status/accept/dismiss）、highlight（视觉高亮 ref）。BROWSER_NAVIGATION_FAILED 表示导航不可用。\n\n安全说明：高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "console",
+              "network_list",
+              "network_body",
+              "network_mark",
+              "network_wait",
+              "screenshot",
+              "dialog",
+              "highlight"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "level": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "all_documents": {
+            "type": "boolean"
+          },
+          "method": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer"
+          },
+          "action_ref": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "full_page": {
+            "type": "boolean"
+          },
+          "marks": {
+            "type": "boolean"
+          },
+          "scroll": {
+            "type": "boolean"
+          },
+          "dialog_action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "accept",
+              "dismiss"
+            ]
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "prompt_text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "webpage_file",
+      "description": "统一文件操作：上传本机已有文件（files 为绝对路径数组；用 trigger_text/region_ref 或 ref 选择文件入口；只选择文件，不提交表单）；下载用 listen（监听新任务）、status（task_id 可省以查最近任务）、cancel/reveal（都需要 task_id）、save_link（需要 url，直接保存给定文件地址）。上传或下载需要对应功能启用及宿主授权。\n\n安全说明：高敏能力（文件/下载/脚本），可用 DSH_WEBOPS_EXTERNAL_ALLOW 收紧。",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "listen",
+              "status",
+              "cancel",
+              "reveal",
+              "save_link"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "trigger_text": {
+            "type": "string"
+          },
+          "region_ref": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "webpage_interact",
+      "description": "统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。等待条件请用 webpage_snapshot.wait。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "description": "click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe",
+            "enum": [
+              "click",
+              "hover",
+              "drag",
+              "hold",
+              "scroll",
+              "fill",
+              "select",
+              "press",
+              "compose",
+              "tap",
+              "long_press",
+              "swipe"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ]
+          },
+          "click_count": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "to_ref": {
+            "type": "string"
+          },
+          "delta_x": {
+            "type": "number"
+          },
+          "delta_y": {
+            "type": "number"
+          },
+          "from_x": {
+            "type": "number"
+          },
+          "from_y": {
+            "type": "number"
+          },
+          "to_x": {
+            "type": "number"
+          },
+          "to_y": {
+            "type": "number"
+          },
+          "value": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cancel": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "Alt",
+                "Control",
+                "Meta",
+                "Shift"
+              ]
+            }
+          },
+          "observe": {
+            "type": "boolean"
+          },
+          "wait_text": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer"
+          },
+          "region_ref": {
+            "type": "string",
+            "description": "已知区域 ref（不是按钮ref）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "webpage_snapshot",
+      "description": "统一只读观察与检索：默认/区域快照；view=\"content\" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 时用 read/region 继续。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "outline",
+              "content"
+            ]
+          },
+          "section": {
+            "type": "string"
+          },
+          "region": {
+            "description": "区域：已知区域 ref 字符串、viewport、tail，或 {x,y,width,height} 矩形对象。"
+          },
+          "query": {
+            "type": "string",
+            "description": "搜内存缓存（支持 /regex/i）；无缓存时静默懒拍再搜。"
+          },
+          "read": {
+            "type": "object",
+            "description": "缓存续读：observation_id?, offset?, limit?, start_line?, end_line?, line?。",
+            "additionalProperties": false,
+            "properties": {
+              "observation_id": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "start_line": {
+                "type": "integer"
+              },
+              "end_line": {
+                "type": "integer"
+              },
+              "line": {
+                "type": "integer"
+              }
+            }
+          },
+          "inspect_ref": {
+            "type": "string",
+            "description": "查实时元素几何/可见性。"
+          },
+          "wait": {
+            "type": "object",
+            "description": "前置等待：text/ref_state/url/until=\"stable\"/time_ms/timeout_ms。",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "frame_id": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "ref_state": {
+                "type": "string",
+                "enum": [
+                  "removed",
+                  "hidden",
+                  "visible",
+                  "enabled"
+                ]
+              },
+              "url": {
+                "type": "string"
+              },
+              "until": {
+                "type": "string",
+                "enum": [
+                  "stable"
+                ]
+              },
+              "time_ms": {
+                "type": "integer"
+              },
+              "timeout_ms": {
+                "type": "integer"
+              },
+              "region_ref": {
+                "type": "string"
+              },
+              "region_tail": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "webpage_tabs",
+      "description": "Controlled tabs: list, claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "claim",
+              "release",
+              "handoff",
+              "activate",
+              "close",
+              "records"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "session_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "held",
+              "available"
+            ]
+          },
+          "handoff_code": {
+            "type": "string"
+          },
+          "lod": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2
+            ]
+          },
+          "tab": {
+            "type": "string"
+          },
+          "session_short": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "since": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "artifactId": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

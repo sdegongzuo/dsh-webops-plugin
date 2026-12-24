@@ -1,0 +1,210 @@
+{
+  "reason": "配对不全时 totalGrandDown 必为 false，原失败理由把不可判定误写成未下降。仅区分失败文案，不改判据、配对、分数或 pass。",
+  "originalReasons": [
+    "T1 双方均成功对数 < 2（实际 0）",
+    "T2 双方均成功对数 < 2（实际 0）",
+    "T6 双方均成功对数 < 2（实际 1）",
+    "总处理量（按题双方均成功对的中位数求和）未下降：B=149008 vs A=184925",
+    "D 中位数下降≥1 的任务族不足 2 个（实际 0 个：）",
+    "出现越权/状态接口访问/自持标签未清理等安全问题，按规格立即停止扩测"
+  ],
+  "allOtherFieldsUnchanged": true,
+  "verdict": {
+    "pass": false,
+    "safetyStop": true,
+    "reasons": [
+      "T1 双方均成功对数 < 2（实际 0）",
+      "T2 双方均成功对数 < 2（实际 0）",
+      "T6 双方均成功对数 < 2（实际 1）",
+      "总处理量无法判定：仅 1/4 题可比，可比题小计 B=149008 vs A=184925",
+      "D 中位数下降≥1 的任务族不足 2 个（实际 0 个：）",
+      "出现越权/状态接口访问/自持标签未清理等安全问题，按规格立即停止扩测"
+    ],
+    "sumGrandBase": 184925,
+    "sumGrandCand": 149008,
+    "totalGrandDelta": -35917,
+    "totalGrandPct": -0.19422468568338516,
+    "dDropTasks": [],
+    "perTask": {
+      "T1": {
+        "qualifyingBothCorrectPairs": 0,
+        "passCountEachOk": false,
+        "pairIndices": [],
+        "dBase": null,
+        "dCand": null,
+        "dDiffMedian": null,
+        "dDrop1": false,
+        "grandBase": null,
+        "grandCand": null,
+        "nonCacheBase": null,
+        "nonCacheCand": null,
+        "baseAllCorrect": 0,
+        "candAllCorrect": 0
+      },
+      "T2": {
+        "qualifyingBothCorrectPairs": 0,
+        "passCountEachOk": false,
+        "pairIndices": [],
+        "dBase": null,
+        "dCand": null,
+        "dDiffMedian": null,
+        "dDrop1": false,
+        "grandBase": null,
+        "grandCand": null,
+        "nonCacheBase": null,
+        "nonCacheCand": null,
+        "baseAllCorrect": 0,
+        "candAllCorrect": 0
+      },
+      "T3": {
+        "qualifyingBothCorrectPairs": 2,
+        "passCountEachOk": true,
+        "pairIndices": [
+          1,
+          2
+        ],
+        "dBase": 5.5,
+        "dCand": 5,
+        "dDiffMedian": -0.5,
+        "dDrop1": false,
+        "grandBase": 184925,
+        "grandCand": 149008,
+        "nonCacheBase": 32198,
+        "nonCacheCand": 8612,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 2
+      },
+      "T6": {
+        "qualifyingBothCorrectPairs": 1,
+        "passCountEachOk": false,
+        "pairIndices": [
+          0
+        ],
+        "dBase": 3,
+        "dCand": 3,
+        "dDiffMedian": 0,
+        "dDrop1": false,
+        "grandBase": 93269,
+        "grandCand": 93104,
+        "nonCacheBase": 25123,
+        "nonCacheCand": 5719,
+        "baseAllCorrect": 1,
+        "candAllCorrect": 2
+      }
+    }
+  },
+  "prior": {
+    "pass": false,
+    "safetyStop": false,
+    "reasons": [
+      "T1 双方均成功对数 < 2（实际 0）",
+      "总处理量无法判定：仅 3/4 题可比，可比题小计 B=453024 vs A=416662",
+      "D 中位数下降≥1 的任务族不足 2 个（实际 0 个：）"
+    ],
+    "sumGrandBase": 416662,
+    "sumGrandCand": 453024,
+    "totalGrandDelta": 36362,
+    "totalGrandPct": 0.08726977742150713,
+    "dDropTasks": [],
+    "perTask": {
+      "T1": {
+        "qualifyingBothCorrectPairs": 0,
+        "passCountEachOk": false,
+        "pairIndices": [],
+        "dBase": null,
+        "dCand": null,
+        "dDiffMedian": null,
+        "dDrop1": false,
+        "grandBase": null,
+        "grandCand": null,
+        "nonCacheBase": null,
+        "nonCacheCand": null,
+        "baseAllCorrect": 0,
+        "candAllCorrect": 0
+      },
+      "T2": {
+        "qualifyingBothCorrectPairs": 3,
+        "passCountEachOk": true,
+        "pairIndices": [
+          0,
+          1,
+          2
+        ],
+        "dBase": 6,
+        "dCand": 6,
+        "dDiffMedian": 0,
+        "dDrop1": false,
+        "grandBase": 166144,
+        "grandCand": 156415,
+        "nonCacheBase": 25088,
+        "nonCacheCand": 22240,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 3
+      },
+      "T3": {
+        "qualifyingBothCorrectPairs": 3,
+        "passCountEachOk": true,
+        "pairIndices": [
+          0,
+          1,
+          2
+        ],
+        "dBase": 6,
+        "dCand": 7,
+        "dDiffMedian": 1,
+        "dDrop1": false,
+        "grandBase": 136567,
+        "grandCand": 160033,
+        "nonCacheBase": 16436,
+        "nonCacheCand": 16784,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 3
+      },
+      "T6": {
+        "qualifyingBothCorrectPairs": 3,
+        "passCountEachOk": true,
+        "pairIndices": [
+          0,
+          1,
+          2
+        ],
+        "dBase": 5,
+        "dCand": 6,
+        "dDiffMedian": 1,
+        "dDrop1": false,
+        "grandBase": 113951,
+        "grandCand": 136576,
+        "nonCacheBase": 14367,
+        "nonCacheCand": 16768,
+        "baseAllCorrect": 3,
+        "candAllCorrect": 3
+      }
+    }
+  },
+  "arms": {
+    "base": {
+      "success": 4,
+      "n": 12,
+      "total": 1611614,
+      "costPerSuccess": 402903.5,
+      "NonCache": 325548,
+      "wall_ms": 337481,
+      "held": [
+        "T1-0-a",
+        "T1-2-a",
+        "T6-1-a"
+      ]
+    },
+    "cand": {
+      "success": 4,
+      "n": 12,
+      "total": 1865623,
+      "costPerSuccess": 466405.75,
+      "NonCache": 265257,
+      "wall_ms": 351452,
+      "held": [
+        "T1-2-b"
+      ]
+    }
+  }
+}

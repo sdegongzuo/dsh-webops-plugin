@@ -16,7 +16,8 @@ import {
 import { BrowserError } from '../../browser/index.ts'
 import type { BrowserConsoleEntry, BrowserConsoleResult, BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
-import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS } from '../snapshot-cache.ts'
+import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS, type FindMatch, normalizeFindLimit, normalizeWhitespace, searchOutline } from '../snapshot-cache.ts'
+import { parseSnapshotFetchBody } from '../../browser/fetch-parse.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
 import {
   formatSnapshotOutput,
@@ -30,9 +31,11 @@ import {
 export { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
-const NAVIGATE_PREVIEW_OUTLINE_LINES = 160
-const NAVIGATE_PREVIEW_OUTLINE_CHARS = 8_000
-const NAVIGATE_PREVIEW_CONTENT_CHARS = 3_200
+export const NAVIGATE_PREVIEW_OUTLINE_LINES = 160
+export const NAVIGATE_PREVIEW_OUTLINE_CHARS = 8_000
+export const NAVIGATE_PREVIEW_CONTENT_CHARS = 3_200
+export const NAVIGATE_PREVIEW_MAX_CHARS = 8_000
+export const NAVIGATE_CONTENT_LINK_SAMPLE = 8
 const NAVIGATION_NETWORK_LIMIT = 20
 const ACTION_NETWORK_LIMIT = 50
 const MAX_NETWORK_SUMMARY_ITEMS = 5
@@ -124,6 +127,12 @@ interface NavigateObservation {
   page_errors?: PageErrorSummary[]
   failed_requests?: FailedRequestSummary[]
   observation_error?: { code: string; message: string }
+  content_links?: readonly { href: string; text: string }[]
+  content_links_total?: number
+  content_total_chars?: number
+  query_matches?: readonly FindMatch[]
+  query_truncated?: boolean
+  query_observation_id?: number
 }
 
 interface NavigateExecContext {
@@ -408,13 +417,32 @@ function formatNavigateOutput(value: Parameters<typeof formatSessionOutput>[0] &
     const prelude = [dialog, status, value.quick_ref ?? ''].filter(part => part.length > 0).join('\n\n')
     const network = formatNetworkRequests(value.network_requests, 'navigation')
     const errors = formatRuntimeErrors(value.page_errors, value.failed_requests)
-    return `${prelude.length > 0 ? `${prelude}\n\n` : ''}First-screen observation after navigation:\n${formatSnapshotOutput(value.snapshot, true)}${network}${errors}`
+    const extras = formatNavigateExtraBlocks(value)
+    return `${prelude.length > 0 ? `${prelude}\n\n` : ''}First-screen observation after navigation:\nUse visible facts and current refs here directly when sufficient. Read again only for missing evidence or changes, and verify writes.\n${formatSnapshotOutput(value.snapshot, true)}${extras.length > 0 ? `\n\n${extras}` : ''}${network}${errors}`
   }
   const base = formatSessionOutput(value)
+  const extras = formatNavigateExtraBlocks(value)
+  const baseWithExtras = extras.length > 0 ? `${base}\n\n${extras}` : base
   if (value.observation_error !== undefined) {
-    return `${base}\n\nFirst-screen observation failed (${value.observation_error.code}): ${value.observation_error.message}`
+    return `${baseWithExtras}\n\nFirst-screen observation failed (${value.observation_error.code}): ${value.observation_error.message}`
   }
-  return base
+  return baseWithExtras
+}
+
+function formatNavigateExtraBlocks(value: NavigateObservation): string {
+  const blocks: string[] = []
+  if (value.content_links !== undefined) {
+    const items = value.content_links
+    const total = value.content_links_total ?? items.length
+    const body = items.length === 0 ? '(no internal links found)' : items.map(link => `- ${link.href}`).join('\n')
+    blocks.push(`Internal links (${items.length}${total > items.length ? ` of ${total}` : ''}):\n${body}`)
+  }
+  if (value.query_matches !== undefined) {
+    const matches = value.query_matches
+    const body = matches.length === 0 ? '(no cached line matched query)' : matches.map(m => `${m.ref ? `[ref=${m.ref}] ` : ''}${(m.excerpt ?? m.line).slice(0, 240)}`).join('\n')
+    blocks.push(`Cached query matches (${matches.length}${value.query_truncated ? '+' : ''}, observation_id=${String(value.query_observation_id ?? '')}):\n${body}`)
+  }
+  return blocks.join('\n\n')
 }
 
 function withObservedSession<T extends { session_id: string; url: string; title: string; epoch: number }>(
@@ -432,6 +460,43 @@ function withObservedSession<T extends { session_id: string; url: string; title:
     },
     ...observed,
   }
+}
+
+/** 5–8 条站内去重绝对 URL，按路径首段前缀轮转采样（优先覆盖不同路由前缀，再在桶内补齐）。纯内存提取。 */
+export function sampleContentLinks(
+  links: readonly { href: string; text: string }[],
+  pageUrl: string,
+  maxCount = NAVIGATE_CONTENT_LINK_SAMPLE,
+): { href: string; text: string }[] {
+  let origin: string | undefined
+  try { origin = new URL(pageUrl).origin } catch { origin = undefined }
+  const internal = links.filter((link) => {
+    try { return origin === undefined || new URL(link.href).origin === origin } catch { return false }
+  })
+  const pool = internal.length > 0 ? internal : links
+  const seen = new Set<string>()
+  const buckets = new Map<string, { href: string; text: string }[]>()
+  for (const link of pool) {
+    if (seen.has(link.href)) continue
+    seen.add(link.href)
+    let prefix = '/'
+    try { prefix = '/' + (new URL(link.href).pathname.split('/')[1] ?? '') } catch { /* 保持根前缀 */ }
+    const list = buckets.get(prefix) ?? []
+    list.push(link)
+    buckets.set(prefix, list)
+  }
+  const limit = Math.max(5, Math.min(maxCount, 8))
+  const out: { href: string; text: string }[] = []
+  const lists = [...buckets.values()]
+  for (let round = 0; round < 8 && out.length < limit; round++) {
+    for (const list of lists) {
+      const item = list[round]
+      if (item !== undefined) out.push(item)
+      if (out.length >= limit) break
+    }
+    if (lists.every(list => list.length <= round + 1)) break
+  }
+  return out.slice(0, limit)
 }
 
 function fitNavigatePreview(
@@ -510,6 +575,13 @@ async function observeFirstScreen(
       ...networkRequests !== undefined ? { network_requests: networkRequests } : {},
       ...pageErrors !== undefined ? { page_errors: pageErrors } : {},
       ...failedRequests !== undefined ? { failed_requests: failedRequests } : {},
+    }
+    if (observeView === 'content') {
+      const allLinks = parseSnapshotFetchBody(snapshot.outline, snapshot.headings, snapshot.url).links
+      const sample = sampleContentLinks(allLinks, snapshot.url, NAVIGATE_CONTENT_LINK_SAMPLE)
+      extras.content_links = sample
+      extras.content_links_total = allLinks.length
+      extras.content_total_chars = snapshot.outline.length
     }
     const channelBudget = typeof exec.maxInlineChars === 'number' && Number.isFinite(exec.maxInlineChars) && exec.maxInlineChars >= 1_000
       ? Math.floor(exec.maxInlineChars) - 120
@@ -628,7 +700,7 @@ export function registerNavigate(
       'Open/reuse tab (omit session_id; new_tab=true keeps tabs) or navigate with session_id+url|history. '
       + 'BROWSER_NAVIGATION_FAILED if unavailable. view="content" fills read-only find cache (no refs). '
       + 'observe=true previews long pages; full observation cached for webpage_snapshot(query=...). '
-      + 'Batch: webpage_execute(help="script") + mode="script" (ops.navigate).',
+      + 'Direct single open/navigate: call this tool once (skip help round). Multi-page batch fetch: webpage_execute with ops.fetch.',
     parameters: {
       session_id: {
         type: 'string',
@@ -652,6 +724,7 @@ export function registerNavigate(
         type: 'string',
         enum: ['outline', 'content'],
       },
+      query: { type: 'string', description: 'Search cached observation in the same navigate call (substring or /regex/i); returns matching lines/refs.' },
       section: {
         type: 'string',
       },
@@ -683,7 +756,30 @@ export function registerNavigate(
         args.view === 'content' || (args.view === undefined && section !== undefined)
           ? 'content'
           : args.view === 'outline' ? 'outline' : undefined
-      const observe = args.observe === true || effectiveView === 'content'
+      const queryArg = typeof args.query === 'string' && args.query.trim().length > 0 ? args.query : undefined
+      let matcher: ((line: string) => boolean) | undefined
+      if (queryArg !== undefined) {
+        const slash = /^\/([\s\S]+)\/i?$/u.exec(queryArg.trim())
+        if (slash) {
+          let re: RegExp
+          try { re = new RegExp(slash[1]!, 'i') } catch (error) {
+            throw new BrowserError(`webpage_navigate 参数无效：query 不是合法正则：${(error as Error).message}。未派发任何页面操作。`, 'BROWSER_INVALID_PARAMS', { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+          }
+          matcher = line => re.test(line)
+        } else {
+          const needle = normalizeWhitespace(queryArg).toLowerCase()
+          matcher = line => normalizeWhitespace(line).toLowerCase().includes(needle)
+        }
+      }
+      const finish = <T extends object>(result: T, sid: string): never => {
+        if (matcher === undefined) return result as never
+        const cached = cache.get(sid)
+        if (cached === undefined) return result as never
+        const limit = normalizeFindLimit(20)
+        const found = searchOutline(cached, matcher, limit + 1)
+        return { ...result, query_matches: found.slice(0, limit), query_truncated: found.length > limit, query_observation_id: cached.observationId } as never
+      }
+      const observe = args.observe === true || effectiveView === 'content' || queryArg !== undefined
       if (sessionId === undefined) {
         if (!enabled.open) {
           throw new BrowserError(
@@ -704,8 +800,8 @@ export function registerNavigate(
         cache.delete(session.id)
         const card = teach?.(callerOf(exec)?.ownerId, false, 'navigate')
         const base = { ...toSessionOutput(session), ...(card ? { quick_ref: card } : {}) }
-        if (!observe) return base as never
-        return withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)) as never
+        if (!observe) return finish(base, session.id)
+        return finish(withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)), session.id)
       }
       if (egress !== undefined) {
         throw new BrowserError(
@@ -728,9 +824,9 @@ export function registerNavigate(
       }, callerOf(exec), exec.signal)
       cache.delete(session.id)
       const base = toSessionOutput(session)
-      if (!observe) return base as never
+      if (!observe) return finish(base, session.id)
       const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)
-      return withObservedSession(base, observed) as never
+      return finish(withObservedSession(base, observed), session.id)
     },
     presentCall: args => {
       if (args.session_id === undefined) {
@@ -893,13 +989,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
               : actualEndLine < totalLines ? { next_start_line: actualEndLine + 1 } : {}),
           }
         } else {
-        if (offset > total) {
-          throw new BrowserError(
-            `read.offset=${String(offset)} exceeds cached text length ${String(total)}; use the returned next_offset or offset=0.`,
-            'BROWSER_INVALID_PARAMS',
-            { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
-          )
-        }
+        if (offset > total) offset = total
         end = Math.min(offset + limit, total)
         if (end > offset && end < total
           && /[\uD800-\uDBFF]/u.test(text[end - 1]!) && /[\uDC00-\uDFFF]/u.test(text[end]!)) end -= 1
@@ -927,6 +1017,13 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
             limit,
             returned_chars: slice.length,
             total_chars: total,
+            ...(cached.contentView === true && cached.truncated === true
+              ? {
+                  source_truncated: true,
+                  ...(cached.totalChars !== undefined && cached.totalChars > total ? { source_total_chars: cached.totalChars } : {}),
+                }
+              : {}),
+            ...(end >= total ? { end_of_cached_text: true } : {}),
             ...(lineRange !== undefined ? lineRange : end < total ? { next_offset: end } : {}),
             kind: cached.contentView === true ? 'content' : 'outline',
           },

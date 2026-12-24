@@ -51,6 +51,13 @@ describe('网页工具统一参数边界', () => {
     expect(h.dispatched).toEqual([])
   })
 
+  it('full=true 冲突报错给出正文与全量大纲的正向替代', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_snapshot', { session_id: 's1', view: 'content', full: true }))
+      .rejects.toThrow('读正文用 view="content"（不加 full，截断后用 read 续读），读全量大纲用 full:true（不加 view/read/query）')
+    expect(h.dispatched).toEqual([])
+  })
+
   it.each([
     ['webpage_upload', { session_id: 's1', files: ['a.txt'] }, 'trigger_text'],
     ['webpage_upload', { session_id: 's1', files: ['a.txt'], ref: 'e1', trigger_text: '上传视频' }, '只能指定一个'],
@@ -323,12 +330,18 @@ describe('参数自纠正与缓存续读契约', () => {
   it.each([
     ['read 与其他参数同用', { session_id: 's1', region: 'e1', read: { observation_id: 1, offset: 0, limit: 100 } }, 'read 续读不能与 region 同用'],
     ['read.offset 为负', { session_id: 's1', read: { offset: -1 } }, 'read.offset'],
-    ['read.limit 过大', { session_id: 's1', read: { limit: 8001 } }, 'read.limit'],
+    ['read.limit 非正整数', { session_id: 's1', read: { limit: 0 } }, 'read.limit'],
     ['read.observation_id 非法', { session_id: 's1', read: { observation_id: 0 } }, 'read.observation_id'],
   ] as const)('%s 拒绝非法续读参数', async (_label, args, hint) => {
     const h = mount()
     await expect(h.execute('webpage_snapshot', args)).rejects.toThrow('BROWSER_INVALID_PARAMS')
     await expect(h.execute('webpage_snapshot', args)).rejects.toThrow(hint)
     expect(h.dispatched).toEqual([])
+  })
+
+  it('read.limit 超过单次上限不再硬拒', async () => {
+    const h = mount()
+    await expect(h.execute('webpage_snapshot', { session_id: 's1', read: { limit: 20000 } })).rejects.toBe(h.sentinel)
+    expect(h.dispatched).toHaveLength(1)
   })
 })

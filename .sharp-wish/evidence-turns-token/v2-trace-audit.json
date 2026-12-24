@@ -1,0 +1,2658 @@
+[
+  {
+    "task": "T1",
+    "arm": "base",
+    "pair": 0,
+    "log": "base-pre-T1-p0-base-1798074278947-zrlb.jsonl",
+    "metrics": {
+      "D": 7,
+      "D_biz": 5,
+      "M": 8,
+      "Q": 0,
+      "Grand": 166702,
+      "NonCache": 26926,
+      "wall_ms": 28339,
+      "secondary_folds": 0
+    },
+    "GET": 41,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "refs",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3252,
+        "structured": 3619
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 476,
+        "structured": 694
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport: 'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 745,
+        "structured": 2158
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport: 'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1098,
+        "structured": 2494
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport: 'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 866,
+        "structured": 1774
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 109,
+        "structured": 300
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T1",
+    "arm": "cand",
+    "pair": 0,
+    "log": "cand-pre-T1-p0-cand-1798074307914-067t.jsonl",
+    "metrics": {
+      "D": 7,
+      "D_biz": 4,
+      "M": 8,
+      "Q": 0,
+      "Grand": 192686,
+      "NonCache": 27566,
+      "wall_ms": 44751,
+      "secondary_folds": 0
+    },
+    "GET": 41,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 4755,
+        "structured": 5143
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 562,
+        "structured": 843
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": [
+          "transport: 'auto",
+          "transport: 'auto"
+        ],
+        "fetchCalls": 2,
+        "undefinedReturn": false,
+        "chars": 1572,
+        "structured": 458
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1618,
+        "structured": 458
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": [
+          "transport: 'auto",
+          "transport: 'auto"
+        ],
+        "fetchCalls": 2,
+        "undefinedReturn": false,
+        "chars": 3872,
+        "structured": 458
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 160,
+        "structured": 410
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 109,
+        "structured": 300
+      },
+      {
+        "seq": 9,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T1",
+    "arm": "cand",
+    "pair": 1,
+    "log": "cand-pre-T1-p1-cand-1798074465238-5anj.jsonl",
+    "metrics": {
+      "D": 9,
+      "D_biz": 6,
+      "M": 10,
+      "Q": 0,
+      "Grand": 252627,
+      "NonCache": 32979,
+      "wall_ms": 61580,
+      "secondary_folds": 0
+    },
+    "GET": 27,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 4755,
+        "structured": 5143
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 563,
+        "structured": 845
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1066,
+        "structured": 470
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 795,
+        "structured": 470
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "records",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 555,
+        "structured": 2298
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'fetch",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 672,
+        "structured": 470
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'fetch",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1998,
+        "structured": 471
+      },
+      {
+        "seq": 9,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'fetch",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1454,
+        "structured": 471
+      },
+      {
+        "seq": 10,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 11,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T1",
+    "arm": "base",
+    "pair": 1,
+    "log": "base-pre-T1-p1-base-1798074527461-supq.jsonl",
+    "metrics": {
+      "D": 9,
+      "D_biz": 6,
+      "M": 10,
+      "Q": 0,
+      "Grand": 229193,
+      "NonCache": 24905,
+      "wall_ms": 35905,
+      "secondary_folds": 0
+    },
+    "GET": 41,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3252,
+        "structured": 3619
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 704,
+        "structured": 922
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 344,
+        "structured": 1199
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 817,
+        "structured": 2152
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1187,
+        "structured": 2615
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 971,
+        "structured": 1911
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 161,
+        "structured": 411
+      },
+      {
+        "seq": 9,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T1",
+    "arm": "base",
+    "pair": 2,
+    "log": "base-pre-T1-p2-base-1798074564061-fdk7.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 4,
+      "M": 7,
+      "Q": 0,
+      "Grand": 159990,
+      "NonCache": 24822,
+      "wall_ms": 35306,
+      "secondary_folds": 0
+    },
+    "GET": 41,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "refs",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3252,
+        "structured": 3619
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 477,
+        "structured": 696
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1204,
+        "structured": 1575
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": [
+          "transport:'auto",
+          "transport:'auto"
+        ],
+        "fetchCalls": 2,
+        "undefinedReturn": false,
+        "chars": 3144,
+        "structured": 3633
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 1536,
+        "structured": 1984
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T1",
+    "arm": "cand",
+    "pair": 2,
+    "log": "cand-pre-T1-p2-cand-1798074600052-lfnw.jsonl",
+    "metrics": {
+      "D": 8,
+      "D_biz": 5,
+      "M": 9,
+      "Q": 0,
+      "Grand": 210293,
+      "NonCache": 25461,
+      "wall_ms": 38940,
+      "secondary_folds": 0
+    },
+    "GET": 41,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 563,
+        "structured": 845
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 4755,
+        "structured": 5143
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 978,
+        "structured": 458
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1219,
+        "structured": 459
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": [
+          "transport:'auto",
+          "transport:'auto"
+        ],
+        "fetchCalls": 2,
+        "undefinedReturn": false,
+        "chars": 2746,
+        "structured": 459
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": "transport:'auto",
+        "fetchCalls": 1,
+        "undefinedReturn": false,
+        "chars": 2171,
+        "structured": 459
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 161,
+        "structured": 411
+      },
+      {
+        "seq": 9,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 10,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T2",
+    "arm": "base",
+    "pair": 0,
+    "log": "base-pre-T2-p0-base-1798074662387-c9op.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 4,
+      "M": 7,
+      "Q": 1,
+      "Grand": 259319,
+      "NonCache": 48631,
+      "wall_ms": 28447,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "refs",
+      "observation_id",
+      "preview"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3021,
+        "structured": 2834
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3252,
+        "structured": 3619
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_snapshot",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 27315,
+        "structured": 29000
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2718,
+        "structured": 2719
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1286,
+        "structured": 1661
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T2",
+    "arm": "cand",
+    "pair": 0,
+    "log": "cand-pre-T2-p0-cand-1798074691496-tgdc.jsonl",
+    "metrics": {
+      "D": 5,
+      "D_biz": 4,
+      "M": 6,
+      "Q": 0,
+      "Grand": 129504,
+      "NonCache": 22240,
+      "wall_ms": 32035,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "observation_id",
+      "preview",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3021,
+        "structured": 894
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2019,
+        "structured": 471
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2821,
+        "structured": 471
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 238,
+        "structured": 470
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 166,
+        "structured": 416
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T2",
+    "arm": "cand",
+    "pair": 1,
+    "log": "cand-pre-T2-p1-cand-1798074724278-z4zf.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 3,
+      "M": 7,
+      "Q": 0,
+      "Grand": 156415,
+      "NonCache": 22015,
+      "wall_ms": 28311,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "dropped_elements",
+      "deduped_lines",
+      "observation_id",
+      "preview",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 6482,
+        "structured": 880
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2281,
+        "structured": 2328
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1178,
+        "structured": 471
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T2",
+    "arm": "base",
+    "pair": 1,
+    "log": "base-pre-T2-p1-base-1798074753249-ouj6.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 4,
+      "M": 7,
+      "Q": 0,
+      "Grand": 166144,
+      "NonCache": 25088,
+      "wall_ms": 24457,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "refs",
+      "observation_id",
+      "preview"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3021,
+        "structured": 2834
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": true,
+        "chars": 449,
+        "structured": 452
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2760,
+        "structured": 3101
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1166,
+        "structured": 1507
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T2",
+    "arm": "base",
+    "pair": 2,
+    "log": "base-pre-T2-p2-base-1798074778378-gkyp.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 4,
+      "M": 7,
+      "Q": 0,
+      "Grand": 158078,
+      "NonCache": 22398,
+      "wall_ms": 28050,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "view",
+      "headings",
+      "total_chars",
+      "refs",
+      "observation_id",
+      "preview"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_navigate",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3021,
+        "structured": 2834
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3252,
+        "structured": 3619
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_snapshot",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 397,
+        "structured": 915
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2279,
+        "structured": 2280
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1486,
+        "structured": 1782
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T2",
+    "arm": "cand",
+    "pair": 2,
+    "log": "cand-pre-T2-p2-cand-1798074807112-nruq.jsonl",
+    "metrics": {
+      "D": 8,
+      "D_biz": 5,
+      "M": 9,
+      "Q": 0,
+      "Grand": 208199,
+      "NonCache": 23111,
+      "wall_ms": 35263,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": null,
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "dropped_elements",
+      "deduped_lines",
+      "observation_id",
+      "preview",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 6482,
+        "structured": 880
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": true,
+        "chars": 449,
+        "structured": 453
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1361,
+        "structured": 471
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 121,
+        "structured": 468
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1361,
+        "structured": 471
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T3",
+    "arm": "base",
+    "pair": 0,
+    "log": "base-pre-T3-p0-base-1798074850279-0eb5.jsonl",
+    "metrics": {
+      "D": 5,
+      "D_biz": 3,
+      "M": 6,
+      "Q": 0,
+      "Grand": 125516,
+      "NonCache": 20044,
+      "wall_ms": 18005,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "challenge",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1680,
+        "structured": 3368
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1424,
+        "structured": 1143
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 804,
+        "structured": 1059
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1891,
+        "structured": 3419
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_snapshot",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1709,
+        "structured": 3202
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T3",
+    "arm": "cand",
+    "pair": 0,
+    "log": "cand-pre-T3-p0-cand-1798074868965-ae4w.jsonl",
+    "metrics": {
+      "D": 7,
+      "D_biz": 5,
+      "M": 8,
+      "Q": 0,
+      "Grand": 160033,
+      "NonCache": 17441,
+      "wall_ms": 22021,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "challenge",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1678,
+        "structured": 823
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 878,
+        "structured": 774
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1223,
+        "structured": 979
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1802,
+        "structured": 863
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 883,
+        "structured": 778
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T3",
+    "arm": "cand",
+    "pair": 1,
+    "log": "cand-pre-T3-p1-cand-1798074891651-me1w.jsonl",
+    "metrics": {
+      "D": 5,
+      "D_biz": 3,
+      "M": 6,
+      "Q": 0,
+      "Grand": 112273,
+      "NonCache": 14481,
+      "wall_ms": 16346,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "challenge",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1686,
+        "structured": 824
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1227,
+        "structured": 981
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1822,
+        "structured": 864
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T3",
+    "arm": "base",
+    "pair": 1,
+    "log": "base-pre-T3-p1-base-1798074908665-3u6a.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 2,
+      "M": 7,
+      "Q": 0,
+      "Grand": 137012,
+      "NonCache": 16436,
+      "wall_ms": 25576,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "challenge",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1707,
+        "structured": 3421
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1978,
+        "structured": 1389
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2639,
+        "structured": 3774
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T3",
+    "arm": "base",
+    "pair": 2,
+    "log": "base-pre-T3-p2-base-1798074934885-3g0w.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 3,
+      "M": 7,
+      "Q": 0,
+      "Grand": 136567,
+      "NonCache": 15735,
+      "wall_ms": 23844,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "challenge",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 3437
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2159,
+        "structured": 1456
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2639,
+        "structured": 3774
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T3",
+    "arm": "cand",
+    "pair": 2,
+    "log": "cand-pre-T3-p2-cand-1798074959395-j927.jsonl",
+    "metrics": {
+      "D": 8,
+      "D_biz": 3,
+      "M": 9,
+      "Q": 0,
+      "Grand": 176528,
+      "NonCache": 16784,
+      "wall_ms": 25060,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "challenge",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 824
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 878,
+        "structured": 773
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1230,
+        "structured": 982
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_interact",
+        "op": "click",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1832,
+        "structured": 864
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T6",
+    "arm": "base",
+    "pair": 0,
+    "log": "base-pre-T6-p0-base-1798074985195-k385.jsonl",
+    "metrics": {
+      "D": 5,
+      "D_biz": 2,
+      "M": 6,
+      "Q": 0,
+      "Grand": 113951,
+      "NonCache": 14367,
+      "wall_ms": 17145,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "challenge",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 3437
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 804,
+        "structured": 1060
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T6",
+    "arm": "cand",
+    "pair": 0,
+    "log": "cand-pre-T6-p0-cand-1798075003004-nqr5.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 4,
+      "M": 7,
+      "Q": 0,
+      "Grand": 136576,
+      "NonCache": 16768,
+      "wall_ms": 23952,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "challenge",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 824
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_snapshot",
+        "op": "outline",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1531,
+        "structured": 642
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 878,
+        "structured": 773
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 878,
+        "structured": 774
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 913,
+        "structured": 472
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 814,
+        "structured": 472
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T6",
+    "arm": "cand",
+    "pair": 1,
+    "log": "cand-pre-T6-p1-cand-1798075027694-qm7p.jsonl",
+    "metrics": {
+      "D": 10,
+      "D_biz": 7,
+      "M": 11,
+      "Q": 0,
+      "Grand": 253588,
+      "NonCache": 23188,
+      "wall_ms": 33016,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "challenge",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": "outline",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 824
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_snapshot",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1531,
+        "structured": 642
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 4755,
+        "structured": 5143
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1507,
+        "structured": 462
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3620,
+        "structured": 473
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": true,
+        "chars": 451,
+        "structured": 454
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 2082,
+        "structured": 473
+      },
+      {
+        "seq": 9,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 10,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T6",
+    "arm": "base",
+    "pair": 1,
+    "log": "base-pre-T6-p1-base-1798075061456-9cwr.jsonl",
+    "metrics": {
+      "D": 6,
+      "D_biz": 3,
+      "M": 7,
+      "Q": 0,
+      "Grand": 143910,
+      "NonCache": 17702,
+      "wall_ms": 21850,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "challenge",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 3437
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": "script",
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 3252,
+        "structured": 3619
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_execute",
+        "op": "script",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 608,
+        "structured": 928
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  },
+  {
+    "task": "T6",
+    "arm": "base",
+    "pair": 2,
+    "log": "base-pre-T6-p2-base-1798075084038-vvu8.jsonl",
+    "metrics": {
+      "D": 4,
+      "D_biz": 2,
+      "M": 5,
+      "Q": 0,
+      "Grand": 92347,
+      "NonCache": 14267,
+      "wall_ms": 16405,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "outline",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "refs",
+      "challenge",
+      "observation_id"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": "outline",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 3437
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 422,
+        "structured": 790
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      }
+    ]
+  },
+  {
+    "task": "T6",
+    "arm": "cand",
+    "pair": 2,
+    "log": "cand-pre-T6-p2-cand-1798075101136-r74l.jsonl",
+    "metrics": {
+      "D": 5,
+      "D_biz": 3,
+      "M": 6,
+      "Q": 0,
+      "Grand": 115843,
+      "NonCache": 16003,
+      "wall_ms": 20748,
+      "secondary_folds": 0
+    },
+    "GET": null,
+    "navFacts": [
+      "heading \"webops-lab\" level=1",
+      "text \"home\"",
+      "text \"0\"",
+      "button \"保存\"",
+      "button \"保存\"",
+      "url=/lab/next",
+      "text \"0\"",
+      "button \"继续\"",
+      "button \"继续\"",
+      "text \"0\""
+    ],
+    "navFields": [
+      "session_id",
+      "url",
+      "title",
+      "epoch",
+      "truncated",
+      "outline_lines",
+      "scope",
+      "deduped_lines",
+      "challenge",
+      "observation_id",
+      "counts"
+    ],
+    "calls": [
+      {
+        "seq": 2,
+        "tool": "webpage_navigate",
+        "op": null,
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1715,
+        "structured": 824
+      },
+      {
+        "seq": 3,
+        "tool": "webpage_snapshot",
+        "op": "outline",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 1531,
+        "structured": 642
+      },
+      {
+        "seq": 4,
+        "tool": "webpage_snapshot",
+        "op": "content",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 463,
+        "structured": 955
+      },
+      {
+        "seq": 5,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 469,
+        "structured": 472
+      },
+      {
+        "seq": 6,
+        "tool": "webpage_execute",
+        "op": "page",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 537,
+        "structured": 472
+      },
+      {
+        "seq": 7,
+        "tool": "webpage_tabs",
+        "op": "close",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 110,
+        "structured": 301
+      },
+      {
+        "seq": 8,
+        "tool": "webpage_tabs",
+        "op": "list",
+        "help": null,
+        "transport": null,
+        "fetchCalls": 0,
+        "undefinedReturn": false,
+        "chars": 112,
+        "structured": 280
+      }
+    ]
+  }
+]

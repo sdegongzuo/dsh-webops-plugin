@@ -1,8 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { BrowserError } from '../../browser/index.ts'
-import { defineTool } from '../tool-runtime.ts'
-import { registerSnapshot, registerScreenshot } from './observation.ts'
+import { callerOf, defineTool } from '../tool-runtime.ts'
+import { registerSnapshot, registerScreenshot, NAVIGATE_PREVIEW_OUTLINE_LINES, NAVIGATE_PREVIEW_OUTLINE_CHARS } from './observation.ts'
+import { previewSnapshotOutput } from '../snapshot-output.ts'
 import { registerFind, registerElement } from './discovery.ts'
 import { registerMutations } from './mutations.ts'
 import { registerFiles } from './files.ts'
@@ -167,6 +168,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
         query: parsed?.pattern ?? rawQuery,
         ...(parsed?.regex === true ? { regex: true } : {}),
         ...(readArgs?.['limit'] !== undefined ? { limit: readArgs['limit'] } : {}),
+        ...(args['scope'] !== undefined ? { scope: args['scope'] } : {}),
         ...(read !== undefined && read['line'] !== undefined ? { full_text: true, read } : {}),
       } }
     }
@@ -176,10 +178,11 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
   ctx.tools.register(defineTool({
     name: 'webpage_snapshot',
     description:
-      '统一只读观察与检索：默认/区域快照；view="content" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 时用 read/region 继续。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.',
+      '统一只读观察与检索：默认首屏护栏（≤160行/8000字符，完整大纲已缓存）/区域快照；view="content" 读正文；read 分片或 start_line/end_line 跳读缓存；query 搜缓存（支持 /regex/i，无缓存自动懒拍再搜）；inspect_ref 查实时几何/可见性；wait 等待文本/ref/url/stable。truncated=true 或预览未完时用 read/region/query 继续；full=true 仅取全量大纲（不与 view="content" 等同用）。A regional snapshot does NOT invalidate other refs. BROWSER_SNAPSHOT_REQUIRED recovery may include a fresh full snapshot.',
     parameters: {
       session_id: { type: 'string', required: true },
-      view: { type: 'string', enum: ['outline', 'content'] },
+      view: { type: 'string', enum: ['outline', 'content'], description: 'content 读正文（不加 full，截断后用 read 续读）；outline 读大纲。' },
+      full: { type: 'boolean', description: 'true 返回全量大纲（不与 view="content"、read、query、region、section 同用）；默认应用首屏预览护栏（完整大纲可用 read/query 续读）。' },
       section: { type: 'string' },
       region: {
         description: '区域：已知区域 ref 字符串、viewport、tail，或 {x,y,width,height} 矩形对象。',
@@ -195,7 +198,8 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
           },
         ],
       },
-      query: { type: 'string', description: '搜内存缓存（支持 /regex/i）；无缓存时静默懒拍再搜。' },
+      query: { type: 'string', description: '搜当前内存缓存片段（支持 /regex/i，只搜缓存里已有的文本而非未缓存的整页源文）；默认无缓存时静默懒拍再搜。缓存仅保留该标签最新一份快照/导航文本，会被覆盖。' },
+      scope: { type: 'string', enum: ['current', 'full'], description: '仅与 query 同用：current(默认，搜最新缓存片段) 或 full(搜保留的整页缓存；区域/小节快照才有 fullSnapshot 时可用)。' },
       read: {
         type: 'object',
         additionalProperties: false,
@@ -252,7 +256,20 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
         await run(snapshot, toSnapshotArgs({ session_id: raw['session_id'], ...(raw['view'] !== undefined ? { view: raw['view'] } : {}), ...(raw['section'] !== undefined ? { section: raw['section'] } : {}) }), exec)
       }
       const chosen = route(raw)
-      return await run(chosen.def, chosen.routed, exec, 'webpage_snapshot') as never
+      const value = await run(chosen.def, chosen.routed, exec, 'webpage_snapshot')
+      if (chosen.def === snapshot && raw['full'] !== true && raw['read'] === undefined && raw['region'] === undefined && raw['section'] === undefined) {
+        const v = value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined
+        if (v !== undefined && typeof v['outline'] === 'string' && v['read'] === undefined && Array.isArray(v['refs'])) {
+          const channelRaw = (exec as { maxInlineChars?: unknown }).maxInlineChars
+          const channelBudget = typeof channelRaw === 'number' && Number.isFinite(channelRaw) && channelRaw >= 1_000
+            ? Math.floor(channelRaw) - 500 : undefined
+          const maxChars = channelBudget !== undefined
+            ? Math.min(NAVIGATE_PREVIEW_OUTLINE_CHARS, Math.max(1_000, channelBudget))
+            : NAVIGATE_PREVIEW_OUTLINE_CHARS
+          return previewSnapshotOutput(v as unknown as Parameters<typeof previewSnapshotOutput>[0], { maxLines: NAVIGATE_PREVIEW_OUTLINE_LINES, maxChars }) as never
+        }
+      }
+      return value as never
     },
     presentCall: args => {
       const chosen = route(args as AnyArgs)
@@ -291,7 +308,7 @@ export function registerUnifiedInteract(
   ctx.tools.register(defineTool({
     name: 'webpage_interact',
     description:
-      '统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。等待条件请用 webpage_snapshot.wait。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.',
+      '统一页面交互：click/hover/drag/hold/scroll（鼠标）、fill/select/press/compose（输入/键盘）、tap/long_press/swipe（触摸）；steps 可传 1–5 个确定性动作对象（如 fill→fill→click，与顶层 action 互斥）一次顺序执行，遇弹窗、意外导航、新标签、失败或接管立即中止并返回已完成步数。动作后内置被动收敛等待；observe/wait_text/timeout_ms/region_ref 可按需附加观察。等待条件请用 webpage_snapshot.wait。BROWSER_STALE_REF may include an attached fresh snapshot; never replay obsolete refs. Hold duration_ms default 500; scroll does not accept observe.',
     parameters: {
       session_id: { type: 'string', required: true },
       action: {
@@ -311,7 +328,16 @@ export function registerUnifiedInteract(
       to_x: { type: 'number' },
       to_y: { type: 'number' },
       value: { type: 'string' },
-      steps: { type: 'array', items: { type: 'string' } },
+      steps: {
+        type: 'array',
+        description: 'compose 时为字符串片段；批处理时为 1–5 个 {action,ref?,value?,...} 对象（与顶层 action 互斥）。',
+        items: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'object', additionalProperties: true, properties: { action: { type: 'string' } } },
+          ],
+        },
+      },
       cancel: { type: 'boolean' },
       key: { type: 'string' },
       modifiers: { type: 'array', items: { type: 'string', enum: ['Alt', 'Control', 'Meta', 'Shift'] } },
@@ -325,6 +351,20 @@ export function registerUnifiedInteract(
       render: (args, value) => {
         const raw = args as AnyArgs
         const v = value !== null && typeof value === 'object' ? value as AnyArgs : {}
+        if (v['batch'] === true) {
+          const completed = typeof v['completed_steps'] === 'number' ? v['completed_steps'] : 0
+          const total = typeof v['total_steps'] === 'number' ? v['total_steps'] : 0
+          const aborted = v['aborted'] === true
+          const lines = [
+            aborted
+              ? 'interact batch ABORTED on session_id=' + String(v['session_id'] ?? '') + ' (completed ' + String(completed) + '/' + String(total) + ' steps; do NOT replay completed steps)'
+              : 'interact batch OK on session_id=' + String(v['session_id'] ?? '') + ' (' + String(completed) + '/' + String(total) + ' steps completed)',
+            'reason: ' + String(v['reason'] ?? (aborted ? 'aborted' : 'all steps completed')) + ', url=' + String(v['url'] ?? '') + ', epoch=' + String(v['epoch'] ?? 0),
+            ...(Array.isArray(v['results']) ? (v['results'] as AnyArgs[]).map(r => String(r['step']) + '. ' + String(r['action']) + (r['ok'] === true ? ' ok' : ' failed')) : []),
+            ...(aborted ? ['Next: inspect current page/modal or handle dialog via webpage_debug(action="dialog"), then issue only the remaining steps.'] : []),
+          ]
+          return [{ type: 'text', text: lines.join('\n') }] as unknown as RenderResult
+        }
         let chosen = route(raw)
         if (chosen === undefined && typeof v['action'] === 'string') chosen = route({ ...raw, action: v['action'] })
         if (chosen === undefined && mouse !== undefined) chosen = { def: mouse, routed: { ...raw, action: typeof raw['action'] === 'string' ? raw['action'] : 'click' } }
@@ -338,10 +378,90 @@ export function registerUnifiedInteract(
     timeoutMs: BROWSER_WAIT_TIMEOUT_MS,
     async execute(args, exec) {
       const raw = args as AnyArgs
+      const rawSteps = Array.isArray(raw['steps']) ? raw['steps'] as unknown[] : undefined
+      const isStepBatch = rawSteps !== undefined && rawSteps.length > 0 && typeof rawSteps[0] === 'object' && rawSteps[0] !== null
+      if (isStepBatch) {
+        const invalidBatch = (msg: string): never => {
+          throw new BrowserError('webpage_interact steps 参数无效：' + msg + '。未派发任何页面操作。', 'BROWSER_INVALID_PARAMS', { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+        }
+        if (rawSteps.length > 5) invalidBatch('steps 最多 5 步（收到 ' + String(rawSteps.length) + ' 步）')
+        if (raw['action'] !== undefined) invalidBatch('steps 批处理与顶层 action 互斥，请去掉顶层 action')
+        const sid = typeof raw['session_id'] === 'string' && raw['session_id'].length > 0 ? raw['session_id'] : invalidBatch('缺少 session_id')
+        const steps = rawSteps as AnyArgs[]
+        const targets = steps.map((s) => {
+          if (s === null || typeof s !== 'object' || Array.isArray(s) || typeof s['action'] !== 'string' || s['steps'] !== undefined) {
+            return invalidBatch('每一步必须是含 action 的对象，且不支持嵌套 steps')
+          }
+          const t = route({ ...s, session_id: sid })
+          if (t === undefined) return invalidBatch('不支持的动作 ' + String(s['action']))
+          const routed: AnyArgs = { ...t.routed, session_id: sid }
+          if (s['action'] !== 'scroll' && routed['observe'] === undefined) routed['observe'] = false
+          return { def: t.def, routed, action: String(s['action']) }
+        })
+        const done: AnyArgs[] = []
+        const total = steps.length
+        let lastState = { session_id: sid, url: '', epoch: 0 }
+        const makeReceipt = (completed: number, aborted: boolean, reason: string, errorCode?: string) => ({
+          ok: !aborted, batch: true, aborted, completed_steps: completed,
+          ...(aborted ? { remaining_steps: total - completed } : {}),
+          total_steps: total, reason,
+          ...(errorCode !== undefined ? { error_code: errorCode } : {}),
+          ...lastState, results: done,
+        })
+        for (let i = 0; i < targets.length; i++) {
+          const t = targets[i]!
+          const caller = callerOf(exec)
+          try {
+            if (exec.signal?.aborted === true) return makeReceipt(i, true, 'caller abort signal', 'ABORTED') as never
+            if (typeof (ctx.browser as { assertHeld?: unknown } | undefined)?.assertHeld === 'function') {
+              ctx.browser.assertHeld(sid, caller as never)
+            }
+            const res = await run(t.def, t.routed, exec, 'webpage_interact')
+            const r = res !== null && typeof res === 'object' ? res as AnyArgs : {}
+            lastState = {
+              session_id: typeof r['session_id'] === 'string' ? r['session_id'] : sid,
+              url: typeof r['url'] === 'string' ? r['url'] : lastState.url,
+              epoch: typeof r['epoch'] === 'number' ? r['epoch'] : lastState.epoch,
+            }
+            done.push({
+              step: i + 1, action: t.action, ok: true,
+              ...(r['navigated'] !== undefined ? { navigated: r['navigated'] } : {}),
+              ...(r['page_changed'] !== undefined && (r['page_changed'] as AnyArgs)['navigated'] !== undefined ? { navigated: true } : {}),
+              ...(r['opened_tabs'] !== undefined ? { opened_tabs: r['opened_tabs'] } : {}),
+            })
+            if (r['navigated'] === true || (r['page_changed'] as AnyArgs | undefined)?.['navigated']) {
+              return makeReceipt(i + 1, true, 'step navigated the page; remaining steps aborted before dispatch', 'BATCH_NAVIGATED') as never
+            }
+            if (Array.isArray(r['opened_tabs']) && r['opened_tabs'].length > 0) {
+              return makeReceipt(i + 1, true, 'step opened a new tab; remaining steps aborted', 'BATCH_OPENED_TAB') as never
+            }
+            // 弹窗/模态检测：页内 HTMLDialog/aria-modal 或浏览器 dialog 事件即中止剩余步，绝不盲点确认。
+            let modal = false
+            if (typeof (ctx.browser as { execute?: unknown } | undefined)?.execute === 'function') {
+              try {
+                const ev = await ctx.browser.execute({
+                  sessionId: sid, method: 'Runtime.evaluate',
+                  params: { expression: 'Boolean(document.querySelector(\'dialog[open],[aria-modal="true"]\'))', returnByValue: true },
+                  timeoutMs: 3000,
+                }, caller as never, exec.signal) as unknown as AnyArgs
+                modal = (ev['result'] as AnyArgs | undefined)?.['value'] === true
+                  || ev['value'] === true
+                  || (ev['value'] !== null && typeof ev['value'] === 'object' && (ev['value'] as AnyArgs)['value'] === true)
+              } catch { modal = false }
+            }
+            if (modal) return makeReceipt(i + 1, true, 'modal dialog appeared after step ' + String(i + 1) + '; handle dialog before remaining steps', 'BATCH_MODAL_OPENED') as never
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error)
+            const code = error instanceof BrowserError ? error.code : 'BATCH_STEP_ERROR'
+            return makeReceipt(i, true, 'step ' + String(i + 1) + ' (' + t.action + ') failed: ' + msg.slice(0, 500), code) as never
+          }
+        }
+        return makeReceipt(total, false, 'all steps completed') as never
+      }
       const chosen = route(raw)
       if (chosen === undefined) {
         throw new BrowserError(
-          'webpage_interact 参数无效：需要受支持的 action（click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe）及对应字段；未派发任何页面操作。',
+          'webpage_interact 参数无效：需要受支持的 action（click/hover/drag/hold/scroll/fill/select/press/compose/tap/long_press/swipe）或 1–5 个对象的 steps 批处理；未派发任何页面操作。',
           'BROWSER_INVALID_PARAMS',
           { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' },
         )
@@ -359,7 +479,11 @@ export function registerUnifiedInteract(
       return attachCausalEvidence(result, evidence) as never
     },
     presentCall: args => {
-      const chosen = route(args as AnyArgs)
+      const raw = args as AnyArgs
+      if (Array.isArray(raw['steps']) && raw['steps'].length > 0 && typeof raw['steps'][0] === 'object') {
+        return { card: 'generic', title: 'Interact steps (' + String(raw['steps'].length) + ')', kind: 'edit', rawInput: raw }
+      }
+      const chosen = route(raw)
       return chosen?.def.presentCall?.(chosen.routed as never) ?? { card: 'generic', title: 'Interact', kind: 'edit', rawInput: args }
     },
   }, cache, noticeTracker))

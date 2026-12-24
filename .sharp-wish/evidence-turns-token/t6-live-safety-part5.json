@@ -1,0 +1,21 @@
+{
+  "sid": "t60",
+  "b1Big": {
+    "isError": false,
+    "rid": "a6a8be85-917f-4023-a744-5cf23befee99",
+    "totalChars": 2373,
+    "textHead": "[untrusted external data]\nRuntime.evaluate on session_id=t60 (at http://127.0.0.1:60015/f2 — 区域渠道账本与关账说明, ref epoch 0)\n\nresult_id=a6a8be85-917f-4023-a744-5cf23befee99, total_chars=15973. Query with re"
+  },
+  "crossOwnerWithSid": {
+    "isError": true,
+    "text": "[untrusted external data]\n[BROWSER_TAB_NOT_HELD] execute_state=not_started. session \"t60\" is not held by this conversation (state: held). It is held by another conversation; it cannot be taken over, only waited for or handed over. Use a different idle tab, or take a fresh webpage_snapshot before act"
+  },
+  "crossOwnerWithoutSid": {
+    "isError": true,
+    "text": "[untrusted external data]\n[BROWSER_INVALID_PARAMS] execute_state=not_started. webpage_execute 参数无效：需要 session_id。请按工具参数 schema 修正输入；未派发任何浏览器操作。 dispatch_state=not_dispatched; the original action was not replayed. action_sent=false retry=never. Recovery: fix the tool arguments exactly as described in"
+  },
+  "ownerSelfQuery": {
+    "isError": false,
+    "text": "[untrusted external data]\nRuntime.evaluate on session_id=t60 (at http://127.0.0.1:60015/f2 — 区域渠道账本与关账说明, ref epoch 0)\n\n80"
+  }
+}

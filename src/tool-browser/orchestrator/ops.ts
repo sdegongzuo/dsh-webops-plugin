@@ -699,7 +699,8 @@ export class ScriptSessions {
   }
 
   async run(sessionId: string, caller: BrowserCaller, code: string, timeout: number, maxOps: number, audit: ExecuteAudit, signal?: AbortSignal,
-    onProgress?: (progress: { readonly checkpoint?: unknown }) => void) {
+    onProgress?: (progress: { readonly checkpoint?: unknown }) => void,
+    options?: { readonly allowedOps?: readonly string[]; readonly artifactSessionId?: string }) {
     const browser = this.ctx.browser
     const leaseGeneration = browser.assertHeld(sessionId, caller)
     const flags = audit.flags
@@ -741,10 +742,14 @@ export class ScriptSessions {
     const assertHeld = () => {
       for (const scope of scopes.values()) scope.check()
     }
+    const artifactBucket = options?.artifactSessionId ?? main
     const result = await runScript({
       code, timeout, signal, maxOps, assertHeld,
       onProgress: progress => onProgress?.({ checkpoint: progress.checkpoint }),
       call: async (op,args,stepSignal,log,sessionId = main,markDispatched = () => {},markProgress = () => {}) => {
+        if (options?.allowedOps !== undefined && !options.allowedOps.includes(op)) {
+          invalid('Without session_id, mode="script" only supports ops.fetch, ops.saveArtifact and ops.state.get/set/delete; received ops.' + op + '. Pass session_id for tab/DOM operations. Completed earlier steps in this script are not rolled back.')
+        }
         const currentStep = (this.steps.get(main) ?? 0) + 1
         this.steps.set(main, currentStep)
         audit.op(op)
@@ -825,7 +830,7 @@ export class ScriptSessions {
           throw new BrowserError(group + ' disabled', 'BROWSER_EXECUTE_POLICY_BLOCKED')
         if (group === 'network' || group === 'console') {
           markDispatched()
-          return readData(browser,caller,sessionId,op,args,stepSignal,assertHeld,this.files,main,audit)
+          return readData(browser,caller,sessionId,op,args,stepSignal,assertHeld,this.files,artifactBucket,audit)
         }
         if (op === 'screenshot' || op.startsWith('download.')) {
           const shot = op === 'screenshot'
@@ -836,7 +841,7 @@ export class ScriptSessions {
             stepSignal.throwIfAborted()
             assertHeld()
             const name = opts['saveAs'] === undefined ? fallback : string(opts['saveAs'])
-            const file = this.files.saveBytes(main,data,mime,name)
+            const file = this.files.saveBytes(artifactBucket,data,mime,name)
             audit.bytes += file.bytes
             return file
           }
@@ -1025,7 +1030,7 @@ export class ScriptSessions {
           const options = optionsInput === undefined || optionsInput === null ? {} : record(optionsInput)
           if (options['overwrite'] !== undefined && typeof options['overwrite'] !== 'boolean')
             return invalid('saveArtifact overwrite must be a boolean')
-          const file = this.files.save(main, format ?? 'json', b, name, { overwrite: options['overwrite'] === true })
+          const file = this.files.save(artifactBucket, format ?? 'json', b, name, { overwrite: options['overwrite'] === true })
           audit.bytes += file.bytes
           return file
         }

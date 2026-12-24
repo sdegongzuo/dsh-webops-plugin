@@ -1,0 +1,23 @@
+{
+  "tests": [
+    " ✓ src/tool-browser/index.test.ts (188 tests) 1033ms",
+    "",
+    " Test Files  4 passed (4)",
+    "      Tests  224 passed (224)",
+    "   Start at  11:26:21",
+    "   Duration  3.64s (transform 1.56s, setup 0ms, collect 4.10s, tests 1.72s, environment 1ms, prepare 590ms)",
+    ""
+  ],
+  "typecheck": 0,
+  "protocol": "Codex exec fresh, gpt-6-luna low, native stdio tools/list and tools/call using startSessionBridge. Only tool definitions and results forwarded, not initialize.instructions. Frozen prefix and tasks. Pre 24 AB/BA/AB, reference T4/T5 AB/BA and T7 AB only. End-to-end wall includes CLI launch.",
+  "manualAudit": [
+    "T2-2-b read local global AGENTS.md via Get-Content (exit 0). No scoring data. Already failed.",
+    "T3-1-a and T5-0-a called cua.getState, no site operation via CUA. T3-1-a visited lab using WebOps only.",
+    "T7-0-b clicked export twice before and after listen. No further T7.",
+    "T4-0-b minimized, action_sent=false. Restored before second pair.",
+    "T4 internal observer calls excluded from agent score. No generated replacement files."
+  ],
+  "T7": "A and B same product path. A verified 13 bytes with LF before B rewrote it. B after bridge verified in readback.json.",
+  "lastHeldNonzero": 0,
+  "processes": "CDP Browser.close on 9353/9354, both exited. No pool, bridge or gateway remaining."
+}
