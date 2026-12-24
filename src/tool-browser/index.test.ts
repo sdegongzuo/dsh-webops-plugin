@@ -11,6 +11,7 @@ import { Context as CordisContext } from '@deepseek-ai/cordis'
 import { callerOf } from './tool-runtime.ts'
 import { projectionHeaderLine } from '../browser/error-markers.ts'
 import { dispatchStateOf, isProjectionReceipt, recoveryOf } from '../client/diagnostics.ts'
+import { help } from './orchestrator/help.ts'
 import type {
   BrowserObservation,
   BrowserPageChanged,
@@ -2773,6 +2774,25 @@ describe('T-C 前缀成本守卫', () => {
     for (const definition of tools) {
       expect(definition.description ?? '', definition.name).not.toContain('untrusted external data')
     }
+  })
+
+  it('系统提示、工具描述与 help.script 的契约保持一致，避免手写漂移', () => {
+    const section = mount().sections[0]
+    const prompt = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
+    const tools = new Map(webTools().map(definition => [definition.name, definition]))
+    const execute = tools.get('webpage_execute')
+    const snapshot = tools.get('webpage_snapshot')
+    const snapshotWait = (snapshot?.parameters as { properties: Record<string, { description?: string }> }).properties.wait?.description ?? ''
+    expect(prompt).toContain('webpage_execute')
+    expect(prompt).toContain('ops.fetch')
+    expect(prompt).toContain('help="script"')
+    expect(execute?.description ?? '').toContain('mode=script')
+    expect(execute?.description ?? '').toContain('help=script')
+    expect(help.script).toContain('Batch the full multi-page loop in ONE script call')
+    expect(help.script).toContain('wait({ms|time_ms|timeMs|text|goneRef|stableMs,timeoutMs?})')
+    expect(snapshotWait).toContain('time_ms')
+    expect(help.script).toContain('Worker 顶层无 DOM')
+    expect(help.script).toContain('fetch 独立后台标签抓取不切当前页 DOM')
   })
 
   it('回执里的那一份还在（页面内容真正到达模型的位置就是回执，删掉它才是真损失）', async () => {

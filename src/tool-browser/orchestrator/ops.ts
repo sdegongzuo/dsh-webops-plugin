@@ -99,8 +99,23 @@ const LOCAL_VALUE_CONSTRUCTORS = new Set([
   'URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder',
 ])
 
+function isNullProtoObjectCreate(node: unknown): boolean {
+  const ast = asNode(node)
+  if (ast?.type !== 'CallExpression') return false
+  const callee = asNode(ast['callee'])
+  if (callee?.type !== 'MemberExpression') return false
+  const object = asNode(callee['object'])
+  const property = memberName(callee)
+  if (object?.type !== 'Identifier' || object['name'] !== 'Object' || property !== 'create') return false
+  const args = ast['arguments']
+  if (!Array.isArray(args) || args.length !== 1) return false
+  const arg = asNode(args[0])
+  return arg?.type === 'Literal' && arg['value'] === null
+}
+
 function isPlainLocalInit(node: unknown): boolean {
   const ast = asNode(node)
+  if (isNullProtoObjectCreate(ast)) return true
   if (ast?.type === 'ObjectExpression' || ast?.type === 'ArrayExpression') return true
   if (ast?.type !== 'NewExpression') return false
   const callee = asNode(ast['callee'])
@@ -159,6 +174,38 @@ function collectReassignedNames(root: unknown): Set<string> {
   return names
 }
 
+function collectNullProtoAccumulatorParams(root: unknown, reassigned: ReadonlySet<string>): Map<AstNode, string> {
+  const params = new Map<AstNode, string>()
+  const stack: unknown[] = [root]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push(item)
+      continue
+    }
+    const node = asNode(current)
+    if (!node) continue
+    if (node.type === 'CallExpression') {
+      const callee = asNode(node['callee'])
+      const args = node['arguments']
+      const method = callee?.type === 'MemberExpression' ? memberName(callee) : undefined
+      if ((method === 'reduce' || method === 'reduceRight') && Array.isArray(args) && args.length >= 2 && isNullProtoObjectCreate(args[1])) {
+        const callback = asNode(args[0])
+        if (callback?.type === 'ArrowFunctionExpression' || callback?.type === 'FunctionExpression') {
+          const callbackParams = callback['params']
+          const first = Array.isArray(callbackParams) ? asNode(callbackParams[0]) : undefined
+          if (first?.type === 'Identifier' && typeof first['name'] === 'string' && !reassigned.has(first['name']))
+            params.set(callback, first['name'])
+        }
+      }
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value) || asNode(value)) stack.push(value)
+    }
+  }
+  return params
+}
+
 function declareLexical(scope: QueryScope, statements: unknown, reassigned: ReadonlySet<string>): void {
   if (!Array.isArray(statements)) return
   for (const raw of statements) {
@@ -204,7 +251,7 @@ function collectVarBindings(root: unknown, scope: QueryScope, reassigned: Readon
   }
 }
 
-function scopeForNode(node: AstNode, parent: QueryScope | undefined, reassigned: ReadonlySet<string>): QueryScope | undefined {
+function scopeForNode(node: AstNode, parent: QueryScope | undefined, reassigned: ReadonlySet<string>, accumulators: ReadonlyMap<AstNode, string>): QueryScope | undefined {
   let scope: QueryScope | undefined
   const child = (): QueryScope => {
     scope ??= { parent, bindings: new Map() }
@@ -221,6 +268,8 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined, reassigned:
       if (node.type === 'FunctionExpression' && node['id']) bindPattern(child(), node['id'], false)
       const params = node['params']
       if (Array.isArray(params)) for (const param of params) bindPattern(child(), param, false)
+      const accumulator = accumulators.get(node)
+      if (accumulator !== undefined) child().bindings.set(accumulator, true)
       collectVarBindings(node['body'], child(), reassigned)
       return scope
     }
@@ -260,6 +309,7 @@ function scopeForNode(node: AstNode, parent: QueryScope | undefined, reassigned:
 
 function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | undefined) => void): void {
   const reassigned = collectReassignedNames(root)
+  const accumulators = collectNullProtoAccumulatorParams(root, reassigned)
   const stack: { value: unknown; scope: QueryScope | undefined }[] = [{ value: root, scope: undefined }]
   while (stack.length > 0) {
     const frame = stack.pop()!
@@ -270,7 +320,7 @@ function walkQueryAst(root: AstNode, visit: (node: AstNode, scope: QueryScope | 
     }
     const node = asNode(current)
     if (!node) continue
-    const scope = scopeForNode(node, frame.scope, reassigned) ?? frame.scope
+    const scope = scopeForNode(node, frame.scope, reassigned, accumulators) ?? frame.scope
     visit(node, scope)
     for (const value of Object.values(node)) {
       if (Array.isArray(value) || asNode(value)) stack.push({ value, scope })
@@ -350,6 +400,16 @@ function memberName(node: unknown): string | undefined {
   return property.type === 'Identifier' && typeof property['name'] === 'string' ? property['name'] : undefined
 }
 
+function hasDangerousStaticMember(node: unknown): boolean {
+  let current = asNode(node)
+  while (current?.type === 'MemberExpression') {
+    const name = memberName(current)
+    if (name === '__proto__' || name === 'prototype' || name === 'constructor') return true
+    current = asNode(current['object'])
+  }
+  return false
+}
+
 function isLocationTarget(node: unknown): boolean {
   const ast = asNode(node)
   if (!ast) return false
@@ -398,7 +458,8 @@ function inspectQueryFunction(fn: string): QueryGuardFindings {
     collectWriteTargets(pattern, targets)
     for (const target of targets) {
       writeTargets.add(target)
-      if (memberName(target) === 'value') findings.write ??= 'value ='
+      if (hasDangerousStaticMember(target)) findings.write ??= 'Prototype chain write'
+      else if (memberName(target) === 'value') findings.write ??= 'value ='
       else if (isDynamicMember(target) && !isLocalLiteralObject(target['object'], scope))
         findings.write ??= 'Dynamic member assignment'
       if (isLocationTarget(target)) findings.network ??= 'navigation'
@@ -675,6 +736,8 @@ export class ScriptSessions {
     const fetchBatchPrefix = `script:${sessionId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`
     let fetchSeq = 0
     let resultRefReadBytes = 0
+    let sawBackgroundTabFetch = false
+    let queryTabUrl: string | undefined
     const assertHeld = () => {
       for (const scope of scopes.values()) scope.check()
     }
@@ -753,6 +816,9 @@ export class ScriptSessions {
             onProgress: result => markProgress(recoveryBatch(result)),
           }, caller, stepSignal)
           assertHeld()
+          if (fetched.transport_used === 'tab' || fetched.transport_used === 'mixed'
+            || fetched.pages.some(page => page.transport_used === 'tab' || page.transport_used === 'tab_escalated'))
+            sawBackgroundTabFetch = true
           return fetched
         }
         if (group && this.config[group] === false)
@@ -983,6 +1049,8 @@ export class ScriptSessions {
             throw new BrowserError(findings.dynamic + ' in query blocked', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED')
           if (findings.write) {
             if (this.config.staticGuard === 'warn') flags.add('static_write_bypass_hint')
+            else if (findings.write === 'Dynamic member assignment')
+              throw new BrowserError('Dynamic member assignment blocked inside ops.query. For read-only aggregation, use Map, Object.create(null), or aggregate outside ops.query; for page input, use ops.click, ops.fill or ops.press.', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED')
             else throw new BrowserError(findings.write + ' blocked. Use ops.click, ops.fill or ops.press.', 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED')
           }
           if (findings.network)
@@ -1000,6 +1068,7 @@ export class ScriptSessions {
             params: { expression: wrapExecuteFunctionBody(body, { timeoutMs, marker: createExecuteMarker() }) } }, caller, stepSignal, pending.get(sessionId))
           assertHeld()
           update(raw)
+          queryTabUrl = raw.url || binding.page.url
           const envelope = unwrapExecuteEnvelope(raw.value)
           for (const line of envelope.logs ?? []) log(line)
           if (envelope.script_error) return invalid(envelope.script_error.message +
@@ -1042,6 +1111,9 @@ export class ScriptSessions {
     })
     const {page} = root
     for (const flag of result.audit_flags) flags.add(flag)
-    return { ...result, ...page, audit_flags: [...flags], leaseGeneration }
+    const note = sawBackgroundTabFetch && queryTabUrl !== undefined
+      ? `note: ops.fetch runs in background tabs and does not navigate the current tab; ops.query executed on ${queryTabUrl}.`
+      : undefined
+    return { ...result, ...page, ...(note !== undefined ? { note } : {}), audit_flags: [...flags], leaseGeneration }
   }
 }

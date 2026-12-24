@@ -622,3 +622,58 @@ describe('ops.fetch 脚本入口', () => {
     } finally { files.release('s1') }
   })
 })
+
+describe('4B：后台标签 fetch 与 query 同脚本时回执附注', () => {
+  const page = (transport: 'fetch' | 'tab' | 'tab_escalated') => ({
+    url: 'https://example.com/a', ok: true, transport_used: transport, content_len: 1,
+    timings_ms: { queue: 0, fetch_or_nav: 0, wait: 0, parse: 0 },
+  })
+  const fetchWith = (transport: 'fetch' | 'tab' | 'tab_escalated', delay = 0) => async () => {
+    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+    const resultTransport = transport === 'fetch' ? 'fetch' as const : 'tab' as const
+    return { pages: [page(transport)], transport_used: resultTransport }
+  }
+  const queryReceipt = (url = PAGE_URL, delay = 0) => async () => {
+    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
+    return { ...executeResult('ok'), url } as BrowserExecuteResult
+  }
+  const NOTE = 'note: ops.fetch runs in background tabs and does not navigate the current tab; ops.query executed on ' + PAGE_URL + '.'
+
+  it.each([
+    ['transport:tab', "const f = await ops.fetch(['https://example.com/a'], { transport: 'tab' }); const q = await ops.query(() => document.title); return f.pages.length", 'tab' as const],
+    ['auto 升 tab_escalated', "const f = await ops.fetch(['https://example.com/a'], { transport: 'auto' }); const q = await ops.query(() => document.title); return f.pages.length", 'tab_escalated' as const],
+  ])('显式 tab 与 %s 均触发事实提醒', async (_label, code, transport) => {
+    const result = await executeScript(code, { fetch: fetchWith(transport), execute: queryReceipt() })
+    expect(result.note).toBe(NOTE)
+    expect(result.text).toContain('1')
+  })
+
+  it('使用 query 实际执行的当前页 URL 生成提醒', async () => {
+    const current = 'https://example.com/current-page'
+    const result = await executeScript(
+      "const f = await ops.fetch(['https://example.com/a'], { transport: 'tab' }); await ops.query(() => document.title); return true",
+      { fetch: fetchWith('tab'), execute: queryReceipt(current) },
+    )
+    expect(result.note).toBe('note: ops.fetch runs in background tabs and does not navigate the current tab; ops.query executed on ' + current + '.')
+  })
+
+  it('未走后台标签或未调用 query 时不提醒', async () => {
+    const fetchOnly = await executeScript("const f = await ops.fetch(['https://example.com/a'], { transport: 'tab' }); return f.pages.length", { fetch: fetchWith('tab') })
+    expect(fetchOnly.note).toBeUndefined()
+    const queryOnly = await executeScript('await ops.query(() => document.title); return true', { execute: queryReceipt() })
+    expect(queryOnly.note).toBeUndefined()
+    const l0WithQuery = await executeScript(
+      "const f = await ops.fetch(['https://example.com/a'], { transport: 'fetch' }); await ops.query(() => document.title); return f.pages.length",
+      { fetch: fetchWith('fetch'), execute: queryReceipt() },
+    )
+    expect(l0WithQuery.note).toBeUndefined()
+  })
+
+  it('Promise.all 并发下提醒行为稳定', async () => {
+    const result = await executeScript(
+      "const [f] = await Promise.all([ops.fetch(['https://example.com/a'], { transport: 'tab' }), ops.query(() => document.title)]); return f.pages.length",
+      { fetch: fetchWith('tab', 15), execute: queryReceipt(PAGE_URL, 10) },
+    )
+    expect(result.note).toBe(NOTE)
+  })
+})

@@ -57,4 +57,41 @@ describe('query 静态守卫：本地缓冲区写入与 DOM 写拦截', () => {
       await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
     }
   })
+
+  it('放行 Object.create(null) 局部绑定及以其为初始值的 reduce 累加器', async () => {
+    await expect(executeScript(
+      "return await ops.query(() => { const obj = Object.create(null); const k = 'x'; obj[k] = 1; return obj[k] })",
+    )).resolves.toMatchObject({ url: PAGE_URL })
+    await expect(executeScript(
+      "return await ops.query(() => [1, 2].reduce((a, x) => { a[x] = 1; return a }, Object.create(null)))",
+    )).resolves.toMatchObject({ url: PAGE_URL })
+  })
+
+  it('仍拦截重赋值后的 null 原型绑定与 reduce 累加器动态写入', async () => {
+    const cases = [
+      "return await ops.query(() => { let obj = Object.create(null); obj = document.body; const k = 'x'; obj[k] = 1 })",
+      "return await ops.query(() => [1].reduce((a, x) => { a = document.body; const k = 'x'; a[k] = 1; return a }, Object.create(null)))",
+    ]
+    for (const code of cases) {
+      await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    }
+  })
+
+  it('拦截静态原型链危险键写入', async () => {
+    const cases = [
+      "return await ops.query(() => { const o = {}; o['__proto__'] = { x: 1 } })",
+      "return await ops.query(() => { const o = {}; o.constructor = 1 })",
+      "return await ops.query(() => { const o = {}; o.prototype = 1 })",
+      "return await ops.query(() => { const o = {}; o.__proto__.x = 1 })",
+    ]
+    for (const code of cases) {
+      await expect(executeScript(code)).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    }
+  })
+
+  it('动态成员赋值使用只读聚合分流文案', async () => {
+    const error = await executeScript("return await ops.query(() => { const el = document.body; const k = 'value'; el[k] = 'x' })").catch(e => e)
+    expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_STATIC_GUARD_BLOCKED' })
+    expect(String(error.message)).toContain('Dynamic member assignment blocked inside ops.query. For read-only aggregation, use Map, Object.create(null), or aggregate outside ops.query; for page input, use ops.click, ops.fill or ops.press.')
+  })
 })

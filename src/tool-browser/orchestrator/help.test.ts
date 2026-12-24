@@ -33,6 +33,12 @@ it('help.script 首行要求单次批处理并明示独立 Worker、类型契约
   expect(help.script).toContain('links 最多 500')
 })
 
+it('help.script 明示 fetch 后台不切页、Worker 顶层无 DOM 且总长度不增长', () => {
+  expect(help.script).toContain('fetch 独立后台标签抓取不切当前页 DOM；查 live DOM 用 ops.navigate+ops.query')
+  expect(help.script).toContain('Worker 顶层无 DOM（document/window/location/navigator 仅在 ops.query 回调内可用）')
+  expect(help.script.length).toBeLessThanOrEqual(4_744)
+})
+
 it('help.script 跨轮复用与批量示例可编译且直接演示 ops.state 与 fetch+map+filter', async () => {
   expect(help.script).toContain('await ops.fetch(')
   expect(help.script).toContain('pages.filter(')

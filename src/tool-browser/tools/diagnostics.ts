@@ -135,6 +135,7 @@ export interface ExecuteOutput extends Partial<ExecuteResultPage> {
   preview_remaining?: number
   folded_fields?: SerializableJson
   query_hint?: string
+  note?: string
   result_state?: 'inline' | 'cached' | 'no_return_value' | 'execution_failed'
 }
 
@@ -467,6 +468,7 @@ function formatExecuteOutput(value: ExecuteOutput): string {
     ...((() => { const traceLine = formatTraceLine(value.trace, value.audit_flags); return traceLine ? [traceLine] : [] })()),
     ...notes,
     ...(singleStepTip ? [singleStepTip] : []),
+    ...(value.note !== undefined ? [value.note] : []),
   ].join('\n')
 }
 
@@ -958,6 +960,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             session_id: sessionId, method: 'script', has_value: run.text !== undefined,
             epoch: run.epoch, url: run.url, navigated: run.navigated, truncated: false, sdk_version: SDK_VERSION,
             trace: run.trace, audit_flags: run.audit_flags, logs: run.logs,
+            ...(run.note !== undefined ? { note: run.note } : {}),
             ...(run.trace_truncated ? { trace_truncated: true } : {}),
             ...(run.artifacts !== undefined && run.artifacts.length > 0 ? { artifacts: run.artifacts } : {}),
             ...(card ? { quick_ref: card } : {}),

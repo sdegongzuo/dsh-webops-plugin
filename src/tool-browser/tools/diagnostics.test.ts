@@ -344,6 +344,8 @@ it('formatExecuteOutput 对单步 fetch 与 saveArtifact 脚本不再误报单�
       audit_flags: [],
     }
     expect(renderOutputText(fixture.tool, fetchOutput)).not.toContain(TIP)
+    const note = 'note: ops.fetch runs in background tabs and does not navigate the current tab; ops.query executed on https://example.org/.'
+    expect(renderOutputText(fixture.tool, { ...fetchOutput, note }).endsWith(note)).toBe(true)
   } finally { fixture.release() }
 })
 
