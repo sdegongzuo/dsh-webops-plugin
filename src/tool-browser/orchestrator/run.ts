@@ -5,6 +5,7 @@ import { BrowserError } from '../../browser/types.ts'
 import { DEFAULT_CONFIG } from '../../browser-cdp/provider-config.ts'
 import { scriptInput } from '../../browser/script-input.ts'
 import { CHECKPOINT_LIMIT, CHECKPOINT_STRIDE, scriptWorker } from './worker.ts'
+import { scriptDomGlobalError } from './script-dom-guard.ts'
 
 type Step = { tab?: string; step: number; op: string; ms: number; ok: boolean; err_code?: string }
 export type ScriptArtifact = { path: string; name: string; mime: string; bytes: number; sha256: string }
@@ -424,11 +425,11 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
 function scriptCompileError(code: string): string | undefined {
   try {
     new Script(`(async function(){\n${code}\n})`, { filename: 'webpage_script' })
-    return undefined
   } catch (error) {
     const stack = error instanceof Error ? error.stack ?? '' : ''
     const match = /^webpage_script:(\d+)\n[^\n]*\n( *)\^/.exec(stack)
     const where = match ? ` at code line ${Math.max(1, Number(match[1])-1)}, column ${match[2]!.length+1}` : ''
     return `SyntaxError${where}: ${error instanceof Error ? error.message : String(error)}`
   }
+  return scriptDomGlobalError(code)
 }

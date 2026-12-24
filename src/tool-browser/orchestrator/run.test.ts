@@ -330,6 +330,20 @@ it('编译失败报告 compile_error、execute_state=not_started 且 action_sent
   expect(called).toBe(false)
 })
 
+it('顶层 DOM 全局误用在任何浏览器操作派发前以 compile_error 拦截', async () => {
+  let called = false
+  const failure = await runScript({
+    ...options, code: "await ops.navigate('https://example.com'); return location.pathname",
+    async call() { called = true; return 1 },
+  }).catch(error => error)
+  expect(failure).toMatchObject({
+    code: 'BROWSER_EXECUTE_SCRIPT_ERROR', executeState: 'not_started', actionSent: 'false', dispatchState: 'not_dispatched', retry: 'retry',
+  })
+  expect(String(failure.message)).toContain('error_kind=compile_error')
+  expect(String(failure.message)).toContain('Top-level script runs in a Worker without DOM global "location"; move page/location reads inside ops.query(() => ...).')
+  expect(called).toBe(false)
+})
+
 it('运行错误消息含 compile_error 字样且已派发写动作时不误判为 compile', async () => {
   const failure = await runScript({
     ...options, code: "await ops.click('e1'); throw new Error('runtime compile_error from page script')",

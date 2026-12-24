@@ -16,6 +16,7 @@ it('help.script 列出新增原子交互与快照几何能力',()=>{
   for (const name of ['navigate(', 'hover', 'drag', 'hold', 'tap', 'longPress', 'swipe', 'compose', 'geometry']) {
     expect(help.script).toContain(name)
   }
+  expect(help.script).toContain('wait({ms|time_ms|timeMs|text|goneRef|stableMs,timeoutMs?})')
 })
 
 it('help.script 首行要求单次批处理并明示独立 Worker、类型契约与跨轮状态复用', () => {

@@ -119,6 +119,29 @@ describe('审查反例：query 参数与静态守卫', () => {
       .rejects.toThrow(/Invalid wait duration/)
   })
 
+  it.each(['ms', 'time_ms', 'timeMs'])('ops.wait 接受时长别名 %s 并归一化为固定延时', async (key) => {
+    const requests: BrowserMutationRequest[] = []
+    await executeScript(`await ops.wait({${JSON.stringify(key)}: 1})`, {
+      mutate: async (request) => { requests.push(request); return mutationResult() },
+    })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ kind: 'wait', timeMs: 1 })
+  })
+
+  it.each([
+    "await ops.wait({ms: 1, time_ms: 2})",
+    "await ops.wait({time_ms: 1, timeMs: 2})",
+    "await ops.wait({ms: 1, timeMs: 2})",
+  ])('ops.wait 混传多个时长别名被拒绝：%s', async (code) => {
+    await expect(executeScript(code)).rejects.toThrow(/Specify only one wait duration/)
+  })
+
+  it('ops.wait 时长别名保持范围与互斥校验', async () => {
+    await expect(executeScript("await ops.wait({time_ms: '5s'})")).rejects.toThrow(/Invalid wait duration/)
+    await expect(executeScript('await ops.wait({timeMs: 30001})')).rejects.toThrow(/Invalid wait duration/)
+    await expect(executeScript("await ops.wait({time_ms: 1, text: 'x'})")).rejects.toThrow(/Specify one wait condition/)
+  })
+
   it('声明名为 location 的局部变量不被静态守卫误杀', async () => {
     await expect(executeScript("const location = 'local'; return location"))
       .resolves.toMatchObject({ text: '"local"' })
@@ -317,20 +340,40 @@ describe('AC-3：query 静态守卫放行普通局部对象动态键并保留 DO
   })
 })
 
-describe('脚本宿主全局守卫：document/window 访问即抛 ops.query 引导', () => {
+describe('脚本宿主 DOM 全局守卫：顶层引用静态拦截，globalThis 访问保留运行时引导', () => {
   it.each([
-    "document.querySelector('a')",
-    'window.location.href',
-    'document',
-    'window',
-    'globalThis.document',
-    'globalThis.window',
-  ])('顶层访问 %s 得到明确文案', async expression => {
+    { expression: "document.querySelector('a')", name: 'document' },
+    { expression: 'window.location.href', name: 'window' },
+    { expression: 'document', name: 'document' },
+    { expression: 'window', name: 'window' },
+    { expression: 'location.pathname', name: 'location' },
+    { expression: 'navigator.userAgent', name: 'navigator' },
+  ])('顶层访问 $expression 在执行前被编译期拦截', async ({ expression, name }) => {
+    const error = await executeScript('return ' + expression).catch(e => e)
+    expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
+    const message = String((error as Error).message)
+    expect(message).toContain('execute_state=not_started')
+    expect(message).toContain('error_kind=compile_error')
+    expect(message).toContain(`Top-level script runs in a Worker without DOM global "${name}"; move page/location reads inside ops.query(() => ...).`)
+  })
+
+  it.each(['globalThis.document', 'globalThis.window'])('globalThis 访问 %s 仍得到运行时引导', async expression => {
     const error = await executeScript('return ' + expression).catch(e => e)
     expect(error).toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
     const message = String((error as Error).message)
     expect(message).toContain('execute_state=threw')
     expect(message).toContain('document/window is not available in script host; run DOM code inside await ops.query(() => ...)')
+  })
+
+  it('静态预检放行 ops.query 回调、引用回调、局部同名变量与属性访问', async () => {
+    const cases = [
+      'return await ops.query(() => location.pathname)',
+      'const read = () => location.pathname; return await ops.query(read)',
+      'function read() { return document.title } return await ops.query(read)',
+      "const location = 'local'; return location",
+      "const res = { location: 'x' }; return res.location",
+    ]
+    for (const code of cases) await expect(executeScript(code)).resolves.toBeDefined()
   })
 
   it('守卫不影响脚本宿主 bootstrap 与普通脚本返回', async () => {

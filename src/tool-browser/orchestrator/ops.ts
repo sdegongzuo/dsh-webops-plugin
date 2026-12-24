@@ -582,10 +582,13 @@ function mutation(sessionId: string, op: string, [a,b,c]: unknown[]): BrowserMut
         ...(opts['ref'] ? { ref: string(opts['ref']) } : {}) }
     }
     case 'wait': {
-      if (['ms','text','goneRef','stableMs'].filter(key => opts[key] !== undefined).length !== 1)
-        return invalid('Specify one wait condition: ms, text, goneRef or stableMs')
-      if (opts['ms'] !== undefined) {
-        const timeMs = Number(opts['ms'])
+      const durationKeys = ['ms','time_ms','timeMs'].filter(key => opts[key] !== undefined)
+      if (durationKeys.length > 1) return invalid('Specify only one wait duration: ms, time_ms or timeMs')
+      const durationKey = durationKeys[0]
+      if (['ms','time_ms','timeMs','text','goneRef','stableMs'].filter(key => opts[key] !== undefined).length !== 1)
+        return invalid('Specify one wait condition: ms/time_ms/timeMs, text, goneRef or stableMs')
+      if (durationKey !== undefined) {
+        const timeMs = Number(opts[durationKey])
         if (!Number.isInteger(timeMs) || timeMs < 1 || timeMs > 30000) return invalid('Invalid wait duration')
         return { kind: 'wait', sessionId, timeMs }
       }

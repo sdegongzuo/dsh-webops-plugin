@@ -9,7 +9,7 @@ navigate(url|{url?,history?:"back"|"forward"|"reload",timeoutMs?}) => {epoch,url
 query((arg,{toRef,queryDeep,log})=>value,arg?,{frameId?,timeoutMs?}?)
 fetch(urls,{transport?:"auto"|"fetch"|"tab",headers?,maxBytes?,timeoutMs?,concurrency?,readySelector?,readyText?}?) => {pages:[{url,finalUrl?,status?,status_unknown?,ok,transport_used,escalation_reason?,title?,text?,main_text?,headings?:{level,text}[],sections?:Record<string,string>,links?:{href,text}[],json?,content_len,diagnostic?,timings_ms,error?,errorCode?,retryable?}],transport_used,completed,remaining,succeeded,failed,not_started,batchId}  // 1-50 URLs/次；默认 L0，遇挑战/空正文升 L1；p.main_text 通用剥离导航/页脚/侧栏与高链接密度块并保留标题/低链接密度元数据块；links 最多 500
 snapshot({regionRef?,geometry?}?) => {refs,text,epoch,geometry?}
-click/hover/drag/hold/fill/compose/press/tap/longPress/swipe/scroll/wait
+click/hover/drag/hold/fill/compose/press/tap/longPress/swipe/scroll; wait({ms|time_ms|timeMs|text|goneRef|stableMs,timeoutMs?})
 state.get(key|{result_id})/set(key,value)/delete(key)  // 64 keys / 4 MB，跟随当前租约；{result_id} 只读返回缓存 JSON 副本（合法空值返回 null，缺失/过期/越权抛 BROWSER_EXECUTE_RESULT_EXPIRED；不写入 state、不续期；纯查询仍用 result_id+code）
 saveArtifact(name,data,formatOrOptions?,{overwrite?}?)  // format: "json"|"csv"|"text"|"binary"(base64)；同名同内容复用，不同报错（{overwrite:true} 覆盖）；10 MB/文件, 50 MB/会话，勿本地 write
 network.recent(filter?,{limit?}?), network.waitForResponse(filter,{timeoutMs?}?), network.getBody(requestId,{parseJson?,saveAs?}?)
