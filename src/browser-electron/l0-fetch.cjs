@@ -105,9 +105,62 @@ async function cancelBodyQuietly(response) {
   } catch { }
 }
 
+/** Electron session.fetch 在 redirect: manual 下遇到 3xx 会直接抛 Redirect was cancelled；改用 net.request 读取单跳 redirect 目标后 abort。 */
+function probeRedirectWithNetRequest({ netModule, targetSession, url, method, headers, signal }) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+      return
+    }
+    const req = netModule.request({
+      url,
+      method,
+      session: targetSession,
+      redirect: 'manual',
+    })
+    for (const [key, value] of Object.entries(headers || {})) {
+      req.setHeader(key, value)
+    }
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      try { req.abort() } catch { }
+      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+    }
+    const cleanup = () => {
+      signal?.removeEventListener?.('abort', onAbort)
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+    req.on('redirect', (statusCode, _method, redirectUrl) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      try { req.abort() } catch { }
+      resolve({ status: statusCode, location: redirectUrl })
+    })
+    req.on('response', (response) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      try { req.abort() } catch { }
+      const rawLoc = response.headers?.location
+      const location = Array.isArray(rawLoc) ? rawLoc[0] : (typeof rawLoc === 'string' ? rawLoc : null)
+      resolve({ status: response.statusCode, location })
+    })
+    req.on('error', (error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    })
+    req.end()
+  })
+}
+
 /** 单条 L0 抓取：manual 逐跳重定向，每一跳重做协议检查与 resolveEgress 分流。 */
 async function fetchElectronResource(options) {
-  const { url, headers, method, maxBytes, signal, egressConfig, explicitEgress, egressManager } = options
+  const { url, headers, method, maxBytes, signal, egressConfig, explicitEgress, egressManager, netModule } = options
   const resolve = options.resolveEgressFn ?? resolveEgress
   const methodName = method === 'HEAD' ? 'HEAD' : 'GET'
   let resolvedEgress
@@ -118,16 +171,32 @@ async function fetchElectronResource(options) {
       const resolved = resolve(egressConfig, { explicit: explicitEgress, url: currentUrl })
       resolvedEgress = resolved.name
       const targetSession = await egressManager.ensureSession(resolved)
-      const response = await targetSession.fetch(currentUrl, {
-        method: methodName,
-        headers,
-        redirect: 'manual',
-        signal,
-      })
-      const status = response.status
-      const location = response.headers.get('location')
+      let response
+      let status
+      let location
+      try {
+        response = await targetSession.fetch(currentUrl, {
+          method: methodName,
+          headers,
+          redirect: 'manual',
+          signal,
+        })
+        status = response.status
+        location = response.headers.get('location')
+      } catch (fetchError) {
+        const msg = fetchError instanceof Error ? fetchError.message : String(fetchError)
+        if (!/redirect was cancelled/i.test(msg) || !netModule || typeof netModule.request !== 'function') {
+          throw fetchError
+        }
+        const probed = await probeRedirectWithNetRequest({
+          netModule, targetSession, url: currentUrl, method: methodName, headers, signal,
+        })
+        status = probed.status
+        location = probed.location
+        response = undefined
+      }
       if (REDIRECT_STATUSES.has(status) && location !== null) {
-        await cancelBodyQuietly(response)
+        if (response !== undefined) await cancelBodyQuietly(response)
         if (hop === MAX_FETCH_REDIRECTS) {
           const error = new Error(`redirect limit exceeded (max ${String(MAX_FETCH_REDIRECTS)})`)
           error.errorCode = 'L0_FETCH_FAILED'
@@ -143,6 +212,11 @@ async function fetchElectronResource(options) {
         }
         currentUrl = assertFetchableUrl(nextUrl, 'unsupported redirect URL')
         continue
+      }
+      if (response === undefined) {
+        const error = new Error('redirect response missing location header')
+        error.errorCode = 'L0_FETCH_FAILED'
+        throw error
       }
       const contentType = response.headers.get('content-type') || ''
       const { buffer, bytes, truncated } = await readBoundedBody(response, maxBytes)

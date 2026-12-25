@@ -57,7 +57,7 @@ describe('隐藏页面截图出帧', () => {
     expect(setVisible).toHaveBeenLastCalledWith(true)
   })
 
-  it('renderer 不改可见性；surface 失败恢复后台状态并如实保留', async () => {
+  it('后台 fromSurface: false 仍走 surface 出帧并恢复后台状态；前台 renderer 不改可见性', async () => {
     const setVisible = vi.fn()
     const addChildView = vi.fn()
     const sendCommand = vi.fn(async () => { throw Error('截图失败') })
@@ -70,11 +70,19 @@ describe('隐藏页面截图出帧', () => {
       tabs,
       'read',
     )
-    const entry = { id: '后台', view: { setVisible, webContents: { isDestroyed: () => false, capturePage: vi.fn(async () => ({})) } }, debugger: { sendCommand } }
-    tabs.set('后台', entry)
-    await expect(capture(entry, { fromSurface: false }, noTimeout())).rejects.toThrow('截图失败')
+    const fgEntry = { id: '前台', view: { setVisible, webContents: { isDestroyed: () => false, capturePage: vi.fn(async () => ({})) } }, debugger: { sendCommand } }
+    tabs.set('前台', fgEntry)
+    await expect(capture(fgEntry, { fromSurface: false }, noTimeout())).rejects.toThrow('截图失败')
     expect(setVisible).not.toHaveBeenCalled()
-    await expect(capture(entry, { fromSurface: true }, noTimeout())).rejects.toThrow('截图失败')
+    expect(sendCommand).toHaveBeenLastCalledWith('Page.captureScreenshot', { fromSurface: false })
+
+    const bgEntry = { id: '后台', view: { setVisible, webContents: { isDestroyed: () => false, capturePage: vi.fn(async () => ({})) } }, debugger: { sendCommand } }
+    tabs.set('后台', bgEntry)
+    await expect(capture(bgEntry, { fromSurface: false }, noTimeout())).rejects.toThrow('截图失败')
+    expect(addChildView).toHaveBeenCalledWith(bgEntry.view, 0)
+    expect(sendCommand).toHaveBeenLastCalledWith('Page.captureScreenshot', { fromSurface: true })
+    expect(setVisible).toHaveBeenLastCalledWith(false)
+    await expect(capture(bgEntry, { fromSurface: true }, noTimeout())).rejects.toThrow('截图失败')
     expect(setVisible).toHaveBeenLastCalledWith(false)
   })
 

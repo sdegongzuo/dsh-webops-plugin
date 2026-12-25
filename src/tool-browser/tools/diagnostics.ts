@@ -961,14 +961,14 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       max_ops: { type: 'integer' },
       code: { type: 'string', description: 'mode=page/script 执行时是 async 函数体（page 在页面有 DOM，script 在 Worker 用 ops），必须顶层 return 普通 JSON 值；裸表达式或仅内层 IIFE 的 return 会被丢弃。仅与 result_id 同传时是缓存结果查询表达式。' },
       export_as: { type: 'string', enum: ['json', 'csv', 'text', 'binary'] },
-      result_id: { type: 'string' },
+      result_id: { type: 'string', description: '折叠回执的缓存结果 ID；与 code 同传可按查询表达式续查，不必重抓。' },
       intent: {
         type: 'string',
       },
       offset: { type: 'integer' },
       limit: { type: 'integer' },
       ref: { type: 'string' },
-      timeout_ms: { type: 'integer' },
+      timeout_ms: { type: 'integer', description: '超时（毫秒）：mode=script 1–120000，mode=page 1–60000。' },
     },
     output: {
       schema: EXECUTE_OUTPUT_SCHEMA,

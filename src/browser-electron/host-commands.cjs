@@ -367,6 +367,7 @@ function createHostCommandHandler(deps) {
           egressConfig,
           explicitEgress: command.egress,
           egressManager,
+          netModule: deps.electronNet,
         })))
         clearTimeout(timer)
         send({ type: 'fetched', id: command.id, results })

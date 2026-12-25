@@ -1,4 +1,4 @@
-const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, session, shell: systemShell } = require('electron')
+const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, net: electronNet, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
 const { configureVideoDownloadTools, getVideoDownloadConfig, readToolSetup, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
 const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manager.cjs')
@@ -52,8 +52,8 @@ app.on('before-quit', event => {
 })
 
 async function captureScreenshot(entry, params, timeout) {
-  if (params.fromSurface === false) return entry.debugger.sendCommand('Page.captureScreenshot', params)
   const background = entry.id !== activeTabId
+  if (!background && params.fromSurface === false) return entry.debugger.sendCommand('Page.captureScreenshot', params)
   if (background) {
     return inputQueue.enqueueWindowWrite(async () => {
       if (tabs.get(entry.id) !== entry || entry.sleeping === true || !entry.view || entry.view.webContents.isDestroyed()) {
@@ -62,7 +62,9 @@ async function captureScreenshot(entry, params, timeout) {
       shell.contentView.addChildView(entry.view, 0)
       entry.view.setVisible(true)
       try {
-        return await captureBackgroundBody(entry, params, timeout)
+        // 后台标签若传 fromSurface: false，Electron 会截到前台窗口画面而非目标标签。
+        const surfaceParams = params.fromSurface === false ? { ...params, fromSurface: true } : params
+        return await captureBackgroundBody(entry, surfaceParams, timeout)
       } finally {
         if (entry.view && !entry.view.webContents.isDestroyed()) entry.view.setVisible(entry.id === activeTabId)
       }
@@ -1518,6 +1520,7 @@ const handle = createHostCommandHandler({
   inputQueue,
   idleController,
   egressManager,
+  electronNet,
   send,
   prompts,
   ensureShell,

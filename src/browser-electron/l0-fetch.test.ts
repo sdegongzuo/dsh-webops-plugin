@@ -96,4 +96,38 @@ describe('Electron L0 fetch（流式上限、header 黑名单与逐跳重定向�
     expect(out).toMatchObject({ ok: false, errorCode: 'L0_FETCH_FAILED' })
     expect(String(out.error)).toContain('redirect limit')
   })
+
+  it('Electron session.fetch 抛 Redirect was cancelled 时改用 net.request 逐跳跟随重定向', async () => {
+    const hops: string[] = []
+    const netModule = {
+      request: (opts: { url: string; redirect: string }) => {
+        hops.push(`${opts.redirect}:${opts.url}`)
+        const listeners = new Map<string, (...args: unknown[]) => void>()
+        return {
+          setHeader: vi.fn(),
+          abort: vi.fn(),
+          on: (event: string, fn: (...args: unknown[]) => void) => { listeners.set(event, fn) },
+          end: () => {
+            if (opts.url.endsWith('/redirect/2')) listeners.get('redirect')?.(302, 'GET', 'https://a.test/redirect/1')
+            else if (opts.url.endsWith('/redirect/1')) listeners.get('redirect')?.(302, 'GET', 'https://a.test/final')
+          },
+        }
+      },
+    }
+    const ensureSession = vi.fn(async () => ({
+      fetch: async (url: string) => {
+        if (url.includes('/redirect/')) throw new Error('Redirect was cancelled')
+        return new Response('{"reached":"final"}', { status: 200, headers: { 'content-type': 'application/json' } })
+      },
+    }))
+    const out = await fetchElectronResource({
+      url: 'https://a.test/redirect/2', headers: {}, method: 'GET', maxBytes: 10000,
+      signal: new AbortController().signal, egressConfig: {},
+      resolveEgressFn: () => ({ name: 'direct', mode: 'direct' }),
+      egressManager: { ensureSession },
+      netModule,
+    })
+    expect(out).toMatchObject({ ok: true, status: 200, finalUrl: 'https://a.test/final', text: '{"reached":"final"}' })
+    expect(hops).toEqual(['manual:https://a.test/redirect/2', 'manual:https://a.test/redirect/1'])
+  })
 })
