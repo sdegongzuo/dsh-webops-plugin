@@ -60,6 +60,7 @@ export interface SessionState {
     readonly epoch: number
     readonly controlGeneration: number
     readonly ids: ReadonlySet<number>
+    readonly clickableIds?: ReadonlySet<number>
   }
   highlightPainted: boolean
   readonly dialog: DialogTracker

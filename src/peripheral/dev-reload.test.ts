@@ -312,4 +312,75 @@ describe('webops-mcp dev reload launcher', () => {
       await h.controller.shutdown()
     }
   })
+
+  it('IPC worker 持有标签时暂缓重载且不阻塞转发，释放后立即热切换', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'webops-dev-reload-ipc-hold-'))
+    tempDirs.push(dir)
+    const entry = join(dir, 'mcp.js')
+    const makeIpcWorker = (version: string) => `
+      const readline = require('node:readline');
+      let heldCount = 1;
+      process.on('message', msg => {
+        if (msg && msg.type === 'webops-dev-reload-check') {
+          process.send({ type: 'webops-dev-reload-status', id: msg.id, heldCount });
+        }
+      });
+      if (typeof process.send === 'function') process.send({ type: 'webops-dev-reload-ipc-ready' });
+      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.method === 'initialize') {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: ${JSON.stringify(version)} } }
+          }) + '\\n');
+          return;
+        }
+        if (msg.method === 'tools/list') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 't1', description: 'same' }] } }) + '\\n');
+          return;
+        }
+        if (msg.method === 'tools/call') {
+          if (msg.params && msg.params.name === 'release') heldCount = 0;
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0', id: msg.id,
+            result: { version: ${JSON.stringify(version)}, arg: msg.params?.name, heldCount }
+          }) + '\\n');
+        }
+      });
+      rl.on('close', () => process.exit(0));
+    `
+    writeFileSync(entry, makeIpcWorker('v1'))
+
+    const h = createHarness(entry, dir)
+    try {
+      h.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })
+      await h.waitFor(m => m['id'] === 1)
+      h.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+      await h.waitFor(m => m['id'] === 2)
+
+      // 更新产物但 worker 仍持有 1 个标签：应暂缓切换而不丢会话。
+      writeFileSync(entry, makeIpcWorker('v2'))
+      h.controller.triggerReload()
+      await waitForLog(h.logs, line => line.includes('reload deferred; waiting for 1 held tab(s)'))
+      expect(h.controller.getState().reloadDeferred).toBe(true)
+
+      // 暂缓期间后续调用仍直接由 v1 正常执行，不会被缓冲卡死。
+      h.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'keep-working' } })
+      const during = await h.waitFor(m => m['id'] === 3)
+      expect(during['result']).toMatchObject({ version: 'v1', arg: 'keep-working', heldCount: 1 })
+
+      // 释放标签后，下次检查应立即热切换到 v2。
+      h.send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'release' } })
+      const rel = await h.waitFor(m => m['id'] === 4)
+      expect(rel['result']).toMatchObject({ version: 'v1', arg: 'release', heldCount: 0 })
+      await waitForLog(h.logs, line => line.includes('reloaded MCP worker (tools_changed=false)'))
+
+      h.send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'after-reload' } })
+      const after = await h.waitFor(m => m['id'] === 5)
+      expect(after['result']).toMatchObject({ version: 'v2', arg: 'after-reload' })
+    } finally {
+      await h.controller.shutdown()
+    }
+  })
 })

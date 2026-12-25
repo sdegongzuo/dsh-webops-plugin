@@ -144,6 +144,7 @@ const NON_HOST_TEXT_ROLES = new Set(['statictext', 'inlinetextbox', 'linebreak',
 
 export interface SnapshotBuildOptions {
   readonly hiddenEditableIds?: ReadonlySet<number>
+  readonly implicitClickableIds?: ReadonlySet<number>
   readonly pageUrl?: string
   readonly datetimeByBackendId?: ReadonlyMap<number, string>
 }
@@ -351,8 +352,42 @@ function editableKindOf(node: AxNode): 'richtext' | 'plaintext' | undefined {
   return lower === 'richtext' || lower === 'plaintext' ? lower : undefined
 }
 
+function stripZeroWidth(raw: string): string {
+  return raw.replace(/[\u200B-\u200D\uFEFF]/gu, '')
+}
+
 function normalizeText(raw: string): string {
-  return raw.replace(/\s+/gu, ' ').trim()
+  return stripZeroWidth(raw).replace(/\s+/gu, ' ').trim()
+}
+
+function collectSubtreeText(
+  root: AxNode,
+  byId: ReadonlyMap<string, AxNode>,
+  maxChars: number,
+): string {
+  const parts: string[] = []
+  let length = 0
+  const visited = new Set<string>()
+  const walk = (node: AxNode): void => {
+    if (length >= maxChars || visited.has(node.nodeId)) return
+    visited.add(node.nodeId)
+    const role = roleOf(node)
+    if (role === 'statictext' && node.ignored !== true) {
+      const piece = stripZeroWidth(stringValue(node.name) ?? '')
+      if (piece.length > 0) {
+        parts.push(piece)
+        length += piece.length
+      }
+      return
+    }
+    for (const childId of node.childIds ?? []) {
+      const child = byId.get(childId)
+      if (child !== undefined) walk(child)
+      if (length >= maxChars) return
+    }
+  }
+  walk(root)
+  return normalizeText(parts.join(' '))
 }
 
 function renderLine(
@@ -395,9 +430,10 @@ export function countReferenceableRows(
   const detected = nodes.filter(node => !referenced.has(node.nodeId))
   const roots = detected.length > 0 ? detected : nodes.slice(0, 1)
   const hiddenEditableIds = options?.hiddenEditableIds
+  const implicitClickableIds = options?.implicitClickableIds
   const visited = new Set<string>()
   let count = 0
-  const visit = (node: AxNode, depth: number, insideEditable: boolean): void => {
+  const visit = (node: AxNode, depth: number, insideEditable: boolean, insideActionable: boolean): void => {
     if (visited.has(node.nodeId)) return
     visited.add(node.nodeId)
     const role = roleOf(node)
@@ -417,8 +453,18 @@ export function countReferenceableRows(
       && hiddenEditableIds?.has(node.backendDOMNodeId) === true) {
       return
     }
-    const transparent = ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role))
-    const actionable = !transparent && (explicitActionable || implicitEditable)
+    // Chromium 会把无 ARIA role 的普通可点击 div 包装标为 ignored=true，可见性已由 DOMSnapshot 判定。
+    const implicitClickable = !explicitActionable
+      && !implicitEditable
+      && !insideEditable
+      && !insideActionable
+      && !NON_HOST_TEXT_ROLES.has(role)
+      && TRANSPARENT_ROLES.has(role)
+      && typeof node.backendDOMNodeId === 'number'
+      && implicitClickableIds?.has(node.backendDOMNodeId) === true
+      && (name.length > 0 || collectSubtreeText(node, byId, limits.maxTextLength * 2).length > 0)
+    const transparent = !implicitClickable && (ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role)))
+    const actionable = !transparent && (explicitActionable || implicitEditable || implicitClickable)
     const rawValue = stringValue(node.value)
     const hasValue = implicitEditable
       ? (rawValue !== undefined && clip(rawValue, limits.maxTextLength).length > 0)
@@ -430,12 +476,13 @@ export function countReferenceableRows(
     const childInsideEditable = editableKind !== undefined
       ? (insideEditable || implicitEditable || isTextWidget)
       : false
+    const childInsideActionable = insideActionable || explicitActionable || implicitClickable
     for (const childId of node.childIds ?? []) {
       const child = byId.get(childId)
-      if (child !== undefined) visit(child, childDepth, childInsideEditable)
+      if (child !== undefined) visit(child, childDepth, childInsideEditable, childInsideActionable)
     }
   }
-  for (const root of roots) visit(root, 0, false)
+  for (const root of roots) visit(root, 0, false, false)
   return count
 }
 
@@ -462,6 +509,7 @@ export function buildOutline(
 
   const threshold = limits.foldRepeatThreshold ?? DEFAULT_FOLD_REPEAT_THRESHOLD
   const hiddenEditableIds = options?.hiddenEditableIds
+  const implicitClickableIds = options?.implicitClickableIds
   const datetimeByBackendId = options?.datetimeByBackendId
   let pageOrigin = httpOriginOf(options?.pageUrl)
   if (pageOrigin === undefined) {
@@ -475,7 +523,7 @@ export function buildOutline(
     }
   }
 
-  const candidates: { depth: number; text: string; role: string; name: string; raw: string; backendNodeId?: number; parentAxId?: string | undefined; targetRow?: number; foldKey?: string }[] = []
+  const candidates: { depth: number; text: string; role: string; name: string; raw: string; backendNodeId?: number; parentAxId?: string | undefined; targetRow?: number; foldKey?: string; hasDatetime?: boolean }[] = []
   const rows: RefPublishRow[] = []
   const visited = new Set<string>()
   let truncated = false
@@ -490,13 +538,14 @@ export function buildOutline(
     insideEditable = false,
     suppressedEditableText?: string,
     parentDatetime?: string,
+    insideActionable = false,
   ): void => {
     if (visited.has(node.nodeId)) return
     visited.add(node.nodeId)
 
     const role = roleOf(node)
     const raw = stringValue(node.name) ?? ''
-    const name = clip(raw, limits.maxTextLength)
+    const baseName = clip(raw, limits.maxTextLength)
     const ignored = node.ignored === true
     const editableKind = editableKindOf(node)
     const isTextWidget = !ignored && TEXT_WIDGET_ROLES.has(role)
@@ -512,9 +561,22 @@ export function buildOutline(
       && hiddenEditableIds?.has(node.backendDOMNodeId) === true) {
       return
     }
-    const transparent = ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role))
-    const actionable = !transparent && (explicitActionable || implicitEditable)
-    const effectiveRole = implicitEditable ? 'textbox' : role
+    // Chromium 会把无 ARIA role 的普通可点击 div 包装标为 ignored=true，可见性已由 DOMSnapshot 判定。
+    const implicitClickableRaw = !explicitActionable
+      && !implicitEditable
+      && !insideEditable
+      && !insideActionable
+      && !NON_HOST_TEXT_ROLES.has(role)
+      && TRANSPARENT_ROLES.has(role)
+      && typeof node.backendDOMNodeId === 'number'
+      && implicitClickableIds?.has(node.backendDOMNodeId) === true
+      ? (raw.length > 0 ? normalizeText(raw) : collectSubtreeText(node, byId, limits.maxTextLength * 2))
+      : undefined
+    const implicitClickable = implicitClickableRaw !== undefined && implicitClickableRaw.length > 0
+    const name = implicitClickable ? clip(implicitClickableRaw, limits.maxTextLength) : baseName
+    const transparent = !implicitClickable && (ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role)))
+    const actionable = !transparent && (explicitActionable || implicitEditable || implicitClickable)
+    const effectiveRole = implicitEditable ? 'textbox' : implicitClickable ? 'button' : role
     const rawValue = implicitEditable ? (stringValue(node.value) ?? '') : ''
     const normalizedHostValue = implicitEditable ? normalizeText(rawValue) : ''
     const skipDuplicateText = role === 'statictext'
@@ -526,8 +588,8 @@ export function buildOutline(
     let childDepth = depth
     const baseText = transparent || skipDuplicateText ? undefined : renderLine(
       node,
-      role,
-      role === 'statictext' ? previewText(raw, limits.maxTextLength) : name,
+      implicitClickable ? 'button' : role,
+      role === 'statictext' ? previewText(stripZeroWidth(raw), limits.maxTextLength) : name,
       limits.maxTextLength,
       actionable,
       implicitEditable ? editableKind : undefined,
@@ -556,7 +618,9 @@ export function buildOutline(
         : undefined
       const candidateRaw = implicitEditable && raw.length === 0 && rawValue.length > 0
         ? rawValue
-        : raw
+        : implicitClickable
+          ? implicitClickableRaw
+          : raw
       candidates.push({
         depth,
         text,
@@ -567,6 +631,7 @@ export function buildOutline(
         parentAxId: role === 'statictext' ? codeAxId ?? parentAxId : parentAxId,
         ...targetRow !== undefined ? { targetRow } : {},
         ...foldKey !== undefined ? { foldKey } : {},
+        ...appendDatetime ? { hasDatetime: true } : {},
       })
       childDepth = depth + 1
     }
@@ -588,6 +653,7 @@ export function buildOutline(
       ? normalizedHostValue
       : (childInsideEditable ? suppressedEditableText : undefined)
     const nextParentDatetime = appendDatetime ? nodeDatetime : parentDatetime
+    const childInsideActionable = insideActionable || explicitActionable || implicitClickable
     for (const childId of node.childIds ?? []) {
       const child = byId.get(childId)
       if (child === undefined) continue
@@ -600,6 +666,7 @@ export function buildOutline(
         childInsideEditable,
         nextSuppressedText,
         nextParentDatetime,
+        childInsideActionable,
       )
     }
   }
@@ -842,8 +909,133 @@ export function buildOutline(
     lines.push({ depth: 0, text: leadingChromeMarker })
     chars += leadingChromeMarker.length + 3
   }
+
+  let pendingTextRun: {
+    depth: number
+    parentAxId: string
+    firstIndex: number
+    parts: string[]
+    count: number
+    backendNodeId?: number
+  } | undefined
+
+  const flushTextRun = (): void => {
+    if (pendingTextRun === undefined) return
+    const run = pendingTextRun
+    pendingTextRun = undefined
+    if (run.count === 1) {
+      const candidate = candidates[run.firstIndex]!
+      const full = candidate.raw.length > 0 && candidate.raw !== candidate.name
+        ? capTextRead(candidate.raw)
+        : undefined
+      const block = blockTextOf(run.firstIndex)
+      const line: OutlineLine = {
+        depth: candidate.depth,
+        text: candidate.text,
+        lineId: run.firstIndex,
+        ...candidate.backendNodeId !== undefined ? { backendNodeId: candidate.backendNodeId } : {},
+        ...full !== undefined ? { full } : {},
+        ...full !== undefined ? { fullLength: candidate.raw.length } : {},
+        ...block !== undefined ? { block } : {},
+        ...block !== undefined && candidate.parentAxId !== undefined ? { blockId: candidate.parentAxId } : {},
+        ...block !== undefined && candidate.parentAxId !== undefined ? { blockLength: blockLengths.get(candidate.parentAxId)! } : {},
+      }
+      if (lines.length >= limits.maxLines || chars >= limits.maxOutlineChars) {
+        truncated = true
+        droppedElements += 1
+        return
+      }
+      lines.push(line)
+      unfoldedLines.push(line)
+      chars += line.text.length + line.depth * 2 + 3
+      return
+    }
+    const mergedRaw = run.parts.join('')
+    const preview = previewText(mergedRaw, limits.maxTextLength)
+    if (preview.length === 0) return
+    const text = `text "${preview}"`
+    const full = mergedRaw.length > 0 && mergedRaw !== preview ? capTextRead(mergedRaw) : undefined
+    const block = blockTextOf(run.firstIndex)
+    const line: OutlineLine = {
+      depth: run.depth,
+      text,
+      lineId: run.firstIndex,
+      ...run.backendNodeId !== undefined ? { backendNodeId: run.backendNodeId } : {},
+      ...full !== undefined ? { full } : {},
+      ...full !== undefined ? { fullLength: mergedRaw.length } : {},
+      ...block !== undefined ? { block } : {},
+      ...block !== undefined ? { blockId: run.parentAxId } : {},
+      ...block !== undefined ? { blockLength: blockLengths.get(run.parentAxId)! } : {},
+    }
+    dedupedLines += run.count - 1
+    if (lines.length >= limits.maxLines || chars >= limits.maxOutlineChars) {
+      truncated = true
+      droppedElements += 1
+      return
+    }
+    lines.push(line)
+    unfoldedLines.push(line)
+    chars += text.length + run.depth * 2 + 3
+  }
+
   for (const [index, candidate] of candidates.entries()) {
-    if (candidate.role === 'statictext' && candidate.name.length === 0) continue
+    const cleanRaw = candidate.role === 'statictext' ? stripZeroWidth(candidate.raw) : candidate.raw
+    if (candidate.role === 'statictext' && cleanRaw.replace(/\s+/gu, '').length === 0) {
+      // 纯空白 Text 节点可能作为词边界（如代码块内 "const" "  " "x = 1;"），必须切分连续合并。
+      if (cleanRaw.length > 0) flushTextRun()
+      continue
+    }
+    const foldedAway = hiddenRows.has(index)
+    if (foldedAway || redundantRows.has(index)) {
+      flushTextRun()
+      if (foldedInstances.has(index)) {
+        const full = candidate.raw.length > 0 && candidate.raw !== candidate.name
+          ? capTextRead(candidate.raw)
+          : undefined
+        const block = blockTextOf(index)
+        unfoldedLines.push({
+          depth: candidate.depth,
+          text: candidate.text,
+          lineId: index,
+          ...candidate.backendNodeId !== undefined ? { backendNodeId: candidate.backendNodeId } : {},
+          ...candidate.targetRow !== undefined ? { targetRow: candidate.targetRow } : {},
+          ...full !== undefined ? { full } : {},
+          ...full !== undefined ? { fullLength: candidate.raw.length } : {},
+          ...block !== undefined ? { block } : {},
+          ...block !== undefined && candidate.parentAxId !== undefined ? { blockId: candidate.parentAxId } : {},
+          ...block !== undefined && candidate.parentAxId !== undefined ? { blockLength: blockLengths.get(candidate.parentAxId)! } : {},
+        })
+        foldedRepeats += 1
+      } else if (!foldedAway) {
+        dedupedLines += 1
+      }
+      continue
+    }
+    // 合并同一父节点下连续的碎片化 StaticText（如防爬 HTML 注释拆字），避免大纲爆炸。
+    if (candidate.role === 'statictext'
+      && candidate.targetRow === undefined
+      && candidate.parentAxId !== undefined
+      && candidate.hasDatetime !== true
+      && (childrenOf.get(index)?.length ?? 0) === 0) {
+      if (pendingTextRun !== undefined
+        && pendingTextRun.depth === candidate.depth
+        && pendingTextRun.parentAxId === candidate.parentAxId) {
+        pendingTextRun.parts.push(cleanRaw)
+        pendingTextRun.count += 1
+        continue
+      }
+      flushTextRun()
+      pendingTextRun = {
+        depth: candidate.depth,
+        parentAxId: candidate.parentAxId,
+        firstIndex: index,
+        parts: [cleanRaw],
+        count: 1,
+        ...candidate.backendNodeId !== undefined ? { backendNodeId: candidate.backendNodeId } : {},
+      }
+      continue
+    }
+    flushTextRun()
     const full = candidate.raw.length > 0 && candidate.raw !== candidate.name
       ? capTextRead(candidate.raw)
       : undefined
@@ -860,16 +1052,6 @@ export function buildOutline(
       ...block !== undefined && candidate.parentAxId !== undefined ? { blockId: candidate.parentAxId } : {},
       ...block !== undefined && candidate.parentAxId !== undefined ? { blockLength: blockLengths.get(candidate.parentAxId)! } : {},
     }
-    const foldedAway = hiddenRows.has(index)
-    if (foldedAway || redundantRows.has(index)) {
-      if (foldedInstances.has(index)) {
-        unfoldedLines.push(line)
-        foldedRepeats += 1
-      } else if (!foldedAway) {
-        dedupedLines += 1
-      }
-      continue
-    }
     if (lines.length >= limits.maxLines || chars >= limits.maxOutlineChars) {
       truncated = true
       droppedElements += 1
@@ -885,6 +1067,7 @@ export function buildOutline(
     lines.push({ depth: candidate.depth, text: marker })
     chars += marker.length + candidate.depth * 2 + 3
   }
+  flushTextRun()
 
   return {
     lines: normalizeDepths(lines),

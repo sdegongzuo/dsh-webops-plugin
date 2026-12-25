@@ -92,28 +92,36 @@ export function createDevReloadController(options = {}) {
   const oldExitTimeoutMs = options.oldExitTimeoutMs ?? DEFAULT_OLD_EXIT_TIMEOUT_MS
   const env = options.env ?? process.env
   const spawnWorker = options.spawnWorker ?? (() => spawn(process.execPath, [entryPath], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...env, WEBOPS_MCP_DEV_RELOAD: '0' },
+    stdio: ['pipe', 'pipe', 'inherit', 'ipc'],
+    env: { ...env, WEBOPS_MCP_DEV_RELOAD: '0', WEBOPS_MCP_DEV_RELOAD_IPC: '1' },
   }))
 
   let active = undefined
   let activeRl = undefined
+  let activeIpcReady = false
   let candidateChild = undefined
   let candidateRl = undefined
+  let candidateIpcReady = false
   let activeFingerprint = undefined
   let cachedInitFrame = undefined
   let cachedInitializedLine = undefined
   let lastToolsSignature = undefined
   let shuttingDown = false
   let reloadPending = false
+  let reloadDeferred = false
+  let deferredLogged = false
+  let checkingHeld = false
   let swapping = false
   let waitingLogged = false
   let debounceTimer = undefined
+  let ipcCheckSeq = 0
+  let pendingIpcCheck = undefined
   let watcher = undefined
   let parentWatcher = undefined
   let inputRl = undefined
   const inFlightClientIds = new Set()
   const toolsListRequestIds = new Set()
+  const toolsCallRequestIds = new Set()
   const bufferedHostLines = []
 
   const sendToChild = (child, line) => {
@@ -133,10 +141,61 @@ export function createDevReloadController(options = {}) {
     child.once('exit', () => clearTimeout(timer))
   }
 
+  const clearPendingIpcCheck = (fallbackResult) => {
+    if (!pendingIpcCheck) return
+    const pending = pendingIpcCheck
+    pendingIpcCheck = undefined
+    clearTimeout(pending.timer)
+    pending.resolve(fallbackResult)
+  }
+
+  const checkActiveHeldTabs = (child) => {
+    if (!activeIpcReady || !child || !child.connected || typeof child.send !== 'function') {
+      return Promise.resolve(0)
+    }
+    const id = ++ipcCheckSeq
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (pendingIpcCheck?.id === id) {
+          pendingIpcCheck = undefined
+          resolve(0)
+        }
+      }, 800)
+      timer.unref?.()
+      pendingIpcCheck = { id, resolve, timer }
+      try {
+        child.send({ type: 'webops-dev-reload-check', id })
+      } catch {
+        clearPendingIpcCheck(0)
+      }
+    })
+  }
+
   const attachActiveHandlers = (child, rl) => {
+    child.on('message', msg => {
+      if (child !== active || !msg || typeof msg !== 'object') return
+      if (msg.type === 'webops-dev-reload-ipc-ready') {
+        activeIpcReady = true
+        return
+      }
+      if (msg.type === 'webops-dev-reload-status') {
+        const heldCount = typeof msg.heldCount === 'number' && Number.isFinite(msg.heldCount) ? Math.max(0, Math.floor(msg.heldCount)) : 0
+        if (pendingIpcCheck && msg.id === pendingIpcCheck.id) {
+          clearPendingIpcCheck(heldCount)
+          return
+        }
+        if (heldCount === 0 && reloadDeferred && !swapping && inFlightClientIds.size === 0) {
+          reloadDeferred = false
+          deferredLogged = false
+          reloadPending = true
+          maybeSwap()
+        }
+      }
+    })
     rl.on('line', line => {
       if (child !== active) return
       const frame = tryParseJson(line)
+      let wasToolsCall = false
       if (isResponseFrame(frame)) {
         if (toolsListRequestIds.has(frame.id)) {
           toolsListRequestIds.delete(frame.id)
@@ -144,6 +203,7 @@ export function createDevReloadController(options = {}) {
             lastToolsSignature = JSON.stringify(frame.result.tools)
           }
         }
+        wasToolsCall = toolsCallRequestIds.delete(frame.id)
         inFlightClientIds.delete(frame.id)
         if (cachedInitFrame && frame.id === cachedInitFrame.id) {
           writeOut(output, injectListChangedCapability(line))
@@ -153,14 +213,23 @@ export function createDevReloadController(options = {}) {
       }
       writeOut(output, line)
       if (isResponseFrame(frame) && inFlightClientIds.size === 0) {
-        maybeSwap()
+        if (reloadPending) {
+          maybeSwap()
+        } else if (reloadDeferred && wasToolsCall) {
+          reloadPending = true
+          maybeSwap()
+        }
       }
     })
     child.once('exit', (code, signal) => {
       if (child !== active || shuttingDown) return
       log(`active worker exited unexpectedly (code=${String(code)}, signal=${String(signal)})`)
+      clearPendingIpcCheck(0)
       active = undefined
       activeRl = undefined
+      activeIpcReady = false
+      reloadDeferred = false
+      deferredLogged = false
       // active 意外退出时必须给宿主在途请求逐个回错误帧，否则宿主永久等待回包。
       for (const id of inFlightClientIds) {
         writeOut(output, JSON.stringify({
@@ -171,6 +240,7 @@ export function createDevReloadController(options = {}) {
       }
       inFlightClientIds.clear()
       toolsListRequestIds.clear()
+      toolsCallRequestIds.clear()
       // 仅在非正常退出或产物确实更新时尝试拉起，避免入口误配导致 code=0 死循环。
       if (!swapping && existsSync(entryPath) && (code !== 0 || computeDirFingerprint(watchDir) !== activeFingerprint)) {
         scheduleReload(0)
@@ -200,6 +270,7 @@ export function createDevReloadController(options = {}) {
     if (isClientRequest(frame)) {
       inFlightClientIds.add(frame.id)
       if (frame.method === 'tools/list') toolsListRequestIds.add(frame.id)
+      if (frame.method === 'tools/call') toolsCallRequestIds.add(frame.id)
     }
     sendToChild(active, line)
   }
@@ -216,6 +287,12 @@ export function createDevReloadController(options = {}) {
     const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
     candidateChild = child
     candidateRl = rl
+    candidateIpcReady = false
+    child.on('message', msg => {
+      if (candidateChild === child && msg && typeof msg === 'object' && msg.type === 'webops-dev-reload-ipc-ready') {
+        candidateIpcReady = true
+      }
+    })
     let initError = undefined
     let initDone = false
     let candidateToolsSig = undefined
@@ -285,7 +362,7 @@ export function createDevReloadController(options = {}) {
   }
 
   const maybeSwap = () => {
-    if (shuttingDown || swapping || !reloadPending) return
+    if (shuttingDown || swapping || checkingHeld || !reloadPending) return
     if (inFlightClientIds.size > 0) {
       if (!waitingLogged) {
         waitingLogged = true
@@ -300,12 +377,49 @@ export function createDevReloadController(options = {}) {
     }
     if (active && nextFingerprint === activeFingerprint) {
       reloadPending = false
+      reloadDeferred = false
+      deferredLogged = false
       waitingLogged = false
       flushBufferedLines()
       return
     }
+    // 持有标签期间热切换会释放会话并导致 BROWSER_TAB_NOT_HELD；先询问 active worker 是否有在持标签。
+    if (active && activeIpcReady) {
+      checkingHeld = true
+      const targetChild = active
+      void checkActiveHeldTabs(targetChild).then(heldCount => {
+        checkingHeld = false
+        if (shuttingDown || targetChild !== active) return
+        if (heldCount > 0) {
+          reloadPending = false
+          reloadDeferred = true
+          waitingLogged = false
+          if (!deferredLogged) {
+            deferredLogged = true
+            log(`reload deferred; waiting for ${heldCount} held tab(s) to be released`)
+          }
+          flushBufferedLines()
+          return
+        }
+        reloadDeferred = false
+        deferredLogged = false
+        if (inFlightClientIds.size > 0) {
+          reloadPending = true
+          return
+        }
+        performSwap(nextFingerprint)
+      })
+      return
+    }
+    performSwap(nextFingerprint)
+  }
+
+  const performSwap = (nextFingerprint) => {
+    if (shuttingDown || swapping) return
     swapping = true
     reloadPending = false
+    reloadDeferred = false
+    deferredLogged = false
     waitingLogged = false
     void (async () => {
       try {
@@ -320,6 +434,8 @@ export function createDevReloadController(options = {}) {
         const previousToolsSig = lastToolsSignature
         active = child
         activeRl = rl
+        activeIpcReady = candidateIpcReady
+        candidateIpcReady = false
         activeFingerprint = nextFingerprint
         if (candidateToolsSig !== undefined) lastToolsSignature = candidateToolsSig
         attachActiveHandlers(child, rl)
@@ -410,7 +526,7 @@ export function createDevReloadController(options = {}) {
         return
       }
       // Windows 构建清理会重建目录使 fs.watch 偶发失灵；空闲收到调用前做一次轻量指纹复核兜底。
-      if (inFlightClientIds.size === 0 && (frame?.method === 'tools/call' || frame?.method === 'tools/list')) {
+      if (!reloadDeferred && inFlightClientIds.size === 0 && (frame?.method === 'tools/call' || frame?.method === 'tools/list')) {
         const fp = computeDirFingerprint(watchDir)
         if (active && existsSync(entryPath) && fp !== undefined && fp !== activeFingerprint) {
           bufferedHostLines.push(line)
@@ -454,6 +570,7 @@ export function createDevReloadController(options = {}) {
   const shutdown = async () => {
     if (shuttingDown) return
     shuttingDown = true
+    clearPendingIpcCheck(0)
     if (debounceTimer) clearTimeout(debounceTimer)
     closeDirWatcher()
     try { parentWatcher?.close() } catch { }
@@ -487,6 +604,7 @@ export function createDevReloadController(options = {}) {
       inFlight: inFlightClientIds.size,
       buffered: bufferedHostLines.length,
       reloadPending,
+      reloadDeferred,
       swapping,
       toolsChangedSignature: lastToolsSignature,
     }),

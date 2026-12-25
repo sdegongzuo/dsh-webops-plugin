@@ -295,6 +295,18 @@ export class GatewayServer {
     })
   }
 
+  private heldTabCount(ownerId: string): number {
+    try {
+      let count = 0
+      for (const item of this.options.browser.ownershipSnapshot()) {
+        if (item.ownerId === ownerId && item.state === 'held') count += 1
+      }
+      return count
+    } catch {
+      return 0
+    }
+  }
+
   private sessionForTarget(targetId: string): SessionState | undefined {
     const cached = this.targetSessions.get(targetId)
     if (cached !== undefined) {
@@ -817,6 +829,7 @@ export class GatewayServer {
         state: 'active',
         expiresAt: session.expiresAt,
         heartbeatIntervalMs: session.heartbeatIntervalMs,
+        heldTabCount: this.heldTabCount(session.ownerId),
       })
     }
 

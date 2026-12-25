@@ -61,6 +61,7 @@ function makeSnapshot(nodes: readonly MockNode[]): CaptureSnapshotResult {
         'pointer-events': 'auto',
         transform: 'none',
         'z-index': 'auto',
+        cursor: 'auto',
       }
       layoutStyles.push(EDITABLE_COMPUTED_STYLES.map(key => intern(entry.styles?.[key] ?? defaults[key])))
     }

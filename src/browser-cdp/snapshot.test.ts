@@ -69,6 +69,65 @@ describe('buildOutline', () => {
     expect(outline.lines[0]?.text).toBe('button')
   })
 
+  it('将 implicitClickableIds 命中的透明节点提升为可点 button 并推导子树文本', () => {
+    const tree: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['sku1', 'sku2'] }),
+      node({ nodeId: 'sku1', role: { value: 'generic' }, backendDOMNodeId: 201, childIds: ['t1'] }),
+      node({ nodeId: 't1', role: { value: 'StaticText' }, name: { value: '473.0ml' } }),
+      node({ nodeId: 'sku2', role: { value: 'generic' }, backendDOMNodeId: 202, childIds: ['t2'] }),
+      node({ nodeId: 't2', role: { value: 'StaticText' }, name: { value: '236.0ml' } }),
+    ]
+    const options = { implicitClickableIds: new Set([201]) }
+    const outline = buildOutline(tree, DEFAULT_SNAPSHOT_LIMITS, options)
+    expect(outline.rows).toEqual([
+      { role: 'button', name: '473.0ml', backendNodeId: 201, ancestorPath: '' },
+    ])
+    expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, options)).toBe(1)
+    expect(outline.lines.map(line => line.text)).toEqual([
+      'button "473.0ml"',
+      'text "236.0ml"',
+    ])
+  })
+
+  it('允许提升 Chromium 标为 ignored=true 的无语义可点击 div 包装并穿透 ignored 中间层收集文字', () => {
+    const tree: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['add'] }),
+      node({ nodeId: 'add', ignored: true, role: { value: 'none' }, backendDOMNodeId: 301, childIds: ['mid'] }),
+      node({ nodeId: 'mid', ignored: true, role: { value: 'generic' }, childIds: ['label'] }),
+      node({ nodeId: 'label', role: { value: 'StaticText' }, name: { value: '加入购物车' } }),
+    ]
+    const options = { implicitClickableIds: new Set([301]) }
+    const outline = buildOutline(tree, DEFAULT_SNAPSHOT_LIMITS, options)
+    expect(outline.rows).toEqual([
+      { role: 'button', name: '加入购物车', backendNodeId: 301, ancestorPath: '' },
+    ])
+    expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, options)).toBe(1)
+    expect(outline.lines.map(line => line.text)).toEqual(['button "加入购物车"'])
+  })
+
+  it('合并同父节点连续碎片化 StaticText 并过滤纯零宽字符噪声', () => {
+    const tree: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['card', 'link1', 'after'] }),
+      node({ nodeId: 'card', role: { value: 'generic' }, childIds: ['zw', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6'] }),
+      node({ nodeId: 'zw', role: { value: 'StaticText' }, name: { value: '\u200b\u200b\u200b' } }),
+      node({ nodeId: 'c1', role: { value: 'StaticText' }, name: { value: 'C' } }),
+      node({ nodeId: 'c2', role: { value: 'StaticText' }, name: { value: 'e' } }),
+      node({ nodeId: 'c3', role: { value: 'StaticText' }, name: { value: 'r' } }),
+      node({ nodeId: 'c4', role: { value: 'StaticText' }, name: { value: 'a' } }),
+      node({ nodeId: 'c5', role: { value: 'StaticText' }, name: { value: 'V' } }),
+      node({ nodeId: 'c6', role: { value: 'StaticText' }, name: { value: 'e' } }),
+      node({ nodeId: 'link1', role: { value: 'link' }, name: { value: 'Buy' }, backendDOMNodeId: 30 }),
+      node({ nodeId: 'after', role: { value: 'StaticText' }, name: { value: '!' } }),
+    ]
+    const outline = buildOutline(tree)
+    expect(outline.lines.map(line => line.text)).toEqual([
+      'text "CeraVe"',
+      'link "Buy"',
+      'text "!"',
+    ])
+    expect(outline.dedupedLines).toBe(5)
+  })
+
   it('renders a textbox value and drops structural nodes that carry nothing', () => {
     const outline = buildOutline([
       node({ nodeId: '1', role: { value: 'paragraph' } }),

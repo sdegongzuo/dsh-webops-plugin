@@ -849,6 +849,11 @@ export async function runMcp(): Promise<void> {
         return
       }
       if (typeof body.body['expiresAt'] === 'number') session.expiresAt = body.body['expiresAt']
+      if (process.env['WEBOPS_MCP_DEV_RELOAD_IPC'] === '1'
+        && typeof process.send === 'function'
+        && typeof body.body['heldTabCount'] === 'number') {
+        try { process.send({ type: 'webops-dev-reload-status', heldCount: body.body['heldTabCount'] }) } catch { }
+      }
     } catch (error) {
       const code = error instanceof GatewayClientError ? error.code : undefined
       if (code === 'GATEWAY_SESSION_RELEASED' || code === 'GATEWAY_UNAUTHORIZED') {
@@ -1517,6 +1522,29 @@ export async function runMcp(): Promise<void> {
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   rl.on('line', handleMessage)
+
+  if (process.env['WEBOPS_MCP_DEV_RELOAD_IPC'] === '1' && typeof process.send === 'function') {
+    const sendIpc = process.send.bind(process)
+    process.on('message', (msg: unknown) => {
+      if (msg === null || typeof msg !== 'object') return
+      const req = msg as { type?: unknown; id?: unknown }
+      if (req.type !== 'webops-dev-reload-check') return
+      void (async () => {
+        let heldCount = 0
+        try {
+          if (!shuttingDown && online && client !== undefined && session !== undefined) {
+            const res = await client.heartbeat(session.token, AbortSignal.timeout(600)) as { body: Record<string, unknown> }
+            const raw = res.body['heldTabCount']
+            if (typeof raw === 'number' && Number.isFinite(raw)) heldCount = Math.max(0, Math.floor(raw))
+          }
+        } catch {
+          heldCount = 0
+        }
+        try { sendIpc({ type: 'webops-dev-reload-status', id: req.id, heldCount }) } catch { }
+      })()
+    })
+    try { sendIpc({ type: 'webops-dev-reload-ipc-ready' }) } catch { }
+  }
 
   refreshTimer = setInterval(() => { if (!online && !shuttingDown) void refreshOnline() }, RETRY_OFFLINE_MS)
   refreshTimer.unref?.()

@@ -13,6 +13,7 @@ export const EDITABLE_COMPUTED_STYLES = [
   'pointer-events',
   'transform',
   'z-index',
+  'cursor',
 ] as const
 
 const STYLE_DISPLAY = 0

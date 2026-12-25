@@ -46,6 +46,7 @@ import {
   classifyHiddenEditableNodes,
   findEditableCandidateIds,
 } from './editable-visibility.ts'
+import { classifyImplicitClickableNodes } from './clickable-elements.ts'
 import { OVERLAY_PROBE_EXPRESSION, TRANSIENT_OVERLAY_PROBE_EXPRESSION, OVERLAY_CONTAINER_EXPRESSION, ENCLOSING_BLOCK_FUNCTION, CHALLENGE_PROBE_EXPRESSION } from './page-scripts.ts'
 import { classifyChallenge, failedChallenge, parseChallengeFacts, type ChallengeMemory, type ChallengeReport } from './challenge-probe.ts'
 import { pngDimensions, viewportBoxFromMetrics } from './provider-helpers.ts'
@@ -104,16 +105,19 @@ export class PageObservation {
     let tailBudget: number | undefined
     let scrollTop: number | undefined
     let hiddenEditableIds: ReadonlySet<number> | undefined
+    let implicitClickableIds: ReadonlySet<number> | undefined
     let datetimeByBackendId: ReadonlyMap<number, string> | undefined
     let outlineOptions: SnapshotBuildOptions | undefined
     const makeOutlineOptions = (
       ids: ReadonlySet<number> | undefined,
       datetimes?: ReadonlyMap<number, string>,
+      clickables?: ReadonlySet<number>,
     ): SnapshotBuildOptions | undefined => {
       const pageUrl = session.url.length > 0 ? session.url : undefined
-      if (ids === undefined && pageUrl === undefined && (datetimes === undefined || datetimes.size === 0)) return undefined
+      if (ids === undefined && clickables === undefined && pageUrl === undefined && (datetimes === undefined || datetimes.size === 0)) return undefined
       return {
         ...ids !== undefined ? { hiddenEditableIds: ids } : {},
+        ...clickables !== undefined && clickables.size > 0 ? { implicitClickableIds: clickables } : {},
         ...pageUrl !== undefined ? { pageUrl } : {},
         ...datetimes !== undefined && datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
       }
@@ -196,8 +200,9 @@ export class PageObservation {
         nodes = full.nodes ?? []
         const hints = await this.resolveOutlineHints(session, nodes, signal)
         hiddenEditableIds = hints.hiddenEditableIds
+        implicitClickableIds = hints.implicitClickableIds
         datetimeByBackendId = hints.datetimeByBackendId
-        outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
+        outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId, implicitClickableIds)
       } else {
         nodes = filtered
         const cached = session.lastHiddenEditable
@@ -205,13 +210,15 @@ export class PageObservation {
           && cached.epoch === session.refs.currentEpoch
           && cached.controlGeneration === controlGeneration) {
           hiddenEditableIds = cached.ids.size > 0 ? cached.ids : undefined
+          implicitClickableIds = cached.clickableIds !== undefined && cached.clickableIds.size > 0 ? cached.clickableIds : undefined
           datetimeByBackendId = await this.resolveDatetimeMap(session, signal)
         } else {
           const hints = await this.resolveOutlineHints(session, full.nodes ?? [], signal)
           hiddenEditableIds = hints.hiddenEditableIds
+          implicitClickableIds = hints.implicitClickableIds
           datetimeByBackendId = hints.datetimeByBackendId
         }
-        outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
+        outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId, implicitClickableIds)
         const partOutline = buildOutline(nodes, limits, outlineOptions)
         outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
         prebuiltOutline = partOutline
@@ -248,8 +255,9 @@ export class PageObservation {
       globalNodes = fullNodes
       const hints = await this.resolveOutlineHints(session, fullNodes, signal, reusedCapture)
       hiddenEditableIds = hints.hiddenEditableIds
+      implicitClickableIds = hints.implicitClickableIds
       datetimeByBackendId = hints.datetimeByBackendId
-      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId, implicitClickableIds)
       const partOutline = buildOutline(nodes, limits, outlineOptions)
       outsideRegion = Math.max(0, countReferenceableRows(fullNodes, limits, outlineOptions) - partOutline.rows.length)
       if (partOutline.lines.length === 0) {
@@ -270,8 +278,9 @@ export class PageObservation {
       nodes = filterAxTreeByBackendIds(full.nodes ?? [], regionResult.keep)
       const hints = await this.resolveOutlineHints(session, globalNodes, signal, regionResult.capture)
       hiddenEditableIds = hints.hiddenEditableIds
+      implicitClickableIds = hints.implicitClickableIds
       datetimeByBackendId = hints.datetimeByBackendId
-      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId, implicitClickableIds)
       const partOutline = buildOutline(nodes, limits, outlineOptions)
       outsideRegion = Math.max(0, countReferenceableRows(full.nodes ?? [], limits, outlineOptions) - partOutline.rows.length)
       if (partOutline.lines.length === 0) {
@@ -289,8 +298,9 @@ export class PageObservation {
       globalNodes = fullNodes
       const hints = await this.resolveOutlineHints(session, fullNodes, signal)
       hiddenEditableIds = hints.hiddenEditableIds
+      implicitClickableIds = hints.implicitClickableIds
       datetimeByBackendId = hints.datetimeByBackendId
-      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId, implicitClickableIds)
       tailBudget = Math.max(1, Math.min(Math.floor(region.tailLines ?? DEFAULT_TAIL_LINES), MAX_TAIL_LINES))
       const source = buildOutline(fullNodes, {
         ...limits,
@@ -321,8 +331,9 @@ export class PageObservation {
       nodes = tree.nodes ?? []
       const hints = await this.resolveOutlineHints(session, nodes, signal)
       hiddenEditableIds = hints.hiddenEditableIds
+      implicitClickableIds = hints.implicitClickableIds
       datetimeByBackendId = hints.datetimeByBackendId
-      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId)
+      outlineOptions = makeOutlineOptions(hiddenEditableIds, datetimeByBackendId, implicitClickableIds)
     }
     const guardedOverlay = regional && guardGlobal ? await this.detectOverlay(session, signal) : undefined
     const transientOverlay = regional && guardGlobal && guardedOverlay === undefined
@@ -400,6 +411,7 @@ export class PageObservation {
           epoch: publication.epoch,
           controlGeneration: session.controlGeneration,
           ids: hiddenEditableIds ?? new Set<number>(),
+          ...implicitClickableIds !== undefined && implicitClickableIds.size > 0 ? { clickableIds: implicitClickableIds } : {},
         }
       } else {
         delete session.lastHiddenEditable
@@ -903,14 +915,17 @@ export class PageObservation {
     reuse?: { captured: CaptureSnapshotResult; scale: number },
   ): Promise<{
     hiddenEditableIds?: ReadonlySet<number>
+    implicitClickableIds?: ReadonlySet<number>
     datetimeByBackendId?: ReadonlyMap<number, string>
   }> {
     const candidates = findEditableCandidateIds(axNodes)
     if (reuse !== undefined && (reuse.captured.documents?.some(doc => doc.layout?.styles !== undefined) ?? false)) {
       const hidden = candidates.size > 0 ? classifyHiddenEditableNodes(reuse.captured, candidates, reuse.scale) : undefined
+      const clickables = classifyImplicitClickableNodes(reuse.captured, reuse.scale)
       const datetimes = collectDatetimeByBackendId(reuse.captured)
       return {
         ...hidden !== undefined && hidden.size > 0 ? { hiddenEditableIds: hidden } : {},
+        ...clickables.size > 0 ? { implicitClickableIds: clickables } : {},
         ...datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
       }
     }
@@ -928,10 +943,13 @@ export class PageObservation {
           options,
         ),
       ])
-      const hidden = classifyHiddenEditableNodes(captured, candidates, layoutScaleFromMetrics(metrics))
+      const scale = layoutScaleFromMetrics(metrics)
+      const hidden = classifyHiddenEditableNodes(captured, candidates, scale)
+      const clickables = classifyImplicitClickableNodes(captured, scale)
       const datetimes = collectDatetimeByBackendId(captured)
       return {
         ...hidden.size > 0 ? { hiddenEditableIds: hidden } : {},
+        ...clickables.size > 0 ? { implicitClickableIds: clickables } : {},
         ...datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
       }
     } catch (error) {
