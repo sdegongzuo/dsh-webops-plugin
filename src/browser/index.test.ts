@@ -1267,6 +1267,53 @@ describe('open 复用本对话已有标签（档 2）', () => {
     await browser.dispose()
   })
 
+  it('并发 open({ newTab: true }) 初始化期间，另一条 open({ url }) 不得经 reuseOwnTab 劫持该标签', async () => {
+    const { browser, provider } = await mountWithProvider()
+    let finishFirst!: () => void
+    let notifyCreated!: () => void
+    const createdPromise = new Promise<void>(resolve => { notifyCreated = resolve })
+    let openCount = 0
+    const navigated: string[] = []
+    const openSessions = new Map<string, string>()
+
+    provider.open = async (request) => {
+      openCount += 1
+      const id = `tab-${String(openCount)}`
+      openSessions.set(id, request.url ?? 'about:blank')
+      request.onCreated?.(id)
+      if (openCount === 1) {
+        notifyCreated()
+        await new Promise<void>(resolve => { finishFirst = resolve })
+      }
+      return { id, url: openSessions.get(id)!, title: id, epoch: 1 }
+    }
+    provider.tabs = async (request) => {
+      if (request.kind === 'list') {
+        return { action: 'list', tabs: [...openSessions.entries()].map(([sessionId, url], idx) => ({ sessionId, url, title: sessionId, active: idx === 0 })) }
+      }
+      return { action: request.kind, tabs: [] }
+    }
+    provider.navigate = async (request) => {
+      navigated.push(`${request.sessionId}:${request.url ?? ''}`)
+      openSessions.set(request.sessionId, request.url ?? '')
+      return { id: request.sessionId, url: request.url ?? '', title: request.sessionId, epoch: 2 }
+    }
+
+    const firstOpen = browser.open({ url: 'https://example.com/quotes', newTab: true }, ALICE)
+    await createdPromise
+    const secondOpen = browser.open({ url: 'https://example.com/sauce' }, ALICE)
+    const second = await secondOpen
+    finishFirst()
+    const first = await firstOpen
+
+    expect(first.id).toBe('tab-1')
+    expect(second.id).toBe('tab-2')
+    expect(first.url).toBe('https://example.com/quotes')
+    expect(second.url).toBe('https://example.com/sauce')
+    expect(navigated).toEqual([])
+    await browser.dispose()
+  })
+
   it('open(同 URL)：不重复导航，但仍激活并重拍快照（回执是这次观察到的值）', async () => {
     const { browser, provider } = await mountWithProvider()
     const first = await browser.open({ url: 'https://example.com/same' }, ALICE)

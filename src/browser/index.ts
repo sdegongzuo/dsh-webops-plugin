@@ -311,6 +311,7 @@ export class BrowserRuntime extends Service {
   private readonly maxOwnedTabs: number
   private readonly maxIdleTabs: number
   private readonly pendingOpens = new Map<string, number>()
+  private readonly openingTabs = new Set<string>()
   private readonly tabEgress = new Map<string, string>()
 
   private tabEgressKey(providerId: string, sessionId: string): string {
@@ -554,6 +555,7 @@ export class BrowserRuntime extends Service {
     const listed = await provider.tabs({ kind: 'list' }, signal)
     const byId = new Map(listed.tabs.map(tab => [tab.sessionId, tab]))
     const candidates = held.filter((view) => {
+      if (this.openingTabs.has(this.tabEgressKey(provider.id, view.targetId))) return false
       if (byId.get(view.targetId) === undefined) return false
       if (this.lease.familyTargets(provider.id, view.targetId).length !== 1) return false
       return !this.underHumanControl(provider, view.targetId)
@@ -625,15 +627,21 @@ export class BrowserRuntime extends Service {
       else this.pendingOpens.delete(key)
     }
     let createdId: string | undefined
+    const releaseOpening = (): void => {
+      if (createdId !== undefined) this.openingTabs.delete(this.tabEgressKey(provider.id, createdId))
+    }
     const session = await Promise.resolve().then(() => provider.open({
       ...request,
       onCreated: id => {
+        // 尚在初始化中的标签禁止被并发 open() 的 reuseOwnTab 劫持导航。
+        this.openingTabs.add(this.tabEgressKey(provider.id, id))
         this.lease.register(provider.id, id, ownerId)
         createdId = id
         releaseSlot()
       },
     }, signal)).catch(async error => {
       releaseSlot()
+      releaseOpening()
       if (createdId !== undefined && request.background) {
         await this.close(createdId, { ownerId })
         throw error
@@ -649,6 +657,8 @@ export class BrowserRuntime extends Service {
     } catch (error: unknown) {
       await provider.close(session.id).catch(() => undefined)
       throw error
+    } finally {
+      releaseOpening()
     }
     await this.pruneIdleTabs(provider)
     return session
@@ -1282,6 +1292,7 @@ export class BrowserRuntime extends Service {
                     pages[index] = transport === 'fetch'
                       ? failurePage(url, 'fetch', 'challenge page remained unresolved', base.timings_ms, {
                         errorCode: 'CHALLENGE_UNRESOLVED',
+                        ...(base.finalUrl !== undefined ? { finalUrl: base.finalUrl } : {}),
                         ...(base.egress !== undefined ? { egress: base.egress } : {}),
                         ...(base.status === undefined ? { status_unknown: true } : { status: base.status }),
                         ...(base.title !== undefined ? { title: base.title } : {}),
@@ -1292,6 +1303,7 @@ export class BrowserRuntime extends Service {
                     pages[index] = failurePage(url, 'fetch', statusOutcome.error ?? 'HTTP error', base.timings_ms, {
                       errorCode: statusOutcome.errorCode ?? 'HTTP_ERROR',
                       retryable: statusOutcome.retryable === true,
+                      ...(base.finalUrl !== undefined ? { finalUrl: base.finalUrl } : {}),
                       ...(base.egress !== undefined ? { egress: base.egress } : {}),
                       ...(base.status === undefined ? {} : { status: base.status }),
                       ...(base.title !== undefined ? { title: base.title } : {}),

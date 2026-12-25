@@ -1062,15 +1062,34 @@ function watchDownloads(webContents) {
   })
 }
 
+function filenameFromContentDisposition(header) {
+  if (typeof header !== 'string' || header.trim() === '') return undefined
+  const extMatch = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/i.exec(header)
+  let raw
+  if (extMatch) {
+    try { raw = decodeURIComponent(extMatch[1].trim()) } catch { raw = extMatch[1].trim() }
+  } else {
+    const basicMatch = /filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;\s]+)/i.exec(header)
+    raw = basicMatch ? (basicMatch[1] ?? basicMatch[2] ?? '').trim() : undefined
+  }
+  if (!raw) return undefined
+  const base = path.basename(raw.replace(/[/\\]+/g, '/')).trim()
+  return base && base !== '.' && base !== '..' ? base : undefined
+}
+
 async function fetchDownload(webContents, url) {
   const response = await webContents.session.fetch(url, { redirect: 'manual' })
   if (response.status >= 300 && response.status < 400) return { body: Buffer.from('<html>'), mime: 'text/html' }
   const mime = response.headers.get('content-type') ?? ''
-  const declared = Number(response.headers.get('content-length'))
+  const rawLength = response.headers.get('content-length')
+  const declared = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : Number.NaN
   if (Number.isFinite(declared) && declared > 32 * 1024 * 1024) return { tooLarge: true, mime }
   const body = Buffer.from(await response.arrayBuffer())
-  let name = 'download'
-  try { name = path.basename(new URL(url).pathname) || name } catch {  }
+  const headerName = filenameFromContentDisposition(response.headers.get('content-disposition'))
+  let name = headerName ?? 'download'
+  if (headerName === undefined) {
+    try { name = path.basename(new URL(url).pathname) || name } catch {  }
+  }
   return { body, mime, ...Number.isFinite(declared) ? { expectedSize: declared } : {}, name }
 }
 

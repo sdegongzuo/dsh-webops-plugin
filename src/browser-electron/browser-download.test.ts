@@ -182,4 +182,19 @@ describe('browser download', () => {
     }
     expect(manager.panelRows()).toHaveLength(100)
   })
+
+  it('fetchDownload 按 Content-Disposition 解析文件名（含 filename* 与路径穿越剥离）', async () => {
+    const { readFileSync } = await import('node:fs')
+    const pathMod = await import('node:path')
+    const source = readFileSync(new URL('./host.cjs', import.meta.url), 'utf8')
+    const fnMatch = source.match(/function filenameFromContentDisposition\(header\) \{[\s\S]*?\n\}/u)?.[0]
+    if (fnMatch === undefined) throw new Error('missing filenameFromContentDisposition')
+    const parse = new Function('path', `${fnMatch}; return filenameFromContentDisposition`)(pathMod) as (h: unknown) => string | undefined
+    expect(parse("attachment; filename*=UTF-8''deepseek-ai%20attestation.sigstore.json")).toBe('deepseek-ai attestation.sigstore.json')
+    expect(parse('attachment; filename="report.sigstore.json"')).toBe('report.sigstore.json')
+    expect(parse('attachment; filename=plain.json')).toBe('plain.json')
+    expect(parse('attachment; filename="../../evil.exe"')).toBe('evil.exe')
+    expect(parse('attachment')).toBeUndefined()
+    expect(parse(null)).toBeUndefined()
+  })
 })

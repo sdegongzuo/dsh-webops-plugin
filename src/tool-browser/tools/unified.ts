@@ -330,7 +330,7 @@ export function registerUnifiedInteract(
       value: { type: 'string' },
       steps: {
         type: 'array',
-        description: 'compose 时为字符串片段；批处理时为 1–5 个 {action,ref?,value?,...} 对象（与顶层 action 互斥）。',
+        description: 'compose 时为字符串片段；批处理时为 1–5 个 {action,ref?,value?,...} 对象（press 必传 ref；与顶层 action 互斥）。',
         items: {
           oneOf: [
             { type: 'string' },

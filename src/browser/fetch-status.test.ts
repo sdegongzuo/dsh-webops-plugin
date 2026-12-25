@@ -333,4 +333,20 @@ describe('L0 状态分类与列表区分', () => {
     expect(result.failed).toEqual([])
     await browser.dispose()
   })
+
+  it('L0 404/503 错误响应仍透传 finalUrl（含重定向后报错）', async () => {
+    const { browser, provider, main } = await mountBrowser()
+    provider.l0 = async request => request.urls.map(url => ({
+      url, finalUrl: `${url}/landing`, ok: false, status: url.includes('503') ? 503 : 404,
+      ...HTML('Error', 'Not found'),
+    }))
+    const result = await browser.fetch({
+      sessionId: main.id,
+      urls: ['https://err.example.org/404', 'https://err.example.org/503'],
+      transport: 'fetch',
+    }, CALLER)
+    expect(result.pages[0]).toMatchObject({ ok: false, status: 404, finalUrl: 'https://err.example.org/404/landing' })
+    expect(result.pages[1]).toMatchObject({ ok: false, status: 503, finalUrl: 'https://err.example.org/503/landing' })
+    await browser.dispose()
+  })
 })
