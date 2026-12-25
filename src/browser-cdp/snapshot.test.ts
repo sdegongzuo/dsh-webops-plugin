@@ -109,7 +109,13 @@ describe('buildOutline', () => {
     const tree: AxNode[] = [
       node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['list'] }),
       node({ nodeId: 'list', role: { value: 'list' }, childIds: ['item1', 'item2'] }),
-      node({ nodeId: 'item1', role: { value: 'listitem' }, backendDOMNodeId: 401, childIds: ['t1'] }),
+      node({
+        nodeId: 'item1',
+        role: { value: 'listitem' },
+        backendDOMNodeId: 401,
+        properties: [{ name: 'level', value: { value: 1 } }],
+        childIds: ['t1'],
+      }),
       node({ nodeId: 't1', role: { value: 'StaticText' }, name: { value: '图库素材 1' } }),
       node({ nodeId: 'item2', role: { value: 'listitem' }, backendDOMNodeId: 402, childIds: ['t2'] }),
       node({ nodeId: 't2', role: { value: 'StaticText' }, name: { value: '图库素材 2' } }),
@@ -121,6 +127,7 @@ describe('buildOutline', () => {
     ])
     expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, options)).toBe(1)
     expect(outline.lines.map(line => line.text)).toContain('button "图库素材 1"')
+    expect(outline.lines.map(line => line.text).some(line => line.includes('level='))).toBe(false)
   })
 
   it('合并同父节点连续碎片化 StaticText 并过滤纯零宽字符噪声', () => {

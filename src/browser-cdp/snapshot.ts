@@ -321,13 +321,14 @@ function compactLinkUrl(raw: string, pageOrigin: string | undefined): string {
   return out
 }
 
-function describeProperties(node: AxNode, maxLength: number, pageOrigin?: string, role?: string): string[] {
+function describeProperties(node: AxNode, maxLength: number, pageOrigin?: string, role?: string, originalRole?: string): string[] {
   const parts: string[] = []
   for (const name of REPORTED_PROPERTIES) {
     const value = propertyValue(node, name)
     if (value === undefined || value === false) continue
     if (name === 'invalid' && typeof value === 'string' && value.toLowerCase() === 'false') continue
     if (name === 'level' && role === 'listitem' && value === 1) continue
+    if (name === 'level' && originalRole === 'listitem' && role !== 'listitem') continue
     if (name === 'url' && role === 'image') continue
     if (value === true) {
       parts.push(name)
@@ -412,7 +413,7 @@ function renderLine(
   if (name.length > 0) parts.push(`"${name}"`)
   if (!isStaticText && hasValue) parts.push(`value="${clippedValue}"`)
   if (implicitEditableKind !== undefined) parts.push(`editable=${implicitEditableKind}`)
-  if (!isStaticText) parts.push(...describeProperties(node, maxLength, pageOrigin, effectiveRole))
+  if (!isStaticText) parts.push(...describeProperties(node, maxLength, pageOrigin, effectiveRole, roleOf(node)))
   return parts.join(' ')
 }
 
