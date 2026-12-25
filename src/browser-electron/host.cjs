@@ -81,25 +81,52 @@ async function captureScreenshot(entry, params, timeout) {
 }
 
 async function captureBackgroundBody(entry, params, timeout) {
-  await Promise.race([entry.view.webContents.capturePage(undefined, { stayHidden: false, stayAwake: true }), timeout])
-  if (params.clip === undefined) return await Promise.race([entry.debugger.sendCommand('Page.captureScreenshot', params), timeout])
-  const zoom = await Promise.race([entry.debugger.sendCommand('Runtime.evaluate', {
-    expression: 'window.devicePixelRatio', returnByValue: true,
-  }), timeout])
-  const ratio = zoom.result?.value
-  if (!(typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0)) throw Error('元素截图无法确认设备缩放')
-  const { clip, ...fullParams } = params
-  const captured = await Promise.race([entry.debugger.sendCommand('Page.captureScreenshot', {
-    ...fullParams, captureBeyondViewport: true,
-  }), timeout])
-  const image = nativeImage.createFromBuffer(Buffer.from(captured.data, 'base64'), { scaleFactor: 1 })
-  const size = image.getSize()
-  const x = Math.max(0, Math.floor(clip.x * ratio))
-  const y = Math.max(0, Math.floor(clip.y * ratio))
-  const right = Math.min(size.width, Math.ceil((clip.x + clip.width) * ratio))
-  const bottom = Math.min(size.height, Math.ceil((clip.y + clip.height) * ratio))
-  if (!(right > x && bottom > y)) throw Error('元素截图范围在页面图像之外')
-  return { data: image.crop({ x, y, width: right - x, height: bottom - y }).toPNG().toString('base64') }
+  let primeTimer
+  const primeTimeout = new Promise((_, reject) => {
+    primeTimer = setTimeout(() => reject(Error('CAPTURE_PAGE_PRIME_TIMEOUT')), 1500)
+    if (typeof primeTimer.unref === 'function') primeTimer.unref()
+  })
+  try {
+    await Promise.race([
+      entry.view.webContents.capturePage(undefined, { stayHidden: false, stayAwake: true }),
+      primeTimeout,
+      timeout,
+    ])
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (!/UnknownVizError|CAPTURE_PAGE_PRIME_TIMEOUT/i.test(msg)) throw error
+  } finally {
+    clearTimeout(primeTimer)
+  }
+  const runCapture = async () => {
+    if (params.clip === undefined) return await Promise.race([entry.debugger.sendCommand('Page.captureScreenshot', params), timeout])
+    const zoom = await Promise.race([entry.debugger.sendCommand('Runtime.evaluate', {
+      expression: 'window.devicePixelRatio', returnByValue: true,
+    }), timeout])
+    const ratio = zoom.result?.value
+    if (!(typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0)) throw Error('元素截图无法确认设备缩放')
+    const { clip, ...fullParams } = params
+    const captured = await Promise.race([entry.debugger.sendCommand('Page.captureScreenshot', {
+      ...fullParams, captureBeyondViewport: true,
+    }), timeout])
+    const image = nativeImage.createFromBuffer(Buffer.from(captured.data, 'base64'), { scaleFactor: 1 })
+    const size = image.getSize()
+    const x = Math.max(0, Math.floor(clip.x * ratio))
+    const y = Math.max(0, Math.floor(clip.y * ratio))
+    const right = Math.min(size.width, Math.ceil((clip.x + clip.width) * ratio))
+    const bottom = Math.min(size.height, Math.ceil((clip.y + clip.height) * ratio))
+    if (!(right > x && bottom > y)) throw Error('元素截图范围在页面图像之外')
+    return { data: image.crop({ x, y, width: right - x, height: bottom - y }).toPNG().toString('base64') }
+  }
+  try {
+    return await runCapture()
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (!/UnknownVizError/i.test(msg)) throw error
+    // 刚置为可见的后台新标签可能尚未注册完 Viz surface，短退避后重试一次。
+    await Promise.race([new Promise(resolve => setTimeout(resolve, 120)), timeout])
+    return await runCapture()
+  }
 }
 
 if (process.platform === 'win32') {

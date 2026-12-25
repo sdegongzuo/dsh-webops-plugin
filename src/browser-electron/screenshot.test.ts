@@ -123,4 +123,26 @@ describe('隐藏页面截图出帧', () => {
     await expect(capture(entry, { fromSurface: true }, noTimeout())).rejects.toThrow('元素截图目标标签已关闭')
     expect(setVisible).not.toHaveBeenCalled()
   })
+
+  it('未首帧展示后台标签遇到 UnknownVizError 时短退避重试一次并恢复后台状态', async () => {
+    const setVisible = vi.fn()
+    const sendCommand = vi.fn()
+      .mockRejectedValueOnce(Error('UnknownVizError'))
+      .mockResolvedValueOnce({ data: Buffer.from('retry-ok').toString('base64') })
+    const tabs = new Map<string, unknown>()
+    const { capture } = makeCapture(
+      { contentView: { addChildView: vi.fn() } },
+      { activeTabId: '前台' },
+      undefined,
+      { enqueueWindowWrite: (task: () => unknown) => task() },
+      tabs,
+      'read',
+    )
+    const entry = { id: '后台', view: { setVisible, webContents: { isDestroyed: () => false, capturePage: vi.fn(async () => { throw Error('UnknownVizError') }) } }, debugger: { sendCommand } }
+    tabs.set('后台', entry)
+    await expect(capture(entry, { fromSurface: false }, noTimeout())).resolves.toEqual({ data: Buffer.from('retry-ok').toString('base64') })
+    expect(sendCommand).toHaveBeenCalledTimes(2)
+    expect(sendCommand).toHaveBeenLastCalledWith('Page.captureScreenshot', { fromSurface: true })
+    expect(setVisible).toHaveBeenLastCalledWith(false)
+  })
 })
