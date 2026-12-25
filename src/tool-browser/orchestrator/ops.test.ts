@@ -536,8 +536,8 @@ describe('ops.navigate 跨 URL 批量导航', () => {
 })
 
 describe('ops.fetch 脚本入口', () => {
-  it('取消/失败回执包含最新批次 completed、remaining 与逐项结果', async () => {
-    const page = { url: 'https://example.com/a', ok: true, transport_used: 'fetch', content_len: 2,
+  it('取消/失败回执包含最新批次 completed、remaining、finalUrl 与逐项结果', async () => {
+    const page = { url: 'https://example.com/a', finalUrl: 'https://example.com/final-a', ok: true, transport_used: 'fetch', content_len: 2,
       timings_ms: { queue: 0, fetch_or_nav: 1, wait: 0, parse: 0 }, text: 'ok' } as const
     const error = await executeScript("return await ops.fetch(['https://example.com/a','https://example.com/b'])", {
       fetch: async request => {
@@ -546,6 +546,7 @@ describe('ops.fetch 脚本入口', () => {
       },
     }).catch(value => value)
     expect(String((error as Error).message)).toContain('"fetch":{"batchId":"b1","pages":[{"url":"https://example.com/a"')
+    expect(String((error as Error).message)).toContain('"finalUrl":"https://example.com/final-a"')
     expect(String((error as Error).message)).toContain('"remaining":["https://example.com/b"]')
   })
 

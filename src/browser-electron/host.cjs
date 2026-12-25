@@ -22,6 +22,13 @@ const { pathToFileURL } = require('node:url')
 const { buildChromeUserAgent } = require('./user-agent.cjs')
 const { createEgressSessionManager } = require('./host-egress.cjs')
 const { createHostCommandHandler } = require('./host-commands.cjs')
+const {
+  MAX_FETCH_REDIRECTS,
+  REDIRECT_STATUSES,
+  assertFetchableUrl,
+  cancelBodyQuietly,
+  probeRedirectWithNetRequest,
+} = require('./l0-fetch.cjs')
 
 let egressManager
 
@@ -1077,9 +1084,38 @@ function filenameFromContentDisposition(header) {
   return base && base !== '.' && base !== '..' ? base : undefined
 }
 
-async function fetchDownload(webContents, url) {
-  const response = await webContents.session.fetch(url, { redirect: 'manual' })
-  if (response.status >= 300 && response.status < 400) return { body: Buffer.from('<html>'), mime: 'text/html' }
+async function fetchDownload(webContents, url, deps = {}) {
+  const netModule = deps.netModule ?? electronNet
+  let currentUrl = assertFetchableUrl(url, 'unsupported URL scheme')
+  let response
+  for (let hop = 0; hop <= MAX_FETCH_REDIRECTS; hop++) {
+    let status
+    let location
+    try {
+      response = await webContents.session.fetch(currentUrl, { redirect: 'manual' })
+      status = response.status
+      location = response.headers.get('location')
+    } catch (fetchError) {
+      const msg = fetchError instanceof Error ? fetchError.message : String(fetchError)
+      if (!/redirect was cancelled/i.test(msg) || !netModule || typeof netModule.request !== 'function') {
+        throw fetchError
+      }
+      const probed = await probeRedirectWithNetRequest({
+        netModule, targetSession: webContents.session, url: currentUrl, method: 'GET', headers: {},
+      })
+      status = probed.status
+      location = probed.location
+      response = undefined
+    }
+    if (REDIRECT_STATUSES.has(status) && location !== null) {
+      if (response !== undefined) await cancelBodyQuietly(response)
+      if (hop === MAX_FETCH_REDIRECTS) throw new Error(`redirect limit exceeded (max ${String(MAX_FETCH_REDIRECTS)})`)
+      currentUrl = assertFetchableUrl(new URL(location, currentUrl).href, 'unsupported redirect URL')
+      continue
+    }
+    if (response === undefined) throw new Error('redirect response missing location header')
+    break
+  }
   const mime = response.headers.get('content-type') ?? ''
   const rawLength = response.headers.get('content-length')
   const declared = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : Number.NaN
@@ -1088,7 +1124,7 @@ async function fetchDownload(webContents, url) {
   const headerName = filenameFromContentDisposition(response.headers.get('content-disposition'))
   let name = headerName ?? 'download'
   if (headerName === undefined) {
-    try { name = path.basename(new URL(url).pathname) || name } catch {  }
+    try { name = path.basename(new URL(currentUrl).pathname) || name } catch {  }
   }
   return { body, mime, ...Number.isFinite(declared) ? { expectedSize: declared } : {}, name }
 }

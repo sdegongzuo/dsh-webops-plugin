@@ -117,6 +117,19 @@ describe('browser download', () => {
     })
     expect(saved).toMatchObject({ phase: 'complete', name: 'report.txt', size: 13 })
     expect(saved.path).toContain('report.txt')
+    const existsDir = 'D:/downloads/dsh-pages'
+    const existsTarget = path.join(existsDir, 'existing.sigstore.json')
+    const existsManager = createBrowserDownloadManager({
+      directory: existsDir,
+      mkdir: () => {},
+      exists: file => file === existsTarget,
+      writeFile: () => { throw new Error('must not overwrite existing file') },
+    })
+    const existsResult = await existsManager.saveInline({
+      sessionId: 's', ownerId: 'agent-1', url: 'https://lab/attestations/1/download',
+      fetch: async () => ({ body: Buffer.from('{"ok":true}'), mime: 'application/json', name: 'existing.sigstore.json' }),
+    })
+    expect(existsResult).toMatchObject({ phase: 'failed', reason: 'exists', name: 'existing.sigstore.json', path: existsTarget })
     const rows = manager.panelRows()
     expect(rows.every(row => row.executor === 'file' && row.title !== '视频')).toBe(true)
   })
@@ -196,5 +209,64 @@ describe('browser download', () => {
     expect(parse('attachment; filename="../../evil.exe"')).toBe('evil.exe')
     expect(parse('attachment')).toBeUndefined()
     expect(parse(null)).toBeUndefined()
+  })
+
+  it('fetchDownload 逐跳跟随 http/https 302 重定向（含 Redirect was cancelled 回退）并拒绝 file:// 跳转', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { EventEmitter } = await import('node:events')
+    const pathMod = await import('node:path')
+    const l0 = createRequire(import.meta.url)('./l0-fetch.cjs') as Record<string, unknown>
+    const source = readFileSync(new URL('./host.cjs', import.meta.url), 'utf8')
+    const cdMatch = source.match(/function filenameFromContentDisposition\(header\) \{[\s\S]*?\n\}/u)?.[0]
+    const dlMatch = source.match(/async function fetchDownload\(webContents, url, deps = \{\}\) \{[\s\S]*?\n\}/u)?.[0]
+    if (!cdMatch || !dlMatch) throw new Error('missing fetchDownload helpers')
+    const runFetchDownload = new Function(
+      'path', 'electronNet', 'MAX_FETCH_REDIRECTS', 'REDIRECT_STATUSES', 'assertFetchableUrl', 'cancelBodyQuietly', 'probeRedirectWithNetRequest',
+      `${cdMatch}\n${dlMatch}\nreturn fetchDownload`,
+    )(
+      pathMod,
+      undefined,
+      l0['MAX_FETCH_REDIRECTS'],
+      l0['REDIRECT_STATUSES'],
+      l0['assertFetchableUrl'],
+      l0['cancelBodyQuietly'],
+      l0['probeRedirectWithNetRequest'],
+    ) as (wc: unknown, url: string, deps?: unknown) => Promise<{ body: Buffer; mime: string; name: string; expectedSize?: number }>
+
+    const fakeNet = {
+      request: ({ url }: { url: string }) => {
+        const req = new EventEmitter()
+        return Object.assign(req, {
+          setHeader: () => {},
+          abort: () => {},
+          end: () => {
+            queueMicrotask(() => {
+              if (url === 'https://github.com/start') req.emit('redirect', 302, 'GET', 'https://objects.githubusercontent.com/final.zip')
+              else if (url === 'https://github.com/evil') req.emit('redirect', 302, 'GET', 'file:///etc/passwd')
+            })
+          },
+        })
+      },
+    }
+    const wc = {
+      session: {
+        fetch: async (url: string) => {
+          if (url === 'https://github.com/start' || url === 'https://github.com/evil') {
+            throw new Error('Redirect was cancelled')
+          }
+          return {
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/zip' }),
+            arrayBuffer: async () => Buffer.from('PKTEST'),
+          }
+        },
+      },
+    }
+    const ok = await runFetchDownload(wc, 'https://github.com/start', { netModule: fakeNet })
+    expect(ok.name).toBe('final.zip')
+    expect(ok.mime).toBe('application/zip')
+    expect(ok.expectedSize).toBeUndefined()
+    expect(ok.body.toString()).toBe('PKTEST')
+    await expect(runFetchDownload(wc, 'https://github.com/evil', { netModule: fakeNet })).rejects.toThrow(/unsupported URL scheme: file:/i)
   })
 })

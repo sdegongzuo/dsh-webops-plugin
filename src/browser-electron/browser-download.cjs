@@ -223,7 +223,7 @@ function createBrowserDownloadManager({ directory, writeFile = fs.writeFileSync,
     try { mkdir(folder, { recursive: true }) } catch { return { phase: 'failed', reason: 'directory' } }
     const name = uniqueName(response.name ?? 'download', names)
     const file = path.join(folder, name)
-    if (exists(file)) return { phase: 'failed', reason: 'exists' }
+    if (exists(file)) return { phase: 'failed', reason: 'exists', name, path: file }
     try { writeFile(file, body) } catch { return { phase: 'failed', reason: 'directory' } }
     names.add(name)
     const id = `file-${++seq}`

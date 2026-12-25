@@ -244,4 +244,13 @@ async function fetchElectronResource(options) {
   }
 }
 
-module.exports = { fetchElectronResource, readBoundedBody, validateFetchHeaders }
+module.exports = {
+  MAX_FETCH_REDIRECTS,
+  REDIRECT_STATUSES,
+  assertFetchableUrl,
+  cancelBodyQuietly,
+  fetchElectronResource,
+  probeRedirectWithNetRequest,
+  readBoundedBody,
+  validateFetchHeaders,
+}

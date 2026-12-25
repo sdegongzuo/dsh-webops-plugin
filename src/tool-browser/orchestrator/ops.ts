@@ -30,6 +30,7 @@ function string(value: unknown): string {
 function recoveryBatch(batch: BrowserFetchResult): BrowserFetchResult {
   const pages = batch.pages.map(page => ({
     url: page.url, ok: page.ok, status: page.status, transport_used: page.transport_used,
+    ...page.finalUrl === undefined ? {} : { finalUrl: page.finalUrl },
     content_len: page.content_len, timings_ms: page.timings_ms, errorCode: page.errorCode,
     error: page.error?.slice(0, 300),
   }))
