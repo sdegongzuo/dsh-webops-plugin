@@ -1446,11 +1446,10 @@ export class CdpBrowserProvider implements BrowserProvider {
       const live = targetById?.get(session.targetId)
       // 仅使用传输层或导航事件返回的实时非空值覆写展示字段，避免把已观察页面误回退为 about:blank 或空标题，也不污染 session.url 基线。
       const eventUrl = session.dirty.currentUrl
-      const candidateUrl = live !== undefined && live.url.length > 0 && (live.url !== 'about:blank' || session.url.length === 0)
-        ? live.url
-        : eventUrl.length > 0 && (eventUrl !== 'about:blank' || session.url.length === 0)
-          ? eventUrl
-          : session.url
+      const isUsableUrl = (value: string): boolean => value.length > 0 && (value !== 'about:blank' || session.url.length === 0)
+      let candidateUrl = session.url
+      if (live !== undefined && isUsableUrl(live.url)) candidateUrl = live.url
+      else if (isUsableUrl(eventUrl)) candidateUrl = eventUrl
       const liveTitle = live !== undefined && live.title.length > 0
         ? live.title
         : session.title

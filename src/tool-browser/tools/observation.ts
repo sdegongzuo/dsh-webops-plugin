@@ -22,6 +22,8 @@ import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/s
 import {
   formatSnapshotOutput,
   SNAPSHOT_BRIEF_SCHEMA,
+  DEFAULT_PREVIEW_OUTLINE_CHARS,
+  DEFAULT_PREVIEW_OUTLINE_LINES,
   SNAPSHOT_OUTPUT_SCHEMA,
   previewSnapshotOutput,
   rememberBrowserSnapshot,
@@ -31,8 +33,8 @@ import {
 export { formatSnapshotOutput, SNAPSHOT_BRIEF_SCHEMA, SNAPSHOT_OUTPUT_SCHEMA, toSnapshotOutput, rememberBrowserSnapshot, type SnapshotOutput } from '../snapshot-output.ts'
 
 const NAVIGATE_OBSERVE_STABLE_TIMEOUT_MS = 5_000
-export const NAVIGATE_PREVIEW_OUTLINE_LINES = 160
-export const NAVIGATE_PREVIEW_OUTLINE_CHARS = 8_000
+export const NAVIGATE_PREVIEW_OUTLINE_LINES = DEFAULT_PREVIEW_OUTLINE_LINES
+export const NAVIGATE_PREVIEW_OUTLINE_CHARS = DEFAULT_PREVIEW_OUTLINE_CHARS
 export const NAVIGATE_PREVIEW_CONTENT_CHARS = 3_200
 export const NAVIGATE_PREVIEW_MAX_CHARS = 8_000
 export const NAVIGATE_CONTENT_LINK_SAMPLE = 8

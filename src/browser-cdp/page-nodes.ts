@@ -541,9 +541,12 @@ export class PageNodes {
     this.assertUsableViewport(result.viewportWidth, result.viewportHeight)
     if (scroll) {
       for (let attempt = 0; attempt < 4; attempt++) {
-        const centerInside = result.viewportWidth === undefined || result.viewportHeight === undefined
-          || (result.x + result.width / 2 >= 0 && result.x + result.width / 2 < result.viewportWidth
-            && result.y + result.height / 2 >= 0 && result.y + result.height / 2 < result.viewportHeight)
+        // 超宽/超高元素已相交视口时无法让中心点落进视口，按轴豁免以避免无意义的 4×150ms 重试滚动。
+        const centerXOk = result.viewportWidth === undefined || result.width >= result.viewportWidth
+          || (result.x + result.width / 2 >= 0 && result.x + result.width / 2 < result.viewportWidth)
+        const centerYOk = result.viewportHeight === undefined || result.height >= result.viewportHeight
+          || (result.y + result.height / 2 >= 0 && result.y + result.height / 2 < result.viewportHeight)
+        const centerInside = centerXOk && centerYOk
         const settled = waitGoal === 'centred'
           ? boxCenteredInViewport(result) !== false
           : boxIntersectsViewport(result) && centerInside

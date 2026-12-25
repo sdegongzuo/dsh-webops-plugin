@@ -97,6 +97,13 @@ const INSTALL_CHANGE_PROBE = `function () {
   return state;
 }`
 
+const CLEANUP_CHANGE_PROBE = `function (state) {
+  if (state && state.onChange) {
+    this.removeEventListener('change', state.onChange, true);
+    state.onChange = null;
+  }
+}`
+
 const FILE_COUNT = `function (state) {
   if (state && state.onChange) {
     this.removeEventListener('change', state.onChange, true);
@@ -133,6 +140,19 @@ function asFacts(value: unknown): UploadNodeFacts | undefined {
   }
 }
 
+async function classifyNode(page: PageFileCommand, objectId: string, signal?: AbortSignal): Promise<UploadNodeFacts> {
+  const described = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
+    objectId, functionDeclaration: CLASSIFY, returnByValue: true,
+  }, signal === undefined ? undefined : { signal })
+  const node = asFacts(described.result?.value)
+  if (node === undefined) {
+    throw new BrowserError('the file control could not be classified; run webpage_snapshot again', 'BROWSER_STALE_REF', {
+      reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
+    })
+  }
+  return node
+}
+
 function stageOf(evidence: NetworkEvidence): Pick<BrowserUploadResult, 'stage' | 'note'> {
   if (evidence.status === 'headers') return { stage: 'transferring', note: 'A request started. That is not page confirmation.' }
   if (evidence.status === 'failed' || (evidence.status === 'finished' && (evidence.httpStatus ?? 0) >= 400)) {
@@ -161,7 +181,18 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
   if (early.action === 'human') return human(early.reason ?? 'missing', names)
 
   const opened: string[] = []
+  let activeProbe: { inputId: string; probeId: string } | undefined
   const release = async (): Promise<void> => {
+    if (activeProbe !== undefined) {
+      const pending = activeProbe
+      activeProbe = undefined
+      await page.send('Runtime.callFunctionOn', {
+        objectId: pending.inputId,
+        functionDeclaration: CLEANUP_CHANGE_PROBE,
+        arguments: [{ objectId: pending.probeId }],
+        returnByValue: true,
+      }, signal === undefined ? undefined : { signal }).catch(() => undefined)
+    }
     for (const objectId of opened.splice(0)) {
       await Promise.resolve(page.releaseObject(objectId, signal)).catch(() => undefined)
     }
@@ -187,33 +218,21 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       objectId = await page.resolveObjectId(request.ref, signal)
       opened.push(objectId)
     }
-    const described = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
-      objectId, functionDeclaration: CLASSIFY, returnByValue: true,
-    }, signal === undefined ? undefined : { signal })
-    const node = asFacts(described.result?.value)
-    if (node === undefined) {
-      throw new BrowserError('the file control could not be classified; run webpage_snapshot again', 'BROWSER_STALE_REF', {
-        reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
-      })
-    }
+    const node = await classifyNode(page, objectId, signal)
     let decision = decideUpload(node, facts)
     if (decision.action === 'human') {
-      // ref 指向无内嵌 file input 的按钮/链接（如兄弟透明 input 或 JS 触发器）时，退回文件选择框拦截路径。
-      if (request.ref !== undefined && node.kind === 'other' && (node.fileInputs ?? 0) === 0
-        && decision.reason === 'not_file' && page.onChooser) {
+      // ref 指向无内嵌 file input 的按钮/链接或未绑定 input 的空 label 时，退回文件选择框拦截路径。
+      const canFallbackChooser = request.ref !== undefined
+        && decision.reason === 'not_file'
+        && page.onChooser !== undefined
+        && ((node.kind === 'other' && (node.fileInputs ?? 0) === 0)
+          || (node.kind === 'label' && (node.labeledInputs ?? 0) === 0))
+      if (canFallbackChooser) {
         const picker = await clickPickerByObjectId(page, objectId, opened, signal)
         if ('reason' in picker) return human(picker.reason, names)
         objectId = picker.objectId
         chooserId = picker.backendNodeId
-        const pickedDescribed = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
-          objectId, functionDeclaration: CLASSIFY, returnByValue: true,
-        }, signal === undefined ? undefined : { signal })
-        const pickedNode = asFacts(pickedDescribed.result?.value)
-        if (pickedNode === undefined) {
-          throw new BrowserError('the file control could not be classified; run webpage_snapshot again', 'BROWSER_STALE_REF', {
-            reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
-          })
-        }
+        const pickedNode = await classifyNode(page, objectId, signal)
         decision = decideUpload(pickedNode, facts)
         if (decision.action === 'human') return human(decision.reason ?? 'not_file', names)
       } else {
@@ -257,7 +276,10 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       objectId: inputId, functionDeclaration: INSTALL_CHANGE_PROBE, returnByValue: false,
     }, signal === undefined ? undefined : { signal }).catch(() => undefined)
     const probeId = probe?.result?.objectId
-    if (probeId !== undefined) opened.push(probeId)
+    if (probeId !== undefined) {
+      opened.push(probeId)
+      activeProbe = { inputId, probeId }
+    }
     try {
       await page.send('DOM.setFileInputFiles', { ...fileTarget, files: paths }, signal === undefined ? undefined : { signal })
     } catch (error) {
@@ -274,6 +296,7 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       if (signal?.aborted || !(error instanceof Error) || !/context.*destroyed|cannot find (?:object|context)/i.test(error.message)) throw error
       return undefined
     })
+    activeProbe = undefined
     const rawCount = counted?.result?.value
     const parsedCount = rawCount !== null && typeof rawCount === 'object'
       ? rawCount as { count?: unknown; fired?: unknown; changeCount?: unknown }

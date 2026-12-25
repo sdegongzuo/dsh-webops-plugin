@@ -497,6 +497,19 @@ export function rememberContentSnapshot(cache: SnapshotCache, observation: Brows
   return { ...output, observation_id: cached.observationId, scope }
 }
 
+export const DEFAULT_PREVIEW_OUTLINE_LINES = 160
+export const DEFAULT_PREVIEW_OUTLINE_CHARS = 8_000
+
+export function resolveOutlinePreviewMaxChars(exec: unknown, defaultChars = DEFAULT_PREVIEW_OUTLINE_CHARS): number {
+  const channelRaw = (exec as { maxInlineChars?: unknown } | null | undefined)?.maxInlineChars
+  const channelBudget = typeof channelRaw === 'number' && Number.isFinite(channelRaw) && channelRaw >= 1_000
+    ? Math.floor(channelRaw) - 500
+    : undefined
+  return channelBudget !== undefined
+    ? Math.min(defaultChars, Math.max(1_000, channelBudget))
+    : defaultChars
+}
+
 export function previewSnapshotOutput(
   snapshot: SnapshotOutput,
   options: { readonly maxLines?: number; readonly maxChars: number },

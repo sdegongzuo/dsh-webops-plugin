@@ -5250,4 +5250,30 @@ describe('script 跨域写守卫（watchScript / isAllowedScriptWriteOrigin）',
     expect(result.action).toBe('click')
     expect(scrollCalls).toBeGreaterThanOrEqual(2)
   })
+
+  it('elementViewportBox 对已相交视口的超高元素不重复触发 scrollIntoView', async () => {
+    const chrome = new FakeChrome()
+    chrome.axeNodes = PAGE_TREE
+    const provider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+    const session = await provider.open({ url: 'https://example.com/' })
+    const snap = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (snap.kind !== 'snapshot') throw new Error('expected snapshot')
+    const buttonRef = snap.refs.find(r => r.role === 'button')?.ref as string
+    const originalHandle = chrome.handle.bind(chrome)
+    let scrollCalls = 0
+    vi.spyOn(chrome, 'handle').mockImplementation((socket, method, params) => {
+      if (method === 'Runtime.callFunctionOn' && String(params['functionDeclaration'] ?? '').includes('scrollIntoView')) {
+        scrollCalls += 1
+        // 元素高 1600px > 视口 720px，y=-900 仍与视口 [0, 720] 相交，中心点 y=-100 在视口外。
+        return {
+          result: {
+            value: { x: 100, y: -900, width: 120, height: 1600, viewportWidth: 1280, viewportHeight: 720 },
+          },
+        }
+      }
+      return originalHandle(socket, method, params)
+    })
+    await provider.locate({ sessionId: session.id, ref: buttonRef, scroll: true })
+    expect(scrollCalls).toBe(1)
+  })
 })

@@ -4,8 +4,8 @@ const CLICK_ELEMENT_BODY = `
   const r = el.getBoundingClientRect();
   const hit = document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
   const isFileOverlay = hit instanceof HTMLInputElement && hit.type === 'file';
-  // 微信等上传按钮常把透明 input[type="file"] 作为兄弟覆盖在文字链接上方，命中的是该输入本身而非遮挡层。
-  const overlayMatches = isFileOverlay && (el.contains(hit) || hit.contains(el) || !!(el.parentElement && el.parentElement.contains(hit)));
+  // 微信等上传按钮常把透明 input[type="file"] 作为直接兄弟覆盖在文字链接上方，命中的是该输入本身而非遮挡层。
+  const overlayMatches = isFileOverlay && (el.contains(hit) || hit.contains(el) || (el.parentElement !== null && hit.parentElement === el.parentElement));
   if (!hit || !(overlayMatches || el.contains(hit) || (hit.contains(el) && getComputedStyle(el).pointerEvents === 'none'))) return 'trigger_occluded';
   const anchor = hit.closest('a[href]');
   const isRealLink = anchor !== null && !/^(?:\\s*javascript:|\\s*#|\\s*$)/i.test(anchor.getAttribute('href') || '');

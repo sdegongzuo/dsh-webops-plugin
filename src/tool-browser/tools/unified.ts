@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { BrowserError } from '../../browser/index.ts'
 import { callerOf, defineTool } from '../tool-runtime.ts'
 import { registerSnapshot, registerScreenshot, NAVIGATE_PREVIEW_OUTLINE_LINES, NAVIGATE_PREVIEW_OUTLINE_CHARS } from './observation.ts'
-import { previewSnapshotOutput } from '../snapshot-output.ts'
+import { previewSnapshotOutput, resolveOutlinePreviewMaxChars } from '../snapshot-output.ts'
 import { registerFind, registerElement } from './discovery.ts'
 import { registerMutations } from './mutations.ts'
 import { registerFiles } from './files.ts'
@@ -260,12 +260,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
       if (chosen.def === snapshot && raw['full'] !== true && raw['read'] === undefined && raw['region'] === undefined && raw['section'] === undefined) {
         const v = value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined
         if (v !== undefined && typeof v['outline'] === 'string' && v['read'] === undefined && Array.isArray(v['refs'])) {
-          const channelRaw = (exec as { maxInlineChars?: unknown }).maxInlineChars
-          const channelBudget = typeof channelRaw === 'number' && Number.isFinite(channelRaw) && channelRaw >= 1_000
-            ? Math.floor(channelRaw) - 500 : undefined
-          const maxChars = channelBudget !== undefined
-            ? Math.min(NAVIGATE_PREVIEW_OUTLINE_CHARS, Math.max(1_000, channelBudget))
-            : NAVIGATE_PREVIEW_OUTLINE_CHARS
+          const maxChars = resolveOutlinePreviewMaxChars(exec, NAVIGATE_PREVIEW_OUTLINE_CHARS)
           return previewSnapshotOutput(v as unknown as Parameters<typeof previewSnapshotOutput>[0], { maxLines: NAVIGATE_PREVIEW_OUTLINE_LINES, maxChars }) as never
         }
       }

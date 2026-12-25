@@ -298,6 +298,74 @@ describe('setPageFiles', () => {
     expect(setFilesTarget).toBe(88)
     expect(listener).toBeUndefined()
   })
+
+  it('setFileInputFiles 返回 dialog_open 时仍清理已挂载的 change 探针监听', async () => {
+    let cleaned = false
+    const released: string[] = []
+    const command: PageFileCommand = {
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Runtime.callFunctionOn') {
+          const fn = String(params?.['functionDeclaration'] ?? '')
+          if (fn.includes('__dshFileTarget')) return { result: { value: { mark: '__dshFileTarget', kind: 'input', multiple: false, hidden: true } } } as T
+          if (fn.includes('addEventListener')) return { result: { objectId: 'probe-leak-check' } } as T
+          if (fn.includes('removeEventListener')) {
+            expect(params?.['arguments']).toEqual([{ objectId: 'probe-leak-check' }])
+            cleaned = true
+            return { result: { value: undefined } } as T
+          }
+          return { result: { objectId: 'input-1' } } as T
+        }
+        if (method === 'DOM.describeNode') return { node: { nodeId: 7, backendNodeId: 42, nodeName: 'INPUT' } } as T
+        if (method === 'DOM.setFileInputFiles') throw new Error('File chooser dialog is already open')
+        throw new Error(`unexpected ${method}`)
+      },
+      async resolveObjectId() { return 'ref-1' },
+      async releaseObject(id) { released.push(id) },
+      mark: () => ({ seq: 3, document: 1 }),
+      entries: () => [],
+      evictedThrough: () => 0,
+      stat: () => ({ isFile: true }),
+    }
+    const result = await setPageFiles(command, { ref: 'e1', files: ['C:\\docs\\a.txt'] })
+    expect(result).toMatchObject({ stage: 'human', reason: 'dialog_open', action_sent: 'unknown' })
+    expect(cleaned).toBe(true)
+    expect(released).toContain('probe-leak-check')
+  })
+
+  it('ref 指向未绑定 input 的空 label 时也回退文件选择框拦截路径', async () => {
+    let listener: ((event: unknown) => void) | undefined
+    const command: PageFileCommand = {
+      onChooser(cb) { listener = cb; return () => { listener = undefined } },
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Page.setInterceptFileChooserDialog') return {} as T
+        if (method === 'Runtime.callFunctionOn') {
+          const fn = String(params?.['functionDeclaration'] ?? '')
+          if (fn.includes('__dshFileTarget')) {
+            if (params?.['objectId'] === 'empty-label') return { result: { value: { mark: '__dshFileTarget', kind: 'label', labeledInputs: 0 } } } as T
+            return { result: { value: { mark: '__dshFileTarget', kind: 'input', multiple: false, hidden: true } } } as T
+          }
+          if (fn.includes('no_unique_file_input')) {
+            listener?.({ backendNodeId: 99 })
+            return { result: { objectId: 'label-input' } } as T
+          }
+          if (fn.includes('addEventListener')) return { result: { objectId: 'probe-lbl' } } as T
+          if (fn.includes('changeCount')) return { result: { value: { count: 1, fired: true, changeCount: 1 } } } as T
+          return { result: { objectId: 'label-input' } } as T
+        }
+        if (method === 'DOM.describeNode') return { node: { nodeId: 12, backendNodeId: 99, nodeName: 'INPUT' } } as T
+        if (method === 'DOM.setFileInputFiles') return {} as T
+        throw new Error(`unexpected ${method}`)
+      },
+      async resolveObjectId() { return 'empty-label' },
+      async releaseObject() { return undefined },
+      mark: () => ({ seq: 1, document: 1 }),
+      entries: () => [],
+      evictedThrough: () => 0,
+      stat: () => ({ isFile: true }),
+    }
+    const result = await setPageFiles(command, { ref: 'e99', files: ['C:\\docs\\a.png'] })
+    expect(result).toMatchObject({ stage: 'set', names: ['a.png'], count: 1, action_sent: 'true' })
+  })
   it('只设置点名的文件控件，不提交，回执不含路径', async () => {
     const fake = page({ kind: 'input', multiple: false, hidden: true })
     const result = await setPageFiles(fake.command, { ref: 'e1', files: ['C:\\docs\\报告.txt'] })
