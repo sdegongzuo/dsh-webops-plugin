@@ -21,18 +21,23 @@ function buildAnnotateProbeExpression(x, y) {
       const t = s.replace(/\\s+/g, ' ').trim();
       return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + '…';
     };
-    const isUnique = (sel) => {
+    const isUniqueIn = (root, sel) => {
       if (!sel) return false;
-      try { return document.querySelectorAll(sel).length === 1; } catch { return false; }
+      try {
+        const queryRoot = root && typeof root.querySelectorAll === 'function' ? root : document;
+        return queryRoot.querySelectorAll(sel).length === 1;
+      } catch { return false; }
     };
     const esc = (v) => {
-      try { return CSS.escape(v); } catch { return String(v).replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'); }
+      try { return CSS.escape(v); } catch { return String(v).replace(/[^a-zA-Z0-9_-]/g, '\\$&'); }
     };
-    const buildSelector = (node) => {
+    const buildLocalSelector = (node) => {
       if (!(node instanceof Element)) return { selector: '', unique: false };
+      const scope = node.getRootNode && node.getRootNode();
+      const unique = (sel) => isUniqueIn(scope, sel);
       if (node.id) {
         const byId = '#' + esc(node.id);
-        if (isUnique(byId)) return { selector: byId, unique: true };
+        if (unique(byId)) return { selector: byId, unique: true };
       }
       const testAttr = node.hasAttribute('data-testid')
         ? 'data-testid'
@@ -41,7 +46,7 @@ function buildAnnotateProbeExpression(x, y) {
       if (testId) {
         const safeTestId = String(testId).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"').replace(/[\\r\\n]+/g, ' ');
         const byTest = node.tagName.toLowerCase() + '[' + testAttr + '="' + safeTestId + '"]';
-        if (isUnique(byTest)) return { selector: byTest, unique: true };
+        if (unique(byTest)) return { selector: byTest, unique: true };
       }
       const parts = [];
       let cur = node;
@@ -52,14 +57,14 @@ function buildAnnotateProbeExpression(x, y) {
           const idSeg = '#' + esc(cur.id);
           parts.unshift(idSeg);
           const candidate = parts.join(' > ');
-          if (isUnique(candidate)) return { selector: candidate, unique: true };
+          if (unique(candidate)) return { selector: candidate, unique: true };
           break;
         }
         const clsList = typeof cur.className === 'string'
           ? cur.className.trim().split(/\\s+/).filter(c => c && c.length <= 36 && !/[:/\\[\\]]/.test(c)).slice(0, 2)
           : [];
         let seg = tag + clsList.map(c => '.' + esc(c)).join('');
-        if (!isUnique(parts.length ? seg + ' > ' + parts.join(' > ') : seg) && cur.parentElement) {
+        if (!unique(parts.length ? seg + ' > ' + parts.join(' > ') : seg) && cur.parentElement) {
           const sibs = Array.from(cur.parentElement.children).filter(s => s.tagName === cur.tagName);
           if (sibs.length > 1) {
             const idx = sibs.indexOf(cur) + 1;
@@ -68,12 +73,25 @@ function buildAnnotateProbeExpression(x, y) {
         }
         parts.unshift(seg);
         const candidate = parts.join(' > ');
-        if (isUnique(candidate)) return { selector: candidate, unique: true };
+        if (unique(candidate)) return { selector: candidate, unique: true };
         cur = cur.parentElement;
         depth += 1;
       }
       const fallback = parts.join(' > ') || node.tagName.toLowerCase();
-      return { selector: fallback, unique: isUnique(fallback) };
+      return { selector: fallback, unique: unique(fallback) };
+    };
+    const buildSelector = (node, shadowDepth = 0) => {
+      if (!(node instanceof Element)) return { selector: '', unique: false };
+      const local = buildLocalSelector(node);
+      const scope = node.getRootNode && node.getRootNode();
+      if (scope && scope.host && shadowDepth < 8) {
+        const host = buildSelector(scope.host, shadowDepth + 1);
+        return {
+          selector: host.selector ? host.selector + ' >> ' + local.selector : local.selector,
+          unique: local.unique && host.unique,
+        };
+      }
+      return local;
     };
     const tag = (el.tagName || '').toLowerCase();
     const inputType = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
@@ -83,12 +101,15 @@ function buildAnnotateProbeExpression(x, y) {
     const inferredRole = tag === 'input' ? (inputRoleMap[inputType] || 'textbox') : (roleMap[tag] || '');
     const role = clean(explicitRole || inferredRole, 32);
     const autoComplete = String((el.getAttribute && el.getAttribute('autocomplete')) || '').toLowerCase();
-    const isSecretAutoComplete = /one-time-code|current-password|new-password|^cc-/i.test(autoComplete);
+    const isSecretAutoComplete = /one-time-code|current-password|new-password|\\bcc-/i.test(autoComplete);
     const isSecretField = inputType === 'password' || inputType === 'hidden' || isSecretAutoComplete;
+    const editableSelector = '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
     const isEditableHost = Boolean(
       el.isContentEditable
-      || (el.closest && el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'))
+      || (el.closest && el.closest(editableSelector))
     );
+    // 父容器包含可编辑子区时，innerText 会带出子编辑区草稿，整段正文都不采集。
+    const containsEditable = Boolean(el.querySelector && el.querySelector(editableSelector));
     const isFormField = tag === 'input' || tag === 'textarea' || tag === 'select' || isEditableHost;
     const root = el.getRootNode && el.getRootNode();
     let kind = 'element';
@@ -100,9 +121,9 @@ function buildAnnotateProbeExpression(x, y) {
     const titleAttr = el.getAttribute && el.getAttribute('title');
     const altAttr = el.getAttribute && el.getAttribute('alt');
     const placeholder = el.getAttribute && el.getAttribute('placeholder');
-    const rawText = (isFormField || isSecretField) ? '' : (el.innerText || el.textContent || '');
+    const rawText = (isFormField || isSecretField || containsEditable) ? '' : (el.innerText || el.textContent || '');
     const name = clean(ariaLabel || altAttr || placeholder || titleAttr || rawText, ${MAX_NAME_LEN});
-    const excerpt = (isFormField || isSecretField) ? '' : clean(rawText, ${MAX_EXCERPT_LEN});
+    const excerpt = (isFormField || isSecretField || containsEditable) ? '' : clean(rawText, ${MAX_EXCERPT_LEN});
     const sel = buildSelector(el);
     return {
       ok: true,

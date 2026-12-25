@@ -7,6 +7,7 @@ const { createAnnotateController, formatBatchForClipboard, redactUrl, redactText
   createAnnotateController: (deps: Record<string, unknown>) => {
     isCapturing: (tabId?: string) => boolean
     toggle: (tabId?: string) => void
+    pause: () => void
     stop: () => void
     reset: () => void
     onBatchAck: (ack: Record<string, unknown>) => void
@@ -18,6 +19,8 @@ const { createAnnotateController, formatBatchForClipboard, redactUrl, redactText
   redactText: (value: string, limit: number) => string
 }
 
+const flush = () => new Promise<void>(resolve => { setTimeout(resolve, 0) })
+
 function makeController(opts: {
   attribution?: { source: string; sessionShort: string }
   hasConnection?: boolean
@@ -28,7 +31,7 @@ function makeController(opts: {
   const copied: string[] = []
   const sent: unknown[] = []
   const tabBarStates: unknown[] = []
-  const sendCommand = vi.fn(async () => ({ result: { value: { ok: true, url: 'https://example.com/a', title: 'Demo', target: { kind: 'element', tag: 'button', selector: '#save', selectorUnique: true, name: 'Save', x: 10, y: 20 } } } }))
+  const sendCommand = vi.fn(async (): Promise<unknown> => ({ result: { value: { ok: true, url: 'https://example.com/a', title: 'Demo', target: { kind: 'element', tag: 'button', selector: '#save', selectorUnique: true, name: 'Save', x: 10, y: 20 } } } }))
   const overlay = {
     startAnnotate: vi.fn((_state: unknown, deliver: (event: Record<string, unknown>) => void) => { overlayEvents.push(deliver) }),
     updateAnnotate: vi.fn(),
@@ -179,6 +182,9 @@ describe('annotate-controller', () => {
     const texts = [
       'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.foo ok',
       'Authorization: Bearer short1 ok',
+      'Authorization: Basic dXNlcjpzZWNyZXRwYXNz ok',
+      'Authorization: Digest username="u", response=deadbeef',
+      'X-Auth: Token tok_123456',
       '{"api_key": "sk-secret-123", "ok": true}',
       `${'x'.repeat(340)} token=secret_tail_abcdef123456`,
     ]
@@ -188,13 +194,109 @@ describe('annotate-controller', () => {
       id: 'b-parity',
       tabId: 't1',
       url: 'https://a.test/#/callback?access_token=tok999',
-      title: 'Parity',
+      title: 'Parity token=titleSecret',
       createdAt: 1,
       items: [
-        { id: '1', url: 'https://a.test/#/callback?access_token=tok999', title: 'Parity', comment: 'c1', createdAt: 1, target: { kind: 'shadow', tag: 'button', selector: '#s', x: 1, y: 2, name: 'Shadow', excerpt: 'Authorization: Bearer short1' } },
+        { id: '1', url: 'https://a.test/#/callback?access_token=tok999', title: 'Parity token=itemTitleSecret', comment: 'c1', createdAt: 1, target: { kind: 'shadow', tag: 'button', selector: '#s[data-x="api_key=selectorSecret"]', x: 1, y: 2, name: 'Shadow Authorization: Basic bmFtZVNlY3JldA==', excerpt: 'Authorization: Bearer short1' } },
         { id: '2', url: 'https://a.test/#/callback?access_token=tok999', title: 'Parity', comment: '', createdAt: 2, target: { kind: 'point', tag: 'body', selector: 'body', x: 3, y: 4 } },
       ],
     }
-    expect(formatBatchForClipboard([...batch.items], batch.url, batch.title)).toBe(formatAnnotationBatch(batch))
+    const clipboard = formatBatchForClipboard([...batch.items], batch.url, batch.title)
+    expect(clipboard).toBe(formatAnnotationBatch(batch))
+    for (const secret of ['titleSecret', 'itemTitleSecret', 'selectorSecret', 'bmFtZVNlY3JldA==']) {
+      expect(clipboard).not.toContain(secret)
+    }
+  })
+
+  it('auto-copies pending batch when ack reports no active consumer', async () => {
+    const f = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    deliver({ type: 'save', item: { id: 'a1', url: 'https://example.com/a?token=secret123', comment: '没有会话也能保留', target: { kind: 'element', tag: 'button', selector: '#save', x: 1, y: 2 } } })
+    deliver({ type: 'submit', mode: 'primary' })
+    const batch = (f.sent[0] as { batch: { id: string } }).batch
+    f.ctrl.onBatchAck({ id: batch.id, ok: false, reason: 'no-consumer' })
+    expect(f.copied).toHaveLength(1)
+    expect(f.copied[0]).toContain('没有会话也能保留')
+    expect(f.copied[0]).not.toContain('secret123')
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(0)
+    expect(f.ctrl.isCapturing()).toBe(false)
+    expect(String(f.ctrl.getTabBarState('t1')['toast'])).toContain('未找到活跃对话')
+
+    const failing = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' }, writeClipboard: () => { throw new Error('clipboard locked') } })
+    failing.ctrl.toggle('t1')
+    await flush()
+    failing.overlayEvents[0]!({ type: 'save', item: { id: 'a2', url: 'https://example.com/a', comment: '保留我', target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 } } })
+    failing.overlayEvents[0]!({ type: 'submit', mode: 'primary' })
+    const failBatch = (failing.sent[0] as { batch: { id: string } }).batch
+    failing.ctrl.onBatchAck({ id: failBatch.id, ok: false, reason: 'no-consumer' })
+    expect(failing.ctrl.getTabBarState('t1')['count']).toBe(1)
+    expect(String(failing.ctrl.getTabBarState('t1')['toast'])).toContain('批注已保留')
+  })
+
+  it('blocks resubmitting a restored merge over 50 items instead of truncating', async () => {
+    const f = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    for (let i = 1; i <= 50; i++) {
+      deliver({ type: 'save', item: { id: `a${i}`, url: 'https://example.com/a', comment: `c${i}`, target: { kind: 'element', tag: 'div', selector: `#d${i}`, x: i, y: i } } })
+    }
+    deliver({ type: 'submit', mode: 'primary' })
+    expect(f.sent).toHaveLength(1)
+    const sentBatch = (f.sent[0] as { batch: { id: string } }).batch
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver2 = f.overlayEvents[1]!
+    deliver2({ type: 'save', item: { id: 'new1', url: 'https://example.com/a', comment: 'new1', target: { kind: 'element', tag: 'div', selector: '#new1', x: 1, y: 1 } } })
+    deliver2({ type: 'save', item: { id: 'new2', url: 'https://example.com/a', comment: 'new2', target: { kind: 'element', tag: 'div', selector: '#new2', x: 2, y: 2 } } })
+    f.ctrl.onBatchAck({ id: sentBatch.id, ok: false, reason: 'timeout' })
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(52)
+    deliver2({ type: 'submit', mode: 'primary' })
+    expect(f.sent).toHaveLength(1)
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(52)
+    expect(String(f.ctrl.getTabBarState('t1')['toast'])).toContain('50')
+  })
+
+  it('refreshes boxes by annotation id when an earlier item is deleted mid-flight', async () => {
+    const f = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    deliver({ type: 'save', item: { id: 'a1', url: 'https://example.com/a?token=abc', comment: 'one', target: { kind: 'element', tag: 'div', selector: '#a', x: 1, y: 2, box: { x: 1, y: 1, width: 10, height: 10 } } } })
+    deliver({ type: 'save', item: { id: 'a2', url: 'https://example.com/a?token=abc', comment: 'two', target: { kind: 'element', tag: 'div', selector: '#b', x: 3, y: 4, box: { x: 2, y: 2, width: 10, height: 10 } } } })
+    f.ctrl.pause()
+    let resolveCommand: ((value: unknown) => void) | undefined
+    f.sendCommand.mockImplementationOnce(() => new Promise((resolve) => { resolveCommand = resolve }))
+    f.ctrl.toggle('t1')
+    await flush()
+    deliver({ type: 'delete', id: 'a1' })
+    resolveCommand?.({ result: { value: [{ x: 1, y: 1, width: 10, height: 10 }, { x: 99, y: 88, width: 20, height: 30 }] } })
+    await flush()
+    await flush()
+    const payload = (f.overlay.startAnnotate as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[0] as { items: { id: string; target: { box?: { x: number } } }[] }
+    expect(payload.items).toHaveLength(1)
+    expect(payload.items[0]?.id).toBe('a2')
+    expect(payload.items[0]?.target.box).toMatchObject({ x: 99, y: 88, width: 20, height: 30 })
+  })
+
+  it('ignores a stale pick result so rapid clicks keep the latest card', async () => {
+    const f = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    let resolveFirst: ((value: unknown) => void) | undefined
+    f.sendCommand
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(async () => ({ result: { value: { ok: true, url: 'https://example.com/b', title: 'B', target: { kind: 'element', tag: 'button', selector: '#b', x: 20, y: 20 } } } }))
+    deliver({ type: 'pick', x: 10, y: 10 })
+    deliver({ type: 'pick', x: 20, y: 20 })
+    await flush()
+    resolveFirst?.({ result: { value: { ok: true, url: 'https://example.com/a', title: 'A', target: { kind: 'element', tag: 'button', selector: '#a', x: 10, y: 10 } } } })
+    await flush()
+    const openCard = f.overlay.openAnnotateCard as unknown as { mock: { calls: [ { target: { x: number } } ][] } }
+    expect(openCard.mock.calls).toHaveLength(1)
+    expect(openCard.mock.calls[0]?.[0].target.x).toBe(20)
   })
 })

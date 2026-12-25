@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BrowserDock } from './BrowserDock.tsx'
 import { BrowserToolRow } from './BrowserToolRow.tsx'
 import { BROWSER_NS, en, zh } from './locales.ts'
-import { BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, RELEASE_ANNOTATIONS, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 import type { QueuedAnnotationBatch } from '../browser-electron/annotation-queue.ts'
 
 export const inject = ['slots', 'locale', 'connection']
@@ -47,20 +47,30 @@ export function apply(ctx: ClientContext): void {
     }
     : undefined
   const pullAnnotations = desktop
-    ? async (sessionId: string | undefined, includeUnowned?: boolean): Promise<readonly QueuedAnnotationBatch[]> => {
+    ? async (sessionId: string | undefined, includeUnowned?: boolean, signal?: AbortSignal, consumerId?: string): Promise<readonly QueuedAnnotationBatch[]> => {
       const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, {
         sessionId: sessionId ?? '',
         ...(includeUnowned === undefined ? {} : { includeUnowned }),
-      })
+        ...(consumerId === undefined ? {} : { consumerId }),
+      }, signal)
       if (!result.ok || !Array.isArray(result.value)) return []
       return result.value as readonly QueuedAnnotationBatch[]
+    }
+    : undefined
+  const releaseAnnotations = desktop
+    ? async (sessionId: string | undefined, includeUnowned?: boolean, consumerId?: string): Promise<void> => {
+      await connection.rpc.call(BROWSER_WINDOW_CHANNEL, RELEASE_ANNOTATIONS, {
+        sessionId: sessionId ?? '',
+        ...(includeUnowned === undefined ? {} : { includeUnowned }),
+        ...(consumerId === undefined ? {} : { consumerId }),
+      })
     }
     : undefined
   ctx.slots.inject('conversation.input.dock', () => {
     const dispose = ctx.slots.register(
       {
         name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS,
-        inject: () => ({ showWindow, pullAnnotations, runCheck: undefined, recoverTab: undefined, pickElement: undefined }),
+        inject: () => ({ showWindow, pullAnnotations, releaseAnnotations, runCheck: undefined, recoverTab: undefined, pickElement: undefined }),
       },
       BrowserDock,
     )

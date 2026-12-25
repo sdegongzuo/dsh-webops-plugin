@@ -4,6 +4,7 @@ import {
   redactSensitiveText,
   redactSensitiveUrl,
   sanitizeAnnotationBatch,
+  sanitizeAnnotationBatchDetailed,
   type AnnotationBatch,
 } from './annotations.ts'
 
@@ -118,5 +119,57 @@ describe('annotations', () => {
     })
     expect(batch?.url).not.toContain('secret1')
     expect(batch?.items[0]?.target.box).toEqual({ x: 1, y: 2, width: 100, height: 40 })
+  })
+
+  it('redacts Basic/Digest/Token authorization schemes without leaking credentials', () => {
+    const basic = redactSensitiveText('Authorization: Basic dXNlcjpzZWNyZXRwYXNz ok')
+    expect(basic).toBe('Authorization: Basic [redacted] ok')
+    expect(basic).not.toContain('dXNlcjpzZWNyZXRwYXNz')
+    const noSpace = redactSensitiveText('authorization:Basic dXNlcjpzZWNyZXRwYXNz')
+    expect(noSpace).not.toContain('dXNlcjpzZWNyZXRwYXNz')
+    const digest = redactSensitiveText('Digest username="u", response=deadbeef token=abc123')
+    expect(digest).not.toContain('deadbeef')
+    expect(digest).not.toContain('abc123')
+    const token = redactSensitiveText('X-Auth: Token tok_123456')
+    expect(token).not.toContain('tok_123456')
+    expect(redactSensitiveText('Authorization: Bearer short1 ok')).toBe('Authorization: Bearer [redacted] ok')
+  })
+
+  it('redacts sensitive title and selector fields in both sanitize and format paths', () => {
+    const batch = sanitizeAnnotationBatch({
+      tabId: 't1',
+      url: 'https://example.com/?token=urlSecret1',
+      title: 'Dashboard token=titleSecret2',
+      items: [{
+        id: 'a1',
+        url: 'https://example.com/?token=urlSecret2',
+        title: 'Item Authorization: Basic aXRlbVNlY3JldA==',
+        comment: 'check',
+        target: { kind: 'element', tag: 'button', selector: '#save[data-key="api_key=selectSecret3"]', x: 1, y: 2, name: 'Name Bearer nameSecret4' },
+      }],
+    })
+    expect(batch).toBeDefined()
+    const serialized = JSON.stringify(batch)
+    for (const secret of ['urlSecret1', 'urlSecret2', 'titleSecret2', 'aXRlbVNlY3JldA==', 'selectSecret3', 'nameSecret4']) {
+      expect(serialized).not.toContain(secret)
+    }
+    const text = formatAnnotationBatch(batch!)
+    for (const secret of ['urlSecret1', 'urlSecret2', 'titleSecret2', 'aXRlbVNlY3JldA==', 'selectSecret3', 'nameSecret4']) {
+      expect(text).not.toContain(secret)
+    }
+  })
+
+  it('rejects batches over 50 items explicitly instead of silently truncating', () => {
+    const items = Array.from({ length: 51 }, (_, i) => ({
+      id: `a${i + 1}`,
+      comment: `c${i + 1}`,
+      target: { kind: 'element', tag: 'div', selector: `#d${i + 1}`, x: i, y: i },
+    }))
+    const raw = { id: 'over-limit', tabId: 't1', url: 'https://example.com', items }
+    expect(sanitizeAnnotationBatchDetailed(raw)).toEqual({ ok: false, reason: 'too-many-items' })
+    expect(sanitizeAnnotationBatch(raw)).toBeUndefined()
+    const atLimit = sanitizeAnnotationBatchDetailed({ ...raw, items: items.slice(0, 50) })
+    expect(atLimit.ok).toBe(true)
+    if (atLimit.ok) expect(atLimit.batch.items).toHaveLength(50)
   })
 })

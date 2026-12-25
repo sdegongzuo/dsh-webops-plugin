@@ -17,8 +17,17 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
   let onAnnotate
   let annotateState
   const safeJson = (value) => JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+  const hideOverlay = () => {
+    if (window.isDestroyed()) return
+    window.setIgnoreMouseEvents(true)
+    window.hide()
+  }
   const refreshControl = () => {
     if (window.isDestroyed()) return
+    if ((typeof parent.isDestroyed === 'function' && parent.isDestroyed()) || !parent.isVisible() || parent.isMinimized()) {
+      hideOverlay()
+      return
+    }
     if (annotating) {
       window.setFocusable(true)
       window.setIgnoreMouseEvents(false)
@@ -30,8 +39,7 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       return
     }
     if (!picking && (controlTab === undefined || !parent.isVisible() || parent.isMinimized())) {
-      window.setIgnoreMouseEvents(true)
-      window.hide()
+      hideOverlay()
       return
     }
     window.setIgnoreMouseEvents(false)
@@ -52,6 +60,7 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
     if (window.isDestroyed() || parent.isDestroyed()) return
     if (!parent.isVisible() || parent.isMinimized()) {
       clear()
+      hideOverlay()
       return
     }
     const bounds = parent.getContentBounds()
@@ -85,7 +94,12 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
   void window.loadFile(file).catch(() => clear())
   for (const event of ['move', 'resize']) parent.on(event, layout)
   for (const event of ['restore', 'show']) parent.on(event, refreshControl)
-  for (const event of ['blur', 'hide', 'minimize']) parent.on(event, clear)
+  parent.on('blur', clear)
+  const hideOnBackground = () => {
+    clear()
+    hideOverlay()
+  }
+  for (const event of ['hide', 'minimize']) parent.on(event, hideOnBackground)
   parent.on('focus', refreshControl)
   parent.on('closed', () => { clearTimeout(timer); if (!window.isDestroyed()) window.destroy() })
   return {

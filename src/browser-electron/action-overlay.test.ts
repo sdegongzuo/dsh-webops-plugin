@@ -10,6 +10,7 @@ describe('独立操作效果层', () => {
     let visible = false
     let focused = true
     let parentVisible = true
+    let minimized = false
     let ignored = false
     let focusable = true
     let failScripts = false
@@ -37,13 +38,14 @@ describe('独立操作效果层', () => {
     }
     const parent = {
       on: (event: string, handler: () => void) => handlers.set(event, handler),
-      isDestroyed: () => false, isVisible: () => parentVisible, isMinimized: () => false,
+      isDestroyed: () => false, isVisible: () => parentVisible, isMinimized: () => minimized,
       isFocused: () => focused,
       getContentBounds: () => ({ x: 20, y: 30, width: 800, height: 676 }),
     }
     const overlay = createActionOverlay(Window, parent, '效果.html', 76)
     return { overlay, handlers, scripts, failScripts: () => { failScripts = true }, blur: () => { focused = false },
       show: (value: boolean) => { parentVisible = value; handlers.get(value ? 'show' : 'hide')?.() },
+      setMinimized: (value: boolean) => { minimized = value },
       state: () => ({ visible, ignored, focusable, bounds }),
       emitConsole: (message: string) => consoleHandler?.({}, 0, message),
     }
@@ -152,5 +154,29 @@ describe('独立操作效果层', () => {
     expect(pickEvents).toHaveLength(1)
     f.emitConsole('dsh-ann:{"type":"pick","x":3,"y":4}')
     expect(annEvents).toEqual([{ type: 'pick', x: 3, y: 4 }])
+  })
+
+  it('批注态下 blur 不隐藏，hide/minimize 无条件隐藏并在恢复可见后重新显示', () => {
+    const f = fixture()
+    const events: unknown[] = []
+    f.overlay.startAnnotate({ delivery: 'composer', url: 'https://a.test', items: [] }, (event: unknown) => { events.push(event) })
+    expect(f.state().visible).toBe(true)
+    f.blur()
+    f.handlers.get('blur')?.()
+    expect(f.state().visible).toBe(true)
+    f.show(false)
+    expect(f.state().visible).toBe(false)
+    f.show(true)
+    expect(f.state().visible).toBe(true)
+    f.setMinimized(true)
+    f.handlers.get('minimize')?.()
+    expect(f.state().visible).toBe(false)
+    f.handlers.get('restore')?.()
+    expect(f.state().visible).toBe(false)
+    f.setMinimized(false)
+    f.handlers.get('restore')?.()
+    expect(f.state().visible).toBe(true)
+    f.emitConsole('dsh-ann:{"type":"pick","x":7,"y":8}')
+    expect(events).toEqual([{ type: 'pick', x: 7, y: 8 }])
   })
 })

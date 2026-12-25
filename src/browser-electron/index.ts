@@ -8,9 +8,9 @@ import { DEFAULT_BRIDGE_COMMAND_TIMEOUT_MS, DEFAULT_BRIDGE_HANDSHAKE_TIMEOUT_MS 
 import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
-import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, PULL_ANNOTATIONS, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, PULL_ANNOTATIONS, RELEASE_ANNOTATIONS, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 import { dispatchGatewayElicitationAction, dispatchGatewayToggle, setGatewayWindowChannel } from './gateway-channel.ts'
-import { formatAnnotationBatch, sanitizeAnnotationBatch } from '../browser/annotations.ts'
+import { formatAnnotationBatch, sanitizeAnnotationBatchDetailed } from '../browser/annotations.ts'
 import { AnnotationQueue, isExternalMcpOwner } from './annotation-queue.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
@@ -86,11 +86,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       const rawId = raw !== null && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as Record<string, unknown>)['id'] === 'string'
         ? String((raw as Record<string, unknown>)['id'])
         : ''
-      const batch = sanitizeAnnotationBatch(raw)
-      if (batch === undefined) {
-        if (rawId !== '') transport.ackAnnotationBatch(rawId, false, 'invalid')
+      const sanitized = sanitizeAnnotationBatchDetailed(raw)
+      if (!sanitized.ok) {
+        if (rawId !== '') transport.ackAnnotationBatch(rawId, false, sanitized.reason)
         return
       }
+      const batch = sanitized.batch
       const ownership = ctx.browser.ownershipSnapshot().find(item => item.providerId === PROVIDER_ID && item.targetId === batch.tabId)
       const ownerId = ownership?.ownerId
       // 外部 MCP 标签严格走 A1 复制模式，绝不向任意 DSH 内部会话草稿投递。
@@ -103,7 +104,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         transport.ackAnnotationBatch(batch.id, false, 'empty')
         return
       }
-      const enqueued = annotationQueue.enqueue(ownerId, {
+      const result = annotationQueue.tryEnqueue(ownerId, {
         id: batch.id,
         tabId: batch.tabId,
         text,
@@ -111,7 +112,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         url: batch.url,
         createdAt: batch.createdAt,
       })
-      transport.ackAnnotationBatch(batch.id, enqueued, enqueued ? undefined : 'duplicate')
+      if (result === 'ok') transport.ackAnnotationBatch(batch.id, true)
+      else transport.ackAnnotationBatch(batch.id, false, result)
     })
   }
   const provider = new ElectronBrowserProvider(
@@ -136,10 +138,25 @@ export function apply(ctx: Context, config: Config = {}): void {
           const rawSessionId = typeof rec?.['sessionId'] === 'string' ? rec['sessionId'].trim() : ''
           const sessionId = rawSessionId !== '' ? rawSessionId : undefined
           const includeUnowned = typeof rec?.['includeUnowned'] === 'boolean' ? rec['includeUnowned'] : undefined
+          const consumerId = typeof rec?.['consumerId'] === 'string' ? rec['consumerId'] : undefined
+          const value = await annotationQueue.pull(sessionId, includeUnowned, { signal, consumerId })
           return {
             ok: true,
-            value: annotationQueue.drain(sessionId, includeUnowned === undefined ? undefined : { includeUnowned }),
+            value,
           }
+        }
+        if (method === RELEASE_ANNOTATIONS) {
+          if (peer.principal.kind !== 'owner') {
+            return { ok: false, error: { code: 'webops/invalid-window-request', message: '无权执行或请求无效', details: {} } }
+          }
+          const rec = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+            ? payload as Record<string, unknown>
+            : undefined
+          const rawSessionId = typeof rec?.['sessionId'] === 'string' ? rec['sessionId'].trim() : ''
+          const sessionId = rawSessionId !== '' ? rawSessionId : undefined
+          const includeUnowned = typeof rec?.['includeUnowned'] === 'boolean' ? rec['includeUnowned'] : undefined
+          const consumerId = typeof rec?.['consumerId'] === 'string' ? rec['consumerId'] : undefined
+          return { ok: true, value: { released: annotationQueue.release(sessionId, includeUnowned, consumerId) } }
         }
         const allowed = method === SHOW_BROWSER_WINDOW || method === DIAGNOSE_BROWSER || method === RECOVER_BROWSER || method === PICK_ELEMENT
         if (peer.principal.kind !== 'owner' || payload !== null || !allowed) {

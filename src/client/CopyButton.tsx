@@ -28,10 +28,11 @@ export interface CopyButtonProps {
   readonly text: () => string
   readonly title?: string | undefined
   readonly style?: CSSProperties | undefined
+  readonly onCopied?: (() => void) | undefined
 }
 
 export function CopyButton(props: CopyButtonProps): ReactNode {
-  const { label, copiedLabel, failedLabel, text, title, style } = props
+  const { label, copiedLabel, failedLabel, text, title, style, onCopied } = props
   const [state, setState] = useState<CopyState>('idle')
   const [busy, setBusy] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -81,7 +82,11 @@ export function CopyButton(props: CopyButtonProps): ReactNode {
     }
 
     void copyText(report)
-      .then((ok) => settle(id, ok && !isDocumentFocusLost()))
+      .then((ok) => {
+        const copied = ok && !isDocumentFocusLost()
+        settle(id, copied)
+        if (copied) onCopied?.()
+      })
       .catch(() => settle(id, false))
   }
 

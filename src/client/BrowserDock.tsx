@@ -21,7 +21,8 @@ import type { QueuedAnnotationBatch } from '../browser-electron/annotation-queue
 
 export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
   readonly showWindow: (() => Promise<void>) | undefined
-  readonly pullAnnotations?: ((sessionId: string | undefined, includeUnowned?: boolean) => Promise<readonly QueuedAnnotationBatch[]>) | undefined
+  readonly pullAnnotations?: ((sessionId: string | undefined, includeUnowned?: boolean, signal?: AbortSignal, consumerId?: string) => Promise<readonly QueuedAnnotationBatch[]>) | undefined
+  readonly releaseAnnotations?: ((sessionId: string | undefined, includeUnowned?: boolean, consumerId?: string) => Promise<void>) | undefined
   readonly runCheck: (() => Promise<RuntimeCheckReport>) | undefined
   readonly recoverTab: (() => Promise<{ kept: number; opened: string }>) | undefined
   readonly pickElement: (() => Promise<PickResolution>) | undefined
@@ -48,6 +49,30 @@ function clearPendingAnnotations(sessionId: string | undefined): void {
   pendingAnnotationsBySession.delete(pendingBucketKey(sessionId))
 }
 
+export function draftDetectLength(draft: string, occurrences: unknown): number {
+  if (typeof draft !== 'string') return 0
+  let length = draft.length
+  if (Array.isArray(occurrences)) {
+    for (const occurrence of occurrences) {
+      if (occurrence === null || typeof occurrence !== 'object') continue
+      const item = occurrence as { length?: unknown; offset?: unknown }
+      if (typeof item.length !== 'number' || !Number.isFinite(item.length) || item.length < 1) continue
+      if (item.offset !== undefined) {
+        if (typeof item.offset !== 'number' || !Number.isFinite(item.offset) || item.offset < 0 || item.offset + item.length > draft.length) continue
+      }
+      // 引用 chip 在 detect 坐标中占一个原子位，clipboardText 里展开为完整文本。
+      length -= item.length - 1
+    }
+  }
+  return Math.max(0, length)
+}
+
+export function shouldIncludeUnowned(sessionId: string | undefined, subagent: unknown, embedded: boolean): boolean {
+  if (typeof sessionId !== 'string' || sessionId.trim() === '') return false
+  if (subagent !== null && subagent !== undefined) return false
+  return !embedded
+}
+
 export function insertAnnotationText(
   actions: {
     captureInsertion?: () => unknown
@@ -56,6 +81,7 @@ export function insertAnnotationText(
   } | undefined,
   existingDraft: string,
   incomingText: string,
+  detectLength?: number,
 ): boolean {
   const payload = incomingText.trim()
   if (actions === undefined || payload === '') return false
@@ -70,9 +96,14 @@ export function insertAnnotationText(
       }
       const prefix = hasDraft ? '\n\n' : ''
       if (hasDraft && rawSpan.end < existingDraft.length) {
-        // 光标位于句中时优先尝试无损追加到文末；若因引用 chip 导致 clipboardText 比 detectLength 长而越界，再按折叠光标原地安全插入。
-        const endSpan = { start: existingDraft.length, end: existingDraft.length, draftRev: rawSpan.draftRev }
-        if (actions.insertText(`${prefix}${payload}`, endSpan)) return true
+        // 光标位于句中时优先尝试无损追加到文末；引用 chip 的 detect 长度短于 clipboardText，需用调用方传入的 detect 坐标。
+        const end = typeof detectLength === 'number' && Number.isFinite(detectLength) && detectLength >= 0
+          ? Math.min(existingDraft.length, Math.round(detectLength))
+          : existingDraft.length
+        if (end > rawSpan.end) {
+          const endSpan = { start: end, end, draftRev: rawSpan.draftRev }
+          if (actions.insertText(`${prefix}${payload}`, endSpan)) return true
+        }
         return actions.insertText(`${prefix}${payload}`, rawSpan)
       }
       return actions.insertText(`${prefix}${payload}`, rawSpan)
@@ -154,7 +185,7 @@ function Chevron({ open }: { readonly open: boolean }): ReactNode {
 }
 
 export function BrowserDock(props: BrowserDockProps) {
-  const { useChat, useTrajectory, t, showWindow, pullAnnotations, runCheck, recoverTab, pickElement, inputActions, session, input } = props
+  const { useChat, useTrajectory, t, showWindow, pullAnnotations, releaseAnnotations, runCheck, recoverTab, pickElement, inputActions, session, input } = props
   const calls = useBrowserCalls(useTrajectory, useChat)
   const observation = observeBrowser(calls)
   const state = observation.running ? 'running' : observation.failures > 0 ? 'error' : 'idle'
@@ -169,6 +200,7 @@ export function BrowserDock(props: BrowserDockProps) {
   const [annotationNote, setAnnotationNote] = useState<string | undefined>(undefined)
   const [pendingAnnotations, setPendingAnnotations] = useState<readonly QueuedAnnotationBatch[]>([])
   const dockRootRef = useRef<HTMLDivElement | null>(null)
+  const noteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [recoverRequest, setRecoverRequest] = useState<'idle' | 'running' | 'failed'>('idle')
   const [pickRequest, setPickRequest] = useState<'idle' | 'running' | 'failed'>('idle')
   const sessionId = typeof session?.sessionId === 'string' && session.sessionId.trim() !== ''
@@ -178,11 +210,12 @@ export function BrowserDock(props: BrowserDockProps) {
   draftTextRef.current = typeof input?.draft === 'string'
     ? input.draft
     : ''
+  const draftDetectLengthRef = useRef(0)
+  draftDetectLengthRef.current = draftDetectLength(draftTextRef.current, input?.occurrences)
   const inputActionsRef = useRef(inputActions)
   inputActionsRef.current = inputActions
   function tryApplyAnnotations(
     batches: readonly QueuedAnnotationBatch[],
-    clearTimerRef: { current: ReturnType<typeof setTimeout> | undefined } | undefined,
     isActive: () => boolean,
   ): boolean {
     const combined = batches.map(b => b.text).filter(s => s.trim() !== '').join('\n\n')
@@ -192,16 +225,18 @@ export function BrowserDock(props: BrowserDockProps) {
       inputActionsRef.current as unknown as Parameters<typeof insertAnnotationText>[0],
       draftTextRef.current,
       combined,
+      draftDetectLengthRef.current,
     )
     if (inserted) {
       clearPendingAnnotations(sessionId)
       if (isActive()) {
         setPendingAnnotations([])
         setAnnotationNote(t('annotationsInserted').replace('{count}', String(total)))
-        if (clearTimerRef) {
-          if (clearTimerRef.current !== undefined) clearTimeout(clearTimerRef.current)
-          clearTimerRef.current = setTimeout(() => { if (isActive()) setAnnotationNote(undefined) }, 4000)
-        }
+        if (noteTimerRef.current !== undefined) clearTimeout(noteTimerRef.current)
+        noteTimerRef.current = setTimeout(() => {
+          noteTimerRef.current = undefined
+          if (isActive()) setAnnotationNote(undefined)
+        }, 4000)
       }
       return true
     }
@@ -218,18 +253,42 @@ export function BrowserDock(props: BrowserDockProps) {
     if (pullAnnotations === undefined) return
     let active = true
     let inflight = false
-    const clearTimerRef: { current: ReturnType<typeof setTimeout> | undefined } = { current: undefined }
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const consumerId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `ann-${Date.now()}-${Math.random().toString(36).slice(2)}`
     const isVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
       const el = dockRootRef.current
       if (el !== null && typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false
       return true
     }
+    const canIncludeUnowned = () => {
+      const el = dockRootRef.current
+      const embedded = el !== null && typeof el.closest === 'function'
+        && el.closest('[data-conversation-variant="embedded"]') !== null
+      return shouldIncludeUnowned(sessionId, session?.subagent ?? null, embedded)
+    }
+    const release = () => {
+      if (releaseAnnotations === undefined) return
+      try {
+        void releaseAnnotations(sessionId, canIncludeUnowned(), consumerId).catch(() => {})
+      } catch {}
+    }
+    const schedule = (delay: number) => {
+      if (!active) return
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        void poll()
+      }, delay)
+    }
     const poll = async () => {
       if (!active || inflight || !isVisible()) return
       inflight = true
+      const started = Date.now()
       try {
-        const fetched = await pullAnnotations(sessionId, Boolean(sessionId))
+        const fetched = await pullAnnotations(sessionId, canIncludeUnowned(), undefined, consumerId)
         if (fetched.length === 0) return
         if (!active) {
           // 卸载或切会话时服务端已完成 drain，必须缓存到模块队列，避免永久丢失。
@@ -237,23 +296,50 @@ export function BrowserDock(props: BrowserDockProps) {
           return
         }
         const merged = storePendingAnnotations(sessionId, fetched)
-        tryApplyAnnotations(merged, clearTimerRef, () => active)
+        tryApplyAnnotations(merged, () => active)
       } catch {} finally {
         inflight = false
+        if (active && isVisible()) {
+          // 正常长轮询挂起约 25s；快速返回或异常时退避，避免空转。
+          schedule(Date.now() - started < 250 ? 1200 : 0)
+        }
       }
     }
-    const onVisibility = () => { if (isVisible()) void poll() }
-    const timer = setInterval(() => { void poll() }, 1200)
+    const onVisibility = () => {
+      if (isVisible()) {
+        if (!inflight) {
+          if (retryTimer !== undefined) {
+            clearTimeout(retryTimer)
+            retryTimer = undefined
+          }
+          void poll()
+        }
+        return
+      }
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer)
+        retryTimer = undefined
+      }
+      // 桌面协议层不保证把 fetch abort 传到宿主；只靠 abort 会让旧等待者继续吞批次。显式释放消费令牌。
+      release()
+    }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
-    if (cached.length > 0) tryApplyAnnotations(cached, clearTimerRef, () => active)
+    if (cached.length > 0) tryApplyAnnotations(cached, () => active)
     void poll()
     return () => {
       active = false
-      clearInterval(timer)
+      release()
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer)
+        retryTimer = undefined
+      }
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
-      if (clearTimerRef.current !== undefined) clearTimeout(clearTimerRef.current)
+      if (noteTimerRef.current !== undefined) {
+        clearTimeout(noteTimerRef.current)
+        noteTimerRef.current = undefined
+      }
     }
-  }, [pullAnnotations, sessionId, t])
+  }, [pullAnnotations, releaseAnnotations, sessionId, session?.subagent, t])
   async function runRecover() {
     if (recoverTab === undefined || recoverRequest === 'running') return
     setRecoverRequest('running')
@@ -465,7 +551,7 @@ export function BrowserDock(props: BrowserDockProps) {
                 <button
                   type="button"
                   data-dsh-browser-annotation-retry=""
-                  onClick={() => { tryApplyAnnotations(pendingAnnotations, undefined, () => true) }}
+                  onClick={() => { tryApplyAnnotations(pendingAnnotations, () => true) }}
                   style={{
                     flexShrink: 0, whiteSpace: 'nowrap', padding: '0 6px',
                     border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6,
@@ -479,6 +565,11 @@ export function BrowserDock(props: BrowserDockProps) {
                   copiedLabel={t('copied')}
                   failedLabel={t('copyError')}
                   text={() => pendingAnnotations.map(b => b.text).filter(s => s.trim() !== '').join('\n\n')}
+                  onCopied={() => {
+                    clearPendingAnnotations(sessionId)
+                    setPendingAnnotations([])
+                    setAnnotationNote(undefined)
+                  }}
                 />
               </>
             )}

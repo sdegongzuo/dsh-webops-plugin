@@ -9,6 +9,7 @@ const outDir = resolve(at === -1 ? join(ROOT, 'lib') : process.argv[at + 1])
 
 // host.cjs 是被 spawn 的 Electron 入口，必须与 index.js 同目录输出；运行时资产漏登记会由 index.test.ts 守住。
 const ASSETS = [
+  ['src/browser/annotations-core.cjs', 'lib/browser/annotations-core.cjs'],
   ['src/browser-electron/action-overlay.cjs', 'lib/browser-electron/action-overlay.cjs'],
   ['src/browser-electron/action-overlay.html', 'lib/browser-electron/action-overlay.html'],
   ['src/browser-electron/child-environment.cjs', 'lib/browser-electron/child-environment.cjs'],

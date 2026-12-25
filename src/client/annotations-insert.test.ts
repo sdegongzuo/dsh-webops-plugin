@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { insertAnnotationText } from './BrowserDock.tsx'
+import { draftDetectLength, insertAnnotationText, shouldIncludeUnowned } from './BrowserDock.tsx'
 
 describe('insertAnnotationText', () => {
   it('prefers revision-guarded insertText over setDraft', () => {
@@ -48,5 +48,26 @@ describe('insertAnnotationText', () => {
     const setDraft = vi.fn()
     expect(insertAnnotationText({ setDraft }, 'x', '   ')).toBe(false)
     expect(setDraft).not.toHaveBeenCalled()
+  })
+
+  it('appends at the real detect end for drafts containing reference chips', () => {
+    const draft = '@file.ts 你好'
+    const occurrences = [{ offset: 0, length: 8 }]
+    expect(draftDetectLength(draft, occurrences)).toBe(4)
+    expect(draftDetectLength('plain', [])).toBe(5)
+    expect(draftDetectLength(draft, [{ offset: 0, length: 999 }])).toBe(11)
+    const midCaret = vi.fn(() => ({ start: 3, end: 3, draftRev: 5 }))
+    const insertText = vi.fn((_text: string, span: unknown) => (span as { end: number }).end === 4)
+    expect(insertAnnotationText({ captureInsertion: midCaret, insertText }, draft, '批注文本', 4)).toBe(true)
+    expect(insertText).toHaveBeenCalledTimes(1)
+    expect(insertText).toHaveBeenCalledWith('\n\n批注文本', { start: 4, end: 4, draftRev: 5 })
+  })
+
+  it('only lets the main non-embedded dock consume unowned annotations', () => {
+    expect(shouldIncludeUnowned(undefined, null, false)).toBe(false)
+    expect(shouldIncludeUnowned('   ', null, false)).toBe(false)
+    expect(shouldIncludeUnowned('session-main', null, false)).toBe(true)
+    expect(shouldIncludeUnowned('subagent-1', { address: {} }, false)).toBe(false)
+    expect(shouldIncludeUnowned('session-main', null, true)).toBe(false)
   })
 })
