@@ -929,12 +929,32 @@ export class PageObservation {
         ...datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
       }
     }
-    if (candidates.size === 0) {
-      const datetimeByBackendId = await this.resolveDatetimeMap(session, signal)
-      return datetimeByBackendId !== undefined ? { datetimeByBackendId } : {}
-    }
     try {
       const options = { signal, timeoutMs: this.config.commandTimeoutMs }
+      if (candidates.size === 0) {
+        if (reuse !== undefined) return {}
+        const captured = await session.connection.send<CaptureSnapshotResult>(
+          'DOMSnapshot.captureSnapshot',
+          { computedStyles: [...EDITABLE_COMPUTED_STYLES] },
+          options,
+        )
+        const datetimes = collectDatetimeByBackendId(captured)
+        const cursorPos = EDITABLE_COMPUTED_STYLES.indexOf('cursor')
+        const strings = captured.strings ?? []
+        const hasPointer = cursorPos >= 0 && (captured.documents ?? []).some(doc =>
+          (doc.layout?.styles ?? []).some(row => strings[row[cursorPos] ?? -1]?.toLowerCase() === 'pointer'),
+        )
+        if (!hasPointer) {
+          return datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {}
+        }
+        // 仅当页面实际存在 cursor:pointer 节点时才读取视口缩放并运行隐式可点击识别，避免纯文本页多余往返。
+        const metrics = await session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, options)
+        const clickables = classifyImplicitClickableNodes(captured, layoutScaleFromMetrics(metrics))
+        return {
+          ...clickables.size > 0 ? { implicitClickableIds: clickables } : {},
+          ...datetimes.size > 0 ? { datetimeByBackendId: datetimes } : {},
+        }
+      }
       const [metrics, captured] = await Promise.all([
         session.connection.send<LayoutMetricsResult>('Page.getLayoutMetrics', {}, options),
         session.connection.send<CaptureSnapshotResult>(

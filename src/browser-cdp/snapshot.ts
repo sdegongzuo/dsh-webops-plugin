@@ -459,7 +459,7 @@ export function countReferenceableRows(
       && !insideEditable
       && !insideActionable
       && !NON_HOST_TEXT_ROLES.has(role)
-      && TRANSPARENT_ROLES.has(role)
+      && (TRANSPARENT_ROLES.has(role) || role === 'listitem')
       && typeof node.backendDOMNodeId === 'number'
       && implicitClickableIds?.has(node.backendDOMNodeId) === true
       && (name.length > 0 || collectSubtreeText(node, byId, limits.maxTextLength * 2).length > 0)
@@ -567,7 +567,7 @@ export function buildOutline(
       && !insideEditable
       && !insideActionable
       && !NON_HOST_TEXT_ROLES.has(role)
-      && TRANSPARENT_ROLES.has(role)
+      && (TRANSPARENT_ROLES.has(role) || role === 'listitem')
       && typeof node.backendDOMNodeId === 'number'
       && implicitClickableIds?.has(node.backendDOMNodeId) === true
       ? (raw.length > 0 ? normalizeText(raw) : collectSubtreeText(node, byId, limits.maxTextLength * 2))

@@ -105,6 +105,24 @@ describe('buildOutline', () => {
     expect(outline.lines.map(line => line.text)).toEqual(['button "加入购物车"'])
   })
 
+  it('将 implicitClickableIds 命中的图库卡片 listitem 提升为可点 button', () => {
+    const tree: AxNode[] = [
+      node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['list'] }),
+      node({ nodeId: 'list', role: { value: 'list' }, childIds: ['item1', 'item2'] }),
+      node({ nodeId: 'item1', role: { value: 'listitem' }, backendDOMNodeId: 401, childIds: ['t1'] }),
+      node({ nodeId: 't1', role: { value: 'StaticText' }, name: { value: '图库素材 1' } }),
+      node({ nodeId: 'item2', role: { value: 'listitem' }, backendDOMNodeId: 402, childIds: ['t2'] }),
+      node({ nodeId: 't2', role: { value: 'StaticText' }, name: { value: '图库素材 2' } }),
+    ]
+    const options = { implicitClickableIds: new Set([401]) }
+    const outline = buildOutline(tree, DEFAULT_SNAPSHOT_LIMITS, options)
+    expect(outline.rows).toEqual([
+      { role: 'button', name: '图库素材 1', backendNodeId: 401, ancestorPath: 'list' },
+    ])
+    expect(countReferenceableRows(tree, DEFAULT_SNAPSHOT_LIMITS, options)).toBe(1)
+    expect(outline.lines.map(line => line.text)).toContain('button "图库素材 1"')
+  })
+
   it('合并同父节点连续碎片化 StaticText 并过滤纯零宽字符噪声', () => {
     const tree: AxNode[] = [
       node({ nodeId: 'root', role: { value: 'RootWebArea' }, childIds: ['card', 'link1', 'after'] }),
