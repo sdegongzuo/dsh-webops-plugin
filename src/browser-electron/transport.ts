@@ -28,6 +28,7 @@ export class ElectronWindowTransport implements CdpTransport {
   private readonly bridgeCloseListeners = new Set<() => void>()
   private readonly elicitationActionListeners = new Set<(action: GatewayElicitationAction) => void>()
   private readonly gatewayToggleListeners = new Set<(enabled: boolean) => void>()
+  private readonly annotationBatchListeners = new Set<(batch: unknown) => void>()
   private readonly commandTimeoutMs: number
   private readonly keepAlive: boolean
   private readonly startBridge: () => Promise<TabHostChannel>
@@ -204,6 +205,16 @@ export class ElectronWindowTransport implements CdpTransport {
     return () => { this.gatewayToggleListeners.delete(listener) }
   }
 
+  async onAnnotationBatch(listener: (batch: unknown) => void): Promise<() => void> {
+    this.annotationBatchListeners.add(listener)
+    const pending = this.bridge
+    if (pending !== undefined) {
+      const bridge = await pending.catch(() => undefined)
+      if (bridge !== undefined && !bridge.isClosed) bridge.onAnnotationBatch?.(listener)
+    }
+    return () => { this.annotationBatchListeners.delete(listener) }
+  }
+
   async showElicitation(prompt: GatewayElicitationPrompt): Promise<void> {
     const bridge = await this.requireBridge()
     await bridge.showElicitation?.(prompt)
@@ -301,6 +312,7 @@ export class ElectronWindowTransport implements CdpTransport {
       if (this.lastGatewayState !== undefined) bridge.pushGatewayState?.(this.lastGatewayState)
       for (const listener of [...this.elicitationActionListeners]) bridge.onElicitationAction?.(listener)
       for (const listener of [...this.gatewayToggleListeners]) bridge.onGatewayToggle?.(listener)
+      for (const listener of [...this.annotationBatchListeners]) bridge.onAnnotationBatch?.(listener)
       bridge.onClose(() => {
         if (this.bridge === started) {
           this.bridge = undefined

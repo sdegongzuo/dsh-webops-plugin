@@ -1,0 +1,158 @@
+const MAX_NAME_LEN = 80
+const MAX_EXCERPT_LEN = 180
+
+/** 生成在页面内只读解析目标元素的表达式；不改 DOM、不读取 input/textarea 的 value。 */
+function buildAnnotateProbeExpression(x, y) {
+  return `(() => {
+    const px = ${JSON.stringify(x)};
+    const py = ${JSON.stringify(y)};
+    const el = document.elementFromPoint(px, py);
+    if (!el) return { ok: false, reason: 'miss' };
+    const clean = (s, max) => {
+      if (typeof s !== 'string') return '';
+      const t = s.replace(/\\s+/g, ' ').trim();
+      return t.length <= max ? t : t.slice(0, max - 1).trimEnd() + '…';
+    };
+    const isUnique = (sel) => {
+      if (!sel) return false;
+      try { return document.querySelectorAll(sel).length === 1; } catch { return false; }
+    };
+    const esc = (v) => {
+      try { return CSS.escape(v); } catch { return String(v).replace(/[^a-zA-Z0-9_-]/g, '\\\\$&'); }
+    };
+    const buildSelector = (node) => {
+      if (!(node instanceof Element)) return { selector: '', unique: false };
+      if (node.id) {
+        const byId = '#' + esc(node.id);
+        if (isUnique(byId)) return { selector: byId, unique: true };
+      }
+      const testId = node.getAttribute('data-testid') || node.getAttribute('data-test-id');
+      if (testId) {
+        const byTest = node.tagName.toLowerCase() + '[data-testid="' + testId.replace(/"/g, '\\\\"') + '"]';
+        if (isUnique(byTest)) return { selector: byTest, unique: true };
+      }
+      const parts = [];
+      let cur = node;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && cur !== document.documentElement && depth < 6) {
+        const tag = cur.tagName.toLowerCase();
+        if (cur.id) {
+          const idSeg = '#' + esc(cur.id);
+          parts.unshift(idSeg);
+          const candidate = parts.join(' > ');
+          if (isUnique(candidate)) return { selector: candidate, unique: true };
+          break;
+        }
+        const clsList = typeof cur.className === 'string'
+          ? cur.className.trim().split(/\\s+/).filter(c => c && c.length <= 36 && !/[:/\\[\\]]/.test(c)).slice(0, 2)
+          : [];
+        let seg = tag + clsList.map(c => '.' + esc(c)).join('');
+        if (!isUnique(parts.length ? seg + ' > ' + parts.join(' > ') : seg) && cur.parentElement) {
+          const sibs = Array.from(cur.parentElement.children).filter(s => s.tagName === cur.tagName);
+          if (sibs.length > 1) {
+            const idx = sibs.indexOf(cur) + 1;
+            seg += ':nth-of-type(' + idx + ')';
+          }
+        }
+        parts.unshift(seg);
+        const candidate = parts.join(' > ');
+        if (isUnique(candidate)) return { selector: candidate, unique: true };
+        cur = cur.parentElement;
+        depth += 1;
+      }
+      const fallback = parts.join(' > ') || node.tagName.toLowerCase();
+      return { selector: fallback, unique: isUnique(fallback) };
+    };
+    const tag = (el.tagName || '').toLowerCase();
+    const roleMap = { a: 'link', button: 'button', img: 'img', input: 'textbox', textarea: 'textbox', select: 'combobox', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading' };
+    const explicitRole = el.getAttribute && el.getAttribute('role');
+    const role = clean(explicitRole || roleMap[tag] || '', 32);
+    const inputType = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
+    const isSecretField = inputType === 'password' || inputType === 'hidden';
+    const isFormField = tag === 'input' || tag === 'textarea' || tag === 'select';
+    const root = el.getRootNode && el.getRootNode();
+    let kind = 'element';
+    if (tag === 'iframe' || tag === 'frame') kind = 'iframe';
+    else if (tag === 'canvas') kind = 'canvas';
+    else if (root && root.host) kind = 'shadow';
+    const rect = el.getBoundingClientRect();
+    const ariaLabel = el.getAttribute && el.getAttribute('aria-label');
+    const titleAttr = el.getAttribute && el.getAttribute('title');
+    const altAttr = el.getAttribute && el.getAttribute('alt');
+    const placeholder = el.getAttribute && el.getAttribute('placeholder');
+    const rawText = (isFormField || isSecretField) ? '' : (el.innerText || el.textContent || '');
+    const name = clean(ariaLabel || altAttr || placeholder || titleAttr || rawText, ${MAX_NAME_LEN});
+    const excerpt = (isFormField || isSecretField) ? '' : clean(rawText, ${MAX_EXCERPT_LEN});
+    const sel = buildSelector(el);
+    return {
+      ok: true,
+      url: location.href,
+      title: document.title || '',
+      target: {
+        kind,
+        tag,
+        selector: sel.selector,
+        selectorUnique: sel.unique,
+        ...(role ? { role } : {}),
+        ...(name ? { name } : {}),
+        ...(excerpt ? { excerpt } : {}),
+        box: {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+        x: Math.round(px),
+        y: Math.round(py),
+      },
+    };
+  })()`
+}
+
+function buildAnnotateBoxesExpression(selectors) {
+  return `(() => {
+    const list = ${JSON.stringify(selectors)};
+    return list.map(sel => {
+      if (typeof sel !== 'string' || !sel) return null;
+      try {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+      } catch {
+        return null;
+      }
+    });
+  })()`
+}
+
+async function describeAnnotateTarget(send, x, y) {
+  if (typeof send !== 'function' || !Number.isFinite(x) || !Number.isFinite(y)) {
+    return { ok: false, reason: 'miss' }
+  }
+  const result = await send('Runtime.evaluate', {
+    expression: buildAnnotateProbeExpression(x, y),
+    returnByValue: true,
+  })
+  const value = result?.result?.value
+  if (!value || value.ok !== true || !value.target) {
+    return { ok: false, reason: typeof value?.reason === 'string' ? value.reason : 'miss' }
+  }
+  return value
+}
+
+async function refreshAnnotateBoxes(send, selectors) {
+  if (typeof send !== 'function' || !Array.isArray(selectors) || selectors.length === 0) return []
+  const result = await send('Runtime.evaluate', {
+    expression: buildAnnotateBoxesExpression(selectors.slice(0, 50)),
+    returnByValue: true,
+  })
+  return Array.isArray(result?.result?.value) ? result.result.value : []
+}
+
+module.exports = {
+  buildAnnotateProbeExpression,
+  buildAnnotateBoxesExpression,
+  describeAnnotateTarget,
+  refreshAnnotateBoxes,
+}

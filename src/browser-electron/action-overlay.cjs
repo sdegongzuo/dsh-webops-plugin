@@ -13,8 +13,21 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
   let controlTab
   let picking = false
   let onPick
+  let annotating = false
+  let onAnnotate
+  let annotateState
   const refreshControl = () => {
     if (window.isDestroyed()) return
+    if (annotating) {
+      window.setFocusable(true)
+      window.setIgnoreMouseEvents(false)
+      layout()
+      window.showInactive()
+      if (ready && annotateState !== undefined) {
+        void window.webContents.executeJavaScript(`window.setAnnotateState?.(${JSON.stringify(annotateState)})`).catch(() => {})
+      }
+      return
+    }
     if (!picking && (controlTab === undefined || !parent.isVisible() || parent.isMinimized())) {
       window.setIgnoreMouseEvents(true)
       window.hide()
@@ -31,7 +44,7 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
     clearTimeout(timer)
     if (!window.isDestroyed()) {
       void window.webContents.executeJavaScript('window.clearAction?.()').catch(() => {})
-      if (!picking && (controlTab === undefined || !parent.isVisible() || parent.isMinimized())) window.hide()
+      if (!picking && !annotating && (controlTab === undefined || !parent.isVisible() || parent.isMinimized())) window.hide()
     }
   }
   const layout = () => {
@@ -52,7 +65,15 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
   })
   window.webContents.on('console-message', (event, level, message) => {
     const text = typeof message === 'string' ? message : (event?.message ?? level?.message)
-    if (typeof text !== 'string' || onPick === undefined) return
+    if (typeof text !== 'string') return
+    if (text.startsWith('dsh-ann:') && onAnnotate !== undefined) {
+      try {
+        const payload = JSON.parse(text.slice('dsh-ann:'.length))
+        if (payload && typeof payload === 'object') onAnnotate(payload)
+      } catch {}
+      return
+    }
+    if (onPick === undefined) return
     if (text === 'dsh-pick:cancel') {
       onPick({ cancelled: true, reason: 'cancel' })
       return
@@ -106,8 +127,46 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       onPick = undefined
       picking = false
       if (!window.isDestroyed()) {
-        window.setFocusable(false)
+        if (!annotating) window.setFocusable(false)
         if (ready) void window.webContents.executeJavaScript('window.disarmPick?.()').catch(() => {})
+      }
+      refreshControl()
+    },
+    startAnnotate(state, deliver) {
+      onAnnotate = deliver
+      annotateState = state
+      annotating = true
+      if (window.isDestroyed()) return
+      window.setFocusable(true)
+      window.setIgnoreMouseEvents(false)
+      layout()
+      window.showInactive()
+      window.focus()
+      if (ready) {
+        void window.webContents.executeJavaScript(`window.setAnnotateState?.(${JSON.stringify(state)})`).catch(() => {})
+      }
+    },
+    updateAnnotate(state) {
+      annotateState = state
+      if (window.isDestroyed() || !annotating || !ready) return
+      void window.webContents.executeJavaScript(`window.setAnnotateState?.(${JSON.stringify(state)})`).catch(() => {})
+    },
+    setAnnotateHover(payload) {
+      if (window.isDestroyed() || !annotating || !ready) return
+      void window.webContents.executeJavaScript(`window.setAnnotateHover?.(${JSON.stringify(payload)})`).catch(() => {})
+    },
+    openAnnotateCard(payload) {
+      if (window.isDestroyed() || !annotating || !ready) return
+      window.focus()
+      void window.webContents.executeJavaScript(`window.openAnnotateCard?.(${JSON.stringify(payload)})`).catch(() => {})
+    },
+    stopAnnotate() {
+      onAnnotate = undefined
+      annotateState = undefined
+      annotating = false
+      if (!window.isDestroyed()) {
+        if (!picking) window.setFocusable(false)
+        if (ready) void window.webContents.executeJavaScript('window.setAnnotateState?.(null)').catch(() => {})
       }
       refreshControl()
     },

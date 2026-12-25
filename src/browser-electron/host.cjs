@@ -1,5 +1,6 @@
-const { app, BaseWindow, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeImage, net: electronNet, session, shell: systemShell } = require('electron')
+const { app, BaseWindow, BrowserWindow, clipboard, WebContentsView, dialog, ipcMain, Menu, nativeImage, net: electronNet, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
+const { createAnnotateController } = require('./annotate-controller.cjs')
 const { configureVideoDownloadTools, getVideoDownloadConfig, readToolSetup, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
 const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manager.cjs')
 const { createVideoDownloadPanelController } = require('./video-download-panel-controller.cjs')
@@ -866,6 +867,7 @@ function sendControlState() {
   const inputBlocked = inputQueue.status().blocked
   actionOverlay?.setControl(entry?.id, inputBlocked ? 'agent' : entry?.holder)
   tabBar.webContents.send('dsh-control-state', controlStatePayload())
+  annotateController?.onAttributionChanged()
 }
 
 async function setHolder(tabId, holder) {
@@ -1245,12 +1247,14 @@ function attachTabView(entry, window) {
   view.webContents.on('did-navigate', (_event, url) => {
     entry.pendingUrl = undefined
     sendTabBar()
+    annotateController?.onTabNavigated(entry.id)
     browserHistory?.recordVisit({ url, title: view.webContents.getTitle(), actor: entry.holder })
   })
   view.webContents.on('did-navigate-in-page', (event, url, isMainFrame) => {
     if (!(event.isMainFrame ?? isMainFrame)) return
     entry.pendingUrl = undefined
     sendTabBar()
+    annotateController?.onTabNavigated(entry.id)
     browserHistory?.recordVisit({ url: event.url ?? url, title: view.webContents.getTitle(), actor: entry.holder })
   })
   view.webContents.on('did-finish-load', () => {
@@ -1377,6 +1381,7 @@ function activateTab(id) {
   activeTabId = id
   layout()
   sendTabBar()
+  annotateController?.onTabActivated(id)
   historyController?.sendHistoryState()
   inputQueue.foregroundChanged()
 }
@@ -1384,6 +1389,7 @@ function activateTab(id) {
 function closeTab(id, preferredNextId) {
   const entry = tabs.get(id)
   if (entry === undefined) return
+  annotateController?.onTabClosed(id)
   if (!isInternalTab(entry) && !entry.sleeping && entry.view?.webContents && !entry.view.webContents.isDestroyed()) {
     browserHistory?.pushClosedTab({
       url: entry.view.webContents.getURL(),
@@ -1592,6 +1598,19 @@ function armPick(overlay) {
   })
 }
 
+const annotateController = createAnnotateController({
+  tabs,
+  isInternalTab,
+  getActiveTabId: () => activeTabId,
+  getActionOverlay: () => actionOverlay,
+  getTabBar: () => tabBar,
+  getAttribution: (tabId) => gatewayHost?.getAttribution(tabId),
+  hasConnection: () => connection !== undefined && !connection.destroyed,
+  sendBridge: (payload) => send(payload),
+  writeClipboard: (text) => { clipboard?.writeText?.(text) },
+  noteActivity: () => idleController.noteActivity(),
+})
+
 const handle = createHostCommandHandler({
   app,
   cdpCommandTimeoutMs: CDP_COMMAND_TIMEOUT_MS,
@@ -1633,7 +1652,7 @@ const handle = createHostCommandHandler({
   getActionOverlay: () => actionOverlay,
   getConnection: () => connection,
   setKeepAlive: (value) => { keepAlive = value },
-  isPickArmed: () => pickArmed,
+  isPickArmed: () => pickArmed || annotateController.isCapturing(),
   armPick,
   finishPick,
 })
@@ -1708,6 +1727,12 @@ app.whenReady().then(() => {
     const { action, tabId } = payload ?? {}
     if (typeof tabId !== 'string' || !tabs.has(tabId) || (action !== 'take' && action !== 'hand')) return
     setHolder(tabId, action === 'take' ? 'human' : 'agent')
+  })
+  ipcMain.on('dsh-annotate', (_event, payload) => {
+    const { action, tabId } = payload ?? {}
+    if (action === 'toggle') annotateController.toggle(typeof tabId === 'string' && tabs.has(tabId) ? tabId : undefined)
+    else if (action === 'stop') annotateController.stop()
+    else if (action === 'pause') annotateController.pause()
   })
   ipcMain.on('dsh-elicitation-action', (_event, payload) => {
     idleController.noteActivity()

@@ -194,6 +194,7 @@ export interface TabHostChannel {
   clearElicitation?: (id: string) => Promise<void>
   onElicitationAction?: (listener: (action: GatewayElicitationAction) => void) => () => void
   onGatewayToggle?: (listener: (enabled: boolean) => void) => () => void
+  onAnnotationBatch?: (listener: (batch: unknown) => void) => () => void
   onTabGone?: (listener: (tabId: string, reason: 'crashed' | 'closed') => void) => () => void
 }
 
@@ -212,6 +213,7 @@ export class ElectronWindowBridge implements TabHostChannel {
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
   private readonly elicitationActionListeners = new Set<(action: GatewayElicitationAction) => void>()
   private readonly gatewayToggleListeners = new Set<(enabled: boolean) => void>()
+  private readonly annotationBatchListeners = new Set<(batch: unknown) => void>()
   private readonly tabGoneListeners = new Set<(tabId: string, reason: 'crashed' | 'closed') => void>()
   private readonly closeListeners = new Set<() => void>()
   private readonly windowSize: { readonly width: number; readonly height: number } | undefined
@@ -358,6 +360,11 @@ export class ElectronWindowBridge implements TabHostChannel {
   onGatewayToggle(listener: (enabled: boolean) => void): () => void {
     this.gatewayToggleListeners.add(listener)
     return () => { this.gatewayToggleListeners.delete(listener) }
+  }
+
+  onAnnotationBatch(listener: (batch: unknown) => void): () => void {
+    this.annotationBatchListeners.add(listener)
+    return () => { this.annotationBatchListeners.delete(listener) }
   }
 
   onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): () => void {
@@ -729,6 +736,11 @@ export class ElectronWindowBridge implements TabHostChannel {
       if (typeof message['enabled'] === 'boolean') {
         for (const listener of [...this.gatewayToggleListeners]) listener(message['enabled'])
       }
+      return
+    }
+
+    if (type === 'annotation-batch') {
+      for (const listener of [...this.annotationBatchListeners]) listener(message['batch'])
       return
     }
 

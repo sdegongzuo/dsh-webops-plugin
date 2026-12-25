@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -17,13 +17,41 @@ import { CopyButton } from './CopyButton.tsx'
 import { formatRuntimeCheck } from '../browser/runtime-check.ts'
 import type { PickResolution } from '../browser/pick-target.ts'
 import type { RuntimeCheckReport } from '../window-rpc.ts'
+import type { QueuedAnnotationBatch } from '../browser-electron/annotation-queue.ts'
 
 export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
   readonly showWindow: (() => Promise<void>) | undefined
+  readonly pullAnnotations?: ((sessionId: string | undefined) => Promise<readonly QueuedAnnotationBatch[]>) | undefined
   readonly runCheck: (() => Promise<RuntimeCheckReport>) | undefined
   readonly recoverTab: (() => Promise<{ kept: number; opened: string }>) | undefined
   readonly pickElement: (() => Promise<PickResolution>) | undefined
   readonly useTrajectory?: unknown
+}
+
+export function insertAnnotationText(
+  actions: {
+    captureInsertion?: () => unknown
+    insertText?: (text: string, span: unknown) => boolean
+    setDraft?: (text: string) => void
+  } | undefined,
+  existingDraft: string,
+  incomingText: string,
+): boolean {
+  const payload = incomingText.trim()
+  if (actions === undefined || payload === '') return false
+  if (typeof actions.captureInsertion === 'function' && typeof actions.insertText === 'function') {
+    try {
+      const span = actions.captureInsertion()
+      const prefix = existingDraft.trim() === '' ? '' : '\n\n'
+      if (actions.insertText(`${prefix}${payload}`, span)) return true
+    } catch {}
+  }
+  if (typeof actions.setDraft === 'function') {
+    const next = existingDraft.trim() === '' ? payload : `${existingDraft.trimEnd()}\n\n${payload}`
+    actions.setDraft(next)
+    return true
+  }
+  return false
 }
 
 type ChatSelector = (selector: (state: unknown) => unknown) => unknown
@@ -91,7 +119,7 @@ function Chevron({ open }: { readonly open: boolean }): ReactNode {
 }
 
 export function BrowserDock(props: BrowserDockProps) {
-  const { useChat, useTrajectory, t, showWindow, runCheck, recoverTab, pickElement } = props
+  const { useChat, useTrajectory, t, showWindow, pullAnnotations, runCheck, recoverTab, pickElement, inputActions, session, input } = props
   const calls = useBrowserCalls(useTrajectory, useChat)
   const observation = observeBrowser(calls)
   const state = observation.running ? 'running' : observation.failures > 0 ? 'error' : 'idle'
@@ -103,8 +131,54 @@ export function BrowserDock(props: BrowserDockProps) {
   const [checkReport, setCheckReport] = useState<RuntimeCheckReport | undefined>(undefined)
   const [recoverNote, setRecoverNote] = useState<string | undefined>(undefined)
   const [pickNote, setPickNote] = useState<string | undefined>(undefined)
+  const [annotationNote, setAnnotationNote] = useState<string | undefined>(undefined)
   const [recoverRequest, setRecoverRequest] = useState<'idle' | 'running' | 'failed'>('idle')
   const [pickRequest, setPickRequest] = useState<'idle' | 'running' | 'failed'>('idle')
+  const sessionId = typeof session?.sessionId === 'string'
+    ? session.sessionId
+    : undefined
+  const draftTextRef = useRef('')
+  draftTextRef.current = typeof input?.draft === 'string'
+    ? input.draft
+    : ''
+  const inputActionsRef = useRef(inputActions)
+  inputActionsRef.current = inputActions
+  useEffect(() => {
+    if (pullAnnotations === undefined) return
+    let active = true
+    let inflight = false
+    let clearTimer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      if (!active || inflight) return
+      inflight = true
+      try {
+        const batches = await pullAnnotations(sessionId)
+        if (!active || batches.length === 0) return
+        const combined = batches.map(b => b.text).filter(s => s.trim() !== '').join('\n\n')
+        const total = batches.reduce((sum, b) => sum + (Number.isFinite(b.count) ? b.count : 0), 0)
+        if (combined === '') return
+        const inserted = insertAnnotationText(
+          inputActionsRef.current as unknown as Parameters<typeof insertAnnotationText>[0],
+          draftTextRef.current,
+          combined,
+        )
+        if (inserted) {
+          setAnnotationNote(t('annotationsInserted').replace('{count}', String(total)))
+          if (clearTimer !== undefined) clearTimeout(clearTimer)
+          clearTimer = setTimeout(() => { if (active) setAnnotationNote(undefined) }, 4000)
+        }
+      } catch {} finally {
+        inflight = false
+      }
+    }
+    const timer = setInterval(() => { void poll() }, 1200)
+    void poll()
+    return () => {
+      active = false
+      clearInterval(timer)
+      if (clearTimer !== undefined) clearTimeout(clearTimer)
+    }
+  }, [pullAnnotations, sessionId, t])
   async function runRecover() {
     if (recoverTab === undefined || recoverRequest === 'running') return
     setRecoverRequest('running')
@@ -305,6 +379,11 @@ export function BrowserDock(props: BrowserDockProps) {
         )}
         {showWindow === undefined ? null : (
           <>
+            {annotationNote === undefined ? null : (
+              <span role="status" data-dsh-browser-annotation-note="" style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary, inherit)', whiteSpace: 'nowrap' }}>
+                {annotationNote}
+              </span>
+            )}
             {windowRequest === 'failed' ? (
               <span role="status" style={{ color: 'var(--dsw-alias-status-error, #d04444)' }}>
                 {t('openWindowError')}

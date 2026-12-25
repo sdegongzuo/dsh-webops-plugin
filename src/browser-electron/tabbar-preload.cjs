@@ -10,6 +10,7 @@ let latestDownloadState = { open: false, status: 'idle' }
 let latestHistoryState = { open: false, items: [], closedTabs: [], total: 0, closedCount: 0, search: '', actor: 'all', activeIsHuman: false }
 let latestUrlSuggestState = { open: false, query: '', items: [], selectedIndex: -1 }
 let latestGatewayState = { enabled: false, connected: false, bootId: '', seq: 0, running: 0, maxHistory: 500, truncated: false, updatedAt: 0, events: [], attribution: {} }
+let latestAnnotateState = { tabId: '', mode: 'idle', count: 0, delivery: 'composer', disabled: false, toast: '' }
 
 contextBridge.exposeInMainWorld('dshTabBar', {
   onTabs: (listener) => {
@@ -65,6 +66,16 @@ contextBridge.exposeInMainWorld('dshTabBar', {
     return () => { ipcRenderer.removeListener('dsh-nav-state', handler) }
   },
   control: (action, tabId) => { ipcRenderer.send('dsh-control', { action, tabId }) },
+  annotate: (action, tabId) => { ipcRenderer.send('dsh-annotate', { action, tabId }) },
+  onAnnotateState: (listener) => {
+    const handler = (_event, state) => {
+      latestAnnotateState = state
+      listener(state)
+    }
+    ipcRenderer.on('dsh-annotate-state', handler)
+    listener(latestAnnotateState)
+    return () => { ipcRenderer.removeListener('dsh-annotate-state', handler) }
+  },
   onControlState: (listener) => {
     const handler = (_event, state) => {
       latestControlState = state

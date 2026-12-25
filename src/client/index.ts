@@ -8,7 +8,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { BrowserDock } from './BrowserDock.tsx'
 import { BrowserToolRow } from './BrowserToolRow.tsx'
 import { BROWSER_NS, en, zh } from './locales.ts'
-import { BROWSER_WINDOW_CHANNEL, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import type { QueuedAnnotationBatch } from '../browser-electron/annotation-queue.ts'
 
 export const inject = ['slots', 'locale', 'connection']
 
@@ -45,11 +46,18 @@ export function apply(ctx: ClientContext): void {
       if (!result.ok) throw new Error(result.error.message)
     }
     : undefined
+  const pullAnnotations = desktop
+    ? async (sessionId: string | undefined): Promise<readonly QueuedAnnotationBatch[]> => {
+      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, { sessionId: sessionId ?? '' })
+      if (!result.ok || !Array.isArray(result.value)) return []
+      return result.value as readonly QueuedAnnotationBatch[]
+    }
+    : undefined
   ctx.slots.inject('conversation.input.dock', () => {
     const dispose = ctx.slots.register(
       {
         name: 'conversation.input.dock', id: 'browser', order: 10, locale: BROWSER_NS,
-        inject: () => ({ showWindow, runCheck: undefined, recoverTab: undefined, pickElement: undefined }),
+        inject: () => ({ showWindow, pullAnnotations, runCheck: undefined, recoverTab: undefined, pickElement: undefined }),
       },
       BrowserDock,
     )

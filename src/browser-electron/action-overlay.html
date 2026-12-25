@@ -1,31 +1,274 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><title>操作效果</title>
 <style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;pointer-events:auto}
-#wash{position:absolute;inset:0;opacity:0;background:#5594fa12;box-shadow:inset 0 0 80px #5594fa66,inset 0 0 0 3px #5594fa77}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;pointer-events:auto;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif}
+#wash{position:absolute;inset:0;opacity:0;pointer-events:none;background:#5594fa12;box-shadow:inset 0 0 80px #5594fa66,inset 0 0 0 3px #5594fa77}
 #wash.controlled{opacity:1}
+#cursor{position:absolute;left:0;top:0;pointer-events:none}
 
+#ann-root{position:absolute;inset:0;display:none}
+#ann-root.active{display:block;cursor:crosshair}
+#ann-hover{position:absolute;display:none;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,0.10);border-radius:3px;box-sizing:border-box}
+#ann-hover-label{position:absolute;left:0;top:-24px;max-width:340px;padding:2px 7px;border-radius:4px;background:#1d4ed8;color:#fff;font-size:11px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 6px rgba(0,0,0,0.22)}
+#ann-pins{position:absolute;inset:0;pointer-events:none}
+.ann-pin-box{position:absolute;border:1.5px dashed #2563eb;background:rgba(37,99,235,0.06);border-radius:3px;box-sizing:border-box;pointer-events:none}
+.ann-pin{position:absolute;min-width:22px;height:22px;padding:0 6px;border-radius:999px;border:2px solid #fff;background:#2563eb;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.30);cursor:pointer;pointer-events:auto;box-sizing:border-box;transform:translate(-50%,-50%)}
+.ann-pin:hover{background:#1d4ed8;transform:translate(-50%,-50%) scale(1.08)}
 
-#cursor{position:absolute;left:0;top:0}
+#ann-card{position:fixed;display:none;width:300px;max-width:calc(100vw - 16px);padding:10px;border-radius:10px;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;box-shadow:0 12px 32px rgba(0,0,0,0.42);z-index:40;cursor:default;box-sizing:border-box}
+#ann-card.open{display:block}
+#ann-card-target{font-size:12px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:4px;font-weight:600}
+#ann-card-hint{font-size:11px;color:#a1a1aa;margin-bottom:6px;line-height:1.4}
+#ann-card-input{width:100%;min-height:60px;max-height:140px;padding:7px 8px;border-radius:6px;border:1px solid #3f3f46;background:#09090b;color:#f4f4f5;font:inherit;font-size:12px;line-height:1.45;resize:vertical;box-sizing:border-box;outline:none}
+#ann-card-input:focus{border-color:#3b82f6}
+#ann-card-actions{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:8px}
+#ann-card-actions .left,#ann-card-actions .right{display:flex;align-items:center;gap:6px}
+.ann-btn{height:26px;padding:0 10px;border-radius:6px;border:1px solid #3f3f46;background:#27272a;color:#f4f4f5;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.ann-btn:hover{background:#3f3f46}
+.ann-btn:disabled{opacity:0.45;cursor:default}
+.ann-btn.primary{border-color:#2563eb;background:#2563eb;color:#fff;font-weight:500}
+.ann-btn.primary:hover{background:#1d4ed8}
+.ann-btn.danger{border-color:#7f1d1d;background:#450a0a;color:#fca5a5}
+.ann-btn.danger:hover{background:#7f1d1d}
+
+#ann-bar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:999px;background:rgba(24,24,27,0.95);color:#f4f4f5;border:1px solid #3f3f46;box-shadow:0 10px 28px rgba(0,0,0,0.4);z-index:30;cursor:default;max-width:calc(100vw - 16px);box-sizing:border-box}
+#ann-status{font-size:12px;padding:0 6px;white-space:nowrap;color:#e4e4e7;font-variant-numeric:tabular-nums}
+#ann-dot{display:inline-block;width:7px;height:7px;border-radius:999px;background:#3b82f6;margin-right:5px;vertical-align:middle}
 </style>
 <div id="wash" aria-hidden="true"></div>
 <div id="cursor" aria-hidden="true"></div>
+<div id="ann-root" aria-label="网页批注覆盖层">
+  <div id="ann-hover"><div id="ann-hover-label"></div></div>
+  <div id="ann-pins"></div>
+  <div id="ann-card" role="dialog" aria-label="添加批注">
+    <div id="ann-card-target"></div>
+    <div id="ann-card-hint"></div>
+    <textarea id="ann-card-input" placeholder="输入修改意见（留空也可作为标记保存）"></textarea>
+    <div id="ann-card-actions">
+      <div class="left">
+        <button id="ann-card-delete" class="ann-btn danger" type="button" hidden>删除</button>
+      </div>
+      <div class="right">
+        <button id="ann-card-cancel" class="ann-btn" type="button">取消</button>
+        <button id="ann-card-save" class="ann-btn primary" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+  <div id="ann-bar">
+    <span id="ann-status"><span id="ann-dot"></span><span id="ann-status-text">批注 · 0</span></span>
+    <button id="ann-pause" class="ann-btn" type="button" title="暂时穿透鼠标以正常操作网页">暂停</button>
+    <button id="ann-clear" class="ann-btn" type="button" disabled>清空</button>
+    <button id="ann-copy" class="ann-btn" type="button" disabled hidden>复制</button>
+    <button id="ann-submit" class="ann-btn primary" type="button" disabled>写入输入框</button>
+    <button id="ann-exit" class="ann-btn" type="button" title="退出批注模式（保留已标注条目）">退出</button>
+  </div>
+</div>
 <script>
 let picking=false
+let annotating=false
+let annState={delivery:'composer',url:'',items:[]}
+let activeCard=null
+let hoverTimer=0
+let pendingHover=null
+
+const emitAnn=(payload)=>console.log('dsh-ann:'+JSON.stringify(payload))
+const annRoot=document.getElementById('ann-root')
+const annHover=document.getElementById('ann-hover')
+const annHoverLabel=document.getElementById('ann-hover-label')
+const annPins=document.getElementById('ann-pins')
+const annCard=document.getElementById('ann-card')
+const annCardTarget=document.getElementById('ann-card-target')
+const annCardHint=document.getElementById('ann-card-hint')
+const annCardInput=document.getElementById('ann-card-input')
+const annCardDelete=document.getElementById('ann-card-delete')
+const annCardCancel=document.getElementById('ann-card-cancel')
+const annCardSave=document.getElementById('ann-card-save')
+const annBar=document.getElementById('ann-bar')
+const annStatusText=document.getElementById('ann-status-text')
+const annPause=document.getElementById('ann-pause')
+const annClear=document.getElementById('ann-clear')
+const annCopy=document.getElementById('ann-copy')
+const annSubmit=document.getElementById('ann-submit')
+const annExit=document.getElementById('ann-exit')
+
+function inAnnotateUi(target){
+  return target instanceof Node && (annCard.contains(target) || annBar.contains(target) || annPins.contains(target))
+}
+
+function targetSummary(t){
+  if(!t)return '元素'
+  const base=t.selector||t.tag||'元素'
+  const label=t.name?`${base} · "${t.name.slice(0,36)}"`:base
+  return label
+}
+
+function kindHint(kind){
+  if(kind==='iframe')return '这是 iframe 载体，无法穿透跨源 frame 内部；Enter 保存，Esc 取消'
+  if(kind==='canvas')return '这是 canvas 元素，无法定位画布内部图形；Enter 保存，Esc 取消'
+  if(kind==='shadow')return '位于 Shadow DOM 内部；Enter 保存，Esc 取消'
+  return 'Enter 保存并继续批注 · Shift+Enter 换行 · Esc 取消'
+}
+
+function placeCard(x,y,box){
+  const vw=window.innerWidth||800
+  const vh=window.innerHeight||600
+  const cw=300,ch=175
+  const anchorX=box?box.x:x
+  const anchorY=box?(box.y+box.height+8):(y+12)
+  let left=Math.max(8,Math.min(vw-cw-8,anchorX))
+  let top=anchorY
+  if(top+ch>vh-64){
+    top=Math.max(8,(box?box.y-ch-8:y-ch-8))
+  }
+  top=Math.max(8,Math.min(vh-ch-64,top))
+  annCard.style.left=`${Math.round(left)}px`
+  annCard.style.top=`${Math.round(top)}px`
+}
+
+function closeCard(){
+  activeCard=null
+  annCard.classList.remove('open')
+  annCardInput.value=''
+}
+
+function openCard(payload){
+  activeCard=payload
+  const t=payload.target
+  annCardTarget.textContent=targetSummary(t)
+  annCardTarget.title=targetSummary(t)
+  annCardHint.textContent=kindHint(t.kind)
+  annCardInput.value=payload.comment||''
+  annCardDelete.hidden=!payload.editing
+  annHover.style.display='none'
+  annCard.classList.add('open')
+  placeCard(t.x||24,t.y||24,t.box)
+  setTimeout(()=>{try{annCardInput.focus();annCardInput.setSelectionRange(annCardInput.value.length,annCardInput.value.length)}catch{}},0)
+}
+
+function renderPins(){
+  annPins.textContent=''
+  const items=Array.isArray(annState.items)?annState.items:[]
+  const curUrl=annState.url||''
+  items.forEach((item,idx)=>{
+    if(curUrl && item.url && item.url!==curUrl)return
+    const t=item.target||{}
+    const box=t.box
+    if(box && box.width>0 && box.height>0){
+      const outline=document.createElement('div')
+      outline.className='ann-pin-box'
+      outline.style.left=`${box.x}px`
+      outline.style.top=`${box.y}px`
+      outline.style.width=`${box.width}px`
+      outline.style.height=`${box.height}px`
+      annPins.appendChild(outline)
+    }
+    const pin=document.createElement('button')
+    pin.type='button'
+    pin.className='ann-pin'
+    pin.textContent=String(idx+1)
+    pin.title=item.comment?item.comment:targetSummary(t)
+    const px=box?Math.max(14,box.x):Math.max(14,t.x||20)
+    const py=box?Math.max(14,box.y):Math.max(14,t.y||20)
+    pin.style.left=`${px}px`
+    pin.style.top=`${py}px`
+    pin.addEventListener('click',(e)=>{
+      e.stopPropagation()
+      openCard({id:item.id,url:item.url,title:item.title,target:t,comment:item.comment||'',editing:true})
+    })
+    annPins.appendChild(pin)
+  })
+}
+
+function renderBar(){
+  const count=Array.isArray(annState.items)?annState.items.length:0
+  annStatusText.textContent=`批注 · ${count}`
+  annClear.disabled=count===0
+  annSubmit.disabled=count===0
+  annCopy.disabled=count===0
+  const isCopy=annState.delivery==='copy'
+  annSubmit.textContent=isCopy?'复制批注':'写入输入框'
+  annCopy.hidden=isCopy
+}
+
+function saveCard(){
+  if(!activeCard)return
+  const item={
+    id:activeCard.id||('ann-'+Date.now()+'-'+Math.random().toString(36).slice(2,7)),
+    url:activeCard.url||annState.url||'',
+    title:activeCard.title||annState.title||'',
+    target:activeCard.target,
+    comment:annCardInput.value.trim(),
+    createdAt:Date.now(),
+  }
+  closeCard()
+  emitAnn({type:'save',item})
+}
+
+annCardSave.addEventListener('click',saveCard)
+annCardCancel.addEventListener('click',closeCard)
+annCardDelete.addEventListener('click',()=>{
+  if(!activeCard||!activeCard.id)return
+  const id=activeCard.id
+  closeCard()
+  emitAnn({type:'delete',id})
+})
+annCardInput.addEventListener('keydown',(e)=>{
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();saveCard()}
+  else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeCard()}
+})
+annPause.addEventListener('click',()=>{closeCard();emitAnn({type:'pause'})})
+annClear.addEventListener('click',()=>{closeCard();emitAnn({type:'clear'})})
+annCopy.addEventListener('click',()=>{if(activeCard)saveCard();emitAnn({type:'submit',mode:'copy'})})
+annSubmit.addEventListener('click',()=>{if(activeCard)saveCard();emitAnn({type:'submit',mode:'primary'})})
+annExit.addEventListener('click',()=>{closeCard();emitAnn({type:'exit'})})
+
 for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','auxclick','contextmenu','dragstart','drag','dragover','drop','touchstart','touchmove','touchend']){
   window.addEventListener(type,event=>{
-    if(picking && type==='pointerdown')console.log('dsh-pick:'+event.clientX+','+event.clientY)
+    if(annotating){
+      if(inAnnotateUi(event.target))return
+      if(type==='pointermove'&&!activeCard){
+        pendingHover={x:Math.round(event.clientX),y:Math.round(event.clientY)}
+        if(!hoverTimer){
+          hoverTimer=setTimeout(()=>{
+            hoverTimer=0
+            if(pendingHover&&annotating&&!activeCard)emitAnn({type:'hover',x:pendingHover.x,y:pendingHover.y})
+          },55)
+        }
+      }
+      if(type==='pointerdown'&&!activeCard){
+        if(event.button===0)emitAnn({type:'pick',x:Math.round(event.clientX),y:Math.round(event.clientY)})
+      }
+      event.preventDefault();event.stopImmediatePropagation()
+      return
+    }
+    if(picking&&type==='pointerdown')console.log('dsh-pick:'+event.clientX+','+event.clientY)
     event.preventDefault();event.stopImmediatePropagation()
-  }, {capture:true,passive:false})
+  },{capture:true,passive:false})
 }
-window.addEventListener('wheel',event=>{event.preventDefault();event.stopImmediatePropagation()}, {capture:true,passive:false})
+window.addEventListener('wheel',event=>{
+  if(annotating&&inAnnotateUi(event.target))return
+  event.preventDefault();event.stopImmediatePropagation()
+},{capture:true,passive:false})
 window.addEventListener('keydown',event=>{
-  if(!picking || event.key!=='Escape')return
+  if(annotating){
+    if(event.target===annCardInput)return
+    if(event.key==='Escape'){
+      event.preventDefault()
+      if(activeCard)closeCard()
+      else emitAnn({type:'exit'})
+    }
+    return
+  }
+  if(!picking||event.key!=='Escape')return
   console.log('dsh-pick:cancel');event.preventDefault()
-}, true)
+},true)
+
 const cursor=document.getElementById('cursor')
 cursor.hidden=true
-window.setAgentControl=active=>{document.getElementById('wash').className=active?'controlled':'';if(!active)cursor.hidden=true}
+window.setAgentControl=active=>{
+  document.getElementById('wash').className=(!annotating&&active)?'controlled':''
+  if(!active)cursor.hidden=true
+}
 window.clearAction=()=>{cursor.hidden=true}
 window.armPick=()=>{picking=true}
 window.disarmPick=()=>{picking=false}
@@ -34,5 +277,41 @@ window.projectAction=({x,y,phase,sequence})=>{
   cursor.style.left=`${x}%`;cursor.style.top=`${y}%`
   cursor.className='';cursor.dataset.sequence=String(sequence)
   cursor.className=phase
+}
+window.setAnnotateState=(state)=>{
+  if(!state){
+    annotating=false
+    annState={delivery:'composer',url:'',items:[]}
+    closeCard()
+    annHover.style.display='none'
+    annRoot.classList.remove('active')
+    return
+  }
+  annotating=true
+  annState=state
+  document.getElementById('wash').className=''
+  cursor.hidden=true
+  annRoot.classList.add('active')
+  renderBar()
+  renderPins()
+}
+window.setAnnotateHover=(payload)=>{
+  if(!annotating||activeCard||!payload||!payload.target||!payload.target.box){
+    annHover.style.display='none'
+    return
+  }
+  const b=payload.target.box
+  if(b.width<=0&&b.height<=0){annHover.style.display='none';return}
+  annHover.style.display='block'
+  annHover.style.left=`${b.x}px`
+  annHover.style.top=`${b.y}px`
+  annHover.style.width=`${b.width}px`
+  annHover.style.height=`${b.height}px`
+  annHoverLabel.textContent=targetSummary(payload.target)
+  annHoverLabel.style.top=b.y<26?'4px':'-24px'
+}
+window.openAnnotateCard=(payload)=>{
+  if(!annotating||!payload||!payload.target)return
+  openCard(payload)
 }
 </script></html>

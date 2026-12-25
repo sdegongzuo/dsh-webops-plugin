@@ -8,8 +8,10 @@ import { DEFAULT_BRIDGE_COMMAND_TIMEOUT_MS, DEFAULT_BRIDGE_HANDSHAKE_TIMEOUT_MS 
 import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
-import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
+import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, PULL_ANNOTATIONS, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 import { dispatchGatewayElicitationAction, dispatchGatewayToggle, setGatewayWindowChannel } from './gateway-channel.ts'
+import { formatAnnotationBatch, sanitizeAnnotationBatch } from '../browser/annotations.ts'
+import { AnnotationQueue, isExternalMcpOwner } from './annotation-queue.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
 export { APP_HOST_ENV, BridgeError, ElectronWindowBridge } from './bridge.ts'
@@ -64,6 +66,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...settings.commandTimeoutMs === undefined ? {} : { commandTimeoutMs: settings.commandTimeoutMs },
     ...settings.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: settings.handshakeTimeoutMs },
   })
+  const annotationQueue = new AnnotationQueue()
   if (settings.enabled) {
     setGatewayWindowChannel({
       pushState: state => transport.pushGatewayState(state),
@@ -79,6 +82,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     })
     void transport.onElicitationAction(action => dispatchGatewayElicitationAction(action))
     void transport.onGatewayToggle(enabled => dispatchGatewayToggle(enabled))
+    void transport.onAnnotationBatch((raw) => {
+      const batch = sanitizeAnnotationBatch(raw)
+      if (batch === undefined) return
+      const ownership = ctx.browser.ownershipSnapshot().find(item => item.providerId === PROVIDER_ID && item.targetId === batch.tabId)
+      const ownerId = ownership?.ownerId
+      // 外部 MCP 标签严格走 A1 复制模式，绝不向任意 DSH 内部会话草稿投递。
+      if (isExternalMcpOwner(ownerId)) return
+      const text = formatAnnotationBatch(batch)
+      if (text === '') return
+      annotationQueue.enqueue(ownerId, {
+        id: batch.id,
+        tabId: batch.tabId,
+        text,
+        count: batch.items.length,
+        url: batch.url,
+        createdAt: batch.createdAt,
+      })
+    })
   }
   const provider = new ElectronBrowserProvider(
     {
@@ -92,6 +113,15 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (settings.enabled) {
     ctx.inject(['connection', 'webServer'], (scope) => {
       scope.connection.rpc.handle(BROWSER_WINDOW_CHANNEL, async (method, payload, signal, peer) => {
+        if (method === PULL_ANNOTATIONS) {
+          if (peer.principal.kind !== 'owner') {
+            return { ok: false, error: { code: 'webops/invalid-window-request', message: '无权执行或请求无效', details: {} } }
+          }
+          const sessionId = payload !== null && typeof payload === 'object' && !Array.isArray(payload) && typeof (payload as Record<string, unknown>)['sessionId'] === 'string'
+            ? String((payload as Record<string, unknown>)['sessionId'])
+            : undefined
+          return { ok: true, value: annotationQueue.drain(sessionId) }
+        }
         const allowed = method === SHOW_BROWSER_WINDOW || method === DIAGNOSE_BROWSER || method === RECOVER_BROWSER || method === PICK_ELEMENT
         if (peer.principal.kind !== 'owner' || payload !== null || !allowed) {
           return { ok: false, error: { code: 'webops/invalid-window-request', message: '无权执行或请求无效', details: {} } }

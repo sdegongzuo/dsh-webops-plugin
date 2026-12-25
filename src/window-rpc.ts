@@ -3,6 +3,7 @@ export const SHOW_BROWSER_WINDOW = 'show'
 export const DIAGNOSE_BROWSER = 'diagnose'
 export const RECOVER_BROWSER = 'recover'
 export const PICK_ELEMENT = 'pick'
+export const PULL_ANNOTATIONS = 'annotations-pull'
 
 export interface RuntimeCheckReport {
   readonly kind: 'runtime-check'

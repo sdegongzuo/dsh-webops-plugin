@@ -156,6 +156,25 @@
     box-shadow: 0 0 0 1.5px var(--bg);
   }
   #navbar #gateway-toggle .badge[hidden] { display: none; }
+  #navbar #annotate-toggle {
+    width: 26px; height: 26px; padding: 0; position: relative;
+  }
+  #navbar #annotate-toggle[data-mode="active"] { color: #fff; background: var(--accent); border-color: var(--accent); }
+  #navbar #annotate-toggle[data-mode="paused"] { color: var(--accent); }
+  #navbar #annotate-toggle .badge {
+    position: absolute; top: -2px; right: -2px;
+    min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px;
+    background: var(--accent); color: #fff; font-size: 10px; font-weight: 600;
+    line-height: 14px; text-align: center; font-variant-numeric: tabular-nums;
+    box-shadow: 0 0 0 1.5px var(--bg);
+  }
+  #navbar #annotate-toggle[data-mode="active"] .badge { background: #18181b; }
+  #navbar #annotate-toggle .badge[hidden] { display: none; }
+  #annotate-toast {
+    flex: 0 0 auto; font-size: 11px; color: var(--accent); white-space: nowrap;
+    padding: 0 6px; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  }
+  #annotate-toast[hidden] { display: none; }
   #elicitation-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
     display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px;
@@ -180,7 +199,15 @@
     <span id="nav-loading" hidden>正在加载</span>
     <input id="url" type="text" spellcheck="false" placeholder="输入网址，回车跳转" />
     <button id="download-video" type="button" disabled hidden>保存视频</button>
+    <span id="annotate-toast" hidden></span>
     <span class="nav-sep" aria-hidden="true"></span>
+    <button id="annotate-toggle" type="button" title="批注网页（标记元素并写评论）" aria-label="批注网页" aria-pressed="false" data-mode="idle">
+      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h7A2.5 2.5 0 0 1 16 5.5v5a2.5 2.5 0 0 1-2.5 2.5H9l-3.5 3v-3H6.5A2.5 2.5 0 0 1 4 10.5v-5Z" />
+        <path d="M7.5 7.5h5M7.5 10h3" />
+      </svg>
+      <span class="badge" hidden></span>
+    </button>
     <button id="download-panel-toggle" type="button" title="下载记录" aria-label="下载" aria-expanded="false">
       <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M10 3.5v8.5m0 0-3.2-3.2M10 12l3.2-3.2M4.5 15.5h11" />
@@ -346,6 +373,34 @@
 
   const gatewayToggle = document.getElementById('gateway-toggle')
   const gatewayBadge = gatewayToggle.querySelector('.badge')
+  const annotateToggle = document.getElementById('annotate-toggle')
+  const annotateBadge = annotateToggle.querySelector('.badge')
+  const annotateToast = document.getElementById('annotate-toast')
+  let lastAnnotateState = { tabId: '', mode: 'idle', count: 0, delivery: 'composer', disabled: false, toast: '' }
+  window.dshTabBar?.onAnnotateState(state => {
+    lastAnnotateState = state ?? lastAnnotateState
+    const mode = lastAnnotateState.mode || 'idle'
+    const count = Number(lastAnnotateState.count) || 0
+    annotateToggle.dataset.mode = mode
+    annotateToggle.disabled = Boolean(lastAnnotateState.disabled)
+    annotateToggle.setAttribute('aria-pressed', String(mode === 'active'))
+    annotateBadge.hidden = count <= 0
+    annotateBadge.textContent = count > 99 ? '99+' : String(count)
+    const dest = lastAnnotateState.delivery === 'copy' ? '复制批注' : '写入输入框'
+    annotateToggle.title = mode === 'active'
+      ? `正在批注（${count} 条，点击退出；完成后可${dest}）`
+      : mode === 'paused'
+        ? `批注已暂停（${count} 条，点击继续标注）`
+        : count > 0
+          ? `批注网页（已暂存 ${count} 条，点击继续）`
+          : `批注网页（标记元素并写评论，完成后可${dest}）`
+    const toastMsg = typeof lastAnnotateState.toast === 'string' ? lastAnnotateState.toast : ''
+    annotateToast.hidden = toastMsg === ''
+    annotateToast.textContent = toastMsg
+  })
+  annotateToggle.addEventListener('click', () => {
+    window.dshTabBar?.annotate('toggle', lastAnnotateState.tabId || control.tabId || undefined)
+  })
   window.dshTabBar?.onGatewayState(state => {
     const enabled = Boolean(state?.enabled)
     const available = typeof state?.available === 'boolean' ? state.available : enabled
