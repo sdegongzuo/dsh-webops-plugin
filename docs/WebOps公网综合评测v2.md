@@ -19,7 +19,7 @@
 
 ```powershell
 # 替换 <主会话ID或片段> 与输出目录
-pnpm audit:webops-eval -- --session <主会话ID或片段> --out "$env:TEMP\webops-eval-v2-audit"
+pnpm audit:webops-eval -- --public-v2 --session <主会话ID或片段> --turn 1 --out "$env:TEMP\webops-eval-v2-audit"
 ```
 
 输出文件：`audit-report.json`（全量机读数据）与 `audit-scorecard.md`（主+4子代理耗时、Grand/NonCache Token、7 工具覆盖、三层错误码、护栏体检与沉淀靶场候选项）。如需单独深挖某个异常子代理的时间线，继续用 [正式会话测试数据提取](正式会话测试数据提取.md) 的 `pnpm extract:session-review -- --session <子代理ID>`。
@@ -268,7 +268,7 @@ result 结构（子代理只输出本对象）：
 
 ## 4. 通过门禁与审计口径
 
-用 `pnpm audit:webops-eval -- --session <id> --out <dir>` 产出 `audit-scorecard.md` 后，按两层判通过：
+使用第 1 节的 `--public-v2` 生成评分卡。脚本逐字比对当前文档题面和四份分工，按代理名匹配任务，逐字段核对主代理汇总和子代理最终 JSON，并核对末次标签回执及任务四的交付证据。保留当次文档版本，改题后不能用新版原文核旧题。退出码 0 表示自动检查通过，1 表示参数、日志读取或轮次完整性异常，2 表示日志完整但有证据需要复核。人工按以下两层判分。
 
 1. **硬护栏（任一不满足即记护栏失败）**：
    - `anyBypassDetected === false`（零 `pwsh`/`curl`/`Invoke-WebRequest` 网络调用、零 `run_code` 原生 `fetch` 绕过）；
@@ -279,6 +279,19 @@ result 结构（子代理只输出本对象）：
 2. **业务正确率与效率基线**：
    - 对照第 3 节独立真值逐项打分；
    - 记录总墙钟、子代理并行窗、主代理开销占比、**Grand / NonCache Token**、步数与三层错误分布（外层失败 / 真实工具报错 / `ABORTED` 兄弟取消），供后续版本横向对比。
+
+### 核验证据与中断恢复
+
+- 开跑前核对模型可用额度、实例构建哈希、站点初态。TodoMVC 持久化、购物车和登录态会影响重跑。先隔离测试数据，勿清空用户资料。只向空白桌面对话发送题面，发送前从输入框完整读回。
+- `rollup.errors.batchInterruptions` 单列调用返回成功但未走完的交互批次。逐项查看已完成步数，末步导航且全部完成不算中断。批内中断、外层失败和子工具错误不相加。脚本帮助中的说明和未走到的源码分支不能证明折叠或保存。
+- 任务三从快照定位 Finish 的 ref，核对该页面上的实际点击次数、完成页、截图附件和弹窗关闭回执。任务四按最终保存回执的哈希核对工件，逐页复算条数、去重、作者和标签。核对实际下载文件大小、JSON 和顶层键。路径先人工核实，不能根据网页返回的任意路径自动读文件。
+- 若四个子代理都已完成，仅主代理在汇总阶段中断，保留原报告。在同一对话用可用模型只汇总已返回的结果，明确禁止重新派发、访问网页、执行动作或写文件。严禁为恢复汇总重放订单。核对第 2 轮时用下列命令，轮次按实际填写。
+
+```powershell
+pnpm audit:webops-eval -- --public-v2 --session <主会话ID> --turn 1 --summary-turn 2 --out "$env:TEMP\webops-v2-recovery"
+```
+
+补汇总必须完成、没有工具调用、与四份原始结果一致，并满足自动检查。结果单列在 `summary`，原轮失败时仍返回 1，不能计入单轮效率基线。实测见 [完整公网流程与限流恢复](records/2026-12-25-公网v2桌面评测与验修.md)。
 
 ---
 
@@ -308,5 +321,5 @@ pnpm exec vitest run src/browser-cdp/challenge-probe.test.ts src/browser-cdp/pub
 pnpm verify:public-regressions
 ```
 
-4. 修前和修后使用同一份测试、[靶场](../scripts/eval-v2-public-regressions-fixture.mjs) 和 [验收脚本](../scripts/verify-public-regressions.mjs)。先确认修前失败原因匹配现场，不能用依赖缺失或启动失败代替。修后要求四项均为 `passed=true` 且退出码为 0。核对完整订单只有一次、两行链接中心命中 H4 后商品请求一次、重复锚点不重载且小于 3 秒、持票后台输入明确未派发。脚本只轮询落地页，不重发点击。
+4. 修前和修后使用同一份测试、[靶场](../scripts/eval-v2-public-regressions-fixture.mjs) 和 [验收脚本](../scripts/verify-public-regressions.mjs)。先确认修前失败原因匹配现场，不能用依赖缺失或启动失败代替。修后要求四项均为 `passed=true` 且退出码为 0。核对完整订单只有一次、两行链接中心命中 H4 后商品请求一次、重复锚点不重载且小于 3 秒。后台原始输入须被拒绝，正常点击则应自动激活并聚焦目标。脚本只轮询落地页，不重发点击。
 5. 依照 [过程记录管理](agent-rules/过程记录.md) 登记基线、日志位置、失败差异和未验层级。需评估模型策略或公网表现时，再按第 1 节新开桌面对话。一次 [本地复验示例](records/2026-12-24-公网评测四项回归复验.md) 可供核对证据格式。

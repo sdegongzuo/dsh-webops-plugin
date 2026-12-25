@@ -25,6 +25,7 @@ it('help.script 首行要求单次批处理并明示独立 Worker、类型契约
   expect(lines[0]).toContain('ONE script call')
   expect(lines[0]).toContain('Fresh Worker per call')
   expect(lines[0]).toContain('ops.state')
+  expect(lines[0]).toContain('跨调用须显式传同一 session_id 并保持租约')
   expect(lines.filter(line => line.includes('ONE script call'))).toHaveLength(1)
   expect(help.script).toContain('headings?:{level,text}[]')
   expect(help.script).toContain('links?:{href,text}[]')

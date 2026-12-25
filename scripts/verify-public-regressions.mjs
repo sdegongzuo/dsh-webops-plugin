@@ -99,26 +99,37 @@ try {
     return { elapsedMs, requests: state.docsVisits }
   })
 
-  await check('后台输入', '/docs-hash', async tabId => {
+  await check('后台输入', '/checkout-postal-code', async tabId => {
+    const page = await provider.observe({ kind: 'snapshot', sessionId: tabId })
+    const ref = refOf(page, 'textbox', 'First Name')
     const front = await provider.open({ url: base + '/docs-hash' })
     try {
       await provider.activate(front.id)
       assert.equal(await transport.activeTargetId(), front.id)
       const conn = await transport.connect(tabHandle(tabId))
+      const expected = {
+        code: 'BROWSER_TAB_NOT_VISIBLE', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
+      }
       let ticket
       try {
         ticket = await transport.windowInput.acquire({ tabId, requestId: 'probe', budgetMs: 2000 })
         assert.ok(ticket)
         conn.setWindowTicket(ticket)
-        const expected = {
-          code: 'BROWSER_TAB_NOT_VISIBLE', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry',
-        }
         await assert.rejects(conn.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 10 }), expected)
-        return expected
       } finally {
         conn.close()
         if (ticket) await transport.windowInput.release(ticket.ticketId)
       }
+      const evaluate = async expression => (await provider.execute({
+        sessionId: tabId, method: 'Runtime.evaluate', params: { expression, returnByValue: true },
+      })).value
+      const backgroundVisibility = await evaluate('document.visibilityState')
+      assert.equal(await transport.activeTargetId(), front.id)
+      await provider.mutate({ kind: 'click', sessionId: tabId, ref })
+      assert.equal(await transport.activeTargetId(), tabId)
+      const focused = await evaluate('document.activeElement.id')
+      assert.equal(focused, 'first-name')
+      return { ...expected, backgroundVisibility, focused }
     } finally {
       await provider.close(front.id)
     }

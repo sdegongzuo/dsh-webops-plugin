@@ -85,6 +85,8 @@ export async function ensureInputDispatchable(
   allowActivation = true,
   ticket?: CdpWindowTicket,
 ): Promise<void> {
+  // Electron 后台 WebContents 也能报告 visible。持票时先核对宿主前台，测量后禁止再切页。
+  if (allowActivation && ticket !== undefined) await ensureForeground(env, session, signal, ticket)
   const state = await readVisibilityState(env, session, signal)
   if (state === undefined || state === 'visible') return
   if (!allowActivation) {

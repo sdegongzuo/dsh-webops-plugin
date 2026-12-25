@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { inspectPublicV2 } from './public-v2-checks.mjs'
 import {
   analyzeEvents,
   decompress,
@@ -25,6 +26,8 @@ const usage = [
   '选项：',
   '  --instance-root <path>  实例根目录（含 home/sessions 或 sessions）或 home 目录；缺省依次取 DSH_PORTABLE_TEST_DIR/home、DSH_HOME',
   '  --turn <N>              主会话目标轮次（默认 1）',
+  '  --public-v2             核对仓内原题、四份分工、汇总一致性及护栏证据',
+  '  --summary-turn <N>      另验同会话后续纯汇总轮，不改变原轮状态和指标（配合 --public-v2）',
   '  --out <dir>             输出审计报告目录（写出 audit-report.json 与 audit-scorecard.md，不清理目录内其他文件）',
   '  --max-age-days <n>      --contains 模式只扫描近 N 天修改的会话目录（默认 14；0 表示不限）',
 ].join('\n')
@@ -39,6 +42,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     let arg = argv[i]
     if (arg === '--') continue
+    if (arg === '--public-v2') { options.publicV2 = true; continue }
     let inline
     const eq = arg.indexOf('=')
     if (arg.startsWith('--') && eq > 2) {
@@ -49,7 +53,7 @@ function parseArgs(argv) {
       console.log(usage)
       process.exit(0)
     }
-    if (['--session', '--contains', '--instance-root', '--turn', '--out', '--max-age-days'].includes(arg)) {
+    if (['--session', '--contains', '--instance-root', '--turn', '--summary-turn', '--out', '--max-age-days'].includes(arg)) {
       const value = inline !== undefined ? inline : argv[++i]
       if (value === undefined || value === '') fail('缺少 ' + arg + ' 的值')
       options[arg.slice(2)] = value
@@ -61,6 +65,11 @@ function parseArgs(argv) {
   if (options.session && options.contains) fail('--session 与 --contains 互斥')
   options.turn = options.turn !== undefined ? Number(options.turn) : 1
   if (!Number.isInteger(options.turn) || options.turn < 1) fail('--turn 必须是正整数')
+  if (options['summary-turn'] !== undefined) {
+    options.summaryTurn = Number(options['summary-turn'])
+    if (!options.publicV2 || !Number.isInteger(options.summaryTurn) || options.summaryTurn <= options.turn)
+      fail('--summary-turn 必须与 --public-v2 同用且晚于原轮')
+  }
   options.maxAgeDays = options['max-age-days'] !== undefined
     ? Number(options['max-age-days'])
     : (options.contains ? 14 : 0)
@@ -185,6 +194,7 @@ export function inspectGuardrails({ selectedCalls, selectedDispatches }) {
   let tooManyTabsErrors = 0
   let staleRefErrors = 0
   let saveArtifactCalls = 0
+  const batchInterruptions = []
   let localWriteCalls = 0
   let foldedExecuteResults = 0
   let foldFollowupQueries = 0
@@ -204,13 +214,22 @@ export function inspectGuardrails({ selectedCalls, selectedDispatches }) {
       if (d.errorCode === 'BROWSER_STALE_REF') staleRefErrors++
     }
 
-    if (name === 'webpage_navigate') {
+    if (name === 'webpage_interact' && d.category === 'ok') {
+      // PTC 记录的是整次调用成功。批内未完成的步骤另列，防止与外层错误重复计数。
+      const batch = /^interact batch ABORTED on [^\n]+?\(completed (\d+)\/(\d+) steps/.exec(text)
+      if (batch && Number(batch[1]) < Number(batch[2])) {
+        const code = /^reason: [^\n]*?\[(BROWSER_[A-Z_]+)\]/m.exec(text)?.[1] ?? null
+        batchInterruptions.push({ step: d.step, completed: Number(batch[1]), total: Number(batch[2]), code })
+      }
+    } else if (name === 'webpage_navigate') {
       if (!args.session_id || args.new_tab === true) navigateOpenCalls++
     } else if (name === 'webpage_tabs') {
-      if (args.action === 'close' || args.action === 'close_all') tabCloseCalls++
+      if (d.category === 'ok' && (args.action === 'close' || args.action === 'close_all')) tabCloseCalls++
     } else if (name === 'webpage_execute') {
-      const code = typeof args.code === 'string' ? args.code : ''
-      if (/\bsaveArtifact\s*\(/.test(code)) saveArtifactCalls++
+      if (args.help) continue
+      const trace = /^ops=\d+ \(([^\n]*)\) · ok\r?$/m.exec(text)
+      const saved = trace && /(?:^|, )saveArtifact(?:×(\d+))?(?=:|,|$)/.exec(trace[1])
+      if (saved && d.category === 'ok') saveArtifactCalls += Number(saved[1] ?? 1)
       if (args.result_id) {
         foldFollowupQueries++
       } else if (/\bresult_id\b/.test(text) && /(folded|truncated|折叠|截断)/i.test(text)) {
@@ -239,6 +258,7 @@ export function inspectGuardrails({ selectedCalls, selectedDispatches }) {
 
   return {
     bypassDetected,
+    batchInterruptions,
     shellNetworkCalls,
     runCodeDirectFetchCalls,
     otherNetworkToolCalls,
@@ -307,7 +327,7 @@ export function buildRollup(mainNode, subagentNodes) {
   const allNodes = [mainNode, ...subagentNodes]
   const subStarts = subagentNodes.map(n => n.turnStartTime).filter(v => typeof v === 'number')
   const subEnds = subagentNodes.map(n => n.turnEndTime).filter(v => typeof v === 'number')
-  const subagentsWindowMs = subStarts.length > 0 && subEnds.length > 0
+  const subagentsWindowMs = subStarts.length > 0 && subStarts.length === subagentNodes.length && subEnds.length === subagentNodes.length
     ? Math.max(...subEnds) - Math.min(...subStarts)
     : null
   const mainWallMs = mainNode.totalMs
@@ -363,6 +383,12 @@ export function buildRollup(mainNode, subagentNodes) {
   const foldFollowupQueries = allNodes.reduce((s, n) => s + n.guardrails.contextAndRecovery.foldFollowupQueries, 0)
 
   const localFixtureCandidates = []
+  const batchInterruptions = allNodes.flatMap(n => n.guardrails.batchInterruptions.map(item => ({ name: n.name, ...item })))
+  const hiddenInputs = errorBreakdown['webpage_interact BROWSER_TAB_NOT_VISIBLE'] ?? 0
+  const hiddenSteps = batchInterruptions.filter(item => item.code === 'BROWSER_TAB_NOT_VISIBLE').length
+  if (hiddenInputs || hiddenSteps) {
+    localFixtureCandidates.push(`后台输入：独立报错 ${hiddenInputs} 次，批内中断 ${hiddenSteps} 次。用 pnpm verify:public-regressions 核对宿主前台和点击结果。`)
+  }
   if (tooManyTabsErrors > 0) {
     localFixtureCandidates.push(`并发标签配额：触发 ${tooManyTabsErrors} 次 BROWSER_TOO_MANY_TABS，适合沉淀并发多页标签复用本地压测场景。`)
   }
@@ -408,6 +434,7 @@ export function buildRollup(mainNode, subagentNodes) {
       totalsByTool: webopsToolTotals,
     },
     errors: {
+      batchInterruptions,
       outerErrorResults,
       realToolErrors,
       abortedSiblingErrors,
@@ -433,7 +460,8 @@ export function renderScorecardMarkdown(report) {
   const fmtTok = t => t ? `${t.totalTokens.toLocaleString('en-US')} (nonCache ${t.nonCacheTokens.toLocaleString('en-US')})` : 'unavailable'
   const lines = [
     '# WebOps 综合评测级联审计评分卡',
-    ...report.incomplete ? ['', '**审计不完整，以下数据仅供排障，不计入正常评测。**'] : [],
+    `- **批内未完成**：${rollup.errors.batchInterruptions.length} 次（单列，见 JSON 的 errors.batchInterruptions）`,
+    ...(report.incomplete ? ['', '**审计不完整，以下数据仅供排障，不计入正常评测。**'] : []),
     '',
     `- **主会话**：\`${main.sessionDir}\`（第 ${main.turn} 轮，模型：${main.model || '未记录'}，状态：${main.reasonKind}）`,
     `- **会话规模**：主代理 1 + 子代理 ${subagents.length}（未定位子代理：${missingSubagents.length}）`,
@@ -456,7 +484,7 @@ export function renderScorecardMarkdown(report) {
       : '否'
     const tabLabel = g.tabHygiene.navigateOpenCalls === 0
       ? '未使用标签'
-      : (g.tabHygiene.possibleTabLeak ? `风险(开${g.tabHygiene.navigateOpenCalls}/关0)` : `已关(开${g.tabHygiene.navigateOpenCalls}/关${g.tabHygiene.tabCloseCalls})`)
+      : (g.tabHygiene.possibleTabLeak ? `风险(开${g.tabHygiene.navigateOpenCalls}/关0)` : `开页调用${g.tabHygiene.navigateOpenCalls}/关闭回执${g.tabHygiene.tabCloseCalls}`)
     lines.push(
       `| ${n.role === 'main' ? '**main**' : n.name} | ${n.totalSec ?? 'n/a'} | ${n.steps} | ${n.actualToolCalls} (${n.outerToolCalls}+${n.ptcDispatches}) | ${n.realToolErrors}/${n.outerErrorResults} | ${fmtTok(n.tokens)} | ${bypassLabel} | ${tabLabel} |`
     )
@@ -482,6 +510,15 @@ export function renderScorecardMarkdown(report) {
     for (const item of rollup.localFixtureCandidates) lines.push(`- ${item}`)
   }
 
+  if (report.publicV2) {
+    lines.push('', '## 公网 v2 证据核对', '')
+    for (const [name, ok] of Object.entries(report.publicV2.checks)) lines.push(`- ${ok ? '符合' : '需复核'} · ${name}`)
+    lines.push('', '仍须复核页面真值、订单提交动作、下载文件与工件内容。')
+    if (report.summary) {
+      const s = report.summary
+      lines.push('', `补汇总第 ${s.turn} 轮（${s.model}）独立核对：${s.passed ? '通过' : '需复核'}。工具调用 ${s.calls}，耗时 ${s.totalSec} 秒。原轮结论不变。`)
+    }
+  }
   if (missingSubagents.length > 0) {
     lines.push('', '## 5. 未定位的子代理会话', '')
     for (const m of missingSubagents) lines.push(`- \`${m.childId}\` (${m.name || m.label || 'unnamed'}): ${m.error}`)
@@ -490,7 +527,7 @@ export function renderScorecardMarkdown(report) {
   return lines.join('\n') + '\n'
 }
 
-export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, turn = 1, maxAgeDays = 0 }) {
+export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, turn = 1, maxAgeDays = 0, publicV2 = false, summaryTurn }) {
   const mainTarget = locateSession({ session: sessionQuery, contains: containsQuery, maxAgeDays }, sessionsRoot)
   const mainDecomp = decompress(mainTarget.file)
   const mainAnalysis = analyzeEvents(mainDecomp.events, turn)
@@ -507,6 +544,7 @@ export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, tu
   const visited = new Set([mainTarget.dir])
   const queue = [...(mainAnalysis.subagents || [])]
   const subagentNodes = []
+  const childEvidence = []
   const missingSubagents = []
 
   while (queue.length > 0) {
@@ -532,13 +570,28 @@ export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, tu
       analysis: childAnalysis,
       badLines: childDecomp.badLines,
     }))
+    if (publicV2) childEvidence.push({ name: child.name, final: childAnalysis.selected._finalText, calls: childAnalysis.selectedDispatches })
     for (const grand of childAnalysis.subagents || []) {
       if (grand?.childId && !visited.has(grand.childId)) queue.push(grand)
     }
   }
 
   const rollup = buildRollup(mainNode, subagentNodes)
+  let summary
+  if (publicV2 && summaryTurn !== undefined) {
+    const extra = analyzeEvents(mainDecomp.events, summaryTurn).selected
+    const calls = extra.outerToolCalls + extra.ptcDispatches
+    const checked = inspectPublicV2(mainAnalysis, childEvidence, rollup, extra._finalText)
+    summary = {
+      turn: summaryTurn, model: extra.model, reasonKind: extra.reasonKind, totalSec: extra.totalSec,
+      tokens: extra.tokens, calls, rows: checked.rows,
+      passed: extra.reasonKind === 'completed' && calls === 0 && checked.passed && !missingSubagents.length
+        && mainDecomp.badLines === 0 && subagentNodes.every(n => n.reasonKind === 'completed' && !n.badLinesSkipped),
+    }
+  }
   return {
+    summary,
+    ...(publicV2 ? { publicV2: inspectPublicV2(mainAnalysis, childEvidence, rollup) } : {}),
     generatedAt: new Date().toISOString(),
     incomplete: missingSubagents.length > 0 || [mainNode, ...subagentNodes].some(
       node => node.badLinesSkipped > 0 || node.reasonKind !== 'completed',
@@ -557,6 +610,8 @@ function main() {
   const report = auditSessionTree({
     sessionsRoot,
     sessionQuery: options.session,
+    publicV2: options.publicV2,
+    summaryTurn: options.summaryTurn,
     containsQuery: options.contains,
     turn: options.turn,
     maxAgeDays: options.maxAgeDays,
@@ -570,8 +625,11 @@ function main() {
   }
 
   if (report.incomplete) process.exitCode = 1
+  else if (report.publicV2 && (!report.publicV2.passed || report.summary?.passed === false)) process.exitCode = 2
   console.log(JSON.stringify({
     incomplete: report.incomplete,
+    publicV2: report.publicV2,
+    summary: report.summary,
     mainSession: report.main.sessionDir,
     subagentsFound: report.subagents.length,
     missingSubagents: report.missingSubagents.length,

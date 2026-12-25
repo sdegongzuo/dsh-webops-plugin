@@ -6,6 +6,8 @@ import zlib from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error ESM script without .d.ts
 import { auditSessionTree, inspectGuardrails, renderScorecardMarkdown, stripJsStringsAndComments } from '../../../scripts/audit-webops-eval.mjs'
+// @ts-expect-error 审计脚本无类型声明
+import { inspectPublicV2, publicV2Prompt } from '../../../scripts/public-v2-checks.mjs'
 
 function writeZstdJsonl(filePath: string, events: unknown[]) {
   const payload = events.map(e => JSON.stringify(e)).join('\n') + '\n'
@@ -13,6 +15,55 @@ function writeZstdJsonl(filePath: string, events: unknown[]) {
 }
 
 describe('audit-webops-eval script', () => {
+  it('公网 v2 按分工匹配乱序子代理，检出改写、漏关及缺失下载回执', () => {
+    const prompt: string = publicV2Prompt()
+    const sections = prompt.slice(prompt.indexOf('════════ 分工')).split(/(?=════════ 子任务 \d：)/)
+    const tasks = sections.slice(1).map((body, i) => ({
+      task_id: body.split('：')[1]!.split(' ')[0], status: 'completed', result: { value: i },
+    }))
+    const main = {
+      selected: { _prompt: prompt, _finalText: JSON.stringify({ completion: { completed_tasks: 4, total_tasks: 4 }, tasks }) },
+      selectedDispatches: tasks.map((task, i) => ({
+        name: 'subagent', category: 'ok', arguments: {
+          name: 'a' + i, prompt: sections[0]! + sections[i + 1]!.split('════════ 主代理')[0]!.trimEnd(),
+        },
+      })),
+    }
+    const children = tasks.map((task, i) => ({
+      name: 'a' + i, final: JSON.stringify(task.result),
+      calls: [{ name: 'webpage_tabs', category: 'ok', text: '0 controlled tab(s) HELD BY THIS CONVERSATION:' }],
+    })).reverse()
+    children[0]!.calls.unshift(
+      { name: 'webpage_execute', category: 'ok', text: 'Artifacts saved by this script (1):\n- x (name=quotes-js-all)' },
+      { name: 'webpage_file', category: 'ok', text: 'download phase=complete\nname=release-attestation.sigstore.json' },
+    )
+    const rollup = { webopsCoverage: { coveredCount: 7 }, guardrailsSummary: { anyBypassDetected: false, tabLeakRiskSessions: [] } }
+    expect(inspectPublicV2(main, children, rollup).passed).toBe(true)
+    const original = { ...main, selected: { _prompt: prompt, _finalText: '' } }
+    expect(inspectPublicV2(original, children, rollup).passed).toBe(false)
+    expect(inspectPublicV2(original, children, rollup, main.selected._finalText).passed).toBe(true)
+    children[1]!.final = '{"value":99}'
+    children[2]!.calls = []
+    children[0]!.calls.splice(1, 1)
+    const result = inspectPublicV2(main, children, rollup)
+    expect(result.passed).toBe(false)
+    expect(result.rows[2].unchanged).toBe(false)
+    expect(result.rows[1].empty).toBe(false)
+    expect(result.checks['任务四有附件下载完成回执']).toBe(false)
+  })
+
+  it('单列批量中断，不把末步导航当失败，不把源码出现 saveArtifact 当成落盘', () => {
+    const audit = inspectGuardrails({ selectedCalls: [], selectedDispatches: [
+      { step: 3, name: 'webpage_interact', category: 'ok', text: 'interact batch ABORTED on session_id=t1 (completed 1/2 steps; do NOT replay completed steps)\nreason: step 2 (click) failed: [BROWSER_TAB_NOT_VISIBLE] hidden' },
+      { step: 4, name: 'webpage_interact', category: 'ok', text: 'interact batch ABORTED on session_id=t1 (completed 4/4 steps; do NOT replay completed steps)\nreason: step navigated the page' },
+      { name: 'webpage_execute', arguments: { code: 'if (!raw) return; await ops.saveArtifact("rows", raw)' }, category: 'ok', text: 'ops=1 (state.get) · ok' },
+      { name: 'webpage_execute', arguments: { help: 'script' }, category: 'ok', text: 'help on session_id=\nquery folded receipts via result_id+code' },
+    ] })
+    expect(audit.batchInterruptions).toEqual([{ step: 3, completed: 1, total: 2, code: 'BROWSER_TAB_NOT_VISIBLE' }])
+    expect(audit.artifactAndFile.saveArtifactCalls).toBe(0)
+    expect(audit.contextAndRecovery.foldedExecuteResults).toBe(0)
+  })
+
   it('按指定轮次提取题面，缺失子会话仍输出不完整报告并返回失败', () => {
     const root = mkdtempSync(join(tmpdir(), 'webops-round-'))
     try {
@@ -67,7 +118,7 @@ describe('audit-webops-eval script', () => {
       ],
       selectedDispatches: [
         { step: 1, name: 'webpage_navigate', arguments: { url: 'https://example.com' }, category: 'ok', text: 'ok' },
-        { step: 1, name: 'webpage_execute', arguments: { mode: 'script', code: 'await ops.saveArtifact("q", [], "json")' }, category: 'ok', text: 'saved' },
+        { step: 1, name: 'webpage_execute', arguments: { mode: 'script', code: 'await ops.saveArtifact("q", [], "json")' }, category: 'ok', text: 'Artifacts saved by this script (1):\n- q\nops=1 (saveArtifact) · ok' },
         { step: 2, name: 'webpage_file', arguments: { action: 'status' }, category: 'ok', text: 'status=completed bytes=2909' },
         { step: 3, name: 'webpage_tabs', arguments: { action: 'close', session_ids: ['t1'] }, category: 'ok', text: 'closed' },
       ],

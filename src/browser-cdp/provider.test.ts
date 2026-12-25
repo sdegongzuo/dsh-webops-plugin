@@ -3494,6 +3494,19 @@ describe('P3: locate', () => {
     expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(2)
   })
 
+  it('持票点击前以宿主前台为准，后台文档报告 visible 时也先激活目标', async () => {
+    chrome.windowInputEnabled = true
+    chrome.activeTargetId = 'tab-2'
+    chrome.canActivate = true
+    chrome.visibilityState = 'visible'
+    provider = new AdoptableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+    const { ref } = await firstRef()
+    chrome.activateCalls.length = 0
+    await provider.mutate({ kind: 'click', sessionId: 'tab-1', ref })
+    expect(chrome.activateCalls).toEqual(['tab-1'])
+    expect(chrome.calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toHaveLength(2)
+  })
+
   it('测量命中后被切到后台时拒绝点击，不再次激活并复用旧落点', async () => {
     chrome.canActivate = true
     chrome.visibilityState = 'visible'
