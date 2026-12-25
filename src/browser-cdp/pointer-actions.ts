@@ -453,8 +453,12 @@ async function aim(
       )
     }
     const hit = await env.nodes.hitTest(session, objectId, localPoint, signal, target.cdpSessionId)
+    const effectiveLocalPoint = hit?.hit === 'target' && hit.point ? hit.point : localPoint
+    const effectivePoint = hit?.hit === 'target' && hit.point
+      ? { x: point.x + (hit.point.x - localPoint.x), y: point.y + (hit.point.y - localPoint.y) }
+      : point
     if (framed !== undefined) {
-      const ownerHit = await env.nodes.frameOwnerHit(session, target, point, signal)
+      const ownerHit = await env.nodes.frameOwnerHit(session, target, effectivePoint, signal)
       if (ownerHit === 'other' || ownerHit === 'none') {
         throw new BrowserError(env.occludedMessage({
           hit: 'other',
@@ -466,7 +470,7 @@ async function aim(
     env.assertWritable(session)
     env.assertInputNotRevoked(lease)
     await env.ensureInputDispatchable(session, signal, false, lease?.ticket)
-    return { target, objectId, point, localPoint, hit }
+    return { target, objectId, point: effectivePoint, localPoint: effectiveLocalPoint, hit }
   } catch (error) {
     env.nodes.releaseObject(session, objectId, signal, target.cdpSessionId)
     throw error

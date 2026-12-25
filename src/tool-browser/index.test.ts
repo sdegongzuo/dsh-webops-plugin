@@ -542,13 +542,13 @@ describe('registration', () => {
     expect(text).not.toContain('webpage_revalidate')
   })
 
-  it('提示使用系统运行时，并在 run_code 可用时提示用内置 fetch 处理普通 HTTP/JSON', () => {
+  it('提示使用系统运行时，并在 run_code 可用时提示用网页工具 fetch 处理普通 HTTP/JSON', () => {
     const harness = mount()
     harness.tools.set('run_code', {} as ToolDefinition)
     const section = harness.sections[0]
     const text = (section?.text as (context: { scope?: undefined }) => string)({ scope: undefined })
     expect(text).toContain('系统 PATH 上的 node / python / pnpm')
-    expect(text).toContain('run_code 自带的内置 fetch')
+    expect(text).toContain('网页工具的 fetch（webpage_execute 的 ops.fetch）')
   })
 
   it('工具不可见时系统提示按可见性裁剪，不出现 webpage_tools 入口', () => {

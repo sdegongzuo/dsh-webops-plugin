@@ -80,4 +80,28 @@ describe('challenge probe', () => {
     expect(shown.report.hint).toContain('no 接管此标签 entry')
     expect(shown.report.hint).not.toContain('Ask the user to press')
   })
+
+  it('普通结账页的 Postal Code / Zip Code / Promo Code 输入框不误报 blocking mfa（session-a8387cde 回归）', () => {
+    const checkout = classifyChallenge({
+      ...empty,
+      text: 'Checkout: Your Information First Name Last Name Zip/Postal Code Continue',
+      inputs: [
+        { name: 'firstName', visible: true },
+        { name: 'lastName', visible: true },
+        { name: 'postalCode', visible: true },
+        { name: 'promo_code', visible: true },
+      ],
+    }, undefined, 'https://www.saucedemo.com/checkout-step-one.html', true)
+    expect(checkout.report.state).toBe('absent')
+    expect(checkout.report.kinds).not.toContain('mfa')
+  })
+
+  it.each(['verification_code', 'otpCode', 'sms_otp', 'totp_input', 'otp1'])('保留验证字段 %s 的阻塞提示', name => {
+    const realOtp = classifyChallenge({
+      ...empty,
+      inputs: [{ name, visible: true }],
+    }, undefined, 'https://example.com/verify', true)
+    expect(realOtp.report.state).toBe('blocking')
+    expect(realOtp.report.kinds).toContain('mfa')
+  })
 })

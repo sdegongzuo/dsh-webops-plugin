@@ -297,6 +297,13 @@ function mapCdpError(error: CdpErrorPayload): BrowserError {
       { dispatchState: 'not_dispatched' },
     )
   }
+  if (detail.includes('BROWSER_TAB_NOT_VISIBLE')) {
+    return new BrowserError(
+      `input target is not the active visible tab (${detail}); activate the tab with webpage_tabs(action="activate") before retrying.`,
+      'BROWSER_TAB_NOT_VISIBLE',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'retry' },
+    )
+  }
   if (detail.includes('BROWSER_TAB_BUSY')) {
     return new BrowserError(
       `another capture is already active on this tab (${detail})`,

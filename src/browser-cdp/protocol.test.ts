@@ -108,6 +108,22 @@ describe('CdpConnection', () => {
     }))
   })
 
+  it('maps Electron host BROWSER_TAB_NOT_VISIBLE onto non-dispatched BROWSER_TAB_NOT_VISIBLE (session-a8387cde 回归)', async () => {
+    const connection = new CdpConnection(socket)
+    const pending = connection.send('Input.dispatchMouseEvent', { type: 'mousePressed' })
+    socket.respond({
+      id: 1,
+      error: { message: 'BROWSER_TAB_NOT_VISIBLE: input target is not the active visible tab' },
+    })
+
+    await expect(pending).rejects.toMatchObject({
+      code: 'BROWSER_TAB_NOT_VISIBLE',
+      dispatchState: 'not_dispatched',
+      actionSent: 'false',
+      retry: 'retry',
+    })
+  })
+
   it('rejects every in-flight command when the socket closes, instead of hanging', async () => {
     const connection = new CdpConnection(socket)
     const pending = connection.send('Page.captureScreenshot')

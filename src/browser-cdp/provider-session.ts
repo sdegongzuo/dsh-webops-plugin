@@ -187,6 +187,7 @@ export interface HitTestOutcome {
   href?: string | null
   hit?: 'target' | 'other' | 'none'
   node?: { role: string; name: string; hint: string } | null
+  point?: { x: number; y: number } | null
 }
 
 export interface OverlayProbe {

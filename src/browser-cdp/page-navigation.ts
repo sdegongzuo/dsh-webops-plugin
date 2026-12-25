@@ -175,8 +175,15 @@ export class PageNavigation {
         }
         throw new BrowserError(`navigation to ${url} failed: ${result.errorText}`, 'BROWSER_NAVIGATION_FAILED')
       }
-      return this.waitForNavigation(connection, previousUrl, signal, this.config.navigationTimeoutMs,
-        url === previousUrl ? result.loaderId : undefined)
+      const sameDoc = !result.loaderId && isSameDocumentNavigation(url, previousUrl)
+      return this.waitForNavigation(
+        connection,
+        previousUrl,
+        signal,
+        this.config.navigationTimeoutMs,
+        url === previousUrl ? result.loaderId : undefined,
+        sameDoc ? url : undefined,
+      )
     }
     return this.waitForDocument(connection, signal, this.config.navigationTimeoutMs)
   }
@@ -187,9 +194,10 @@ export class PageNavigation {
     signal: AbortSignal | undefined,
     timeoutMs: number,
     loaderId?: string,
+    sameDocumentTarget?: string,
   ): Promise<boolean> {
     return await pollUntil(
-      () => this.navigationSettled(connection, previousUrl, signal, loaderId),
+      () => this.navigationSettled(connection, previousUrl, signal, loaderId, sameDocumentTarget),
       { timeoutMs, signal },
     )
   }
@@ -199,6 +207,7 @@ export class PageNavigation {
     previousUrl: string,
     signal?: AbortSignal,
     loaderId?: string,
+    sameDocumentTarget?: string,
   ): Promise<boolean> {
     try {
       if (loaderId) {
@@ -218,6 +227,8 @@ export class PageNavigation {
       const state = readNavigationState(evaluated.result?.value)
       if (state === undefined || !state.ready) return false
       if (loaderId) return true
+      // CDP 同文档 hash/同 URL 导航不产生新 loaderId；文档已就绪且地址匹配目标即视为收敛
+      if (sameDocumentTarget !== undefined) return urlsMatchSameDocument(state.href, sameDocumentTarget)
       return previousUrl === 'about:blank' ? state.href !== 'about:blank' : state.href !== previousUrl
     } catch (error: unknown) {
       if (error instanceof BrowserError && error.code === 'BROWSER_JAVASCRIPT_DIALOG') throw error
@@ -250,4 +261,30 @@ export class PageNavigation {
     }
   }
 
+}
+
+function normalizeUrlParts(raw: string): { base: string; href: string } | undefined {
+  try {
+    const parsed = new URL(raw)
+    const href = parsed.href
+    parsed.hash = ''
+    return { base: parsed.href, href }
+  } catch {
+    return undefined
+  }
+}
+
+function isSameDocumentNavigation(target: string, previous: string): boolean {
+  if (!target || !previous || target === 'about:blank' || previous === 'about:blank') return false
+  const t = normalizeUrlParts(target)
+  const p = normalizeUrlParts(previous)
+  if (!t || !p) return target === previous
+  return t.base === p.base
+}
+
+function urlsMatchSameDocument(currentHref: string, target: string): boolean {
+  if (currentHref === target) return true
+  const c = normalizeUrlParts(currentHref)
+  const t = normalizeUrlParts(target)
+  return Boolean(c && t && c.href === t.href)
 }

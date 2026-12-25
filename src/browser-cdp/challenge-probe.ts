@@ -142,9 +142,11 @@ export function classifyChallenge(
   if (isChallengeText(facts.text)) blocking.add('verification')
   const mentioned = kindsIn(facts.text)
   for (const kind of mentioned) if (!blocking.has(kind)) weak.add(kind)
+  const mfaInputPattern = /(?:one[-_\s]?time[-_\s]?code|verification[-_\s]?code|security[-_\s]?code|auth[-_\s]?code|sms[-_\s]?code|verify[-_\s]?code|passcode|otp|\b2fa\b|\bmfa\b|验证码)/i
   const mfaText = /验证码|verification code|one-time code|两步验证/i.test(facts.text)
-    || facts.inputs.some(input => /one-time-code|otp/i.test(input.name))
-  const mfaVisible = facts.inputs.some(input => input.visible && /one-time-code|otp|code/i.test(input.name))
+    || facts.inputs.some(input => mfaInputPattern.test(input.name))
+  // 裸 "code" 会误命中 postalCode/promo_code 等普通表单；仅明确安全码字段或配合页面 MFA 文案才判阻塞
+  const mfaVisible = facts.inputs.some(input => input.visible && mfaInputPattern.test(input.name))
   if (mfaVisible || (mfaText && facts.inputs.some(input => input.visible))) blocking.add('mfa')
   else if (mfaText) weak.add('mfa')
 

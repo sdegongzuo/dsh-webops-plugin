@@ -54,6 +54,9 @@
   },
   "scripts": {
     "audit:summary": "node scripts/audit-summary.mjs",
+    "audit:webops-eval": "node scripts/audit-webops-eval.mjs",
+    "verify:public-regressions": "tsx scripts/verify-public-regressions.mjs",
+    "extract:session-review": "node scripts/extract-session-review.mjs",
     "build": "tsdown && node scripts/copy-assets.mjs && node scripts/write-build-manifest.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

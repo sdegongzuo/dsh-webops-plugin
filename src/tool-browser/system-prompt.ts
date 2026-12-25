@@ -69,7 +69,7 @@ export function registerSystemPrompt(
         'Use browser tools to read and operate controlled tabs. Fill user-specified text exactly, without shortening or paraphrasing.',
         UNTRUSTED_PAGE_CONTENT_NOTICE,
         '脚本和命令直接使用系统 PATH 上的 node / python / pnpm（不内置运行时）。',
-        ...programmatic ? ['普通 HTTP/JSON 任务用 run_code 自带的内置 fetch，不必打开浏览器标签。'] : [],
+        ...programmatic ? ['普通 HTTP/JSON 任务用网页工具的 fetch（webpage_execute 的 ops.fetch），不必打开浏览器标签。'] : [],
         '多只读页同轮 new_tab=true 并发沿用返回 session_id（勿猜 ID）；写文件与关闭网页同轮完成；结束前关闭自建标签。',
         'Tool receipts may include duration_ms: monotonic wall time of this tool call (excludes model thinking, includes all waits inside this call).',
         ...!visible('web_fetch') && visible('webpage_navigate')
