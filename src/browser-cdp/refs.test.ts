@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { LIVE_BINDING_CAP, RefAllocator, RefRegistry } from './refs.ts'
+import { EVICTED_BINDING_CAP, LIVE_BINDING_CAP, RefAllocator, RefRegistry } from './refs.ts'
 import type { RefAnchor } from './execute-anchor.ts'
 
 function target(role: string, name: string, backendNodeId: number): { role: string; name: string; backendNodeId: number } {
@@ -536,5 +536,26 @@ describe('RefRegistry', () => {
       code: 'BROWSER_STALE_REF',
       reason: 'obsolete_epoch',
     }))
+  })
+
+  it('bounds evicted bindings and exportBindings() under oversized snapshots', () => {
+    const registry = new RefRegistry()
+    const total = LIVE_BINDING_CAP + EVICTED_BINDING_CAP + 50
+    const rows = Array.from({ length: total }, (_, index) => ({
+      ...target('button', `Big ${String(index)}`, 20000 + index),
+      ancestorPath: `big-${String(index)}`,
+    }))
+    registry.publish(rows, false)
+    expect(registry.list()).toHaveLength(LIVE_BINDING_CAP)
+    expect(registry.exportBindings().length).toBeLessThanOrEqual(LIVE_BINDING_CAP + EVICTED_BINDING_CAP)
+    // 最近被软淘汰的仍可同号复活，最早溢出 EVICTED_BINDING_CAP 的已被回收。
+    const recentEvicted = registry.adopt([
+      { ...target('button', `Big ${String(EVICTED_BINDING_CAP + 49)}`, 90001), ancestorPath: `big-${String(EVICTED_BINDING_CAP + 49)}` },
+    ])
+    expect(recentEvicted.refs[0]?.ref).toBe(`e${String(EVICTED_BINDING_CAP + 50)}`)
+    const droppedEvicted = registry.adopt([
+      { ...target('button', 'Big 0', 90002), ancestorPath: 'big-0' },
+    ])
+    expect(droppedEvicted.refs[0]?.ref).not.toBe('e1')
   })
 })

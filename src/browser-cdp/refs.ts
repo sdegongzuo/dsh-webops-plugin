@@ -47,6 +47,8 @@ export const ARCHIVE_ENTRY_CAP = 2000
 
 export const LIVE_BINDING_CAP = 2000
 
+export const EVICTED_BINDING_CAP = 2000
+
 export interface SemanticBinding {
   readonly ref: string
   readonly semanticKey: string
@@ -372,6 +374,7 @@ export class RefRegistry {
 
   private touch(ref: string): void {
     this.clock += 1
+    this.lastSeen.delete(ref)
     this.lastSeen.set(ref, this.clock)
   }
 
@@ -379,20 +382,20 @@ export class RefRegistry {
     const live = this.targets
     if (live === undefined) return
     while (live.size > LIVE_BINDING_CAP) {
-      let oldestRef: string | undefined
-      let oldestAt = Number.POSITIVE_INFINITY
-      for (const ref of live.keys()) {
-        const seen = this.lastSeen.get(ref) ?? 0
-        if (seen < oldestAt) {
-          oldestAt = seen
-          oldestRef = ref
-        }
-      }
+      const oldestRef = this.lastSeen.keys().next().value
       if (oldestRef === undefined) break
       const target = live.get(oldestRef)
       live.delete(oldestRef)
       this.lastSeen.delete(oldestRef)
-      if (target !== undefined) this.evicted.set(oldestRef, target.semanticKey)
+      if (target !== undefined) {
+        this.evicted.delete(oldestRef)
+        this.evicted.set(oldestRef, target.semanticKey)
+        while (this.evicted.size > EVICTED_BINDING_CAP) {
+          const oldestEvicted = this.evicted.keys().next().value
+          if (oldestEvicted === undefined) break
+          this.evicted.delete(oldestEvicted)
+        }
+      }
     }
   }
 
