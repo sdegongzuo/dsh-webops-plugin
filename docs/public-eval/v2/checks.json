@@ -1,0 +1,13 @@
+[
+  {
+    "label": "任务四有工件保存回执",
+    "task": "task4_paginated_collect_and_delivery",
+    "artifact": "quotes-js-all"
+  },
+  {
+    "label": "任务四有附件下载完成回执",
+    "task": "task4_paginated_collect_and_delivery",
+    "downloadSuffix": ".sigstore.json",
+    "contains": "attestation"
+  }
+]

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,8 @@ import { describe, expect, it } from 'vitest'
 import { auditSessionTree, inspectGuardrails, renderScorecardMarkdown, stripJsStringsAndComments } from '../../../scripts/audit-webops-eval.mjs'
 // @ts-expect-error 审计脚本无类型声明
 import { inspectPublicV2, publicV2Prompt } from '../../../scripts/public-v2-checks.mjs'
+// @ts-expect-error 题集脚本无类型声明
+import { inspectSuite, parseSuite } from '../../../scripts/public-eval.mjs'
 
 function writeZstdJsonl(filePath: string, events: unknown[]) {
   const payload = events.map(e => JSON.stringify(e)).join('\n') + '\n'
@@ -15,6 +18,51 @@ function writeZstdJsonl(filePath: string, events: unknown[]) {
 }
 
 describe('audit-webops-eval script', () => {
+  it('默认题集只输出题面，固定 v2 可与历史原文逐字对照，拒绝路径和不存在的版本', () => {
+    const run = (id: string) => spawnSync(process.execPath, ['scripts/public-eval.mjs', id], { encoding: 'utf8' })
+    const fixed = run('v2')
+    expect(fixed.status, fixed.stderr).toBe(0)
+    expect(fixed.stdout).toBe(publicV2Prompt())
+    expect(createHash('sha256').update(fixed.stdout).digest('hex')).toBe('268f3d3f61cbd2abc963c96bd2ea86f899e1a008edb32f646c30776c587289a2')
+    const current = readFileSync('docs/public-eval/current.txt', 'utf8').trim()
+    const latest = run('latest')
+    expect(latest.status, latest.stderr).toBe(0)
+    expect(latest.stdout).toBe(run(current).stdout)
+    for (const id of ['../v2', 'v999999']) {
+      const bad = run(id)
+      expect(bad.status).toBe(1)
+      expect(bad.stdout).toBe('')
+    }
+  })
+
+  it('换成两题时按任务 ID 核验交付，其他任务的同名工件不能代替', () => {
+    const contract = '════════ 分工与通道契约 ════════\n共同说明\n\n'
+    const tasks = ['delivery', 'other'].map((task_id, value) => ({ task_id, result: { value }, status: 'completed' }))
+    const sections = tasks.map(({ task_id }, i) => `════════ 子任务 ${i + 1}：${task_id} ════════\n题目${i + 1}`)
+    const answer = JSON.stringify({ completion: { total_tasks: 2, completed_tasks: 2 }, tasks })
+    const prompt = contract + sections.join('\n\n') + '\n\n════════ 主代理最终输出结构 ════════\n' + answer
+    const rule = { label: '工件', task: 'delivery', artifact: 'new-name' }
+    const suite = parseSuite(prompt, [rule])
+    expect(() => parseSuite(prompt, [{ ...rule, task: 'missing' }])).toThrow('交付检查')
+    expect(() => parseSuite(prompt.replace('"total_tasks":2', '"total_tasks":3'), [rule])).toThrow('总数')
+    const main = {
+      selected: { _prompt: prompt, _finalText: answer },
+      selectedDispatches: tasks.map(({ task_id }, i) => ({
+        name: 'subagent', category: 'ok', arguments: { name: task_id, prompt: contract + sections[i] },
+      })),
+    }
+    const children = tasks.map(({ task_id, result }) => ({
+      name: task_id, final: JSON.stringify(result),
+      calls: [{ name: 'webpage_tabs', category: 'ok', text: '0 controlled tab(s) HELD BY THIS CONVERSATION:' }],
+    }))
+    const rollup = { webopsCoverage: { coveredCount: 7 }, guardrailsSummary: { anyBypassDetected: false, tabLeakRiskSessions: [] } }
+    children[0]!.calls.unshift({ name: 'webpage_execute', category: 'ok', text: 'Artifacts saved by this script (1):\n- x (name=new-name, mime=application/json)' })
+    const check = () => inspectSuite(suite, main, [...children].reverse(), rollup)
+    expect(check().passed).toBe(true)
+    children[1]!.calls.unshift(children[0]!.calls.shift()!)
+    expect(check().checks.工件).toBe(false)
+  })
+
   it('公网 v2 按分工匹配乱序子代理，检出改写、漏关及缺失下载回执', () => {
     const prompt: string = publicV2Prompt()
     const sections = prompt.slice(prompt.indexOf('════════ 分工')).split(/(?=════════ 子任务 \d：)/)

@@ -50,7 +50,8 @@
 | 日常命令与开发态联调 | [开发指南](docs/开发指南.md)（命令与参数以 `package.json` 和脚本帮助为准） |
 | 改 CDP、归属接管、并发、交互、快照或上下文 | [CDP 实测事实](docs/CDP实测事实.md)、[页面归属与接管](docs/页面归属与接管.md)、[并发网页操作](docs/并发网页操作.md)、[网页交互](docs/网页交互.md)、[快照与上下文](docs/快照与上下文.md) |
 | 改标签占用、同标签排队或 withLease | [页面归属与接管](docs/页面归属与接管.md)；改完跑 `pnpm check:tab-lease`，说明见 [.cursor/skills/verify-tab-lease/SKILL.md](.cursor/skills/verify-tab-lease/SKILL.md) |
-| 真实对话/场景验收与登录态验证 | [用户故事与实测场景](docs/用户故事与实测场景.md)、[WebOps公网综合评测v2](docs/WebOps公网综合评测v2.md)、[打包态对话驱动](../dsh-portable/docs/打包态对话驱动.md)、[浏览器登录态验证](docs/浏览器登录态验证.md) |
+| 真实对话/场景验收与登录态验证 | [用户故事与实测场景](docs/用户故事与实测场景.md)、[打包态对话驱动](../dsh-portable/docs/打包态对话驱动.md)、[浏览器登录态验证](docs/浏览器登录态验证.md) |
+| 跑 WebOps 公网评测、更新题集或复算 | [公网评测流程](docs/WebOps公网评测.md)。未指定版本读取 [当前题集](docs/public-eval/current.txt)，指定 v2 走 [固定入口](docs/WebOps公网综合评测v2.md)。只发送题面，更新题目另建版本，保留旧题与靶场 |
 | 用户要求复盘正式/历史会话、从真实用例提取原始测试数据 | [正式会话测试数据提取](docs/正式会话测试数据提取.md) |
 | 查交付记录、遗留问题、过程记录或安装说明 | [验收记录](docs/验收记录.md)、[遗留问题](docs/遗留问题.md)、[过程记录](docs/records/README.md)（写入前读 [过程记录管理](docs/agent-rules/过程记录.md)）、[安装说明](docs/portable-install.md) |
 

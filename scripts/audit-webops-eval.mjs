@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { inspectPublicV2 } from './public-v2-checks.mjs'
+import { loadSuite, inspectSuite } from './public-eval.mjs'
 import {
   analyzeEvents,
   decompress,
@@ -26,8 +26,9 @@ const usage = [
   '选项：',
   '  --instance-root <path>  实例根目录（含 home/sessions 或 sessions）或 home 目录；缺省依次取 DSH_PORTABLE_TEST_DIR/home、DSH_HOME',
   '  --turn <N>              主会话目标轮次（默认 1）',
-  '  --public-v2             核对仓内原题、四份分工、汇总一致性及护栏证据',
-  '  --summary-turn <N>      另验同会话后续纯汇总轮，不改变原轮状态和指标（配合 --public-v2）',
+  '  --suite latest|v2       按当前或指定题集核对题面、分工、汇总和交付，省略时仅通用审计',
+  '  --public-v2             兼容旧命令，固定使用 v2',
+  '  --summary-turn <N>      配合题集另验同会话后续纯汇总轮，不改变原轮状态和指标',
   '  --out <dir>             输出审计报告目录（写出 audit-report.json 与 audit-scorecard.md，不清理目录内其他文件）',
   '  --max-age-days <n>      --contains 模式只扫描近 N 天修改的会话目录（默认 14；0 表示不限）',
 ].join('\n')
@@ -53,7 +54,7 @@ function parseArgs(argv) {
       console.log(usage)
       process.exit(0)
     }
-    if (['--session', '--contains', '--instance-root', '--turn', '--summary-turn', '--out', '--max-age-days'].includes(arg)) {
+    if (['--suite', '--session', '--contains', '--instance-root', '--turn', '--summary-turn', '--out', '--max-age-days'].includes(arg)) {
       const value = inline !== undefined ? inline : argv[++i]
       if (value === undefined || value === '') fail('缺少 ' + arg + ' 的值')
       options[arg.slice(2)] = value
@@ -65,10 +66,11 @@ function parseArgs(argv) {
   if (options.session && options.contains) fail('--session 与 --contains 互斥')
   options.turn = options.turn !== undefined ? Number(options.turn) : 1
   if (!Number.isInteger(options.turn) || options.turn < 1) fail('--turn 必须是正整数')
+  if (options.publicV2 && options.suite) fail('--public-v2 与 --suite 互斥')
   if (options['summary-turn'] !== undefined) {
     options.summaryTurn = Number(options['summary-turn'])
-    if (!options.publicV2 || !Number.isInteger(options.summaryTurn) || options.summaryTurn <= options.turn)
-      fail('--summary-turn 必须与 --public-v2 同用且晚于原轮')
+    if (!(options.publicV2 || options.suite) || !Number.isInteger(options.summaryTurn) || options.summaryTurn <= options.turn)
+      fail('--summary-turn 必须指定题集且晚于原轮')
   }
   options.maxAgeDays = options['max-age-days'] !== undefined
     ? Number(options['max-age-days'])
@@ -510,10 +512,13 @@ export function renderScorecardMarkdown(report) {
     for (const item of rollup.localFixtureCandidates) lines.push(`- ${item}`)
   }
 
-  if (report.publicV2) {
-    lines.push('', '## 公网 v2 证据核对', '')
-    for (const [name, ok] of Object.entries(report.publicV2.checks)) lines.push(`- ${ok ? '符合' : '需复核'} · ${name}`)
-    lines.push('', '仍须复核页面真值、订单提交动作、下载文件与工件内容。')
+  const assessment = report.publicEval ?? report.publicV2
+  if (assessment) {
+    const id = assessment.id ?? 'v2'
+    lines.push('', `## 公网 ${id} 证据核对`, '')
+    if (assessment.sha256) lines.push(`题集 SHA256：${assessment.sha256}`, '')
+    for (const [name, ok] of Object.entries(assessment.checks)) lines.push(`- ${ok ? '符合' : '需复核'} · ${name}`)
+    lines.push('', `仍须依据 docs/public-eval/${id}/scoring.md 复核业务真值与实际副作用。`)
     if (report.summary) {
       const s = report.summary
       lines.push('', `补汇总第 ${s.turn} 轮（${s.model}）独立核对：${s.passed ? '通过' : '需复核'}。工具调用 ${s.calls}，耗时 ${s.totalSec} 秒。原轮结论不变。`)
@@ -527,7 +532,8 @@ export function renderScorecardMarkdown(report) {
   return lines.join('\n') + '\n'
 }
 
-export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, turn = 1, maxAgeDays = 0, publicV2 = false, summaryTurn }) {
+export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, turn = 1, maxAgeDays = 0, publicV2 = false, suite, summaryTurn }) {
+  const selected = publicV2 ? loadSuite('v2') : suite ? loadSuite(suite) : undefined
   const mainTarget = locateSession({ session: sessionQuery, contains: containsQuery, maxAgeDays }, sessionsRoot)
   const mainDecomp = decompress(mainTarget.file)
   const mainAnalysis = analyzeEvents(mainDecomp.events, turn)
@@ -570,7 +576,7 @@ export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, tu
       analysis: childAnalysis,
       badLines: childDecomp.badLines,
     }))
-    if (publicV2) childEvidence.push({ name: child.name, final: childAnalysis.selected._finalText, calls: childAnalysis.selectedDispatches })
+    if (selected) childEvidence.push({ name: child.name, final: childAnalysis.selected._finalText, calls: childAnalysis.selectedDispatches })
     for (const grand of childAnalysis.subagents || []) {
       if (grand?.childId && !visited.has(grand.childId)) queue.push(grand)
     }
@@ -578,10 +584,10 @@ export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, tu
 
   const rollup = buildRollup(mainNode, subagentNodes)
   let summary
-  if (publicV2 && summaryTurn !== undefined) {
+  if (selected && summaryTurn !== undefined) {
     const extra = analyzeEvents(mainDecomp.events, summaryTurn).selected
     const calls = extra.outerToolCalls + extra.ptcDispatches
-    const checked = inspectPublicV2(mainAnalysis, childEvidence, rollup, extra._finalText)
+    const checked = inspectSuite(selected, mainAnalysis, childEvidence, rollup, extra._finalText)
     summary = {
       turn: summaryTurn, model: extra.model, reasonKind: extra.reasonKind, totalSec: extra.totalSec,
       tokens: extra.tokens, calls, rows: checked.rows,
@@ -589,9 +595,12 @@ export function auditSessionTree({ sessionsRoot, sessionQuery, containsQuery, tu
         && mainDecomp.badLines === 0 && subagentNodes.every(n => n.reasonKind === 'completed' && !n.badLinesSkipped),
     }
   }
+  const assessment = selected && {
+    id: selected.id, sha256: selected.sha256, ...inspectSuite(selected, mainAnalysis, childEvidence, rollup),
+  }
   return {
     summary,
-    ...(publicV2 ? { publicV2: inspectPublicV2(mainAnalysis, childEvidence, rollup) } : {}),
+    ...(assessment ? { [publicV2 ? 'publicV2' : 'publicEval']: assessment } : {}),
     generatedAt: new Date().toISOString(),
     incomplete: missingSubagents.length > 0 || [mainNode, ...subagentNodes].some(
       node => node.badLinesSkipped > 0 || node.reasonKind !== 'completed',
@@ -611,6 +620,7 @@ function main() {
     sessionsRoot,
     sessionQuery: options.session,
     publicV2: options.publicV2,
+    suite: options.suite,
     summaryTurn: options.summaryTurn,
     containsQuery: options.contains,
     turn: options.turn,
@@ -624,11 +634,13 @@ function main() {
     fs.writeFileSync(path.join(outDir, 'audit-scorecard.md'), renderScorecardMarkdown(report), 'utf8')
   }
 
+  const assessment = report.publicEval ?? report.publicV2
   if (report.incomplete) process.exitCode = 1
-  else if (report.publicV2 && (!report.publicV2.passed || report.summary?.passed === false)) process.exitCode = 2
+  else if (assessment && (!assessment.passed || report.summary?.passed === false)) process.exitCode = 2
   console.log(JSON.stringify({
     incomplete: report.incomplete,
     publicV2: report.publicV2,
+    publicEval: report.publicEval,
     summary: report.summary,
     mainSession: report.main.sessionDir,
     subagentsFound: report.subagents.length,

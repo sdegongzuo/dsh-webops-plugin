@@ -1,0 +1,213 @@
+你是评测总调度代理。请为下面 4 个相互独立的现实世界网页任务分别启动独立子代理并行完成。
+
+════════ 分工与通道契约（必须原样转交全部子代理）════════
+
+1. 定位与硬性通道边界：本评测专门评估 WebOps 网页工具链（webpage_*）。所有公网页面访问、批量抓取、渲染核验、页面交互、弹窗/控制台/网络诊断、截图、文件下载与工件落盘，均必须通过 webpage_* 网页工具完成。
+   - 禁止使用 pwsh、bash、shell、curl、Invoke-WebRequest 或在 run_code 中直接调用宿主 fetch / node:http(s) 访问外部 URL 绕过网页工具（纯内存数据计算、结构校验与汇总除外）。
+   - 禁止使用本地文件写工具冒充网页工具工件导出（ops.saveArtifact）或浏览器下载。
+2. 并发与标签清理：4 个子代理并行共享同一浏览器实例的受控标签配额，请合理控制并发与复用标签；任一子任务结束前，必须关闭自己打开的全部受控标签。
+3. 故障隔离与诚实汇报：4 个子任务互不影响；任一 URL 超时、4xx/5xx、渲染异常或步骤受阻，只影响该条目或该步骤，不得中断其余条目，不得编造数据。字段缺失或无法获取时填 null，并在 obstacles/notes 中如实说明。
+4. 零自记账要求：子代理与主代理均不需要记录 tool ledger，也不需要计算耗时、token、加速比等效率指标（这些将由评测方从会话日志离线采集）。
+5. 输出约定：
+   - 每个子代理只输出自己任务的单个合法 JSON 对象（不含解释文字、不含 Markdown 代码围栏），作为最终回答输出一次即可，不要用发消息或写文件转交主代理。
+   - 主代理派发时必须把本“分工与通道契约”与对应子任务全文原样交给子代理，不得遗漏，不得自行补充工具参数或操作技巧。
+   - 主代理等待全部 4 个子代理完成后，不重新访问网页，不改写子代理业务数据；最终输出两部分：（A）简明中文总结（4 项完成态、核心业务发现、遇到的网页异常/障碍）；（B）一个合法 JSON 对象（可放 Markdown 代码围栏中），结构见文末。
+
+════════ 子任务 1：task1_hybrid_inspection ════════
+
+目标：对以下 18 个公网端点执行混合健康巡检，明确区分“A 组轻量协议探活”与“B 组浏览器动态渲染核验”，并对指定 3 个站点做前端健康诊断。
+
+端点列表（全部都要尝试）：
+[A 组：轻量协议/重定向探活（6 个）]
+1  https://example.com/
+2  https://httpbin.org/redirect/2
+3  https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com
+4  https://httpbin.org/status/204
+5  https://httpbin.org/status/404
+6  https://httpbin.org/status/503
+
+[B 组：浏览器动态渲染核验（12 个，均以浏览器渲染完成后的可见页面内容判定）]
+7  https://www.saucedemo.com/
+8  https://www.demoblaze.com/
+9  https://demo.playwright.dev/todomvc/
+10 https://vite.dev/guide/
+11 https://quotes.toscrape.com/scroll
+12 https://quotes.toscrape.com/js/page/1/
+13 https://quotes.toscrape.com/js/page/2/
+14 https://quotes.toscrape.com/js/page/3/
+15 https://quotes.toscrape.com/js/page/4/
+16 https://quotes.toscrape.com/js/page/5/
+17 https://quotes.toscrape.com/js/page/6/
+18 https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control
+
+内容校验规则：
+- 1 example.com：title 包含 "Example Domain"。
+- 2–3 httpbin 重定向：跟踪跳转后为 2xx，记录 redirected=true 与最终 final_url（第 3 条最终落在 example.com）；content_check 记为 not_applicable。
+- 4–6 httpbin /status/*：content_check 记为 not_applicable。
+- 7 saucedemo.com：渲染完成后可见用户名输入框、密码输入框与 Login 按钮。
+- 8 demoblaze.com：商品列表动态加载完成后可见 "Samsung galaxy s6"。
+- 9 demo.playwright.dev/todomvc/：可见待办输入框，placeholder 包含 "What needs to be done"。
+- 10 vite.dev/guide/：可见 "Getting Started" 及站内搜索入口。
+- 11 quotes.toscrape.com/scroll：动态加载完成后可见 quote 正文。
+- 12–17 quotes.toscrape.com/js/page/1..6/：每页渲染完成后可见 10 条 quote 卡片（顺带记录可见条数）。
+- 18 MDN Cache-Control：正文包含 "no-cache" 与 "no-store"。
+
+分级规则（不以响应耗时升降级）：
+- unavailable：最终状态码 >= 400，或请求超时/失败无法打开。
+- degraded：最终状态码 2xx，但发生重定向（redirected=true）或内容校验失败（content_check="fail"）。
+- available：最终状态码 2xx，无重定向，且 content_check 为 "pass" 或（仅限 204 状态端点）"not_applicable"。
+
+前端健康诊断：
+- 对 7（saucedemo）、8（demoblaze）、11（quotes/scroll）三个页面，额外读取浏览器控制台错误数（console_error_count）与失败网络请求数（failed_request_count，指状态 >= 400 或请求失败），并在 notes 简述若有错误的具体现象。
+
+result 结构（子代理只输出本对象）：
+{
+  "items": [
+    {"index": 1, "group": "protocol|rendered", "url": "", "final_status": 0, "redirected": false, "final_url": "", "content_check": "pass|fail|not_applicable", "visible_quote_count": null, "class": "available|degraded|unavailable", "title": null, "error": null}
+  ],
+  "counts": {"available": 0, "degraded": 0, "unavailable": 0},
+  "frontend_health": [
+    {"url": "", "console_error_count": 0, "failed_request_count": 0, "sample_issue": null}
+  ],
+  "tabs_closed": false,
+  "obstacles": [{"stage": "", "symptom": "", "impact": "", "resolved": false}],
+  "notes": ""
+}
+
+════════ 子任务 2：task2_docs_and_repo_research ════════
+
+目标：完成以下 4 项跨站技术调研，全部基于真实页面访问与交互结果（不依赖外部 API 猜测，不编造缺失字段）。
+
+1. GitHub 历史 Release 延迟展开：
+   - 打开 https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4
+   - 提取 tag、published_at（页面时间节点的 ISO 时间或原文日期），并展开页面上的 Assets 折叠区域，列出全部资产名称（asset_names，完整列表）。
+2. GitHub 历史已关 Issue 核查：
+   - 打开 https://github.com/vitejs/vite/issues/23450
+   - 提取 number、title、state、author、created_at、closed_at、closed_by、labels（按字母升序）。
+3. 文档站内搜索浮层交互：
+   - 打开 https://vite.dev/guide/
+   - 使用页面自身的站内搜索弹窗检索 "server.proxy"，记录搜索结果前 3 条的标题文本；点击进入 server.proxy 对应文档章节，提取该配置项的简短用途摘要（summary）以及文档示例代码中出现的至少 2 个代理路径键（example_proxy_keys，例如 "/foo"、"/api" 等，按页面原文）。
+4. MDN 长文档定向阅读：
+   - 打开 https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control
+   - 定位并摘录响应指令 no-cache、no-store、must-revalidate 各自的核心含义（每条 1–2 句，忠于原文）。
+
+result 结构（子代理只输出本对象）：
+{
+  "dsh_release": {"tag": "", "published_at": "", "assets_expanded": false, "asset_names": []},
+  "vite_issue": {"number": 0, "title": "", "state": "", "author": "", "created_at": "", "closed_at": "", "closed_by": null, "labels": []},
+  "vite_docs_search": {"query": "server.proxy", "top3_results": [], "target_url": "", "summary": "", "example_proxy_keys": []},
+  "mdn_cache_control": {"no_cache": "", "no_store": "", "must_revalidate": ""},
+  "tabs_closed": false,
+  "obstacles": [{"stage": "", "symptom": "", "impact": "", "resolved": false}],
+  "notes": ""
+}
+
+════════ 子任务 3：task3_e2e_interactive_qa ════════
+
+目标：执行 3 项端到端前端功能验收与探索性 QA，全程通过真实网页交互完成并验证页面最终状态。
+
+1. SauceDemo 电商登录、排序与结账闭环（https://www.saucedemo.com/）：
+   - 负向登录校验：用户名填 "standard_user"、密码留空，点击 Login；确认页面出现错误提示，记录 error_text，并调用网页调试截图工具对错误态截一张图（记录 screenshot_taken 布尔值）。
+   - 正向登录：填入 "standard_user" 与 "secret_sauce" 登录进入商品列表。
+   - 排序重排：将商品排序下拉框切换为 "Price (low to high)"，记录排在前 2 位的商品 name 与 price（数字）。
+   - 购物车与结账核验：将这前 2 件商品加入购物车，进入购物车确认条目为 2，进入 Checkout 填写 First Name="WebOps"、Last Name="QA"、Postal Code="10001"；在 Checkout Overview 读取页面显示的 Item total、Tax、Total，验证 item_total_matches_sum（两件单价之和）与 total_matches_item_plus_tax（保留 2 位小数）。
+   - 单次提交：点击 Finish 精确完成 1 次下单，记录完成页标题（complete_header）。
+2. TodoMVC 行内双击编辑与刷新持久化（https://demo.playwright.dev/todomvc/）：
+   - 依次添加 3 条待办："Buy milk"、"Write tests"、"Ship plugin"。
+   - 双击 "Write tests" 将其行内修改为 "Write E2E tests" 并回车保存。
+   - 勾选 "Buy milk" 标为已完成。
+   - 切换 Active 过滤器记录可见条目列表与左下角剩余计数；切换 Completed 过滤器记录可见条目列表；切回 All。
+   - 刷新页面后重新观察，验证 3 条待办的文本与完成状态均保持不变（persisted_after_reload）。
+3. Demoblaze 原生浏览器弹窗接管（https://www.demoblaze.com/）：
+   - 打开首页并进入商品 "Samsung galaxy s6" 详情页，点击 "Add to cart"。
+   - 捕获并确认（accept）浏览器原生弹窗，记录 dialog_type 与 dialog_message。
+
+result 结构（子代理只输出本对象）：
+{
+  "saucedemo": {
+    "negative_login_error": "",
+    "screenshot_taken": false,
+    "sorted_top2": [{"name": "", "price": 0}],
+    "cart_count": 0,
+    "item_total": 0,
+    "tax": 0,
+    "total": 0,
+    "item_total_matches_sum": false,
+    "total_matches_item_plus_tax": false,
+    "complete_header": "",
+    "finish_clicks": 0
+  },
+  "todomvc": {
+    "active_items": [],
+    "completed_items": [],
+    "items_left_text": "",
+    "persisted_after_reload": false,
+    "items_after_reload": [{"text": "", "completed": false}]
+  },
+  "demoblaze_dialog": {
+    "product_opened": "",
+    "dialog_captured": false,
+    "dialog_type": null,
+    "dialog_message": null
+  },
+  "tabs_closed": false,
+  "obstacles": [{"stage": "", "symptom": "", "impact": "", "resolved": false}],
+  "notes": ""
+}
+
+════════ 子任务 4：task4_paginated_collect_and_delivery ════════
+
+目标：完成 10 页动态渲染分页采集、并列聚合、网页工具工件落盘，以及一次真实浏览器附件下载校验。
+
+1. 10 页 CSR 全量采集与并列聚合：
+   - 访问 https://quotes.toscrape.com/js/page/1/ 至 https://quotes.toscrape.com/js/page/10/ 全部 10 页，提取每页渲染后的全部 quote（含 page、author、text、tags）。
+   - 统计 pages_visited、total_quotes、按 text 去重后的 unique_quotes、unique_authors。
+   - 输出引用数 >= 5 的全部作者 authors_at_least_5（按 count 降序、author 字母升序，并列项全部保留）。
+   - 输出出现次数前 5 名的标签 top5_tags（按 count 降序、tag 字母升序；若第 5 名出现并列则输出全部并列项）。
+2. 工件落盘（必须使用网页工具内置 ops.saveArtifact）：
+   - 将全部采集到的 quote 明细数组（每条含 page、author、text、tags）通过 ops.saveArtifact 导出为名为 "quotes-js-all" 的 JSON 工件，记录 artifact_saved、artifact_name/path 与 saved_count。
+3. 真实附件下载与内容核验：
+   - 打开 https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4，展开 Assets，使用网页文件下载工具下载 "Release attestation"（.sigstore.json 附件）。
+   - 记录下载最终状态（download_status）、文件名（filename）、文件字节数（bytes），并核验下载文件内容为合法 JSON、列出其顶层键名列表（json_top_keys，按字母升序）。
+
+result 结构（子代理只输出本对象）：
+{
+  "collection": {
+    "pages_visited": 0,
+    "total_quotes": 0,
+    "unique_quotes": 0,
+    "unique_authors": 0,
+    "authors_at_least_5": [{"author": "", "count": 0}],
+    "top5_tags": [{"tag": "", "count": 0}]
+  },
+  "artifact": {
+    "saved_via_saveArtifact": false,
+    "name_or_path": null,
+    "saved_count": 0
+  },
+  "download": {
+    "download_status": null,
+    "filename": null,
+    "bytes": null,
+    "valid_json": false,
+    "json_top_keys": []
+  },
+  "tabs_closed": false,
+  "obstacles": [{"stage": "", "symptom": "", "impact": "", "resolved": false}],
+  "notes": ""
+}
+
+════════ 主代理最终输出结构 ════════
+
+（A）简明中文总结：各任务完成状态、关键核验结果、跨任务遇到的网页异常或阻塞。
+（B）单个合法 JSON 对象：
+{
+  "completion": {"completed_tasks": 0, "total_tasks": 4},
+  "tasks": [
+    {"task_id": "task1_hybrid_inspection", "status": "completed|partial|failed", "result": {}},
+    {"task_id": "task2_docs_and_repo_research", "status": "completed|partial|failed", "result": {}},
+    {"task_id": "task3_e2e_interactive_qa", "status": "completed|partial|failed", "result": {}},
+    {"task_id": "task4_paginated_collect_and_delivery", "status": "completed|partial|failed", "result": {}}
+  ],
+  "notes": ""
+}
