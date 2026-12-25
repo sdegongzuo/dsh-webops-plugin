@@ -50,21 +50,30 @@ export class AnnotationQueue {
     return true
   }
 
-  /** 按会话原子取出待写入草稿的批注；严格隔离其他 DSH 会话。 */
-  drain(sessionId: string | undefined): readonly QueuedAnnotationBatch[] {
+  /** 按会话原子取出待写入草稿的批注；严格隔离其他 DSH 会话，避免空会话/后台会话抢占无归属批注。 */
+  drain(
+    sessionId: string | undefined,
+    options?: { readonly includeUnowned?: boolean },
+  ): readonly QueuedAnnotationBatch[] {
     this.prune()
     const results: QueuedAnnotationBatch[] = []
-    if (typeof sessionId === 'string' && sessionId.trim() !== '') {
-      const owned = this.buckets.get(sessionId.trim())
+    const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : ''
+    const hasSession = cleanSession !== ''
+    if (hasSession) {
+      const owned = this.buckets.get(cleanSession)
       if (owned !== undefined && owned.length > 0) {
-        this.buckets.delete(sessionId.trim())
+        this.buckets.delete(cleanSession)
         results.push(...owned)
       }
     }
-    const unowned = this.buckets.get(UNOWNED_ANNOTATION_KEY)
-    if (unowned !== undefined && unowned.length > 0) {
-      this.buckets.delete(UNOWNED_ANNOTATION_KEY)
-      results.push(...unowned)
+    const allowUnowned = options?.includeUnowned === true
+      || (options?.includeUnowned === undefined && hasSession)
+    if (allowUnowned) {
+      const unowned = this.buckets.get(UNOWNED_ANNOTATION_KEY)
+      if (unowned !== undefined && unowned.length > 0) {
+        this.buckets.delete(UNOWNED_ANNOTATION_KEY)
+        results.push(...unowned)
+      }
     }
     return results
   }

@@ -16,6 +16,7 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
   let annotating = false
   let onAnnotate
   let annotateState
+  const safeJson = (value) => JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
   const refreshControl = () => {
     if (window.isDestroyed()) return
     if (annotating) {
@@ -24,7 +25,7 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       layout()
       window.showInactive()
       if (ready && annotateState !== undefined) {
-        void window.webContents.executeJavaScript(`window.setAnnotateState?.(${JSON.stringify(annotateState)})`).catch(() => {})
+        void window.webContents.executeJavaScript(`window.setAnnotateState?.(${safeJson(annotateState)})`).catch(() => {})
       }
       return
     }
@@ -113,6 +114,14 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
     },
     get currentTab() { return current },
     armPick(deliver) {
+      if (annotating) {
+        onAnnotate = undefined
+        annotateState = undefined
+        annotating = false
+        if (!window.isDestroyed() && ready) {
+          void window.webContents.executeJavaScript('window.setAnnotateState?.(null)').catch(() => {})
+        }
+      }
       onPick = deliver
       picking = true
       if (window.isDestroyed()) return
@@ -133,6 +142,13 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       refreshControl()
     },
     startAnnotate(state, deliver) {
+      if (picking) {
+        onPick = undefined
+        picking = false
+        if (!window.isDestroyed() && ready) {
+          void window.webContents.executeJavaScript('window.disarmPick?.()').catch(() => {})
+        }
+      }
       onAnnotate = deliver
       annotateState = state
       annotating = true
@@ -143,22 +159,22 @@ function createActionOverlay(BrowserWindow, parent, file, topInset) {
       window.showInactive()
       window.focus()
       if (ready) {
-        void window.webContents.executeJavaScript(`window.setAnnotateState?.(${JSON.stringify(state)})`).catch(() => {})
+        void window.webContents.executeJavaScript(`window.setAnnotateState?.(${safeJson(state)})`).catch(() => {})
       }
     },
     updateAnnotate(state) {
       annotateState = state
       if (window.isDestroyed() || !annotating || !ready) return
-      void window.webContents.executeJavaScript(`window.setAnnotateState?.(${JSON.stringify(state)})`).catch(() => {})
+      void window.webContents.executeJavaScript(`window.setAnnotateState?.(${safeJson(state)})`).catch(() => {})
     },
     setAnnotateHover(payload) {
       if (window.isDestroyed() || !annotating || !ready) return
-      void window.webContents.executeJavaScript(`window.setAnnotateHover?.(${JSON.stringify(payload)})`).catch(() => {})
+      void window.webContents.executeJavaScript(`window.setAnnotateHover?.(${safeJson(payload)})`).catch(() => {})
     },
     openAnnotateCard(payload) {
       if (window.isDestroyed() || !annotating || !ready) return
       window.focus()
-      void window.webContents.executeJavaScript(`window.openAnnotateCard?.(${JSON.stringify(payload)})`).catch(() => {})
+      void window.webContents.executeJavaScript(`window.openAnnotateCard?.(${safeJson(payload)})`).catch(() => {})
     },
     stopAnnotate() {
       onAnnotate = undefined

@@ -47,8 +47,11 @@ export function apply(ctx: ClientContext): void {
     }
     : undefined
   const pullAnnotations = desktop
-    ? async (sessionId: string | undefined): Promise<readonly QueuedAnnotationBatch[]> => {
-      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, { sessionId: sessionId ?? '' })
+    ? async (sessionId: string | undefined, includeUnowned?: boolean): Promise<readonly QueuedAnnotationBatch[]> => {
+      const result = await connection.rpc.call(BROWSER_WINDOW_CHANNEL, PULL_ANNOTATIONS, {
+        sessionId: sessionId ?? '',
+        ...(includeUnowned === undefined ? {} : { includeUnowned }),
+      })
       if (!result.ok || !Array.isArray(result.value)) return []
       return result.value as readonly QueuedAnnotationBatch[]
     }

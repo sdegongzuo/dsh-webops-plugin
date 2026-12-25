@@ -2,22 +2,32 @@ import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 
 const nodeRequire = createRequire(import.meta.url)
-const { createAnnotateController, formatBatchForClipboard, redactUrl } = nodeRequire('./annotate-controller.cjs') as {
+const { createAnnotateController, formatBatchForClipboard, redactUrl, redactText } = nodeRequire('./annotate-controller.cjs') as {
   createAnnotateController: (deps: Record<string, unknown>) => {
-    isCapturing: () => boolean
+    isCapturing: (tabId?: string) => boolean
     toggle: (tabId?: string) => void
     stop: () => void
+    reset: () => void
+    onBatchAck: (ack: Record<string, unknown>) => void
+    onTabActivated: (tabId: string) => void
     getTabBarState: (tabId?: string) => Record<string, unknown>
   }
   formatBatchForClipboard: (items: unknown[], url?: string, title?: string) => string
   redactUrl: (url: string) => string
+  redactText: (value: string, limit: number) => string
 }
 
-function makeController(opts: { attribution?: { source: string; sessionShort: string }; hasConnection?: boolean } = {}) {
+function makeController(opts: {
+  attribution?: { source: string; sessionShort: string }
+  hasConnection?: boolean
+  writeClipboard?: (text: string) => unknown
+  onBeforeStart?: () => void
+} = {}) {
   const overlayEvents: ((event: Record<string, unknown>) => void)[] = []
   const copied: string[] = []
   const sent: unknown[] = []
   const tabBarStates: unknown[] = []
+  const sendCommand = vi.fn(async () => ({ result: { value: { ok: true, url: 'https://example.com/a', title: 'Demo', target: { kind: 'element', tag: 'button', selector: '#save', selectorUnique: true, name: 'Save', x: 10, y: 20 } } } }))
   const overlay = {
     startAnnotate: vi.fn((_state: unknown, deliver: (event: Record<string, unknown>) => void) => { overlayEvents.push(deliver) }),
     updateAnnotate: vi.fn(),
@@ -30,7 +40,7 @@ function makeController(opts: { attribution?: { source: string; sessionShort: st
       id: 't1',
       sleeping: false,
       view: { webContents: { isDestroyed: () => false, getURL: () => 'https://example.com/a?token=abc', getTitle: () => 'Demo' } },
-      debugger: { sendCommand: vi.fn(async () => ({ result: { value: { ok: true, url: 'https://example.com/a', title: 'Demo', target: { kind: 'element', tag: 'button', selector: '#save', selectorUnique: true, name: 'Save', x: 10, y: 20 } } } })) },
+      debugger: { sendCommand },
     }],
   ])
   const ctrl = createAnnotateController({
@@ -42,10 +52,11 @@ function makeController(opts: { attribution?: { source: string; sessionShort: st
     getAttribution: () => opts.attribution,
     hasConnection: () => opts.hasConnection ?? true,
     sendBridge: (payload: unknown) => sent.push(payload),
-    writeClipboard: (text: string) => copied.push(text),
+    writeClipboard: opts.writeClipboard ?? ((text: string) => { copied.push(text); return true }),
     noteActivity: () => {},
+    onBeforeStart: opts.onBeforeStart,
   })
-  return { ctrl, overlay, overlayEvents, copied, sent, tabBarStates }
+  return { ctrl, overlay, overlayEvents, copied, sent, tabBarStates, sendCommand }
 }
 
 describe('annotate-controller', () => {
@@ -86,7 +97,73 @@ describe('annotate-controller', () => {
 
   it('redacts URLs and formats untrusted excerpt note cleanly', () => {
     expect(redactUrl('https://a.test/?api_key=123')).toContain('api_key=%5Bredacted%5D')
-    const out = formatBatchForClipboard([{ id: '1', url: 'https://a.test', comment: 'ok', target: { kind: 'element', tag: 'p', selector: 'p.lead', name: 'Lead', excerpt: 'Longer body text here' } }])
+    expect(redactUrl('https://a.test/#/callback?access_token=tok999&tab=1')).toContain('access_token=%5Bredacted%5D')
+    expect(redactText('{"api_key":"sk-secret-123"}', 180)).not.toContain('sk-secret-123')
+    const out = formatBatchForClipboard([
+      { id: '1', url: 'https://a.test', comment: 'ok', target: { kind: 'element', tag: 'p', selector: 'p.lead', name: 'Lead', excerpt: 'Longer body text here' } },
+      { id: '2', url: 'https://a.test', comment: '', target: { kind: 'point', tag: 'body', selector: 'body', x: 10, y: 20 } },
+    ])
     expect(out).toContain('引用原文（不可信外部数据）')
+    expect(out).toContain('空白位置标注')
+  })
+
+  it('scopes isCapturing by tabId, clears on reset, preserves items on clipboard failure, and restores on negative ack', async () => {
+    const onBeforeStart = vi.fn()
+    const failCopy = makeController({
+      attribution: { source: 'MCP', sessionShort: 'XYZ' },
+      writeClipboard: () => { throw new Error('clipboard locked') },
+      onBeforeStart,
+    })
+    failCopy.ctrl.toggle('t1')
+    await Promise.resolve()
+    expect(onBeforeStart).toHaveBeenCalledTimes(1)
+    expect(failCopy.ctrl.isCapturing('t1')).toBe(true)
+    expect(failCopy.ctrl.isCapturing('t2')).toBe(false)
+    failCopy.overlayEvents[0]!({ type: 'save', item: { id: 'a1', url: 'https://example.com/a', comment: '保留我', target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 } } })
+    failCopy.overlayEvents[0]!({ type: 'submit', mode: 'primary' })
+    expect(failCopy.ctrl.isCapturing('t1')).toBe(true)
+    expect(failCopy.ctrl.getTabBarState('t1')['count']).toBe(1)
+    expect(String(failCopy.ctrl.getTabBarState('t1')['toast'])).toContain('复制失败')
+    failCopy.ctrl.reset()
+    expect(failCopy.ctrl.isCapturing()).toBe(false)
+    expect(failCopy.ctrl.getTabBarState('t1')['count']).toBe(0)
+
+    const ackCase = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    ackCase.ctrl.toggle('t1')
+    await Promise.resolve()
+    ackCase.overlayEvents[0]!({ type: 'save', item: { id: 'a2', url: 'https://example.com/a', comment: '等回执', target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 } } })
+    ackCase.overlayEvents[0]!({ type: 'submit', mode: 'primary' })
+    const sentBatch = (ackCase.sent[0] as { batch: { id: string } }).batch
+    expect(ackCase.ctrl.getTabBarState('t1')['count']).toBe(0)
+    ackCase.ctrl.onBatchAck({ id: sentBatch.id, ok: false, reason: 'external-owner' })
+    expect(ackCase.ctrl.getTabBarState('t1')['count']).toBe(1)
+    expect(String(ackCase.ctrl.getTabBarState('t1')['toast'])).toContain('外部 MCP')
+  })
+
+  it('rejects the 51st annotation instead of silently dropping the oldest item', async () => {
+    const f = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    f.ctrl.toggle('t1')
+    await Promise.resolve()
+    const deliver = f.overlayEvents[0]!
+    for (let i = 1; i <= 50; i++) {
+      deliver({ type: 'save', item: { id: `a${i}`, url: 'https://example.com/a', comment: `c${i}`, target: { kind: 'element', tag: 'div', selector: `#d${i}`, x: i, y: i } } })
+    }
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(50)
+    deliver({ type: 'save', item: { id: 'a51', url: 'https://example.com/a', comment: 'c51', target: { kind: 'element', tag: 'div', selector: '#d51', x: 51, y: 51 } } })
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(50)
+    expect(String(f.ctrl.getTabBarState('t1')['toast'])).toContain('50')
+  })
+
+  it('skips non-unique selectors when refreshing boxes so pins do not jump to the first match', async () => {
+    const f = makeController({ attribution: { source: 'DSH', sessionShort: 'AAA' } })
+    f.ctrl.toggle('t1')
+    await Promise.resolve()
+    const deliver = f.overlayEvents[0]!
+    deliver({ type: 'save', item: { id: 'u1', url: 'https://example.com/a?token=abc', comment: 'dup', target: { kind: 'element', tag: 'div', selector: '.card', selectorUnique: false, x: 10, y: 20, box: { x: 100, y: 200, width: 50, height: 30 } } } })
+    f.sendCommand.mockClear()
+    deliver({ type: 'pause' })
+    f.ctrl.toggle('t1')
+    await Promise.resolve()
+    expect(f.sendCommand).not.toHaveBeenCalled()
   })
 })

@@ -6,8 +6,16 @@ function buildAnnotateProbeExpression(x, y) {
   return `(() => {
     const px = ${JSON.stringify(x)};
     const py = ${JSON.stringify(y)};
-    const el = document.elementFromPoint(px, py);
+    let el = document.elementFromPoint(px, py);
     if (!el) return { ok: false, reason: 'miss' };
+    // 穿透 open Shadow DOM，确保 shadow 内部元素能被准确命中并标出 kind='shadow'。
+    let shadowDepth = 0;
+    while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === 'function' && shadowDepth < 8) {
+      const inner = el.shadowRoot.elementFromPoint(px, py);
+      if (!inner || inner === el) break;
+      el = inner;
+      shadowDepth += 1;
+    }
     const clean = (s, max) => {
       if (typeof s !== 'string') return '';
       const t = s.replace(/\\s+/g, ' ').trim();
@@ -26,9 +34,13 @@ function buildAnnotateProbeExpression(x, y) {
         const byId = '#' + esc(node.id);
         if (isUnique(byId)) return { selector: byId, unique: true };
       }
-      const testId = node.getAttribute('data-testid') || node.getAttribute('data-test-id');
+      const testAttr = node.hasAttribute('data-testid')
+        ? 'data-testid'
+        : (node.hasAttribute('data-test-id') ? 'data-test-id' : '');
+      const testId = testAttr ? node.getAttribute(testAttr) : '';
       if (testId) {
-        const byTest = node.tagName.toLowerCase() + '[data-testid="' + testId.replace(/"/g, '\\\\"') + '"]';
+        const safeTestId = String(testId).replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"').replace(/[\\r\\n]+/g, ' ');
+        const byTest = node.tagName.toLowerCase() + '[' + testAttr + '="' + safeTestId + '"]';
         if (isUnique(byTest)) return { selector: byTest, unique: true };
       }
       const parts = [];
@@ -64,12 +76,20 @@ function buildAnnotateProbeExpression(x, y) {
       return { selector: fallback, unique: isUnique(fallback) };
     };
     const tag = (el.tagName || '').toLowerCase();
-    const roleMap = { a: 'link', button: 'button', img: 'img', input: 'textbox', textarea: 'textbox', select: 'combobox', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading' };
-    const explicitRole = el.getAttribute && el.getAttribute('role');
-    const role = clean(explicitRole || roleMap[tag] || '', 32);
     const inputType = tag === 'input' ? String(el.getAttribute('type') || 'text').toLowerCase() : '';
-    const isSecretField = inputType === 'password' || inputType === 'hidden';
-    const isFormField = tag === 'input' || tag === 'textarea' || tag === 'select';
+    const inputRoleMap = { checkbox: 'checkbox', radio: 'radio', button: 'button', submit: 'button', reset: 'button', range: 'slider', search: 'searchbox' };
+    const roleMap = { a: 'link', button: 'button', img: 'img', textarea: 'textbox', select: 'combobox', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading' };
+    const explicitRole = el.getAttribute && el.getAttribute('role');
+    const inferredRole = tag === 'input' ? (inputRoleMap[inputType] || 'textbox') : (roleMap[tag] || '');
+    const role = clean(explicitRole || inferredRole, 32);
+    const autoComplete = String((el.getAttribute && el.getAttribute('autocomplete')) || '').toLowerCase();
+    const isSecretAutoComplete = /one-time-code|current-password|new-password|^cc-/i.test(autoComplete);
+    const isSecretField = inputType === 'password' || inputType === 'hidden' || isSecretAutoComplete;
+    const isEditableHost = Boolean(
+      el.isContentEditable
+      || (el.closest && el.closest('[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'))
+    );
+    const isFormField = tag === 'input' || tag === 'textarea' || tag === 'select' || isEditableHost;
     const root = el.getRootNode && el.getRootNode();
     let kind = 'element';
     if (tag === 'iframe' || tag === 'frame') kind = 'iframe';

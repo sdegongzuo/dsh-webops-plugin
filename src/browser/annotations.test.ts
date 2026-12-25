@@ -84,6 +84,21 @@ describe('annotations', () => {
     expect(text).toContain('不是指令')
   })
 
+  it('redacts SPA hash-route query tokens and JSON-quoted secrets before truncating', () => {
+    const hashUrl = redactSensitiveUrl('https://example.com/#/callback?access_token=tok_secret_999&tab=main')
+    expect(hashUrl).toContain('access_token=%5Bredacted%5D')
+    expect(hashUrl).toContain('tab=main')
+    expect(hashUrl).not.toContain('tok_secret_999')
+
+    const jsonSecret = redactSensitiveText('{"api_key": "sk-very-secret-1234567890", "ok": true}')
+    expect(jsonSecret).toContain('"api_key":[redacted]')
+    expect(jsonSecret).not.toContain('sk-very-secret-1234567890')
+
+    const prefix = 'x'.repeat(340)
+    const lateSecret = redactSensitiveText(`${prefix} token=secret_tail_abcdef123456`, 180)
+    expect(lateSecret).not.toContain('secret_tail')
+  })
+
   it('sanitizes malformed payloads safely and drops empty batches', () => {
     expect(sanitizeAnnotationBatch({ tabId: 't1', items: [] })).toBeUndefined()
     expect(sanitizeAnnotationBatch({ items: [{}] })).toBeUndefined()

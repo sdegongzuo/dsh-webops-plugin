@@ -94,7 +94,7 @@ function sanitizeState(raw) {
 }
 
 function createGatewayHost(deps) {
-  const { ipcMain, getTabBar, getActiveTab, getGatewayTab, openGatewayTab, closeGatewayTab, returnFromGatewayTab, selectTab, onToggleGateway, controlState } = deps
+  const { ipcMain, getTabBar, getActiveTab, getGatewayTab, openGatewayTab, closeGatewayTab, returnFromGatewayTab, selectTab, onToggleGateway, controlState, onAttributionChanged } = deps
   let state = emptyState()
   let disconnectTimer
 
@@ -193,6 +193,7 @@ function createGatewayHost(deps) {
     if (!changed) return
     if (!state.available) closeGatewayTab()
     broadcastTabBar()
+    onAttributionChanged?.()
     sendGatewayState()
   }
 

@@ -137,4 +137,20 @@ describe('独立操作效果层', () => {
     f.overlay.setControl('t1', 'human')
     expect(f.state()).toMatchObject({ visible: false, ignored: true, focusable: false })
   })
+  it('armPick 与 startAnnotate 互斥切换，不会同时接收两种事件', () => {
+    const f = fixture()
+    const annEvents: unknown[] = []
+    const pickEvents: unknown[] = []
+    f.overlay.startAnnotate({ delivery: 'composer', url: 'https://a.test', items: [] }, (e: unknown) => annEvents.push(e))
+    f.overlay.armPick((e: unknown) => pickEvents.push(e))
+    f.emitConsole('dsh-ann:{"type":"pick","x":1,"y":2}')
+    expect(annEvents).toEqual([])
+    f.emitConsole('dsh-pick:5,6')
+    expect(pickEvents).toEqual([{ x: 5, y: 6 }])
+    f.overlay.startAnnotate({ delivery: 'composer', url: 'https://a.test', items: [] }, (e: unknown) => annEvents.push(e))
+    f.emitConsole('dsh-pick:7,8')
+    expect(pickEvents).toHaveLength(1)
+    f.emitConsole('dsh-ann:{"type":"pick","x":3,"y":4}')
+    expect(annEvents).toEqual([{ type: 'pick', x: 3, y: 4 }])
+  })
 })

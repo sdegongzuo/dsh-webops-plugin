@@ -13,10 +13,14 @@ const {
 }
 
 describe('annotate-probe', () => {
-  it('generates read-only expression that skips form values and secret fields', () => {
+  it('generates read-only expression that skips form values, contenteditable, and secret fields', () => {
     const expr = buildAnnotateProbeExpression(42, 84)
     expect(expr).toContain('document.elementFromPoint(px, py)')
+    expect(expr).toContain('el.shadowRoot.elementFromPoint')
     expect(expr).toContain('isFormField || isSecretField')
+    expect(expr).toContain('isEditableHost')
+    expect(expr).toContain('data-test-id')
+    expect(expr).toContain("checkbox: 'checkbox'")
     expect(expr).not.toContain('.value')
   })
 

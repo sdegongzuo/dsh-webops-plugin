@@ -37,4 +37,15 @@ describe('AnnotationQueue', () => {
     now = 7000
     expect(queue.drain('s1')).toEqual([])
   })
+
+  it('prevents empty or background sessions from stealing unowned batches', () => {
+    const queue = new AnnotationQueue(() => 1000)
+    const b = { id: 'u1', tabId: 't1', text: 'unowned', count: 1, url: 'https://a.test', createdAt: 1000 }
+    expect(queue.enqueue(undefined, b)).toBe(true)
+    expect(queue.drain(undefined)).toEqual([])
+    expect(queue.drain('')).toEqual([])
+    expect(queue.drain('bg-session', { includeUnowned: false })).toEqual([])
+    expect(queue.drain('active-session', { includeUnowned: true })).toEqual([b])
+    expect(queue.drain('other-session', { includeUnowned: true })).toEqual([])
+  })
 })

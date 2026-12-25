@@ -83,15 +83,27 @@ export function apply(ctx: Context, config: Config = {}): void {
     void transport.onElicitationAction(action => dispatchGatewayElicitationAction(action))
     void transport.onGatewayToggle(enabled => dispatchGatewayToggle(enabled))
     void transport.onAnnotationBatch((raw) => {
+      const rawId = raw !== null && typeof raw === 'object' && !Array.isArray(raw) && typeof (raw as Record<string, unknown>)['id'] === 'string'
+        ? String((raw as Record<string, unknown>)['id'])
+        : ''
       const batch = sanitizeAnnotationBatch(raw)
-      if (batch === undefined) return
+      if (batch === undefined) {
+        if (rawId !== '') transport.ackAnnotationBatch(rawId, false, 'invalid')
+        return
+      }
       const ownership = ctx.browser.ownershipSnapshot().find(item => item.providerId === PROVIDER_ID && item.targetId === batch.tabId)
       const ownerId = ownership?.ownerId
       // 外部 MCP 标签严格走 A1 复制模式，绝不向任意 DSH 内部会话草稿投递。
-      if (isExternalMcpOwner(ownerId)) return
+      if (isExternalMcpOwner(ownerId)) {
+        transport.ackAnnotationBatch(batch.id, false, 'external-owner')
+        return
+      }
       const text = formatAnnotationBatch(batch)
-      if (text === '') return
-      annotationQueue.enqueue(ownerId, {
+      if (text === '') {
+        transport.ackAnnotationBatch(batch.id, false, 'empty')
+        return
+      }
+      const enqueued = annotationQueue.enqueue(ownerId, {
         id: batch.id,
         tabId: batch.tabId,
         text,
@@ -99,6 +111,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         url: batch.url,
         createdAt: batch.createdAt,
       })
+      transport.ackAnnotationBatch(batch.id, enqueued, enqueued ? undefined : 'duplicate')
     })
   }
   const provider = new ElectronBrowserProvider(
@@ -117,10 +130,16 @@ export function apply(ctx: Context, config: Config = {}): void {
           if (peer.principal.kind !== 'owner') {
             return { ok: false, error: { code: 'webops/invalid-window-request', message: '无权执行或请求无效', details: {} } }
           }
-          const sessionId = payload !== null && typeof payload === 'object' && !Array.isArray(payload) && typeof (payload as Record<string, unknown>)['sessionId'] === 'string'
-            ? String((payload as Record<string, unknown>)['sessionId'])
+          const rec = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+            ? payload as Record<string, unknown>
             : undefined
-          return { ok: true, value: annotationQueue.drain(sessionId) }
+          const rawSessionId = typeof rec?.['sessionId'] === 'string' ? rec['sessionId'].trim() : ''
+          const sessionId = rawSessionId !== '' ? rawSessionId : undefined
+          const includeUnowned = typeof rec?.['includeUnowned'] === 'boolean' ? rec['includeUnowned'] : undefined
+          return {
+            ok: true,
+            value: annotationQueue.drain(sessionId, includeUnowned === undefined ? undefined : { includeUnowned }),
+          }
         }
         const allowed = method === SHOW_BROWSER_WINDOW || method === DIAGNOSE_BROWSER || method === RECOVER_BROWSER || method === PICK_ELEMENT
         if (peer.principal.kind !== 'owner' || payload !== null || !allowed) {

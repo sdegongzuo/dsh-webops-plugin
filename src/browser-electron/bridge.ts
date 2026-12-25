@@ -195,6 +195,7 @@ export interface TabHostChannel {
   onElicitationAction?: (listener: (action: GatewayElicitationAction) => void) => () => void
   onGatewayToggle?: (listener: (enabled: boolean) => void) => () => void
   onAnnotationBatch?: (listener: (batch: unknown) => void) => () => void
+  ackAnnotationBatch?: (id: string, ok: boolean, reason?: string) => void
   onTabGone?: (listener: (tabId: string, reason: 'crashed' | 'closed') => void) => () => void
 }
 
@@ -365,6 +366,19 @@ export class ElectronWindowBridge implements TabHostChannel {
   onAnnotationBatch(listener: (batch: unknown) => void): () => void {
     this.annotationBatchListeners.add(listener)
     return () => { this.annotationBatchListeners.delete(listener) }
+  }
+
+  ackAnnotationBatch(id: string, ok: boolean, reason?: string): void {
+    if (this.closed || id === '') return
+    try {
+      this.socket.write(`${JSON.stringify({
+        type: 'annotation-ack',
+        id,
+        ok,
+        ...(reason === undefined ? {} : { reason }),
+      })}\n`)
+    } catch {
+    }
   }
 
   onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): () => void {

@@ -21,11 +21,31 @@ import type { QueuedAnnotationBatch } from '../browser-electron/annotation-queue
 
 export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
   readonly showWindow: (() => Promise<void>) | undefined
-  readonly pullAnnotations?: ((sessionId: string | undefined) => Promise<readonly QueuedAnnotationBatch[]>) | undefined
+  readonly pullAnnotations?: ((sessionId: string | undefined, includeUnowned?: boolean) => Promise<readonly QueuedAnnotationBatch[]>) | undefined
   readonly runCheck: (() => Promise<RuntimeCheckReport>) | undefined
   readonly recoverTab: (() => Promise<{ kept: number; opened: string }>) | undefined
   readonly pickElement: (() => Promise<PickResolution>) | undefined
   readonly useTrajectory?: unknown
+}
+
+const pendingAnnotationsBySession = new Map<string, QueuedAnnotationBatch[]>()
+
+function pendingBucketKey(sessionId: string | undefined): string {
+  return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : '__default__'
+}
+
+function storePendingAnnotations(sessionId: string | undefined, batches: readonly QueuedAnnotationBatch[]): QueuedAnnotationBatch[] {
+  if (batches.length === 0) return pendingAnnotationsBySession.get(pendingBucketKey(sessionId)) ?? []
+  const key = pendingBucketKey(sessionId)
+  const existing = pendingAnnotationsBySession.get(key) ?? []
+  const seen = new Set(existing.map(b => b.id))
+  const merged = [...existing, ...batches.filter(b => !seen.has(b.id))]
+  pendingAnnotationsBySession.set(key, merged)
+  return merged
+}
+
+function clearPendingAnnotations(sessionId: string | undefined): void {
+  pendingAnnotationsBySession.delete(pendingBucketKey(sessionId))
 }
 
 export function insertAnnotationText(
@@ -41,11 +61,26 @@ export function insertAnnotationText(
   if (actions === undefined || payload === '') return false
   if (typeof actions.captureInsertion === 'function' && typeof actions.insertText === 'function') {
     try {
-      const span = actions.captureInsertion()
-      const prefix = existingDraft.trim() === '' ? '' : '\n\n'
-      if (actions.insertText(`${prefix}${payload}`, span)) return true
-    } catch {}
+      const rawSpan = actions.captureInsertion() as { start?: number; end?: number; draftRev?: number } | undefined
+      if (rawSpan === undefined || typeof rawSpan.start !== 'number' || typeof rawSpan.end !== 'number') return false
+      const hasDraft = existingDraft.trim() !== ''
+      if (rawSpan.start !== rawSpan.end) {
+        // 避免覆盖用户当前选中文字，交由外层暂存重试或复制。
+        return false
+      }
+      const prefix = hasDraft ? '\n\n' : ''
+      if (hasDraft && rawSpan.end < existingDraft.length) {
+        // 光标位于句中时优先尝试无损追加到文末；若因 chip 导致坐标不一致则暂存，绝不劈开句子或清掉 chip。
+        const endSpan = { start: existingDraft.length, end: existingDraft.length, draftRev: rawSpan.draftRev }
+        if (actions.insertText(`${prefix}${payload}`, endSpan)) return true
+        return false
+      }
+      return actions.insertText(`${prefix}${payload}`, rawSpan)
+    } catch {
+      return false
+    }
   }
+  // 仅在宿主完全缺少 insertText 原子能力时回退 setDraft，避免清空引用/引用块或绕过冻结态。
   if (typeof actions.setDraft === 'function') {
     const next = existingDraft.trim() === '' ? payload : `${existingDraft.trimEnd()}\n\n${payload}`
     actions.setDraft(next)
@@ -132,10 +167,12 @@ export function BrowserDock(props: BrowserDockProps) {
   const [recoverNote, setRecoverNote] = useState<string | undefined>(undefined)
   const [pickNote, setPickNote] = useState<string | undefined>(undefined)
   const [annotationNote, setAnnotationNote] = useState<string | undefined>(undefined)
+  const [pendingAnnotations, setPendingAnnotations] = useState<readonly QueuedAnnotationBatch[]>([])
+  const dockRootRef = useRef<HTMLDivElement | null>(null)
   const [recoverRequest, setRecoverRequest] = useState<'idle' | 'running' | 'failed'>('idle')
   const [pickRequest, setPickRequest] = useState<'idle' | 'running' | 'failed'>('idle')
-  const sessionId = typeof session?.sessionId === 'string'
-    ? session.sessionId
+  const sessionId = typeof session?.sessionId === 'string' && session.sessionId.trim() !== ''
+    ? session.sessionId.trim()
     : undefined
   const draftTextRef = useRef('')
   draftTextRef.current = typeof input?.draft === 'string'
@@ -143,40 +180,78 @@ export function BrowserDock(props: BrowserDockProps) {
     : ''
   const inputActionsRef = useRef(inputActions)
   inputActionsRef.current = inputActions
+  function tryApplyAnnotations(
+    batches: readonly QueuedAnnotationBatch[],
+    clearTimerRef: { current: ReturnType<typeof setTimeout> | undefined } | undefined,
+    isActive: () => boolean,
+  ): boolean {
+    const combined = batches.map(b => b.text).filter(s => s.trim() !== '').join('\n\n')
+    const total = batches.reduce((sum, b) => sum + (Number.isFinite(b.count) ? b.count : 0), 0)
+    if (combined === '') return true
+    const inserted = insertAnnotationText(
+      inputActionsRef.current as unknown as Parameters<typeof insertAnnotationText>[0],
+      draftTextRef.current,
+      combined,
+    )
+    if (inserted) {
+      clearPendingAnnotations(sessionId)
+      if (isActive()) {
+        setPendingAnnotations([])
+        setAnnotationNote(t('annotationsInserted').replace('{count}', String(total)))
+        if (clearTimerRef) {
+          if (clearTimerRef.current !== undefined) clearTimeout(clearTimerRef.current)
+          clearTimerRef.current = setTimeout(() => { if (isActive()) setAnnotationNote(undefined) }, 4000)
+        }
+      }
+      return true
+    }
+    const kept = storePendingAnnotations(sessionId, batches)
+    if (isActive()) {
+      setPendingAnnotations(kept)
+      setAnnotationNote(t('annotationsPending').replace('{count}', String(kept.reduce((s, b) => s + (Number.isFinite(b.count) ? b.count : 0), 0))))
+    }
+    return false
+  }
   useEffect(() => {
+    const cached = pendingAnnotationsBySession.get(pendingBucketKey(sessionId)) ?? []
+    setPendingAnnotations(cached)
     if (pullAnnotations === undefined) return
     let active = true
     let inflight = false
-    let clearTimer: ReturnType<typeof setTimeout> | undefined
+    const clearTimerRef: { current: ReturnType<typeof setTimeout> | undefined } = { current: undefined }
+    const isVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+      const el = dockRootRef.current
+      if (el !== null && typeof el.getClientRects === 'function' && el.getClientRects().length === 0) return false
+      return true
+    }
     const poll = async () => {
-      if (!active || inflight) return
+      if (!active || inflight || !isVisible()) return
       inflight = true
       try {
-        const batches = await pullAnnotations(sessionId)
-        if (!active || batches.length === 0) return
-        const combined = batches.map(b => b.text).filter(s => s.trim() !== '').join('\n\n')
-        const total = batches.reduce((sum, b) => sum + (Number.isFinite(b.count) ? b.count : 0), 0)
-        if (combined === '') return
-        const inserted = insertAnnotationText(
-          inputActionsRef.current as unknown as Parameters<typeof insertAnnotationText>[0],
-          draftTextRef.current,
-          combined,
-        )
-        if (inserted) {
-          setAnnotationNote(t('annotationsInserted').replace('{count}', String(total)))
-          if (clearTimer !== undefined) clearTimeout(clearTimer)
-          clearTimer = setTimeout(() => { if (active) setAnnotationNote(undefined) }, 4000)
+        const fetched = await pullAnnotations(sessionId, Boolean(sessionId))
+        if (fetched.length === 0) return
+        if (!active) {
+          // 卸载或切会话时服务端已完成 drain，必须缓存到模块队列，避免永久丢失。
+          storePendingAnnotations(sessionId, fetched)
+          return
         }
+        const merged = storePendingAnnotations(sessionId, fetched)
+        tryApplyAnnotations(merged, clearTimerRef, () => active)
       } catch {} finally {
         inflight = false
       }
     }
+    const onVisibility = () => { if (isVisible()) void poll() }
     const timer = setInterval(() => { void poll() }, 1200)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    if (cached.length > 0) tryApplyAnnotations(cached, clearTimerRef, () => active)
     void poll()
     return () => {
       active = false
       clearInterval(timer)
-      if (clearTimer !== undefined) clearTimeout(clearTimer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+      if (clearTimerRef.current !== undefined) clearTimeout(clearTimerRef.current)
     }
   }, [pullAnnotations, sessionId, t])
   async function runRecover() {
@@ -296,6 +371,7 @@ export function BrowserDock(props: BrowserDockProps) {
 
   return (
     <div
+      ref={dockRootRef}
       data-dsh-browser-dock=""
       data-dsh-browser-state={state}
       style={{
@@ -383,6 +459,28 @@ export function BrowserDock(props: BrowserDockProps) {
               <span role="status" data-dsh-browser-annotation-note="" style={{ fontSize: 12, color: 'var(--dsw-alias-label-secondary, inherit)', whiteSpace: 'nowrap' }}>
                 {annotationNote}
               </span>
+            )}
+            {pendingAnnotations.length === 0 ? null : (
+              <>
+                <button
+                  type="button"
+                  data-dsh-browser-annotation-retry=""
+                  onClick={() => { tryApplyAnnotations(pendingAnnotations, undefined, () => true) }}
+                  style={{
+                    flexShrink: 0, whiteSpace: 'nowrap', padding: '0 6px',
+                    border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6,
+                    cursor: 'pointer', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12,
+                  }}
+                >
+                  {t('annotationsRetry')}
+                </button>
+                <CopyButton
+                  label={t('annotationsCopy')}
+                  copiedLabel={t('copied')}
+                  failedLabel={t('copyError')}
+                  text={() => pendingAnnotations.map(b => b.text).filter(s => s.trim() !== '').join('\n\n')}
+                />
+              </>
             )}
             {windowRequest === 'failed' ? (
               <span role="status" style={{ color: 'var(--dsw-alias-status-error, #d04444)' }}>

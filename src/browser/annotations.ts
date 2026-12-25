@@ -48,7 +48,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
 ])
 
 const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu
-const SECRET_KV_PATTERN = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;&)]+)/giu
+const SECRET_KV_PATTERN = /(["']?)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|pwd|secret|token|authorization)\1\s*([=:])\s*(?!Bearer\s+\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;&)}]+)/giu
 
 const MAX_NAME_CHARS = 80
 const MAX_EXCERPT_CHARS = 180
@@ -62,36 +62,45 @@ export function clampSingleLine(value: unknown, limit: number): string {
   return `${normalized.slice(0, Math.max(0, limit - 1)).trimEnd()}…`
 }
 
+function redactSearchParams(params: URLSearchParams): boolean {
+  let changed = false
+  for (const key of [...params.keys()]) {
+    if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+      params.set(key, '[redacted]')
+      changed = true
+    }
+  }
+  return changed
+}
+
 export function redactSensitiveUrl(rawUrl: unknown): string {
   if (typeof rawUrl !== 'string') return ''
   const trimmed = rawUrl.trim()
   if (trimmed === '') return ''
   try {
     const parsed = new URL(trimmed)
-    let changed = false
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
-        parsed.searchParams.set(key, '[redacted]')
-        changed = true
-      }
-    }
+    let changed = redactSearchParams(parsed.searchParams)
     if (parsed.password) {
       parsed.password = 'redacted'
       changed = true
     }
     if (parsed.hash.includes('=')) {
       const hashBody = parsed.hash.slice(1)
-      const params = new URLSearchParams(hashBody)
-      let hashChanged = false
-      for (const key of [...params.keys()]) {
-        if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
-          params.set(key, '[redacted]')
-          hashChanged = true
+      const qIndex = hashBody.indexOf('?')
+      if (qIndex >= 0) {
+        // SPA hash 路由形如 #/callback?access_token=xxx，需只对 ? 后的查询段做脱敏。
+        const hashPath = hashBody.slice(0, qIndex)
+        const params = new URLSearchParams(hashBody.slice(qIndex + 1))
+        if (redactSearchParams(params)) {
+          parsed.hash = `#${hashPath}?${params.toString()}`
+          changed = true
         }
-      }
-      if (hashChanged) {
-        parsed.hash = `#${params.toString()}`
-        changed = true
+      } else {
+        const params = new URLSearchParams(hashBody)
+        if (redactSearchParams(params)) {
+          parsed.hash = `#${params.toString()}`
+          changed = true
+        }
       }
     }
     return changed ? parsed.toString() : trimmed
@@ -101,11 +110,13 @@ export function redactSensitiveUrl(rawUrl: unknown): string {
 }
 
 export function redactSensitiveText(value: unknown, limit = MAX_EXCERPT_CHARS): string {
-  const clean = clampSingleLine(value, limit * 2)
-  if (clean === '') return ''
-  const masked = clean
+  if (typeof value !== 'string') return ''
+  const normalized = value.replace(/\s+/gu, ' ').trim()
+  if (normalized === '') return ''
+  // 先对完整文本脱敏再截断，避免长串密钥被截半后绕过正则泄漏前缀。
+  const masked = normalized
     .replace(BEARER_PATTERN, '$1[redacted]')
-    .replace(SECRET_KV_PATTERN, (_match, k: string, sep: string) => `${k}${sep}[redacted]`)
+    .replace(SECRET_KV_PATTERN, (_match, q: string, k: string, sep: string) => `${q}${k}${q}${sep}[redacted]`)
   if (masked.length <= limit) return masked
   return `${masked.slice(0, Math.max(0, limit - 1)).trimEnd()}…`
 }

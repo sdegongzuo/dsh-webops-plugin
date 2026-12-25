@@ -259,6 +259,7 @@ function isTabBusy(tabId) {
 
 function sleepTab(entry) {
   if (!entry || entry.sleeping === true || isInternalTab(entry)) return false
+  if (annotateController?.isCapturing(entry.id)) annotateController.pause()
   endCapture(entry.id)
   try {
     entry.savedUrl = !entry.view?.webContents?.isDestroyed() ? entry.view.webContents.getURL() : (entry.savedUrl ?? 'about:blank')
@@ -422,6 +423,7 @@ function releaseWindowResources() {
   const before = collectMemorySummary()
   stopBackgroundTimers()
   cancelPick('window-closed')
+  annotateController?.reset()
   clearAction()
   actionOverlay = undefined
   if (tabBar !== undefined) {
@@ -959,6 +961,7 @@ function layout() {
     if (typeof tab.view.setVisible === 'function') tab.view.setVisible(tab.id === activeTabId)
   }
   actionOverlay?.layout()
+  annotateController?.onLayoutChanged?.()
   layoutDownloadPanel(bounds)
   historyController?.layout(bounds)
 }
@@ -1581,6 +1584,7 @@ function windowFact() {
 }
 
 function armPick(overlay) {
+  if (annotateController.isCapturing()) annotateController.pause()
   pickArmed = true
   return new Promise(resolve => {
     pickWait = resolve
@@ -1607,8 +1611,13 @@ const annotateController = createAnnotateController({
   getAttribution: (tabId) => gatewayHost?.getAttribution(tabId),
   hasConnection: () => connection !== undefined && !connection.destroyed,
   sendBridge: (payload) => send(payload),
-  writeClipboard: (text) => { clipboard?.writeText?.(text) },
+  writeClipboard: (text) => {
+    if (typeof clipboard?.writeText !== 'function') return false
+    clipboard.writeText(text)
+    return true
+  },
   noteActivity: () => idleController.noteActivity(),
+  onBeforeStart: () => { if (pickArmed) cancelPick('annotate-started') },
 })
 
 const handle = createHostCommandHandler({
@@ -1652,7 +1661,7 @@ const handle = createHostCommandHandler({
   getActionOverlay: () => actionOverlay,
   getConnection: () => connection,
   setKeepAlive: (value) => { keepAlive = value },
-  isPickArmed: () => pickArmed || annotateController.isCapturing(),
+  isPickArmed: (tabId) => pickArmed || annotateController.isCapturing(tabId),
   armPick,
   finishPick,
 })
@@ -1696,6 +1705,7 @@ app.whenReady().then(() => {
       idleController.noteActivity()
       send({ type: 'gateway-toggle', enabled: enabled === true })
     },
+    onAttributionChanged: () => { annotateController?.onAttributionChanged() },
     controlState: () => controlStatePayload(),
   })
   ipcMain.on('dsh-video-download', (...args) => { idleController.noteActivity(); handleVideoDownload(...args) })
@@ -1729,6 +1739,7 @@ app.whenReady().then(() => {
     setHolder(tabId, action === 'take' ? 'human' : 'agent')
   })
   ipcMain.on('dsh-annotate', (_event, payload) => {
+    idleController.noteActivity()
     const { action, tabId } = payload ?? {}
     if (action === 'toggle') annotateController.toggle(typeof tabId === 'string' && tabs.has(tabId) ? tabId : undefined)
     else if (action === 'stop') annotateController.stop()
@@ -1813,6 +1824,10 @@ app.whenReady().then(() => {
         }
         if (command?.type === 'gateway-heartbeat') {
           gatewayHost?.heartbeat()
+          continue
+        }
+        if (command?.type === 'annotation-ack') {
+          annotateController.onBatchAck(command)
           continue
         }
         void handle(command)

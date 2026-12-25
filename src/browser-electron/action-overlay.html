@@ -13,6 +13,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 #ann-pins{position:absolute;inset:0;pointer-events:none}
 .ann-pin-box{position:absolute;border:1.5px dashed #2563eb;background:rgba(37,99,235,0.06);border-radius:3px;box-sizing:border-box;pointer-events:none}
 .ann-pin{position:absolute;min-width:22px;height:22px;padding:0 6px;border-radius:999px;border:2px solid #fff;background:#2563eb;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.30);cursor:pointer;pointer-events:auto;box-sizing:border-box;transform:translate(-50%,-50%)}
+.ann-pin[data-offscreen="1"]{opacity:0.72;border-style:dashed;background:#475569}
 .ann-pin:hover{background:#1d4ed8;transform:translate(-50%,-50%) scale(1.08)}
 
 #ann-card{position:fixed;display:none;width:300px;max-width:calc(100vw - 16px);padding:10px;border-radius:10px;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;box-shadow:0 12px 32px rgba(0,0,0,0.42);z-index:40;cursor:default;box-sizing:border-box}
@@ -129,6 +130,7 @@ function closeCard(){
   activeCard=null
   annCard.classList.remove('open')
   annCardInput.value=''
+  renderBar()
 }
 
 function openCard(payload){
@@ -142,6 +144,7 @@ function openCard(payload){
   annHover.style.display='none'
   annCard.classList.add('open')
   placeCard(t.x||24,t.y||24,t.box)
+  renderBar()
   setTimeout(()=>{try{annCardInput.focus();annCardInput.setSelectionRange(annCardInput.value.length,annCardInput.value.length)}catch{}},0)
 }
 
@@ -149,11 +152,20 @@ function renderPins(){
   annPins.textContent=''
   const items=Array.isArray(annState.items)?annState.items:[]
   const curUrl=annState.url||''
+  const vw=window.innerWidth||800
+  const vh=window.innerHeight||600
+  let offscreenTopIdx=0
+  let offscreenBottomIdx=0
   items.forEach((item,idx)=>{
     if(curUrl && item.url && item.url!==curUrl)return
     const t=item.target||{}
     const box=t.box
-    if(box && box.width>0 && box.height>0){
+    const rawX=box?box.x:(t.x||20)
+    const rawY=box?box.y:(t.y||20)
+    const boxRight=box?(box.x+box.width):rawX
+    const boxBottom=box?(box.y+box.height):rawY
+    const offscreen=Boolean(box && (boxBottom<0 || box.y>vh || boxRight<0 || box.x>vw))
+    if(!offscreen && box && box.width>0 && box.height>0){
       const outline=document.createElement('div')
       outline.className='ann-pin-box'
       outline.style.left=`${box.x}px`
@@ -166,9 +178,22 @@ function renderPins(){
     pin.type='button'
     pin.className='ann-pin'
     pin.textContent=String(idx+1)
-    pin.title=item.comment?item.comment:targetSummary(t)
-    const px=box?Math.max(14,box.x):Math.max(14,t.x||20)
-    const py=box?Math.max(14,box.y):Math.max(14,t.y||20)
+    const baseTitle=item.comment?item.comment:targetSummary(t)
+    pin.title=offscreen?`${baseTitle}（当前在视口外）`:baseTitle
+    let px=Math.max(14,Math.min(vw-14,rawX))
+    let py=Math.max(14,Math.min(vh-64,rawY))
+    if(offscreen){
+      pin.dataset.offscreen='1'
+      if(boxBottom<0){
+        py=18
+        px=Math.max(18,Math.min(vw-18,px+(offscreenTopIdx%10)*24))
+        offscreenTopIdx+=1
+      }else if(box.y>vh){
+        py=vh-72
+        px=Math.max(18,Math.min(vw-18,px+(offscreenBottomIdx%10)*24))
+        offscreenBottomIdx+=1
+      }
+    }
     pin.style.left=`${px}px`
     pin.style.top=`${py}px`
     pin.addEventListener('click',(e)=>{
@@ -181,10 +206,11 @@ function renderPins(){
 
 function renderBar(){
   const count=Array.isArray(annState.items)?annState.items.length:0
+  const canSubmit=count>0||Boolean(activeCard)
   annStatusText.textContent=`批注 · ${count}`
   annClear.disabled=count===0
-  annSubmit.disabled=count===0
-  annCopy.disabled=count===0
+  annSubmit.disabled=!canSubmit
+  annCopy.disabled=!canSubmit
   const isCopy=annState.delivery==='copy'
   annSubmit.textContent=isCopy?'复制批注':'写入输入框'
   annCopy.hidden=isCopy
@@ -212,14 +238,26 @@ annCardDelete.addEventListener('click',()=>{
   closeCard()
   emitAnn({type:'delete',id})
 })
+function submitFromBar(mode){
+  const count=Array.isArray(annState.items)?annState.items.length:0
+  if(activeCard){
+    const hasText=annCardInput.value.trim()!==''
+    if(activeCard.editing||hasText||count===0)saveCard()
+    else closeCard()
+  }
+  emitAnn({type:'submit',mode})
+}
+
 annCardInput.addEventListener('keydown',(e)=>{
+  // 忽略中文输入法组合确认键（Enter/Esc），避免误保存或误关闭评论卡。
+  if(e.isComposing||e.keyCode===229)return
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();saveCard()}
   else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeCard()}
 })
 annPause.addEventListener('click',()=>{closeCard();emitAnn({type:'pause'})})
 annClear.addEventListener('click',()=>{closeCard();emitAnn({type:'clear'})})
-annCopy.addEventListener('click',()=>{if(activeCard)saveCard();emitAnn({type:'submit',mode:'copy'})})
-annSubmit.addEventListener('click',()=>{if(activeCard)saveCard();emitAnn({type:'submit',mode:'primary'})})
+annCopy.addEventListener('click',()=>submitFromBar('copy'))
+annSubmit.addEventListener('click',()=>submitFromBar('primary'))
 annExit.addEventListener('click',()=>{closeCard();emitAnn({type:'exit'})})
 
 for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','auxclick','contextmenu','dragstart','drag','dragover','drop','touchstart','touchmove','touchend']){
@@ -235,8 +273,12 @@ for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','a
           },55)
         }
       }
-      if(type==='pointerdown'&&!activeCard){
-        if(event.button===0)emitAnn({type:'pick',x:Math.round(event.clientX),y:Math.round(event.clientY)})
+      if(type==='pointerdown'){
+        if(activeCard){
+          if(!activeCard.editing&&annCardInput.value.trim()==='')closeCard()
+        }else if(event.button===0){
+          emitAnn({type:'pick',x:Math.round(event.clientX),y:Math.round(event.clientY)})
+        }
       }
       event.preventDefault();event.stopImmediatePropagation()
       return
@@ -250,6 +292,7 @@ window.addEventListener('wheel',event=>{
   event.preventDefault();event.stopImmediatePropagation()
 },{capture:true,passive:false})
 window.addEventListener('keydown',event=>{
+  if(event.isComposing||event.keyCode===229)return
   if(annotating){
     if(event.target===annCardInput)return
     if(event.key==='Escape'){
@@ -287,6 +330,7 @@ window.setAnnotateState=(state)=>{
     annRoot.classList.remove('active')
     return
   }
+  picking=false
   annotating=true
   annState=state
   document.getElementById('wash').className=''

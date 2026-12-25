@@ -215,6 +215,14 @@ export class ElectronWindowTransport implements CdpTransport {
     return () => { this.annotationBatchListeners.delete(listener) }
   }
 
+  ackAnnotationBatch(id: string, ok: boolean, reason?: string): void {
+    const pending = this.bridge
+    if (pending === undefined) return
+    void pending.then((bridge) => {
+      if (!bridge.isClosed) bridge.ackAnnotationBatch?.(id, ok, reason)
+    }).catch(() => undefined)
+  }
+
   async showElicitation(prompt: GatewayElicitationPrompt): Promise<void> {
     const bridge = await this.requireBridge()
     await bridge.showElicitation?.(prompt)

@@ -204,7 +204,7 @@ function createHostCommandHandler(deps) {
           if (entry.holder === 'human' && humanBlocksCommand(entry.holder, command.method)) {
             throw new Error(`BROWSER_HUMAN_HOLDING: tab ${entry.id} is under human control`)
           }
-          if (isPickArmed() && pickBlocksCommand(command.method)) {
+          if (isPickArmed(command.tabId) && pickBlocksCommand(command.method)) {
             throw new Error('BROWSER_PICK_ACTIVE: element pick is armed')
           }
           const needsTicket = command.method.startsWith('Input.') || command.method === 'Page.bringToFront'
