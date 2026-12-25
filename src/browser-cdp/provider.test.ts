@@ -1335,6 +1335,8 @@ describe('CdpBrowserProvider', () => {
     expect(shot.mediaType).toBe('image/png')
     expect(shot.ref).toBeUndefined()
     expect(Buffer.from(shot.data)).toEqual(Buffer.from(chrome.png))
+    const capture = chrome.calls.filter(call => call.method === 'Page.captureScreenshot').at(-1)
+    expect(capture?.params['fromSurface']).toBe(true)
   })
 
   it('captures the full page when asked to go beyond the viewport', async () => {
@@ -5183,5 +5185,69 @@ describe('script 跨域写守卫（watchScript / isAllowedScriptWriteOrigin）',
     } finally {
       monitor.dispose()
     }
+  })
+
+  it('listTabs 刷新传输层实时 URL/标题并透出人工接管与待重拍标记', async () => {
+    const chrome = new FakeChrome()
+    chrome.page = { url: 'https://mp.weixin.qq.com/safecenterstatus', title: '安全验证' }
+    class ControllableProvider extends CdpBrowserProvider {
+      setControlHolder(sessionId: string, holder: BrowserHolder): void {
+        this.setHolder(sessionId, holder)
+      }
+    }
+    const provider = new ControllableProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+    const session = await provider.open({ url: 'https://mp.weixin.qq.com/safecenterstatus' })
+    const liveIndex = chrome.targets.findIndex(tab => tab.id === session.id)
+    if (liveIndex >= 0) {
+      const liveTab = chrome.targets[liveIndex]!
+      chrome.targets[liveIndex] = {
+        ...liveTab,
+        url: 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit',
+        title: '编辑图文',
+      }
+    }
+    provider.setControlHolder(session.id, 'human')
+    const listedHuman = await provider.tabs({ kind: 'list' })
+    expect(listedHuman.tabs).toContainEqual(expect.objectContaining({
+      sessionId: session.id,
+      url: 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit',
+      title: '编辑图文',
+      holder: 'human',
+    }))
+    provider.setControlHolder(session.id, 'agent')
+    const listedHandedBack = await provider.tabs({ kind: 'list' })
+    expect(listedHandedBack.tabs).toContainEqual(expect.objectContaining({
+      sessionId: session.id,
+      needsReobserve: true,
+    }))
+    expect(listedHandedBack.tabs.find(tab => tab.sessionId === session.id)?.holder).toBeUndefined()
+  })
+
+  it('elementViewportBox 在中心点仍越界时重试 scrollIntoView 而非仅重测', async () => {
+    const chrome = new FakeChrome()
+    chrome.axeNodes = PAGE_TREE
+    const provider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, chrome.transport())
+    const session = await provider.open({ url: 'https://example.com/' })
+    const snap = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (snap.kind !== 'snapshot') throw new Error('expected snapshot')
+    const buttonRef = snap.refs.find(r => r.role === 'button')?.ref as string
+    const originalHandle = chrome.handle.bind(chrome)
+    let scrollCalls = 0
+    vi.spyOn(chrome, 'handle').mockImplementation((socket, method, params) => {
+      if (method === 'Runtime.callFunctionOn' && String(params['functionDeclaration'] ?? '').includes('scrollIntoView')) {
+        scrollCalls += 1
+        // 首次滚动后中心点仍落于视口外（顶部 y=-24），第二次滚动后进入视口中心。
+        const y = scrollCalls === 1 ? -24 : 200
+        return {
+          result: {
+            value: { x: 100, y, width: 80, height: 32, viewportWidth: 1280, viewportHeight: 720 },
+          },
+        }
+      }
+      return originalHandle(socket, method, params)
+    })
+    const result = await provider.mutate({ kind: 'click', sessionId: session.id, ref: buttonRef })
+    expect(result.action).toBe('click')
+    expect(scrollCalls).toBeGreaterThanOrEqual(2)
   })
 })

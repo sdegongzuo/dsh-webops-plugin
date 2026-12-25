@@ -83,6 +83,8 @@ export type TabOutput = {
   url?: string
   title?: string
   active?: boolean
+  holder?: 'agent' | 'human'
+  needs_reobserve?: boolean
   lease?: { state: string; remaining_ms?: number }
 }
 
@@ -103,6 +105,8 @@ export function toTabOutput(tab: BrowserTabInfo): TabOutput {
     ...tab.url !== undefined ? { url: tab.url } : {},
     ...tab.title !== undefined ? { title: tab.title } : {},
     ...tab.active !== undefined ? { active: tab.active } : {},
+    ...tab.holder !== undefined ? { holder: tab.holder } : {},
+    ...tab.needsReobserve === true ? { needs_reobserve: true } : {},
     ...tab.lease !== undefined
       ? { lease: { state: tab.lease.state, ...tab.lease.remainingMs !== undefined ? { remaining_ms: tab.lease.remainingMs } : {} } }
       : {},

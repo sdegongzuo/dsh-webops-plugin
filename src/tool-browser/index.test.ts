@@ -4076,4 +4076,26 @@ describe('AC-28 view=content 契约与输出', () => {
     expect(errText).toContain('…')
     expect(errText).not.toContain('end=1')
   })
+
+  it('恢复快照在超大富文本大纲下走首屏预览截断并保留 find 缓存', async () => {
+    const harness = mount()
+    const error = new BrowserError('需先拍快照', 'BROWSER_SNAPSHOT_REQUIRED', { dispatchState: 'not_dispatched' })
+    const longLines = Array.from({ length: 220 }, (_, i) => `- paragraph "正文第 ${String(i + 1)} 段 ${'内容'.repeat(25)}"`).join('\n')
+    error.recoverySnapshot = {
+      ...SNAPSHOT,
+      epoch: 12,
+      outline: `${longLines}\n- button "末尾保存草稿" [ref=e221]`,
+      refs: [{ ref: 'e221', role: 'button', name: '末尾保存草稿' }],
+    }
+    harness.failLocate = error
+    const context = exec()
+    const definition = tool(harness, 'webpage_element')
+    await expect(definition.execute({ session_id: 's1', ref: 'old' }, context)).rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED' })
+    const content = definition.projectContent?.(context, { isError: true } as Parameters<NonNullable<ToolDefinition['projectContent']>>[1])
+    const projected = (content?.[0] as { text: string }).text
+    expect(projected).toContain('First-screen preview: showing ')
+    expect(projected).not.toContain('正文第 220 段')
+    const found = await tool(harness, 'webpage_find').execute({ session_id: 's1', query: '末尾保存草稿' }, exec())
+    expect(JSON.stringify(found)).toContain('e221')
+  })
 })

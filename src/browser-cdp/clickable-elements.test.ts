@@ -115,4 +115,23 @@ describe('classifyImplicitClickableNodes', () => {
     const ids = classifyImplicitClickableNodes(snap, 1)
     expect([...ids]).toEqual([])
   })
+
+  it('忽略隐藏下拉菜单与隐藏操作按钮中的语义后代，保留外层工具栏按钮与图库卡片', () => {
+    const snap = makeSnapshot([
+      { id: 1, parent: -1, tag: 'BODY', bounds: [0, 0, 1280, 720] },
+      // 工具栏「图片」按钮内含 display:none 的下拉菜单及隐藏的 a/input
+      { id: 2, parent: 0, tag: 'DIV', bounds: [100, 10, 64, 32], styles: { cursor: 'pointer' } },
+      { id: 3, parent: 1, tag: 'DIV', bounds: [100, 42, 120, 80], styles: { display: 'none' } },
+      { id: 4, parent: 2, tag: 'A', attrs: { href: 'javascript:;' }, bounds: [100, 42, 120, 30] },
+      { id: 5, parent: 2, tag: 'INPUT', attrs: { type: 'file' }, bounds: [100, 72, 120, 30] },
+      // 图库卡片内含 visibility:hidden 的悬浮删除按钮
+      { id: 6, parent: 0, tag: 'LI', bounds: [200, 100, 118, 140], styles: { cursor: 'pointer' } },
+      { id: 7, parent: 5, tag: 'BUTTON', bounds: [290, 104, 24, 24], styles: { visibility: 'hidden' } },
+      // 真正覆盖在按钮上的透明 file input 仍应阻止外层 div 成为隐式可点击节点
+      { id: 8, parent: 0, tag: 'DIV', bounds: [400, 100, 100, 36], styles: { cursor: 'pointer' } },
+      { id: 9, parent: 7, tag: 'INPUT', attrs: { type: 'file' }, bounds: [400, 100, 100, 36], styles: { opacity: '0' } },
+    ])
+    const ids = classifyImplicitClickableNodes(snap, 1)
+    expect([...ids]).toEqual([2, 6])
+  })
 })

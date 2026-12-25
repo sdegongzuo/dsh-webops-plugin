@@ -1433,15 +1433,36 @@ export class CdpBrowserProvider implements BrowserProvider {
   }
 
   private async listTabs(signal?: AbortSignal): Promise<readonly BrowserTabInfo[]> {
-    const activeId = this.transport.activeTargetId === undefined
+    const [activeId, targets] = await Promise.all([
+      this.transport.activeTargetId === undefined
+        ? Promise.resolve(undefined)
+        : this.transport.activeTargetId().catch(() => undefined),
+      this.transport.list(signal).catch(() => undefined),
+    ])
+    const targetById = targets === undefined
       ? undefined
-      : await this.transport.activeTargetId().catch(() => undefined)
-    return [...this.sessions.values()].map((session) => ({
-      sessionId: session.targetId,
-      url: session.url,
-      title: session.title,
-      ...(activeId !== undefined && activeId === session.targetId ? { active: true } : {}),
-    }))
+      : new Map(targets.map(target => [target.id, target]))
+    return [...this.sessions.values()].map((session) => {
+      const live = targetById?.get(session.targetId)
+      // 仅使用传输层或导航事件返回的实时非空值覆写展示字段，避免把已观察页面误回退为 about:blank 或空标题，也不污染 session.url 基线。
+      const eventUrl = session.dirty.currentUrl
+      const candidateUrl = live !== undefined && live.url.length > 0 && (live.url !== 'about:blank' || session.url.length === 0)
+        ? live.url
+        : eventUrl.length > 0 && (eventUrl !== 'about:blank' || session.url.length === 0)
+          ? eventUrl
+          : session.url
+      const liveTitle = live !== undefined && live.title.length > 0
+        ? live.title
+        : session.title
+      return {
+        sessionId: session.targetId,
+        url: candidateUrl,
+        title: liveTitle,
+        ...(activeId !== undefined && activeId === session.targetId ? { active: true } : {}),
+        ...(session.holder === 'human' ? { holder: 'human' as const } : {}),
+        ...(session.needsReobserve ? { needsReobserve: true } : {}),
+      }
+    })
   }
 
   async locate(request: BrowserLocateRequest, signal?: AbortSignal): Promise<BrowserLocateResult> {

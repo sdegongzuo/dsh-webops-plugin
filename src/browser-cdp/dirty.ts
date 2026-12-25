@@ -48,6 +48,11 @@ export class SessionDirtyTracker {
     this.unsubscribes.push(connection.on('Page.navigatedWithinDocument', params => { this.onWithinDocument(params) }))
   }
 
+  /** 最近一次顶层导航或同文档路由事件报告的地址（含自导航），仅供只读展示，不改变会话基线。 */
+  get currentUrl(): string {
+    return this.lastUrl
+  }
+
   expectSelfNavigation(): void {
     const now = Date.now()
     while (this.selfNavigations.length > 0

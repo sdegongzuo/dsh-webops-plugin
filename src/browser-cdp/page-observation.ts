@@ -809,8 +809,8 @@ export class PageObservation {
     if (ref !== undefined) {
       clip = await this.nodes.elementClip(session, ref, signal)
     }
-    // 元素裁剪与整页截图必须走 surface，视口截图走 renderer 默认路径；否则 Chromium 会忽略 clip/captureBeyondViewport。
-    const params: Record<string, unknown> = { format: 'png', fromSurface: clip !== undefined || fullPage }
+    // 视口截图同样走 surface 路径，避免 Windows HDR 桌面下 renderer 默认路径抓到未做色调映射的过曝帧。
+    const params: Record<string, unknown> = { format: 'png', fromSurface: true }
     if (clip !== undefined) {
       params['clip'] = clip
       params['captureBeyondViewport'] = true

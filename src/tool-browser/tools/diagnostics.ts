@@ -968,7 +968,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
       offset: { type: 'integer' },
       limit: { type: 'integer' },
       ref: { type: 'string' },
-      timeout_ms: { type: 'integer', description: '超时（毫秒）：mode=script 1–120000，mode=page 1–60000。' },
+      timeout_ms: { type: 'integer', description: '超时（毫秒）：mode=script 1–120000（默认 30000）；mode=page 1–60000（默认 5000，含多步等待/setTimeout 的脚本须显式传更大值）。' },
     },
     output: {
       schema: EXECUTE_OUTPUT_SCHEMA,

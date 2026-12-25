@@ -541,12 +541,16 @@ export class PageNodes {
     this.assertUsableViewport(result.viewportWidth, result.viewportHeight)
     if (scroll) {
       for (let attempt = 0; attempt < 4; attempt++) {
+        const centerInside = result.viewportWidth === undefined || result.viewportHeight === undefined
+          || (result.x + result.width / 2 >= 0 && result.x + result.width / 2 < result.viewportWidth
+            && result.y + result.height / 2 >= 0 && result.y + result.height / 2 < result.viewportHeight)
         const settled = waitGoal === 'centred'
           ? boxCenteredInViewport(result) !== false
-          : boxIntersectsViewport(result)
+          : boxIntersectsViewport(result) && centerInside
         if (settled) break
         await sleepForRetry(150, signal)
-        result = await this.measureViewportBox(session, objectId, signal, frameSessionId)
+        // 嵌套 overflow 侧栏首次 scrollIntoView 后中心点仍可能越界，重试滚动而非仅重测。
+        result = await this.measureViewportBox(session, objectId, signal, frameSessionId, !centerInside)
       }
     }
     return result
@@ -557,10 +561,17 @@ export class PageNodes {
     objectId: string,
     signal?: AbortSignal,
     frameSessionId?: string,
+    retryScroll = false,
   ): Promise<{ x: number; y: number; width: number; height: number; viewportWidth?: number; viewportHeight?: number }> {
     const evaluated = await session.connection.send<EvaluateResult>(
       'Runtime.callFunctionOn',
-      { objectId, functionDeclaration: `function () {${LOCATE_MEASURE_SNIPPET}`, returnByValue: true },
+      {
+        objectId,
+        functionDeclaration: retryScroll
+          ? `function () { this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });${LOCATE_MEASURE_SNIPPET}`
+          : `function () {${LOCATE_MEASURE_SNIPPET}`,
+        returnByValue: true,
+      },
       this.nodeOptions(signal, frameSessionId),
     )
     const value = evaluated.result?.value

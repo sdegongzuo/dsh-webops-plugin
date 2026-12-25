@@ -12,7 +12,7 @@ import {
 } from '../browser/file-transfer.ts'
 import { explainNetworkMatch, type NetworkEvidence } from './network-evidence.ts'
 import type { NetworkEntry } from './network.ts'
-import { clickPicker } from './upload-trigger.ts'
+import { clickPicker, clickPickerByObjectId } from './upload-trigger.ts'
 
 interface EvaluateResult {
   result?: { value?: unknown; objectId?: string }
@@ -87,7 +87,24 @@ const PICK = `function () {
   return visible.length === 1 ? visible[0] : null;
 }`
 
-const FILE_COUNT = 'function () { return !this.isConnected ? -2 : this.files ? this.files.length : -1; }'
+const INSTALL_CHANGE_PROBE = `function () {
+  const state = { fired: false, count: -1, onChange: null };
+  state.onChange = () => {
+    state.fired = true;
+    state.count = this.files ? this.files.length : -1;
+  };
+  this.addEventListener('change', state.onChange, { capture: true, once: true });
+  return state;
+}`
+
+const FILE_COUNT = `function (state) {
+  if (state && state.onChange) {
+    this.removeEventListener('change', state.onChange, true);
+    state.onChange = null;
+  }
+  const count = !this.isConnected ? -2 : this.files ? this.files.length : -1;
+  return { count, fired: !!(state && state.fired), changeCount: state ? state.count : -1 };
+}`
 
 function human(reason: string, names: readonly string[], sent: 'true' | 'false' | 'unknown' = 'false'): BrowserUploadResult {
   return {
@@ -179,8 +196,30 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
         reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
       })
     }
-    const decision = decideUpload(node, facts)
-    if (decision.action === 'human') return human(decision.reason ?? 'not_file', names)
+    let decision = decideUpload(node, facts)
+    if (decision.action === 'human') {
+      // ref 指向无内嵌 file input 的按钮/链接（如兄弟透明 input 或 JS 触发器）时，退回文件选择框拦截路径。
+      if (request.ref !== undefined && node.kind === 'other' && (node.fileInputs ?? 0) === 0
+        && decision.reason === 'not_file' && page.onChooser) {
+        const picker = await clickPickerByObjectId(page, objectId, opened, signal)
+        if ('reason' in picker) return human(picker.reason, names)
+        objectId = picker.objectId
+        chooserId = picker.backendNodeId
+        const pickedDescribed = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
+          objectId, functionDeclaration: CLASSIFY, returnByValue: true,
+        }, signal === undefined ? undefined : { signal })
+        const pickedNode = asFacts(pickedDescribed.result?.value)
+        if (pickedNode === undefined) {
+          throw new BrowserError('the file control could not be classified; run webpage_snapshot again', 'BROWSER_STALE_REF', {
+            reason: 'node_gone', dispatchState: 'not_dispatched', actionSent: 'false', retry: 'reobserve',
+          })
+        }
+        decision = decideUpload(pickedNode, facts)
+        if (decision.action === 'human') return human(decision.reason ?? 'not_file', names)
+      } else {
+        return human(decision.reason ?? 'not_file', names)
+      }
+    }
     const picked = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
       objectId, functionDeclaration: PICK, returnByValue: false,
     }, signal === undefined ? undefined : { signal })
@@ -214,6 +253,11 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
     if (chooserId !== undefined && (nodeInfo.node.backendNodeId !== chooserId || mark.document !== doc)) {
       return human('chooser_mismatch', names)
     }
+    const probe = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
+      objectId: inputId, functionDeclaration: INSTALL_CHANGE_PROBE, returnByValue: false,
+    }, signal === undefined ? undefined : { signal }).catch(() => undefined)
+    const probeId = probe?.result?.objectId
+    if (probeId !== undefined) opened.push(probeId)
     try {
       await page.send('DOM.setFileInputFiles', { ...fileTarget, files: paths }, signal === undefined ? undefined : { signal })
     } catch (error) {
@@ -222,15 +266,41 @@ export async function setPageFiles(page: PageFileCommand, request: PageUploadReq
       throw error
     }
     const counted = await page.send<EvaluateResult>('Runtime.callFunctionOn', {
-      objectId: inputId, functionDeclaration: FILE_COUNT, returnByValue: true,
+      objectId: inputId,
+      functionDeclaration: FILE_COUNT,
+      ...(probeId !== undefined ? { arguments: [{ objectId: probeId }] } : {}),
+      returnByValue: true,
     }, signal === undefined ? undefined : { signal }).catch((error: unknown) => {
       if (signal?.aborted || !(error instanceof Error) || !/context.*destroyed|cannot find (?:object|context)/i.test(error.message)) throw error
       return undefined
     })
-    const length = counted?.result?.value
+    const rawCount = counted?.result?.value
+    const parsedCount = rawCount !== null && typeof rawCount === 'object'
+      ? rawCount as { count?: unknown; fired?: unknown; changeCount?: unknown }
+      : undefined
+    const length = parsedCount !== undefined ? parsedCount.count : rawCount
+    const changeFired = parsedCount?.fired === true
+    const changeCount = typeof parsedCount?.changeCount === 'number' ? parsedCount.changeCount : -1
     const evidence = explainNetworkMatch(page.entries(), {
       afterSeq: mark.seq, document: mark.document, evictedThrough: page.evictedThrough(),
     })
+    // SPA 常在 change 回调中读取 files 并发起上传后立即执行 input.value = ''，此时捕获到的 changeCount 才是真凭据。
+    const clearedAfterChange = length === 0 && (
+      changeCount === paths.length
+      || (changeFired && (evidence.status === 'headers' || evidence.status === 'finished' || evidence.status === 'failed'))
+    )
+    if (clearedAfterChange) {
+      const staged = stageOf(evidence)
+      return {
+        ...staged,
+        reason: 'input_cleared',
+        names: decision.names,
+        count: decision.names.length,
+        action_sent: 'true',
+        retry: 'never',
+        note: `${staged.note} The page handled the change event and cleared the file input value.`,
+      }
+    }
     if (length !== paths.length) {
       const reason = length === -2 ? 'input_detached' : length === 0 ? 'input_empty'
         : typeof length === 'number' && length > 0 ? 'count_mismatch' : 'input_unreadable'

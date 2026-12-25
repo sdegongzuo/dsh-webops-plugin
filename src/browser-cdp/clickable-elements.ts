@@ -202,6 +202,29 @@ export function classifyImplicitClickableNodes(
       return false
     }
 
+    const isSubtreeHidden = (nodeIndex: number): boolean => {
+      if (styleOf(nodeIndex, STYLE_DISPLAY).toLowerCase() === 'none') return true
+      if (readAttr(attributes, strings, nodeIndex, 'aria-hidden')?.toLowerCase() === 'true') return true
+      if (readAttr(attributes, strings, nodeIndex, 'hidden') !== undefined) return true
+      return false
+    }
+
+    const isSemanticVisible = (nodeIndex: number): boolean => {
+      const visibility = styleOf(nodeIndex, STYLE_VISIBILITY).toLowerCase()
+      if (visibility === 'hidden' || visibility === 'collapse') return false
+      const box = boundsOf(nodeIndex)
+      if (box === undefined || box.width <= 0 || box.height <= 0) return false
+      const opacity = parseOpacity(styleOf(nodeIndex, STYLE_OPACITY))
+      if (opacity <= 0.05) {
+        // 透明覆盖在按钮上的真实 file input 仍会拦截点击，视为可见交互节点。
+        const isFileInput = tagOf(nodeIndex) === 'INPUT'
+          && readAttr(attributes, strings, nodeIndex, 'type')?.toLowerCase() === 'file'
+          && styleOf(nodeIndex, STYLE_POINTER_EVENTS).toLowerCase() !== 'none'
+        if (!isFileInput) return false
+      }
+      return true
+    }
+
     const hasSemanticDescendant = (nodeIndex: number): boolean => {
       const stack = [...(childrenOf.get(nodeIndex) ?? [])]
       const seen = new Set<number>()
@@ -209,7 +232,8 @@ export function classifyImplicitClickableNodes(
         const cur = stack.pop()!
         if (seen.has(cur)) continue
         seen.add(cur)
-        if (isSemanticCached(cur)) return true
+        if (isSubtreeHidden(cur)) continue
+        if (isSemanticCached(cur) && isSemanticVisible(cur)) return true
         const kids = childrenOf.get(cur)
         if (kids !== undefined) stack.push(...kids)
       }
@@ -240,7 +264,7 @@ export function classifyImplicitClickableNodes(
       for (const kid of kids) {
         const box = boundsOf(kid)
         if (box === undefined || box.width < MIN_CLICKABLE_SIDE || box.height < MIN_CLICKABLE_SIDE) continue
-        if (styleOf(kid, STYLE_DISPLAY).toLowerCase() === 'none') continue
+        if (styleOf(kid, STYLE_DISPLAY).toLowerCase() === 'none' || styleOf(kid, STYLE_VISIBILITY).toLowerCase() === 'hidden') continue
         if (!isVisiblePointer(kid)) return false
         visibleCount += 1
       }

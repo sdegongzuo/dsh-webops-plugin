@@ -21,7 +21,11 @@ import { type NoticeTracker } from './common-output.ts'
 import { normalizeToolArguments, validateToolArguments } from './parameter-validation.ts'
 import type { SnapshotCache } from './snapshot-cache.ts'
 import { collapseSnapshotTailBoilerplate } from './snapshot-output.ts'
-import { formatSnapshotOutput, rememberBrowserSnapshot } from './snapshot-output.ts'
+import { formatSnapshotOutput, previewSnapshotOutput, rememberBrowserSnapshot } from './snapshot-output.ts'
+
+// 与首屏预览保持同一上限，避免引用恢复回执把超大富文本大纲整篇吐进上下文。
+const RECOVERY_PREVIEW_OUTLINE_LINES = 160
+const RECOVERY_PREVIEW_OUTLINE_CHARS = 8_000
 
 export function observeCall(title: string, kind: 'read' | 'fetch' | 'edit' | 'execute', rawInput: unknown): GenericCallView {
   return { card: 'generic', title, kind, rawInput }
@@ -73,6 +77,13 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
       } catch (error) {
         if (error instanceof BrowserError && error.recoverySnapshot !== undefined && recoveryCache !== undefined) {
           const snapshot = rememberBrowserSnapshot(recoveryCache, error.recoverySnapshot)
+          const channelRaw = (exec as { maxInlineChars?: unknown }).maxInlineChars
+          const channelBudget = typeof channelRaw === 'number' && Number.isFinite(channelRaw) && channelRaw >= 1_000
+            ? Math.floor(channelRaw) - 500 : undefined
+          const maxChars = channelBudget !== undefined
+            ? Math.min(RECOVERY_PREVIEW_OUTLINE_CHARS, Math.max(1_000, channelBudget))
+            : RECOVERY_PREVIEW_OUTLINE_CHARS
+          const preview = previewSnapshotOutput(snapshot, { maxLines: RECOVERY_PREVIEW_OUTLINE_LINES, maxChars })
           const fact = receiptFor(error.code, { actionSent: error.actionSent, retry: error.retry })
           const actionLine = fact.actionSent === 'false' && error.dispatchState === 'not_dispatched'
             ? DISPATCH_NOT_REPLAYED_BLOCK
@@ -84,7 +95,7 @@ export function defineTool<const S extends ParameterSchemaSpec, const O extends 
             + `${actionLine}\n\n`
             + (options.name === 'webpage_execute' && error.dispatchState === 'not_dispatched' ? 'execute_state=not_started. The function body did not run.\n\n' : '')
             + `${PROJECTION_INTERACTION_RULE}${epochHint}\n\n`
-            + `${SNAPSHOT_HEADING}\n${formatSnapshotOutput(snapshot, true)}`)
+            + `${SNAPSHOT_HEADING}\n${formatSnapshotOutput(preview, true)}`)
         }
         throw presentBrowserError(error)
       }

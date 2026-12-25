@@ -636,6 +636,8 @@ export interface BrowserTabInfo {
   readonly url?: string
   readonly title?: string
   readonly active?: boolean
+  readonly holder?: 'agent' | 'human'
+  readonly needsReobserve?: boolean
   readonly lease?: BrowserTabLease
 }
 

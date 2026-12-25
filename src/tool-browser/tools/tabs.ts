@@ -34,7 +34,13 @@ function formatTabRow(tab: TabOutput): string {
     : tab.lease.remaining_ms === undefined
       ? ` | ${tab.lease.state}`
       : ` | ${tab.lease.state}, releases in ${formatLeaseRemaining(tab.lease.remaining_ms)}`
-  return `- session_id=${tab.session_id}${tab.active === true ? ' [foreground]' : ''}${where}${lease}`
+  const flags = [
+    tab.active === true ? '[foreground]' : '',
+    tab.holder === 'human' ? '[human-taking-over]' : '',
+    tab.needs_reobserve === true ? '[needs-snapshot]' : '',
+  ].filter(Boolean).join(' ')
+  const flagPart = flags.length > 0 ? ` ${flags}` : ''
+  return `- session_id=${tab.session_id}${flagPart}${where}${lease}`
 }
 
 function formatLeaseRemaining(remainingMs: number): string {
@@ -152,7 +158,7 @@ export function registerTabs(ctx: Context, cache: SnapshotCache, noticeTracker?:
   ctx.tools.register(defineTool({
     name: 'webpage_tabs',
     description:
-      'Controlled tabs: list, claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.',
+      'Controlled tabs: list ([foreground] = active tab in window, host window may be hidden; [human-taking-over] = human holds control; [needs-snapshot] = run full snapshot before writes), claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.',
     parameters: {
       action: {
         type: 'string',

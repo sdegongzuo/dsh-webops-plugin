@@ -176,7 +176,7 @@ describe('setPageFiles', () => {
   })
 
   it.each([[0, 'input_empty'], [-2, 'input_detached'], [2, 'count_mismatch']] as const)(
-    '发送后控件状态 %s 不等于上传失败，也不能自动重试', async (length, reason) => {
+    '发送后控件状态 %s（无 change 凭据）不等于上传失败，也不能自动重试', async (length, reason) => {
       const fake = page({ kind: 'input' }, {
         length, entries: [{ seq: 4, document: 1, requestId: 'r1', url: 'https://example.org/preupload', phase: 'headers' }],
       })
@@ -185,6 +185,119 @@ describe('setPageFiles', () => {
       expect(result.note).toBe('Network observation: headers. Check page progress, filename or errors before closing. Do not upload again.')
       expect(fake.methods.filter(m => m === 'DOM.setFileInputFiles')).toHaveLength(1)
     })
+
+  it('SPA 在 change 后清空 input.value 时凭捕获到的 changeCount 确认已投递', async () => {
+    const released: string[] = []
+    const command: PageFileCommand = {
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Runtime.callFunctionOn') {
+          const fn = String(params?.['functionDeclaration'] ?? '')
+          if (fn.includes('__dshFileTarget')) return { result: { value: { mark: '__dshFileTarget', kind: 'input', multiple: false, hidden: true } } } as T
+          if (fn.includes('addEventListener')) return { result: { objectId: 'probe-1' } } as T
+          if (fn.includes('changeCount')) {
+            expect(params?.['arguments']).toEqual([{ objectId: 'probe-1' }])
+            return { result: { value: { count: 0, fired: true, changeCount: 1 } } } as T
+          }
+          return { result: { objectId: 'input-1' } } as T
+        }
+        if (method === 'DOM.describeNode') return { node: { nodeId: 7, backendNodeId: 42, nodeName: 'INPUT' } } as T
+        if (method === 'DOM.setFileInputFiles') return {} as T
+        throw new Error(`unexpected ${method}`)
+      },
+      async resolveObjectId() { return 'ref-1' },
+      async releaseObject(id) { released.push(id) },
+      mark: () => ({ seq: 3, document: 1 }),
+      entries: () => [{ seq: 4, document: 1, requestId: 'r1', url: 'https://mp.weixin.qq.com/cgi-bin/filetransfer', phase: 'headers' }],
+      evictedThrough: () => 0,
+      stat: () => ({ isFile: true }),
+    }
+    const result = await setPageFiles(command, { ref: 'e1', files: ['C:\\docs\\cover.jpg'] })
+    expect(result).toMatchObject({
+      stage: 'transferring',
+      reason: 'input_cleared',
+      names: ['cover.jpg'],
+      count: 1,
+      action_sent: 'true',
+      retry: 'never',
+    })
+    expect(result.note).toContain('cleared the file input value')
+    expect(released).toContain('probe-1')
+  })
+
+  it('change 事件已触发但页面提前清空（changeCount=0）且有网络请求时同样确认已投递', async () => {
+    const command: PageFileCommand = {
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Runtime.callFunctionOn') {
+          const fn = String(params?.['functionDeclaration'] ?? '')
+          if (fn.includes('__dshFileTarget')) return { result: { value: { mark: '__dshFileTarget', kind: 'input', multiple: false, hidden: true } } } as T
+          if (fn.includes('addEventListener')) return { result: { objectId: 'probe-2' } } as T
+          if (fn.includes('changeCount')) return { result: { value: { count: 0, fired: true, changeCount: 0 } } } as T
+          return { result: { objectId: 'input-1' } } as T
+        }
+        if (method === 'DOM.describeNode') return { node: { nodeId: 7, backendNodeId: 42, nodeName: 'INPUT' } } as T
+        if (method === 'DOM.setFileInputFiles') return {} as T
+        throw new Error(`unexpected ${method}`)
+      },
+      async resolveObjectId() { return 'ref-1' },
+      async releaseObject() { return undefined },
+      mark: () => ({ seq: 3, document: 1 }),
+      entries: () => [{ seq: 4, document: 1, requestId: 'r1', url: 'https://mp.weixin.qq.com/cgi-bin/filetransfer', phase: 'finished', status: 200 }],
+      evictedThrough: () => 0,
+      stat: () => ({ isFile: true }),
+    }
+    const result = await setPageFiles(command, { ref: 'e1', files: ['C:\\docs\\cover.jpg'] })
+    expect(result).toMatchObject({ stage: 'transfer_observed', reason: 'input_cleared', count: 1, action_sent: 'true' })
+  })
+
+  it('ref 指向无内嵌 file input 的按钮/链接时退回文件选择框拦截路径', async () => {
+    let listener: ((event: unknown) => void) | undefined
+    const intercept: unknown[] = []
+    let setFilesTarget: unknown
+    const command: PageFileCommand = {
+      onChooser(cb) { listener = cb; return () => { listener = undefined } },
+      async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === 'Page.setInterceptFileChooserDialog') {
+          intercept.push(params?.['enabled'])
+          return {} as T
+        }
+        if (method === 'Runtime.callFunctionOn') {
+          const fn = String(params?.['functionDeclaration'] ?? '')
+          if (fn.includes('__dshFileTarget')) {
+            const oid = params?.['objectId']
+            if (oid === 'btn-ref') return { result: { value: { mark: '__dshFileTarget', kind: 'other', fileInputs: 0 } } } as T
+            return { result: { value: { mark: '__dshFileTarget', kind: 'input', multiple: false, hidden: true } } } as T
+          }
+          if (fn.includes('no_unique_file_input')) {
+            // 验证脚本同时兼容透明兄弟 input 覆盖层与 javascript:/# 伪链接
+            expect(fn).toContain('isFileOverlay')
+            expect(fn).toContain('javascript:')
+            listener?.({ backendNodeId: 88 })
+            return { result: { objectId: 'captured-input' } } as T
+          }
+          if (fn.includes('addEventListener')) return { result: { objectId: 'probe-3' } } as T
+          if (fn.includes('changeCount')) return { result: { value: { count: 1, fired: true, changeCount: 1 } } } as T
+          return { result: { objectId: 'captured-input' } } as T
+        }
+        if (method === 'DOM.describeNode') return { node: { nodeId: 9, backendNodeId: 88, nodeName: 'INPUT' } } as T
+        if (method === 'DOM.setFileInputFiles') {
+          setFilesTarget = params?.['backendNodeId']
+          return {} as T
+        }
+        throw new Error(`unexpected ${method}`)
+      },
+      async resolveObjectId() { return 'btn-ref' },
+      async releaseObject() { return undefined },
+      mark: () => ({ seq: 1, document: 1 }),
+      entries: () => [],
+      evictedThrough: () => 0,
+      stat: () => ({ isFile: true }),
+    }
+    const result = await setPageFiles(command, { ref: 'e888', files: ['C:\\docs\\img.png'] })
+    expect(result).toMatchObject({ stage: 'set', names: ['img.png'], count: 1, action_sent: 'true' })
+    expect(intercept).toEqual([true, false])
+    expect(setFilesTarget).toBe(88)
+    expect(listener).toBeUndefined()
+  })
   it('只设置点名的文件控件，不提交，回执不含路径', async () => {
     const fake = page({ kind: 'input', multiple: false, hidden: true })
     const result = await setPageFiles(fake.command, { ref: 'e1', files: ['C:\\docs\\报告.txt'] })

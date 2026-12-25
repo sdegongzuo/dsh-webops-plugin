@@ -1898,6 +1898,8 @@ export class BrowserRuntime extends Service {
         ...tab.url !== undefined ? { url: tab.url } : {},
         ...tab.title !== undefined ? { title: tab.title } : {},
         ...tab.active !== undefined ? { active: tab.active } : {},
+        ...tab.holder !== undefined ? { holder: tab.holder } : {},
+        ...tab.needsReobserve === true ? { needsReobserve: true } : {},
         lease: view.remainingMs === undefined
           ? { state: view.state }
           : { state: view.state, remainingMs: view.remainingMs },
@@ -1922,6 +1924,8 @@ export class BrowserRuntime extends Service {
         ...disclose && tab.url !== undefined ? { url: tab.url } : {},
         ...disclose && tab.title !== undefined ? { title: tab.title } : {},
         ...disclose && tab.active !== undefined ? { active: tab.active } : {},
+        ...disclose && tab.holder !== undefined ? { holder: tab.holder } : {},
+        ...disclose && tab.needsReobserve === true ? { needsReobserve: true } : {},
         lease: { state: 'available' as const },
       }]
     })
