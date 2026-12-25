@@ -47,8 +47,8 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'session', 'sessionid', 'sid', 'sig', 'signature', 'code', 'jwt',
 ])
 
-const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu
-const SECRET_KV_PATTERN = /(["']?)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|pwd|secret|token|authorization)\1\s*([=:])\s*(?!Bearer\s+\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;&)}]+)/giu
+const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/giu
+const SECRET_KV_PATTERN = /(["']?)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|pwd|secret|token|authorization)\1\s*([=:])\s*(?!Bearer\s)(?:"[^"]*"|'[^']*'|[^\s,;&)}]+)/giu
 
 const MAX_NAME_CHARS = 80
 const MAX_EXCERPT_CHARS = 180

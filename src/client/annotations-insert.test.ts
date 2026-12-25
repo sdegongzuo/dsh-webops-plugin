@@ -25,11 +25,17 @@ describe('insertAnnotationText', () => {
     expect(setDraft).not.toHaveBeenCalled()
   })
 
-  it('appends at document end when caret is in the middle of existing draft', () => {
+  it('appends at document end when caret is in the middle of pure-text draft, and falls back to collapsed raw span when chip length differs', () => {
     const midCaret = vi.fn(() => ({ start: 2, end: 2, draftRev: 3 }))
     const insertText = vi.fn(() => true)
     expect(insertAnnotationText({ captureInsertion: midCaret, insertText }, '已有草稿', '批注文本')).toBe(true)
     expect(insertText).toHaveBeenCalledWith('\n\n批注文本', { start: 4, end: 4, draftRev: 3 })
+
+    const chipCaret = vi.fn(() => ({ start: 2, end: 2, draftRev: 4 }))
+    const insertAfterChip = vi.fn((_text: string, span: unknown) => (span as { end: number }).end <= 2)
+    expect(insertAnnotationText({ captureInsertion: chipCaret, insertText: insertAfterChip }, '@file.ts', '批注文本')).toBe(true)
+    expect(insertAfterChip).toHaveBeenNthCalledWith(1, '\n\n批注文本', { start: 8, end: 8, draftRev: 4 })
+    expect(insertAfterChip).toHaveBeenNthCalledWith(2, '\n\n批注文本', { start: 2, end: 2, draftRev: 4 })
   })
 
   it('falls back to setDraft only when insertText API is absent', () => {

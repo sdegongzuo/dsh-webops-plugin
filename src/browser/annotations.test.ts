@@ -94,6 +94,10 @@ describe('annotations', () => {
     expect(jsonSecret).toContain('"api_key":[redacted]')
     expect(jsonSecret).not.toContain('sk-very-secret-1234567890')
 
+    const shortBearer = redactSensitiveText('Authorization: Bearer short1 ok')
+    expect(shortBearer).toBe('Authorization: Bearer [redacted] ok')
+    expect(shortBearer).not.toContain('short1')
+
     const prefix = 'x'.repeat(340)
     const lateSecret = redactSensitiveText(`${prefix} token=secret_tail_abcdef123456`, 180)
     expect(lateSecret).not.toContain('secret_tail')

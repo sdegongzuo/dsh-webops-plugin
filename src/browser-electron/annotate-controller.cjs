@@ -10,8 +10,8 @@ const SENSITIVE_QUERY_KEYS = new Set([
 const MAX_ANNOTATIONS_PER_TAB = 50
 const BATCH_ACK_TIMEOUT_MS = 3000
 
-const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu
-const SECRET_KV_PATTERN = /(["']?)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|pwd|secret|token|authorization)\1\s*([=:])\s*(?!Bearer\s+\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;&)}]+)/giu
+const BEARER_PATTERN = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/giu
+const SECRET_KV_PATTERN = /(["']?)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|password|passwd|pwd|secret|token|authorization)\1\s*([=:])\s*(?!Bearer\s)(?:"[^"]*"|'[^']*'|[^\s,;&)}]+)/giu
 
 function redactSearchParams(params) {
   let changed = false
@@ -273,7 +273,8 @@ function createAnnotateController(deps) {
     if (!tabs.has(tabId) || !Array.isArray(items) || items.length === 0) return
     const existing = itemsFor(tabId)
     const seen = new Set(existing.map(it => it.id))
-    const merged = [...items.filter(it => !seen.has(it.id)), ...existing].slice(-MAX_ANNOTATIONS_PER_TAB)
+    // 恢复回执失败/超时批次时不截断，防止恢复期间新增条目把旧批注挤掉。
+    const merged = [...items.filter(it => !seen.has(it.id)), ...existing]
     tabItems.set(tabId, merged)
     if (activeTabId === tabId && mode === 'active') {
       const entry = tabs.get(tabId)

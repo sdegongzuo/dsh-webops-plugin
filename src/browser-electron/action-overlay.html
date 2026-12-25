@@ -113,7 +113,9 @@ function kindHint(kind){
 function placeCard(x,y,box){
   const vw=window.innerWidth||800
   const vh=window.innerHeight||600
-  const cw=300,ch=175
+  const cw=Math.min(300,vw-16)
+  const measured=annCard.offsetHeight||0
+  const ch=Math.max(175,measured)
   const anchorX=box?box.x:x
   const anchorY=box?(box.y+box.height+8):(y+12)
   let left=Math.max(8,Math.min(vw-cw-8,anchorX))
@@ -198,7 +200,7 @@ function renderPins(){
     pin.style.top=`${py}px`
     pin.addEventListener('click',(e)=>{
       e.stopPropagation()
-      openCard({id:item.id,url:item.url,title:item.title,target:t,comment:item.comment||'',editing:true})
+      openCard({id:item.id,url:item.url,title:item.title,target:t,comment:item.comment||'',createdAt:item.createdAt,editing:true})
     })
     annPins.appendChild(pin)
   })
@@ -224,7 +226,7 @@ function saveCard(){
     title:activeCard.title||annState.title||'',
     target:activeCard.target,
     comment:annCardInput.value.trim(),
-    createdAt:Date.now(),
+    createdAt:activeCard.createdAt||Date.now(),
   }
   closeCard()
   emitAnn({type:'save',item})
@@ -242,6 +244,11 @@ function submitFromBar(mode){
   const count=Array.isArray(annState.items)?annState.items.length:0
   if(activeCard){
     const hasText=annCardInput.value.trim()!==''
+    // 满 50 条且用户正在写第 51 张新卡时，只触达上限提示，绝不发 submit 丢掉用户刚写的内容。
+    if(!activeCard.editing&&hasText&&count>=50){
+      saveCard()
+      return
+    }
     if(activeCard.editing||hasText||count===0)saveCard()
     else closeCard()
   }

@@ -70,10 +70,10 @@ export function insertAnnotationText(
       }
       const prefix = hasDraft ? '\n\n' : ''
       if (hasDraft && rawSpan.end < existingDraft.length) {
-        // 光标位于句中时优先尝试无损追加到文末；若因 chip 导致坐标不一致则暂存，绝不劈开句子或清掉 chip。
+        // 光标位于句中时优先尝试无损追加到文末；若因引用 chip 导致 clipboardText 比 detectLength 长而越界，再按折叠光标原地安全插入。
         const endSpan = { start: existingDraft.length, end: existingDraft.length, draftRev: rawSpan.draftRev }
         if (actions.insertText(`${prefix}${payload}`, endSpan)) return true
-        return false
+        return actions.insertText(`${prefix}${payload}`, rawSpan)
       }
       return actions.insertText(`${prefix}${payload}`, rawSpan)
     } catch {
