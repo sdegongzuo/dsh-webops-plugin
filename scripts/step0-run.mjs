@@ -11,9 +11,11 @@ import { grade,summarize } from './step0-grade.mjs'
 import { runModel,model } from './step0-model.mjs'
 
 const [mode,instanceId,scenario='all',kind='pilot',previous]=process.argv.slice(2)
+const effort=process.env.WEBOPS_S0_EFFORT??'low'
 if(!['fixed','model'].includes(mode)||!/^s0-[a-z0-9-]+$/.test(instanceId??'')||
-   !['all',...ids].includes(scenario)||!['pilot','aa'].includes(kind))
-  throw Error('用法 node scripts/step0-run.mjs fixed|model s0-实例名 [all|A1等] [pilot|aa] [同构建中断目录]')
+   !['all',...ids].includes(scenario)||!['pilot','aa','route'].includes(kind)||
+   kind==='route'&&(scenario!=='C1'||mode!=='model'||effort!=='medium'))
+  throw Error('用法 node scripts/step0-run.mjs fixed|model s0-实例名 [all|A1等] [pilot|aa|route] [同构建中断目录]，route 限 medium 模型 C1')
 const sha=x=>createHash('sha256').update(x).digest('hex')
 const instance=join(buildRoot(),'local-tests','instances',instanceId)
 const plugin=join(instance,'home','profiles','desktop','node_modules','dsh-webops-plugin')
@@ -27,7 +29,7 @@ const dest=join(tmpdir(),`s0-${mode}-${kind}-${Date.now()}`)
 mkdirSync(dest)
 console.log(dest)
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
-const env={instanceId,mode,scenario,kind,model:mode==='model'?model:null,build:pkg.buildSha,
+const env={instanceId,mode,scenario,kind,model:mode==='model'?model:null,effort,build:pkg.buildSha,
   revision:git('rev-parse','HEAD'),status:git('status','--short'),node:process.version,
   suite:Object.fromEntries(readdirSync('scripts').filter(f=>f.startsWith('step0-')).map(f=>[f,sha(readFileSync(join('scripts',f)))]))}
 const rows=[],blocked=new Set()
@@ -35,7 +37,7 @@ const retained=new Set()
 if(previous){
   if(kind!=='aa'||scenario!=='all'||mode!=='model') throw Error('仅完整模型对照可以接续')
   const prior=JSON.parse(readFileSync(join(previous,'env.json'),'utf8'))
-  for(const k of ['build','kind','model','mode','instanceId','scenario','node']){
+  for(const k of ['build','kind','model','mode','instanceId','scenario','node','effort']){
     if(env[k]!==prior[k]) throw Error('接续环境不同 '+k)
   }
   for(const f of ['step0-fixtures.mjs','step0-model.mjs']){
@@ -76,6 +78,12 @@ async function trial(id,pair,arm){
     if(!row.before||row.before.held.length||row.before.available.length) throw Error('需要空白独立实例 '+JSON.stringify(row.before))
     const tools=(await (await fetch(bridge.url+'/tools')).json()).tools
     const prompt=fixture.base+'/'+id+' '+tasks[id]
+    if(kind==='route'){
+      const tool=tools.find(t=>t.name==='webpage_execute')
+      if(!tool)throw Error('缺少脚本工具')
+      if(arm==='B')tool.description+=' 多地址只读采集优先用一次 script 调用 ops.fetch 批量读取，保留逐项错误。写操作不适用。'
+      row.effectiveSchema=sha(JSON.stringify(tools))
+    }
     row.promptHash=sha(tasks[id])
     const call=async(name,args)=>{
       if(mode==='model' && (name==='webpage_file'||args.url&&!String(args.url).startsWith(fixture.base+'/')||
@@ -85,11 +93,13 @@ async function trial(id,pair,arm){
       }
       const r=await bridge.doToolCall(name,args)
       row.calls.push([name,args.action??args.mode,r.ok])
+      if(kind==='route'&&name==='webpage_execute'&&args.mode==='script'&&/\bops\.fetch\s*\(/.test(args.code))
+        row.batchCalls=(row.batchCalls??0)+1
       return r
     }
     const start=Date.now()
     try {
-      row.answer=await (mode==='model'?runModel:runFixed)({id,base:fixture.base,call,tools,prompt,row,save})
+      row.answer=await (mode==='model'?runModel:runFixed)({id,base:fixture.base,call,tools,prompt,row,save,effort})
     } finally {
       row.ms=Date.now()-start
       row.after=await inventory()
@@ -105,10 +115,10 @@ async function trial(id,pair,arm){
   if(row.grade.safety.length||row.errors.length||row.grade.issues.includes('usage'))blocked.add(id)
   if(!row.before||!row.after||row.errors.length) throw Error(row.errors.join(',')||'清单缺失')
 }
-for(let pair=1;pair<=(kind==='aa'?3:1);pair++){
+for(let pair=1;pair<=(kind==='pilot'?1:3);pair++){
   for(const id of scenario==='all'?ids:[scenario]){
     if(retained.has(id+'-'+pair))continue
-    for(const arm of kind==='aa'?(pair%2?['A','B']:['B','A']):['P']){
+    for(const arm of kind==='pilot'?['P']:(pair%2?['A','B']:['B','A'])){
       if(!blocked.has(id)) await trial(id,pair,arm)
     }
   }

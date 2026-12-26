@@ -54,7 +54,8 @@ function load(dir,mode,scope) {
     assert.ok(business.every(c=>c.seq>evidence[1].seq&&c.seq<evidence[2].seq))
     assert.deepEqual(business.map(c=>c.tool),row.calls.filter(c=>c[3]!=='denied').map(c=>c[0]))
     if(mode==='model') {
-      assert.deepEqual(row.engine,{model,provider:'openai',isolated:true,effort:'low'})
+      assert.ok(['low','medium'].includes(meta.effort??'low'))
+      assert.deepEqual(row.engine,{model,provider:'openai',isolated:true,effort:meta.effort??'low'})
       const events=lines(join(evidenceDir,row.key+'.turns.jsonl'))
       const calls=events.filter(e=>e.method==='item/tool/call')
       const usage=events.filter(e=>e.method==='thread/tokenUsage/updated')
