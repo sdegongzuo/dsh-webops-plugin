@@ -1444,4 +1444,11 @@ describe('渲染进程崩溃恢复（render-process-gone / tab-crashed）', () =
     expect(readyEnd).toBeGreaterThan(readyStart)
     expect(source.slice(readyStart, readyEnd)).not.toContain('render-process-gone')
   })
+
+  it('host.cjs 标签栏新建标签（dsh-tab-create）默认进入人工接管态', () => {
+    const source = readFileSync(fileURLToPath(new URL('./host.cjs', import.meta.url)), 'utf8')
+    expect(source).toContain(
+      "ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true, humanForeground: true }) })",
+    )
+  })
 })

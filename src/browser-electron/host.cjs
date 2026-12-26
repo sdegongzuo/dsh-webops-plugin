@@ -1760,7 +1760,7 @@ app.whenReady().then(() => {
     }, { kind: WRITE_HUMAN })
   })
   ipcMain.on('dsh-tab-close', (_event, id) => { idleController.noteActivity(); closeTab(id) })
-  ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true }) })
+  ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true, humanForeground: true }) })
   ipcMain.on('dsh-nav', (_event, payload) => {
     idleController.noteActivity()
     const { action, url } = payload ?? {}
