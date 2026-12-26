@@ -7,6 +7,7 @@ import { attachRefRecovery } from './ref-recovery.ts'
 import { TabCallQueue } from './tab-call-queue.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseFetchBody, parseSnapshotFetchBody } from './fetch-parse.ts'
+import { extractPdfText, formatPdfText, isPdfContentType } from './fetch-pdf.ts'
 import { validateFetchUrls, validateFetchHeaders, clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
 import { isChallengePage, isChallengeSnapshot } from './challenge.ts'
 import { observeChallenge, OriginFetchGate } from './challenge-flow.ts'
@@ -1271,6 +1272,10 @@ export class BrowserRuntime extends Service {
                   const parseStarted = Date.now()
                   const fetchMs = parseStarted - started
                   const contentType = resource.contentType ?? ''
+                  const pdf = isPdfContentType(contentType) && resource.base64 !== undefined
+                    ? extractPdfText(resource.base64, { truncated: resource.truncated, signal: pageSig.signal })
+                    : undefined
+                  const pdfText = pdf !== undefined ? formatPdfText(pdf) : undefined
                   const parsed = resource.text !== undefined
                     ? parseFetchBody(resource.text, contentType, resource.finalUrl ?? url)
                     : undefined
@@ -1285,7 +1290,8 @@ export class BrowserRuntime extends Service {
                     ...(resource.egress !== undefined ? { egress: resource.egress } : {}),
                     ...(parsed?.title !== undefined ? { title: parsed.title } : {}),
                     ...(resource.contentType !== undefined ? { contentType: resource.contentType } : {}),
-                    ...(parsed !== undefined ? { text: parsed.text } : {}),
+                    ...(parsed !== undefined ? { text: parsed.text } : pdfText !== undefined ? { text: pdfText } : {}),
+                    ...(pdf !== undefined ? { pdf } : {}),
                     ...(parsed?.main_text !== undefined ? { main_text: parsed.main_text } : {}),
                     ...(resource.base64 !== undefined ? { base64: resource.base64 } : {}),
                     ...(resource.bytes !== undefined ? { bytes: resource.bytes } : {}),
@@ -1293,7 +1299,7 @@ export class BrowserRuntime extends Service {
                     ...(parsed !== undefined ? { headings: parsed.headings, sections: parsed.sections, links: parsed.links } : {}),
                     ...(parsed?.json !== undefined ? { json: parsed.json } : {}),
                     ...(resource.headers !== undefined ? { headers: resource.headers } : {}),
-                    content_len: parsed?.content_len ?? resource.bytes ?? 0,
+                    content_len: parsed?.content_len ?? pdfText?.length ?? resource.bytes ?? 0,
                     timings_ms: { queue, fetch_or_nav: fetchMs, wait: 0, parse: parseMs },
                   }
                   const diagnostic = failureDiagnostic(base.text)

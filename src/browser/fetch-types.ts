@@ -25,6 +25,18 @@ export function validateFetchHeaders(headers: Readonly<Record<string, string>> |
   }
 }
 
+export interface BrowserFetchPdfPage {
+  readonly page: number
+  readonly text: string
+}
+
+export interface BrowserFetchPdfInfo {
+  readonly status: 'ok' | 'no_text' | 'truncated' | 'encrypted' | 'corrupted' | 'unsupported'
+  readonly pageCount?: number
+  readonly pages?: readonly BrowserFetchPdfPage[]
+  readonly reason?: string
+}
+
 export interface FetchResourcesRequest {
   readonly urls: readonly string[]
   readonly headers?: Readonly<Record<string, string>>

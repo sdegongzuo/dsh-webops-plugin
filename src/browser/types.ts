@@ -11,6 +11,8 @@ import {
   type RetryAdvice,
 } from './action-receipt.ts'
 
+import type { BrowserFetchPdfInfo } from './fetch-types.ts'
+
 export type BrowserErrorCode =
   | 'BROWSER_DUPLICATE_PROVIDER'
   | 'BROWSER_PROVIDER_CONFIGURED_MISSING'
@@ -834,6 +836,7 @@ export interface BrowserFetchPage {
   readonly base64?: string
   readonly bytes?: number
   readonly truncated?: boolean
+  readonly pdf?: BrowserFetchPdfInfo
   readonly headings?: readonly { readonly level: number; readonly text: string }[]
   readonly sections?: Readonly<Record<string, string>>
   readonly links?: readonly { readonly href: string; readonly text: string }[]
