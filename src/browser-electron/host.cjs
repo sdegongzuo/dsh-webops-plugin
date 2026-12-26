@@ -779,6 +779,17 @@ function clearElicitation(command) {
   send({ type: 'elicitation-cleared', id: command.id, ok: true })
 }
 
+function setTabChallenge(command) {
+  const entry = typeof command.tabId === 'string' ? tabs.get(command.tabId) : undefined
+  if (entry === undefined) return
+  const blocking = command.blocking === true
+  const kinds = blocking && Array.isArray(command.kinds) ? command.kinds.filter(k => typeof k === 'string').slice(0, 6) : []
+  const changed = Boolean(entry.challengeBlocking) !== blocking || JSON.stringify(entry.challengeKinds ?? []) !== JSON.stringify(kinds)
+  entry.challengeBlocking = blocking
+  entry.challengeKinds = kinds
+  if (changed) sendTabList()
+}
+
 function send(message) {
   if (connection === undefined || connection.destroyed) return
   connection.write(`${JSON.stringify(message)}\n`)
@@ -812,6 +823,7 @@ function sendTabList() {
     url: tab.isHistoryTab ? HISTORY_TAB_URL : tab.isGatewayTab ? GATEWAY_TAB_URL : tab.sleeping ? (tab.savedUrl || 'about:blank') : tab.view.webContents.getURL(),
     active: tab.id === activeTabId,
     ...(tab.sleeping ? { sleeping: true } : {}),
+    ...(tab.challengeBlocking ? { challenge: true, challengeKinds: tab.challengeKinds ?? [] } : {}),
   })))
 }
 
@@ -885,6 +897,9 @@ async function setHolder(tabId, holder) {
   historyController?.sendHistoryState()
   inputQueue.foregroundChanged()
   if (holder === 'agent') {
+    entry.challengeBlocking = false
+    entry.challengeKinds = []
+    sendTabList()
     const current = inputQueue.current
     if (current?.stage === 'blocked' && current.tabId === tabId) {
       await finishBlockedInput(current.view.ticketId)
@@ -1708,6 +1723,7 @@ const handle = createHostCommandHandler({
   setHolder,
   showElicitation,
   clearElicitation,
+  setTabChallenge,
   isInternalTab,
   probeOpenTabs,
   windowFact,
@@ -1815,6 +1831,12 @@ app.whenReady().then(() => {
     activeElicitation = null
     sendElicitationState()
     if (prompt.kind === 'human_takeover' && typeof tabId === 'string' && tabs.has(tabId)) {
+      const entry = tabs.get(tabId)
+      if (entry?.challengeBlocking) {
+        entry.challengeBlocking = false
+        entry.challengeKinds = []
+        sendTabList()
+      }
       void setHolder(tabId, 'agent')
     }
     send({ type: 'elicitation-action', id, action: prompt.kind === 'human_takeover' ? 'released' : action, ...(typeof tabId === 'string' ? { tabId } : {}) })

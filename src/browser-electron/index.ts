@@ -9,7 +9,7 @@ import { ElectronBrowserProvider } from './provider.ts'
 import { ElectronWindowTransport } from './transport.ts'
 import { noteLoaded } from '../debug.ts'
 import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, PULL_ANNOTATIONS, RELEASE_ANNOTATIONS, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
-import { dispatchGatewayElicitationAction, dispatchGatewayToggle, setGatewayWindowChannel } from './gateway-channel.ts'
+import { dispatchGatewayAnnotationBatch, dispatchGatewayElicitationAction, dispatchGatewayToggle, setGatewayWindowChannel } from './gateway-channel.ts'
 import { formatAnnotationBatch, sanitizeAnnotationBatchDetailed } from '../browser/annotations.ts'
 import { AnnotationQueue, buildQueuedAnnotationEvidence, isExternalMcpOwner } from './annotation-queue.ts'
 
@@ -79,6 +79,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         ...(prompt.label === undefined ? {} : { label: prompt.label }),
       }),
       clearElicitation: id => transport.clearElicitation(id),
+      setChallengeState: state => transport.setChallengeState(state),
     })
     void transport.onElicitationAction(action => dispatchGatewayElicitationAction(action))
     void transport.onGatewayToggle(enabled => dispatchGatewayToggle(enabled))
@@ -94,14 +95,15 @@ export function apply(ctx: Context, config: Config = {}): void {
       const batch = sanitized.batch
       const ownership = ctx.browser.ownershipSnapshot().find(item => item.providerId === PROVIDER_ID && item.targetId === batch.tabId)
       const ownerId = ownership?.ownerId
-      // 外部 MCP 标签严格走 A1 复制模式，绝不向任意 DSH 内部会话草稿投递。
-      if (isExternalMcpOwner(ownerId)) {
-        transport.ackAnnotationBatch(batch.id, false, 'external-owner')
-        return
-      }
       const text = formatAnnotationBatch(batch)
       if (text === '') {
         transport.ackAnnotationBatch(batch.id, false, 'empty')
+        return
+      }
+      // 外部 MCP 标签严格经网关事件投递给对应 ext:* 会话，绝不向任意 DSH 内部会话草稿投递。
+      if (isExternalMcpOwner(ownerId)) {
+        const delivered = dispatchGatewayAnnotationBatch({ ownerId: ownerId!, batch, text })
+        transport.ackAnnotationBatch(batch.id, delivered, delivered ? 'gateway-event' : 'external-owner')
         return
       }
       const evidence = buildQueuedAnnotationEvidence(batch.items)

@@ -182,6 +182,7 @@ export interface GatewayElicitationStatus {
 
 export type GatewayEdgeEventName =
   | 'human.takeover_released'
+  | 'annotation.submitted'
   | 'download.completed'
   | 'download.failed'
   | 'task.completed'

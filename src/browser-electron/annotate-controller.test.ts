@@ -78,7 +78,8 @@ describe('annotate-controller', () => {
     deliver({ type: 'save', item: { id: 'a1', url: 'https://example.com/a?token=secret123', title: 'Demo', comment: '改蓝一点', target: { kind: 'element', tag: 'button', selector: '#save', selectorUnique: true, name: 'Save', x: 10, y: 20 } } })
     deliver({ type: 'submit', mode: 'primary' })
     expect(f.ctrl.isCapturing()).toBe(false)
-    expect(f.sent).toEqual([])
+    expect(f.sent).toHaveLength(1)
+    expect((f.sent[0] as { type: string; externalEvent?: boolean }).externalEvent).toBe(true)
     expect(f.copied).toHaveLength(1)
     expect(f.copied[0]).toContain('改蓝一点')
     expect(f.copied[0]).not.toContain('secret123')
@@ -389,6 +390,38 @@ describe('annotate-controller', () => {
     })
     await flush()
     await flush()
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(0)
+  })
+
+  it('keeps clipboard copy fallback and emits externalEvent batch on non-DSH tabs', async () => {
+    const f = makeController({
+      attribution: { source: 'Claude', sessionShort: 'EXT' },
+      captureEvidence: async () => ({
+        frame: { tabId: 't1', documentId: 'doc-1', url: 'https://example.com/a', scrollX: 0, scrollY: 0, dpr: 1 },
+        image: { data: 'iVBORw0KGgo=', mediaType: 'image/png', width: 10, height: 10 },
+        ax: '- button "Save"',
+        evidenceStatus: { status: 'ok' },
+      }),
+      readFrameState: async () => ({ tabId: 't1', documentId: 'doc-1', url: 'https://example.com/a', scrollX: 0, scrollY: 0, dpr: 1 }),
+    })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    deliver({ type: 'save', item: { id: 'ext1', url: 'https://example.com/a?token=sec1', comment: '外部批注', target: { kind: 'element', tag: 'button', selector: '#save', x: 1, y: 2 } } })
+    await flush()
+    await flush()
+    deliver({ type: 'submit', mode: 'primary' })
+    await flush()
+    await flush()
+    expect(f.copied).toHaveLength(1)
+    expect(f.copied[0]).toContain('外部批注')
+    expect(f.copied[0]).not.toContain('sec1')
+    expect(f.sent).toHaveLength(1)
+    const msg = f.sent[0] as { type: string; externalEvent?: boolean; batch: { items: Record<string, unknown>[] } }
+    expect(msg.type).toBe('annotation-batch')
+    expect(msg.externalEvent).toBe(true)
+    expect(msg.batch.items[0]?.['ax']).toBe('- button "Save"')
+    expect(msg.batch.items[0]?.['image']).toBeDefined()
     expect(f.ctrl.getTabBarState('t1')['count']).toBe(0)
   })
 })

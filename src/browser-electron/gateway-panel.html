@@ -362,6 +362,7 @@
           <span id="listen-label">对外监听</span>
         </button>
         <span id="running" data-zero="1">运行中 0</span>
+        <button id="copy-mcp" class="ghost-btn" type="button" title="复制标准 stdio MCP 配置 JSON（Claude Code / Codex / Cursor）">复制 MCP 配置</button>
         <button id="refresh" type="button" title="重新读取记录">刷新</button>
       </div>
     </div>
@@ -490,6 +491,7 @@ const tabFilter = document.getElementById('f-tab')
 const clearBtn = document.getElementById('clear-filters')
 const slowBtn = document.getElementById('f-slow')
 const copySummaryBtn = document.getElementById('copy-summary')
+const copyMcpBtn = document.getElementById('copy-mcp')
 const sortTimeBtn = document.getElementById('sort-time')
 const sortDurationBtn = document.getElementById('sort-duration')
 const thTime = document.getElementById('th-time')
@@ -1015,6 +1017,31 @@ for (const [btn, key] of [[sortTimeBtn, 'time'], [sortDurationBtn, 'duration']])
     render()
   })
 }
+function buildMcpConfigPayload(instanceId) {
+  const server = { command: 'webops-mcp', args: [] }
+  if (typeof instanceId === 'string' && instanceId.trim() !== '') {
+    server.env = { WEBOPS_INSTANCE: instanceId.trim() }
+  }
+  return JSON.stringify({ mcpServers: { dsh_webops: server } }, null, 2)
+}
+let copyMcpTimer
+copyMcpBtn.addEventListener('click', () => {
+  const payload = buildMcpConfigPayload(state.view?.instanceId)
+  const flash = (label) => {
+    clearTimeout(copyMcpTimer)
+    copyMcpBtn.textContent = label
+    copyMcpTimer = setTimeout(() => { copyMcpBtn.textContent = '复制 MCP 配置' }, 1600)
+  }
+  if (!navigator.clipboard?.writeText) {
+    flash('剪贴板不可用')
+    return
+  }
+  navigator.clipboard.writeText(payload).then(() => {
+    flash('已复制 MCP 配置')
+  }).catch(() => {
+    flash('复制失败，请重试')
+  })
+})
 copySummaryBtn.addEventListener('click', () => {
   if (state.lastFiltered.length === 0) return
   const payload = JSON.stringify(sanitizedSummaryPayload(state.lastFiltered), null, 2)

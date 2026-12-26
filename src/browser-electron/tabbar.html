@@ -110,6 +110,21 @@
   }
   .tab[data-sleeping="1"] { opacity: 0.65; }
   .tab[data-sleeping="1"] .tab-id { border-style: dashed; }
+  .tab[data-challenge="1"] {
+    box-shadow: inset 0 0 0 1px #d97706;
+    background: rgba(245, 158, 11, 0.12);
+    color: var(--fg);
+  }
+  .tab .tab-challenge {
+    flex: 0 0 auto;
+    height: 16px; line-height: 16px; padding: 0 4px;
+    border-radius: 4px;
+    font-size: 10px; font-weight: 650;
+    background: rgba(245, 158, 11, 0.22); color: #b45309;
+  }
+  @media (prefers-color-scheme: dark) {
+    .tab .tab-challenge { color: #fbbf24; background: rgba(245, 158, 11, 0.26); }
+  }
   .tab .title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
   .tab .x {
     flex: 0 0 auto; width: 16px; height: 16px; line-height: 15px; text-align: center;
@@ -262,16 +277,26 @@
       node.className = 'tab'
       node.dataset.active = tab.active ? '1' : '0'
       node.dataset.sleeping = tab.sleeping ? '1' : '0'
+      node.dataset.challenge = tab.challenge ? '1' : '0'
       const badge = formatTabBadge(tab.id)
       const label = tab.title === '' ? '新标签页' : tab.title
       const sleepNote = tab.sleeping ? '（已休眠，点击唤醒）' : ''
-      node.title = badge ? `[${badge}] ${label}${sleepNote}${tab.url ? `\n${tab.url}` : ''}` : `${label}${sleepNote}${tab.url ? `\n${tab.url}` : ''}`
+      const challengeKinds = Array.isArray(tab.challengeKinds) ? tab.challengeKinds.filter(Boolean) : []
+      const challengeNote = tab.challenge ? `（检测到验证挑战${challengeKinds.length > 0 ? `：${challengeKinds.join(' / ')}` : ''}，请人工处理）` : ''
+      node.title = badge ? `[${badge}] ${label}${challengeNote}${sleepNote}${tab.url ? `\n${tab.url}` : ''}` : `${label}${challengeNote}${sleepNote}${tab.url ? `\n${tab.url}` : ''}`
 
       if (badge) {
         const idEl = document.createElement('span')
         idEl.className = 'tab-id'
         idEl.textContent = badge
         node.appendChild(idEl)
+      }
+
+      if (tab.challenge) {
+        const chEl = document.createElement('span')
+        chEl.className = 'tab-challenge'
+        chEl.textContent = '验证'
+        node.appendChild(chEl)
       }
 
       const title = document.createElement('span')

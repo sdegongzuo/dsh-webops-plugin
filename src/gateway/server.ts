@@ -23,15 +23,24 @@ import {
 import { createCatalogCache, isExternallyAllowed, type CatalogCache } from './catalog.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
 import { GatewayEdgeEvents } from './edge-events.ts'
-import { resolveInvocationStatus, resolveInvocationUrl, resolveRawInvocationTab } from './event-projector.ts'
+import {
+  buildAnnotationSubmittedData,
+  extractChallengeSignal,
+  resolveInvocationStatus,
+  resolveInvocationUrl,
+  resolveRawInvocationTab,
+} from './event-projector.ts'
 import { HintEngine, sessionExpiryWarningMs } from './hint-engine.ts'
 import { isTaskHandle, mergeClientCapabilities, normalizeElicitationAction, parsePartialClientCapabilities } from './protocol-shared.ts'
 import { GatewayRecordStore, getActiveRecordStore, sanitizeIntent, setActiveRecordStore, type GatewayResultReader } from './record-store.ts'
 import { GATEWAY_TASK_FAST_WINDOW_MS, GatewayTaskStore } from './task-store.ts'
 import {
   clearGatewayElicitation,
+  onGatewayAnnotationBatch,
   onGatewayElicitationAction,
+  pushGatewayChallengeState,
   pushGatewayElicitation,
+  type GatewayExternalAnnotationBatch,
 } from '../browser-electron/gateway-channel.ts'
 import {
   bootId as makeBootId,
@@ -128,6 +137,7 @@ interface PendingElicitation {
   readonly createdAt: number
   readonly expiresAt: number
   readonly originalResponse?: GatewayInvokeResponse
+  readonly challengeKinds?: readonly string[]
   status: 'pending' | 'completed' | 'failed' | 'declined' | 'cancelled' | 'expired'
   resolving: boolean
   finalResponse?: GatewayInvokeResponse | GatewayTaskHandle
@@ -175,6 +185,7 @@ export class GatewayServer {
   private stopControlListener: (() => void) | undefined
   private stopTabGoneListener: (() => void) | undefined
   private stopElicitationAction: (() => void) | undefined
+  private stopAnnotationListener: (() => void) | undefined
   private readonly sessions = new Map<string, SessionState>()
   private readonly sessionByToken = new Map<string, SessionState>()
   private readonly servers: Server[] = []
@@ -237,6 +248,41 @@ export class GatewayServer {
     this.stopElicitationAction = onGatewayElicitationAction(action => {
       void this.handleElicitationChannelAction(action)
     })
+    this.stopAnnotationListener = onGatewayAnnotationBatch(payload => this.handleExternalAnnotationBatch(payload))
+  }
+
+  private handleExternalAnnotationBatch(payload: GatewayExternalAnnotationBatch): boolean {
+    if (this.disposed || this.closing) return false
+    const ownerId = payload.ownerId
+    if (!ownerId.startsWith('ext:')) return false
+    const session = this.sessions.get(ownerId.slice(4))
+    if (session === undefined || session.state !== 'active') return false
+    const batchRecord = asRecord(payload.batch)
+    const tabId = typeof batchRecord?.['tabId'] === 'string' ? batchRecord['tabId'] : ''
+    if (tabId === '') return false
+    // 双重校验标签归属，防止伪造或竞态跨会话投递。
+    let ownsTab = this.targetSessions.get(tabId) === session.sessionId
+    if (!ownsTab) {
+      try {
+        ownsTab = this.options.browser.ownershipSnapshot().some(item => item.targetId === tabId && item.ownerId === ownerId)
+      } catch {
+        ownsTab = false
+      }
+    }
+    if (!ownsTab) return false
+    const data = buildAnnotationSubmittedData(
+      payload.batch,
+      payload.text,
+      (bytes, mime) => this.artifacts.saveImage(bytes, mime),
+    )
+    if (data === undefined) return false
+    this.edge.emit({
+      name: 'annotation.submitted',
+      sessionId: session.sessionId,
+      tab: sanitizeTabId(tabId),
+      data,
+    })
+    return true
   }
 
   private handleControlChanged(event: BrowserControlChange): void {
@@ -256,6 +302,7 @@ export class GatewayServer {
       this.emitTakeoverReleased(event.targetId, event.url, event.title, event.epoch)
     }
     if (event.holder === 'agent') {
+      pushGatewayChallengeState({ tabId: event.targetId, blocking: false })
       for (const pending of [...this.elicitations.values()]) {
         if (pending.kind !== 'human_takeover' || pending.status !== 'pending') continue
         if (pending.tabId !== event.targetId) continue
@@ -278,19 +325,20 @@ export class GatewayServer {
     })
   }
 
-  private emitTakeoverReleased(tabId: string, url?: string, title?: string, epoch?: number): void {
+  private emitTakeoverReleased(tabId: string, url?: string, title?: string, epoch?: number, fallbackSessionId?: string): void {
     const session = this.sessionForTarget(tabId)
+    const targetSessionId = session?.sessionId ?? fallbackSessionId
     const head = this.records.headSnapshot().tabs[sanitizeTabId(tabId)]
     this.edge.emit({
       name: 'human.takeover_released',
-      ...(session === undefined ? {} : { sessionId: session.sessionId }),
+      ...(targetSessionId === undefined ? {} : { sessionId: targetSessionId }),
       tab: sanitizeTabId(tabId),
       data: {
         tab: sanitizeTabId(tabId),
         ...(head?.origin === undefined && url === undefined ? {} : { url: head?.origin ?? url }),
         ...(head?.title === undefined && title === undefined ? {} : { title: head?.title ?? title }),
         ...(epoch === undefined ? {} : { refEpoch: epoch }),
-        sessionShort: session?.sessionShort ?? shortSessionId(tabId),
+        sessionShort: session?.sessionShort ?? shortSessionId(targetSessionId ?? tabId),
       },
     })
   }
@@ -390,6 +438,7 @@ export class GatewayServer {
     this.stopControlListener?.()
     this.stopTabGoneListener?.()
     this.stopElicitationAction?.()
+    this.stopAnnotationListener?.()
     this.tasks.dispose()
     for (const stream of [...this.eventStreams]) stream.close()
     for (const pending of this.elicitations.values()) {
@@ -527,13 +576,22 @@ export class GatewayServer {
   private tryRelease(session: SessionState): { released: string[]; pending: { sessionId: string; reason: string }[]; failed: { sessionId: string; reason: string }[] } {
     if (session.releaseResult !== undefined) return session.releaseResult
     if (session.inflight.size > 0) return { released: [], pending: [], failed: [] }
-    const result = this.options.browser.releaseCallerDetailed({ ownerId: session.ownerId })
-    const out = {
-      released: result.released,
-      pending: result.pending,
-      failed: result.failed,
+    let out: { released: string[]; pending: { sessionId: string; reason: string }[]; failed: { sessionId: string; reason: string }[] }
+    try {
+      const result = this.options.browser.releaseCallerDetailed({ ownerId: session.ownerId })
+      out = {
+        released: result.released,
+        pending: result.pending,
+        failed: result.failed,
+      }
+    } catch (error) {
+      // 单会话释放异常不能打断 periodic 里的其他会话回收与弹窗过期清理；保持 releasing 以便下次重试。
+      const reason = error instanceof Error ? error.message : String(error)
+      this.log(`会话 ${session.sessionShort} 释放租约失败（保留标签并等待重试）：${reason}`)
+      session.state = 'releasing'
+      return { released: [], pending: [], failed: [{ sessionId: session.sessionId, reason }] }
     }
-    if (out.pending.length === 0) {
+    if (out.pending.length === 0 && out.failed.length === 0) {
       session.state = 'released'
       session.releaseResult = out
       session.releasedAt = Date.now()
@@ -544,7 +602,7 @@ export class GatewayServer {
       this.pruneReleasedSessions()
       this.pushState()
     } else {
-      // 等家族空闲后重试；期间拒绝新操作。
+      // 等家族空闲或瞬态故障恢复后重试；期间拒绝新操作且不强关标签页。
       session.state = 'releasing'
     }
     return out
@@ -1259,8 +1317,22 @@ export class GatewayServer {
     }
     this.emitDownloadEvent(tool, args, response, session)
 
-    if (!response.ok && response.error?.code === 'BROWSER_HUMAN_HOLDING' && caps.elicitation === true) {
-      const tabId = typeof args['session_id'] === 'string' ? args['session_id'] : undefined
+    const challengeSignal = extractChallengeSignal(tool, args, response)
+    if (challengeSignal !== undefined) {
+      pushGatewayChallengeState({
+        tabId: challengeSignal.tabId,
+        blocking: challengeSignal.blocking,
+        kinds: challengeSignal.kinds,
+        ...(challengeSignal.hint === undefined ? {} : { hint: challengeSignal.hint }),
+      })
+    }
+
+    const shouldElicitHumanTakeover = !response.ok && (
+      response.error?.code === 'BROWSER_HUMAN_HOLDING'
+      || (challengeSignal?.blocking === true && challengeSignal.triggerElicitation)
+    )
+    if (shouldElicitHumanTakeover && caps.elicitation === true) {
+      const tabId = challengeSignal?.tabId ?? (typeof args['session_id'] === 'string' ? args['session_id'] : undefined)
       const pending = this.createElicitation({
         session,
         requestId,
@@ -1272,6 +1344,7 @@ export class GatewayServer {
         kind: 'human_takeover',
         ...(tabId === undefined ? {} : { tabId }),
         originalResponse: response,
+        ...(challengeSignal?.blocking === true ? { challengeKinds: challengeSignal.kinds } : {}),
       })
       if (pending.tabId !== undefined) {
         pushGatewayElicitation({
@@ -1380,6 +1453,7 @@ export class GatewayServer {
     readonly kind: GatewayElicitationKind
     readonly tabId?: string
     readonly originalResponse?: GatewayInvokeResponse
+    readonly challengeKinds?: readonly string[]
   }): PendingElicitation {
     const now = Date.now()
     const id = `elc_${randomBytes(9).toString('base64url')}`
@@ -1388,9 +1462,14 @@ export class GatewayServer {
     const title = head?.title
     const impact = input.kind === 'tool_approval' ? this.describeToolImpact(input.tool) : undefined
     const target = tabDisplay === undefined ? '' : `目标标签 ${tabDisplay}${title === undefined ? '' : `（${title}）`}；`
+    const challengeDetail = input.challengeKinds !== undefined && input.challengeKinds.length > 0
+      ? `（${input.challengeKinds.join(' / ')}）`
+      : ''
     const message = input.kind === 'tool_approval'
       ? `敏感工具 ${input.tool} 未在静态白名单中。${target}工具名：${input.tool}；影响范围：${impact}。请选择 allow_once、allow_session 或 deny。`
-      : `${target || '目标标签'}正由人工操作。请在 Electron 窗口完成操作后点击“完成后点击交还 Agent”，网关会自动续跑本次调用。`
+      : input.challengeKinds !== undefined
+        ? `${target || '目标标签'}检测到高置信度验证挑战${challengeDetail}，已暂停后续写操作。请在 Electron 窗口人工完成验证后点击“完成后点击交还 Agent”，网关将要求重新观察并续跑。`
+        : `${target || '目标标签'}正由人工操作。请在 Electron 窗口完成操作后点击“完成后点击交还 Agent”，网关会自动续跑本次调用。`
     const requestedSchema = input.kind === 'tool_approval'
       ? {
         type: 'object',
@@ -1405,10 +1484,8 @@ export class GatewayServer {
         required: ['decision'],
       }
       : { type: 'object', properties: {} }
-    const modesRaw = input.caps.elicitationModes
-    const modes: ('url' | 'form')[] = []
-    if (modesRaw?.url === true) modes.push('url')
-    if (modesRaw?.form === true || modes.length === 0) modes.push('form')
+    // 当前未实现 dsh://webops/elicitation/* 桌面协议处理器，只对外下发可落地的 form 模式避免死链。
+    const modes: ('url' | 'form')[] = ['form']
     const pending: PendingElicitation = {
       id,
       sessionId: input.session.sessionId,
@@ -1425,10 +1502,10 @@ export class GatewayServer {
       ...(impact === undefined ? {} : { impact }),
       requestedSchema,
       modes,
-      ...(modes.includes('url') ? { url: `dsh://webops/elicitation/${id}` } : {}),
       createdAt: now,
       expiresAt: now + ELICITATION_TTL_MS,
       ...(input.originalResponse === undefined ? {} : { originalResponse: input.originalResponse }),
+      ...(input.challengeKinds === undefined ? {} : { challengeKinds: input.challengeKinds }),
       status: 'pending',
       resolving: false,
     }
@@ -1582,16 +1659,24 @@ export class GatewayServer {
         this.pruneRecent(session)
         return
       }
-      if (pending.tabId !== undefined && this.lastHolders.get(pending.tabId) !== 'agent') {
-        this.lastHolders.set(pending.tabId, 'agent')
-        this.emitTakeoverReleased(pending.tabId)
+      if (pending.tabId !== undefined) {
+        pushGatewayChallengeState({ tabId: pending.tabId, blocking: false })
+        if (this.lastHolders.get(pending.tabId) !== 'agent' || pending.challengeKinds !== undefined) {
+          this.lastHolders.set(pending.tabId, 'agent')
+          this.emitTakeoverReleased(pending.tabId, undefined, undefined, undefined, session.sessionId)
+        }
       }
+      const isChallengeHandback = pending.challengeKinds !== undefined
+        && pending.tabId !== undefined
+        && this.options.definitions.has('webpage_snapshot')
+      const resumeTool = isChallengeHandback ? 'webpage_snapshot' : pending.tool
+      const resumeArgs = isChallengeHandback ? { session_id: pending.tabId } : pending.args
       const controller = new AbortController()
       const response = await this.startInvocation({
         session,
         requestId: pending.requestId,
-        tool: pending.tool,
-        args: pending.args,
+        tool: resumeTool,
+        args: resumeArgs,
         controller,
         screenshotPolicy: pending.screenshotPolicy,
         ...(pending.maxInlineChars === undefined ? {} : { maxInlineChars: pending.maxInlineChars }),
@@ -1600,6 +1685,15 @@ export class GatewayServer {
         startedAt: Date.now(),
         finalize: candidate => {
           if (!candidate.ok || pending.tabId === undefined) return candidate
+          if (isChallengeHandback) {
+            return {
+              ...candidate,
+              content: [
+                ...(candidate.content ?? []),
+                { type: 'text', text: '验证挑战已交还，已自动重拍；请基于最新快照确认状态后再继续原操作。' },
+              ],
+            }
+          }
           const head = this.records.headSnapshot().tabs[sanitizeTabId(pending.tabId)]
           if (head?.origin === undefined) return candidate
           const summary = head.title === undefined ? head.origin : `${head.origin}（${head.title}）`

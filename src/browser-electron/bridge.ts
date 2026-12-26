@@ -121,6 +121,13 @@ export interface GatewayElicitationAction {
   readonly action: string
 }
 
+export interface GatewayChallengeState {
+  readonly tabId: string
+  readonly blocking: boolean
+  readonly kinds?: readonly string[]
+  readonly hint?: string
+}
+
 export interface InputTicket {
   readonly ticketId: string
   readonly requestId: string
@@ -193,6 +200,7 @@ export interface TabHostChannel {
   pushGatewayHeartbeat?: () => void
   showElicitation?: (prompt: GatewayElicitationPrompt) => Promise<void>
   clearElicitation?: (id: string) => Promise<void>
+  setChallengeState?: (state: GatewayChallengeState) => Promise<void>
   onElicitationAction?: (listener: (action: GatewayElicitationAction) => void) => () => void
   onGatewayToggle?: (listener: (enabled: boolean) => void) => () => void
   onAnnotationBatch?: (listener: (batch: unknown) => void) => () => void
@@ -352,6 +360,15 @@ export class ElectronWindowBridge implements TabHostChannel {
 
   async clearElicitation(id: string): Promise<void> {
     await this.request({ op: 'elicitation-clear', id })
+  }
+
+  async setChallengeState(state: GatewayChallengeState): Promise<void> {
+    await this.request({
+      op: 'challenge-state',
+      tabId: state.tabId,
+      blocking: state.blocking,
+      ...(Array.isArray(state.kinds) ? { kinds: [...state.kinds] } : {}),
+    })
   }
 
   onElicitationAction(listener: (action: GatewayElicitationAction) => void): () => void {

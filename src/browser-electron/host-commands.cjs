@@ -37,6 +37,7 @@ function createHostCommandHandler(deps) {
     setHolder,
     showElicitation,
     clearElicitation,
+    setTabChallenge,
     isInternalTab,
     probeOpenTabs,
     windowFact,
@@ -505,6 +506,10 @@ function createHostCommandHandler(deps) {
       case 'elicitation-clear': {
         idleController.noteActivity()
         clearElicitation(command)
+        return
+      }
+      case 'challenge-state': {
+        setTabChallenge?.(command)
         return
       }
       case 'close': {

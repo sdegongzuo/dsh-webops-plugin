@@ -11,16 +11,31 @@ export interface GatewayElicitationAction {
   readonly action: string
 }
 
+export interface GatewayChallengeState {
+  readonly tabId: string
+  readonly blocking: boolean
+  readonly kinds?: readonly string[]
+  readonly hint?: string
+}
+
+export interface GatewayExternalAnnotationBatch {
+  readonly ownerId: string
+  readonly batch: unknown
+  readonly text: string
+}
+
 export interface GatewayWindowChannel {
   pushState(state: unknown): void
   pushHeartbeat?(): void
   showElicitation?(prompt: GatewayElicitationPrompt): void | Promise<void>
   clearElicitation?(id: string): void | Promise<void>
+  setChallengeState?(state: GatewayChallengeState): void | Promise<void>
 }
 
 let activeChannel: GatewayWindowChannel | undefined
 let elicitationActionListener: ((action: GatewayElicitationAction) => void) | undefined
 let gatewayToggleListener: ((enabled: boolean) => void) | undefined
+let annotationBatchListener: ((payload: GatewayExternalAnnotationBatch) => boolean) | undefined
 
 export function setGatewayWindowChannel(channel: GatewayWindowChannel | undefined): void {
   activeChannel = channel
@@ -50,6 +65,11 @@ export function clearGatewayElicitation(id: string): void {
   void Promise.resolve(activeChannel.clearElicitation(id)).catch(() => undefined)
 }
 
+export function pushGatewayChallengeState(state: GatewayChallengeState): void {
+  if (activeChannel?.setChallengeState === undefined) return
+  void Promise.resolve(activeChannel.setChallengeState(state)).catch(() => undefined)
+}
+
 export function onGatewayElicitationAction(listener: (action: GatewayElicitationAction) => void): () => void {
   elicitationActionListener = listener
   return () => { if (elicitationActionListener === listener) elicitationActionListener = undefined }
@@ -66,4 +86,17 @@ export function onGatewayToggle(listener: (enabled: boolean) => void): () => voi
 
 export function dispatchGatewayToggle(enabled: boolean): void {
   try { gatewayToggleListener?.(enabled) } catch { }
+}
+
+export function onGatewayAnnotationBatch(listener: (payload: GatewayExternalAnnotationBatch) => boolean): () => void {
+  annotationBatchListener = listener
+  return () => { if (annotationBatchListener === listener) annotationBatchListener = undefined }
+}
+
+export function dispatchGatewayAnnotationBatch(payload: GatewayExternalAnnotationBatch): boolean {
+  try {
+    return annotationBatchListener?.(payload) === true
+  } catch {
+    return false
+  }
 }

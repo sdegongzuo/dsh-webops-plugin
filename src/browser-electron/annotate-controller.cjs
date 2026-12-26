@@ -407,6 +407,38 @@ function createAnnotateController(deps) {
           showToast('复制失败，批注已保留，请重试')
           return
         }
+        const attr = typeof getAttribution === 'function' ? getAttribution(tabId) : undefined
+        const isExternal = Boolean(attr && typeof attr.source === 'string' && attr.source !== '' && attr.source !== 'DSH')
+        if (isExternal && hasConnection?.() && typeof sendBridge === 'function') {
+          const snapshotItems = [...items]
+          const sendExternalBatch = (batchItems) => {
+            sendBridge({
+              type: 'annotation-batch',
+              externalEvent: true,
+              batch: {
+                id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                tabId,
+                url: meta.url,
+                title: meta.title,
+                items: [...batchItems],
+                createdAt: Date.now(),
+              },
+            })
+          }
+          if (typeof readFrameState === 'function' && snapshotItems.some(it => it.frame || it.image || it.ax)) {
+            const submitGen = resetGen
+            void Promise.resolve()
+              .then(() => readFrameState(tabId))
+              .catch(() => null)
+              .then(currentFrame => {
+                if (submitGen !== resetGen || !tabs.has(tabId)) return
+                const reconciled = currentFrame ? reconcileBatchEvidence(snapshotItems, currentFrame) : { items: snapshotItems }
+                sendExternalBatch(reconciled.items)
+              })
+          } else {
+            sendExternalBatch(snapshotItems)
+          }
+        }
         tabItems.delete(tabId)
         stop()
         showToast(`已复制 ${count} 条批注`)

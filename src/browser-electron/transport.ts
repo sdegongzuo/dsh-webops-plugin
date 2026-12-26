@@ -1,5 +1,5 @@
 import { CdpConnection, type CdpNewTabOptions, type CdpTarget, type CdpTransport, type CdpVersion, type CdpWindowInputCapability, type CdpWindowTicket } from '../browser-cdp/protocol.ts'
-import { ElectronWindowBridge, type BridgeControl, type BridgeDevTools, type BridgeOptions, type BridgeTabBar, type TabHostChannel, type TabCreatedListener, type GatewayElicitationAction, type GatewayElicitationPrompt } from './bridge.ts'
+import { ElectronWindowBridge, type BridgeControl, type BridgeDevTools, type BridgeOptions, type BridgeTabBar, type TabHostChannel, type TabCreatedListener, type GatewayChallengeState, type GatewayElicitationAction, type GatewayElicitationPrompt } from './bridge.ts'
 import type { ControlHolder, ControlListener, TakeoverListener, TabOpenedListener } from './bridge.ts'
 import type { BrowserFetchResource } from '../browser/types.ts'
 import type { FetchResourcesRequest } from '../browser/fetch-types.ts'
@@ -231,6 +231,11 @@ export class ElectronWindowTransport implements CdpTransport {
   async clearElicitation(id: string): Promise<void> {
     const bridge = await this.requireBridge()
     await bridge.clearElicitation?.(id)
+  }
+
+  async setChallengeState(state: GatewayChallengeState): Promise<void> {
+    const bridge = await this.requireBridge()
+    await bridge.setChallengeState?.(state)
   }
 
   async onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): Promise<() => void> {
