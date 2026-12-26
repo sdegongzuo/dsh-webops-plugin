@@ -1,0 +1,88 @@
+import { mkdirSync,readFileSync,writeFileSync,appendFileSync,readdirSync } from 'node:fs'
+import { join,resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { startSessionBridge } from './mcp-session-bridge.mjs'
+import { buildRoot } from './local-env.mjs'
+import { ids,serve,tasks } from './step0-fixtures.mjs'
+import { runFixed } from './step0-fixed.mjs'
+import { grade,summarize } from './step0-grade.mjs'
+import { runModel,model } from './step0-model.mjs'
+
+const [mode,instanceId,scenario='all',kind='pilot']=process.argv.slice(2)
+if(!['fixed','model'].includes(mode)||!/^s0-[a-z0-9-]+$/.test(instanceId??'')||
+   !['all',...ids].includes(scenario)||!['pilot','aa'].includes(kind))
+  throw Error('用法 node scripts/step0-run.mjs fixed|model s0-实例名 [all|A1等] [pilot|aa]')
+const sha=x=>createHash('sha256').update(x).digest('hex')
+const instance=join(buildRoot(),'local-tests','instances',instanceId)
+const plugin=join(instance,'home','profiles','desktop','node_modules','dsh-webops-plugin')
+const pkg=JSON.parse(readFileSync(join(plugin,'lib/build-manifest.json')))
+for(const f of readdirSync(join(plugin,'lib'),{recursive:true,withFileTypes:true})){
+  if(!f.isFile()) continue
+  const path=join(f.parentPath,f.name)
+  if(sha(readFileSync(path))!==sha(readFileSync(resolve(path.slice(plugin.length+1))))) throw Error('实例产物不同 '+f.name)
+}
+const dest=join(tmpdir(),`s0-${mode}-${kind}-${Date.now()}`)
+mkdirSync(dest)
+console.log(dest)
+const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
+const env={instanceId,mode,scenario,kind,model:mode==='model'?model:null,build:pkg.buildSha,
+  revision:git('rev-parse','HEAD'),status:git('status','--short'),node:process.version,
+  suite:Object.fromEntries(readdirSync('scripts').filter(f=>f.startsWith('step0-')).map(f=>[f,sha(readFileSync(join('scripts',f)))]))}
+writeFileSync(join(dest,'env.json'),JSON.stringify(env,null,2))
+const rows=[],blocked=new Set()
+async function trial(id,pair,arm){
+  const key=`${id}-${pair}-${arm}`
+  const fixture=await serve(id)
+  const row={key,id,pair,arm,mode,build:env.build,requests:fixture.requests,writes:fixture.writes,visible:fixture.visible,
+    D:mode==='model'?0:null,usage:[],errors:[],calls:[]}
+  const save=x=>appendFileSync(join(dest,key+'.turns.jsonl'),JSON.stringify(x)+'\n')
+  let bridge
+  try{
+    bridge=await startSessionBridge({instanceId,logPath:join(dest,key+'.mcp.jsonl')})
+    if(pkg.buildSha!==bridge.buildSha) throw Error('桌面与 MCP 构建不一致')
+    row.schema=bridge.schemaHash
+    const inventory=async()=> (await (await fetch(bridge.url+'/inspect',{method:'POST',body:JSON.stringify({inventory:true})})).json()).inventory
+    row.before=await inventory()
+    if(!row.before||row.before.held.length||row.before.available.length) throw Error('需要空白独立实例 '+JSON.stringify(row.before))
+    const tools=(await (await fetch(bridge.url+'/tools')).json()).tools
+    const prompt=fixture.base+'/'+id+' '+tasks[id]
+    row.promptHash=sha(tasks[id])
+    const call=async(name,args)=>{
+      if(mode==='model' && (name==='webpage_file'||args.url&&!String(args.url).startsWith(fixture.base+'/')||
+         ['claim','handoff','release','records'].includes(args.action))){
+        row.calls.push([name,args.action,false,'denied'])
+        return {ok:false,content:[{type:'text',text:'本次只允许同源页面和自建标签，不允许本地文件操作。'}]}
+      }
+      const r=await bridge.doToolCall(name,args)
+      row.calls.push([name,args.action??args.mode,r.ok])
+      return r
+    }
+    const start=Date.now()
+    try {
+      row.answer=await (mode==='model'?runModel:runFixed)({id,base:fixture.base,call,tools,prompt,row,save})
+    } finally {
+      row.ms=Date.now()-start
+      row.after=await inventory()
+      if(row.after?.held.length) await bridge.doToolCall('webpage_tabs',{action:'close',session_ids:row.after.held},true)
+    }
+  } catch(e){row.errors.push(e.message)}
+  finally {await bridge?.close();await fixture.close()}
+  row.tokens=row.usage.length&&row.usage.every(u=>Number.isFinite(u?.totalTokenCount))?row.usage.reduce((s,u)=>s+u.totalTokenCount,0):null
+  row.grade=grade(row)
+  rows.push(row)
+  appendFileSync(join(dest,'rows.jsonl'),JSON.stringify(row)+'\n')
+  console.log(key,row.grade.ok,row.D,row.tokens,row.ms,row.grade.issues,row.grade.safety)
+  if(row.grade.safety.length||row.errors.length||row.grade.issues.includes('usage'))blocked.add(id)
+  if(!row.before||!row.after||row.errors.some(e=>e.startsWith('模型请求失败'))) throw Error(row.errors.join(',')||'清单缺失')
+}
+for(let pair=1;pair<=(kind==='aa'?3:1);pair++){
+  for(const id of scenario==='all'?ids:[scenario]){
+    for(const arm of kind==='aa'?(pair%2?['A','B']:['B','A']):['P']){
+      if(!blocked.has(id)) await trial(id,pair,arm)
+    }
+  }
+}
+writeFileSync(join(dest,'summary.json'),JSON.stringify(summarize(rows),null,2))
+if(blocked.size)process.exitCode=1

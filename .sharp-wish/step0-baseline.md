@@ -1,4 +1,4 @@
-<!-- sharp-wish: ready -->
+<!-- sharp-wish: working -->
 # Step 0　建立回归案例并重新测量
 
 [返回总纲](webops-upgrade-roadmap.md) · 本步交付可重复执行的案例、独立判分器、当前基线和按影响排序的问题表。尚未完成。历史结论、旧版本号和旧会话不参与判分。
@@ -15,6 +15,17 @@ pnpm exec vitest run src/browser/fetch-live.test.ts
 
 - 复核 `a9f0e24` 覆盖的同源排队、无流 HTTP 状态、清场前标签取证和缺失配对。复用 [真实 Chrome 用例](../src/browser/fetch-live.test.ts) 与 [预筛反例](../src/tool-browser/tools/eval-prescreen.test.ts)。未设置端点导致跳过时记未验。
 - 清点六场景已有夹具与缺口。补齐本地页面、固定题面、独立标准答案、服务端请求计数、状态重置和统一运行入口。把确实跑通的命令写回本节，随案例提交。不得将缺失能力写成永远通过的预期。
+- 当前执行入口使用独立的 `s0-` 前缀多实例，先 `pnpm build`，在同级 dsh-portable 通过 mi:artifact 的 --lib-dir 复用本次 lib，mi:assemble 后 mi:launch 并核实实例。原始记录写入任务专属 TEMP。启动前关闭该测试实例的自建标签。以下命令串行执行，实际实例名替换示例名。
+
+```powershell
+node --test scripts/step0.test.mjs
+node scripts/step0-run.mjs fixed s0-a85a all pilot
+node scripts/step0-run.mjs model s0-a85a A1 pilot
+node scripts/step0-run.mjs fixed s0-a85a all aa
+node scripts/step0-run.mjs model s0-a85a all aa
+```
+
+- 模型仅用 Codex 自带 `gpt-6-luna` 低推理档，独立临时线程仅挂载 MCP 返回的七个工具，使用本轮实际回执。未经用户明确允许不使用其他 API。固定脚本也通过同一桌面 MCP，以独立 Chrome 组另验浏览器行为。用量事件按响应计，缓存读取是输入的子集。安全失败在回收前记录，停止该题，其余独立案例继续。
 - 每个判分器至少做一次反向验证，例如故意改错一个单元格、换成同名错误目标、漏掉一次提交记录，确认能判失败。测量工具只读观察，不代模型执行任务或清理。
 
 ## 0.2 固定六个场景
