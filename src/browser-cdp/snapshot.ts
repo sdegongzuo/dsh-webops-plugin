@@ -393,6 +393,12 @@ function collectSubtreeText(
   return normalizeText(parts.join(' '))
 }
 
+function isMaskedPasswordValue(node: AxNode, role: string, rawValue: string | undefined): boolean {
+  // 密码框 AX 树会回传与真实密码等长的圆点串；统一换成定长占位符并抑制同名圆点子节点，避免泄露长度。
+  return role === 'textbox' && rawValue !== undefined && rawValue.length > 0
+    && (propertyValue(node, 'protected') === true || /^\u2022+$/u.test(rawValue))
+}
+
 function renderLine(
   node: AxNode,
   role: string,
@@ -404,10 +410,9 @@ function renderLine(
 ): string | undefined {
   const rawValue = stringValue(node.value)
   const effectiveRole = implicitEditableKind !== undefined ? 'textbox' : role
-  // 密码框 AX 树会回传与真实密码等长的圆点串；统一换成定长占位符避免泄露长度。
-  const isMaskedPassword = effectiveRole === 'textbox' && rawValue !== undefined && rawValue.length > 0
-    && (propertyValue(node, 'protected') === true || /^\u2022+$/u.test(rawValue))
-  const clippedValue = isMaskedPassword ? '[REDACTED]' : (rawValue !== undefined ? clip(rawValue, maxLength) : '')
+  const clippedValue = isMaskedPasswordValue(node, effectiveRole, rawValue)
+    ? '[REDACTED]'
+    : (rawValue !== undefined ? clip(rawValue, maxLength) : '')
   const hasValue = implicitEditableKind !== undefined
     ? clippedValue.length > 0
     : rawValue !== undefined && rawValue.length > 0
@@ -583,12 +588,14 @@ export function buildOutline(
     const transparent = !implicitClickable && (ignored || (!implicitEditable && TRANSPARENT_ROLES.has(role)))
     const actionable = !transparent && (explicitActionable || implicitEditable || implicitClickable)
     const effectiveRole = implicitEditable ? 'textbox' : implicitClickable ? 'button' : role
-    const rawValue = implicitEditable ? (stringValue(node.value) ?? '') : ''
-    const normalizedHostValue = implicitEditable ? normalizeText(rawValue) : ''
+    const hostRawValue = stringValue(node.value)
+    const isMaskedPassword = isMaskedPasswordValue(node, effectiveRole, hostRawValue)
+    const rawValue = (implicitEditable || isMaskedPassword) ? (hostRawValue ?? '') : ''
+    const normalizedHostValue = (implicitEditable || isMaskedPassword) ? normalizeText(rawValue) : ''
     const skipDuplicateText = role === 'statictext'
       && suppressedEditableText !== undefined
       && suppressedEditableText.length > 0
-      && normalizeText(raw) === suppressedEditableText
+      && (normalizeText(raw) === suppressedEditableText || /^\u2022+$/u.test(normalizeText(raw)))
     const anchorRow = !actionable && role === 'heading' && typeof node.backendDOMNodeId === 'number'
 
     let childDepth = depth
@@ -652,10 +659,10 @@ export function buildOutline(
     const nextAncestors = (transparent || isUnstableAncestor(node, effectiveRole, name))
       ? ancestors
       : [...ancestors, name.length > 0 ? `${effectiveRole}:${name}` : effectiveRole]
-    const childInsideEditable = editableKind !== undefined
+    const childInsideEditable = isMaskedPassword || (editableKind !== undefined
       ? (insideEditable || implicitEditable || isTextWidget)
-      : false
-    const nextSuppressedText = implicitEditable && normalizedHostValue.length > 0
+      : false)
+    const nextSuppressedText = (implicitEditable || isMaskedPassword) && normalizedHostValue.length > 0
       ? normalizedHostValue
       : (childInsideEditable ? suppressedEditableText : undefined)
     const nextParentDatetime = appendDatetime ? nodeDatetime : parentDatetime
