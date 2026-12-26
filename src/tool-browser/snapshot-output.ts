@@ -289,7 +289,7 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       : ''
     notes.unshift(
       `INCREMENTAL DIFF: changed=${String(snapshot.changed_lines ?? 0)}, dropped=${String(snapshot.dropped_lines ?? 0)}, `
-      + `unchanged=${String(snapshot.unchanged_lines ?? 0)}. Unchanged lines are omitted and their refs stay valid for this epoch.`
+      + `unchanged=${String(snapshot.unchanged_lines ?? 0)}. Unchanged lines are omitted; this snapshot advanced the ref epoch, so refs from the previous frame are now stale. Call with full: true before acting on an unchanged element.`
       + `${dropped} This is not a full outline. folded changes are marked separately from dropped_elements and truncated.`,
     )
   } else if (snapshot.incremental_mode === 'full') {

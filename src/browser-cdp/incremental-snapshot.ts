@@ -25,6 +25,17 @@ export interface IncrementalBaseline {
   readonly units: readonly IncrementalUnit[]
 }
 
+export interface IncrementalUpdatedRef {
+  readonly ref: string
+  readonly previousRef: string
+}
+
+export interface IncrementalChange {
+  readonly kind: 'updated' | 'added'
+  readonly unit: IncrementalUnit
+  readonly previousRef?: string
+}
+
 export interface IncrementalProjection {
   readonly baseline: IncrementalBaseline
   readonly outline: string
@@ -36,6 +47,8 @@ export interface IncrementalProjection {
   readonly changedLines?: number
   readonly droppedLines?: number
   readonly droppedRefs?: readonly string[]
+  readonly updatedRefs?: readonly IncrementalUpdatedRef[]
+  readonly addedRefs?: readonly string[]
 }
 
 export type IncrementalReason =
@@ -136,11 +149,19 @@ export function projectIncremental(previous: IncrementalBaseline | undefined, in
 
   const diff = diffUnits(previous.units, input.units)
   if (previous.units.length === 0 || diff.survival < INCREMENTAL_MIN_SURVIVAL) return full('low_survival')
-  const changedRefs = new Set(diff.changed.flatMap(unit => unit.ref === undefined ? [] : [unit.ref]))
+  const changedRefs = new Set(diff.changed.flatMap(item => item.unit.ref === undefined ? [] : [item.unit.ref]))
+  const updatedRefs = diff.changed.flatMap(item =>
+    item.kind === 'updated' && item.unit.ref !== undefined && item.previousRef !== undefined
+      ? [{ ref: item.unit.ref, previousRef: item.previousRef }]
+      : []
+  ).slice(0, 20)
+  const addedRefs = diff.changed.flatMap(item =>
+    item.kind === 'added' && item.unit.ref !== undefined ? [item.unit.ref] : []
+  ).slice(0, 20)
   const droppedRefs = diff.dropped.flatMap(unit => unit.ref === undefined ? [] : [unit.ref]).slice(0, 20)
   const body = diff.changed.length === 0
     ? 'No outline line changes.'
-    : diff.changed.map(unit => unit.folded ? `(folded change) ${unit.rendered}` : unit.rendered).join('\n')
+    : diff.changed.map(renderChangeLine).join('\n')
   const droppedLine = diff.dropped.length === 0 ? '' : `\nDropped refs: ${droppedRefs.join(', ') || '(none listed)'}`
   return {
     baseline: stored(previous.step + 1),
@@ -152,11 +173,22 @@ export function projectIncremental(previous: IncrementalBaseline | undefined, in
     changedLines: diff.changed.length,
     droppedLines: diff.dropped.length,
     ...droppedRefs.length > 0 ? { droppedRefs } : {},
+    ...updatedRefs.length > 0 ? { updatedRefs } : {},
+    ...addedRefs.length > 0 ? { addedRefs } : {},
   }
 }
 
+function renderChangeLine(change: IncrementalChange): string {
+  const base = change.unit.folded ? `(folded change) ${change.unit.rendered}` : change.unit.rendered
+  if (change.kind === 'added') return `${base} (added)`
+  if (change.previousRef !== undefined && change.previousRef !== change.unit.ref) {
+    return `${base} (updated from ref=${change.previousRef})`
+  }
+  return `${base} (updated)`
+}
+
 export function diffUnits(previous: readonly IncrementalUnit[], next: readonly IncrementalUnit[]): {
-  changed: IncrementalUnit[]
+  changed: IncrementalChange[]
   dropped: IncrementalUnit[]
   unchanged: number
   survival: number
@@ -196,16 +228,20 @@ export function diffUnits(previous: readonly IncrementalUnit[], next: readonly I
     stillNext.delete(hit)
     paired.set(hit, previous[index])
   }
-  const changed: IncrementalUnit[] = []
+  const changed: IncrementalChange[] = []
   let unchanged = 0
   next.forEach((unit, index) => {
     const prev = paired.get(index)
     if (prev === undefined) {
-      changed.push(unit)
+      changed.push({ kind: 'added', unit })
       return
     }
     if (prev.comparable === unit.comparable) unchanged += 1
-    else changed.push(unit)
+    else changed.push({
+      kind: 'updated',
+      unit,
+      ...prev.ref !== undefined ? { previousRef: prev.ref } : {},
+    })
   })
   return {
     changed,

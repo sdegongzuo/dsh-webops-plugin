@@ -330,6 +330,8 @@ export interface BrowserSnapshot {
   readonly changedLines?: number
   readonly droppedLines?: number
   readonly droppedRefs?: readonly string[]
+  readonly updatedRefs?: readonly { readonly ref: string; readonly previousRef: string }[]
+  readonly addedRefs?: readonly string[]
   readonly searchRefs?: readonly BrowserRef[]
   readonly geometry?: readonly BrowserGeometryEntry[]
 }

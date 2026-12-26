@@ -303,4 +303,26 @@ describe('AC-13 系统提示与 AC-14 尾部样板折叠', () => {
     expect(t1.seenOnce!('o2', 'k')).toBe(false)
     expect(t2.seenOnce!('o1', 'k')).toBe(false)
   })
+
+  it('formatSnapshotOutput diff 提示如实说明 epoch 已推进且需 full: true', () => {
+    const snap = {
+      session_id: 's1',
+      url: 'https://example.test/',
+      title: 'T',
+      epoch: 2,
+      observation_id: 4,
+      outline: '- button "Order 71" [ref=e16] (updated from ref=e4)\nDropped refs: e8',
+      truncated: false,
+      refs: [{ ref: 'e16', role: 'button', name: 'Order 71' }],
+      incremental_mode: 'diff',
+      changed_lines: 1,
+      dropped_lines: 1,
+      unchanged_lines: 10,
+      dropped_refs: ['e8'],
+    } as unknown as Parameters<typeof formatSnapshotOutput>[0]
+    const text = formatSnapshotOutput(snap)
+    expect(text).not.toContain('stay valid for this epoch')
+    expect(text).toContain('epoch')
+    expect(text).toContain('full: true')
+  })
 })

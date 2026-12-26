@@ -102,4 +102,61 @@ describe('projectIncremental', () => {
     expect(next.changedLines).toBe(1)
     expect(next.outline).not.toContain('(folded change)')
   })
+
+  it('原地改名保留旧 ref 关联且不回显旧文本，纯新增与删除可区分', () => {
+    const makeUnit = (id: number, ref: string, text: string): IncrementalUnit => ({
+      backendNodeId: id,
+      semanticKey: `0\u0000${text}`,
+      comparable: `0\u0000${text}\u0000printed`,
+      rendered: `- ${text} [ref=${ref}]`,
+      folded: false,
+      ref,
+      role: 'button',
+      name: text,
+    })
+    const before = [
+      makeUnit(10, 'e1', 'button "Order 10"'),
+      makeUnit(11, 'e2', 'button "Order 11"'),
+      makeUnit(12, 'e3', 'button "Order 12"'),
+      makeUnit(13, 'e4', 'button "Order 13"'),
+      makeUnit(14, 'e5', 'button "Order 14"'),
+      makeUnit(15, 'e6', 'button "Order 15"'),
+      makeUnit(16, 'e7', 'button "Order 16"'),
+      makeUnit(17, 'e8', 'button "Order 17"'),
+    ]
+    const after = [
+      makeUnit(10, 'e13', 'button "Order 10"'),
+      makeUnit(11, 'e14', 'button "Order 11"'),
+      makeUnit(12, 'e15', 'button "Order 12"'),
+      makeUnit(13, 'e16', 'button "Order 71"'),
+      makeUnit(14, 'e18', 'button "Order 14"'),
+      makeUnit(15, 'e19', 'button "Order 15"'),
+      makeUnit(16, 'e20', 'button "Order 16"'),
+      makeUnit(22, 'e17', 'button "Order 22"'),
+    ]
+    const baseline = projectIncremental(undefined, input(before)).baseline
+    const next = projectIncremental(baseline, input(after))
+    expect(next.incrementalMode).toBe('diff')
+    expect(next.droppedRefs).toEqual(['e8'])
+    expect(next.updatedRefs).toEqual([{ ref: 'e16', previousRef: 'e4' }])
+    expect(next.addedRefs).toEqual(['e17'])
+    expect(next.outline).toContain('- button "Order 71" [ref=e16] (updated from ref=e4)')
+    expect(next.outline).toContain('- button "Order 22" [ref=e17] (added)')
+    expect(next.outline).toContain('Dropped refs: e8')
+    expect(next.outline).not.toMatch(/Order (13|17)\b/)
+  })
+
+  it('导航或截断时差量快照退回全量契约不变', () => {
+    const units = [unit(1, 'button "Keep"'), unit(2, 'button "Also"')]
+    const baseline = projectIncremental(undefined, input(units)).baseline
+    const nav = projectIncremental(baseline, input(units, { navigated: true }))
+    expect(nav.incrementalMode).toBe('full')
+    expect(nav.incrementalReason).toBe('navigation')
+    const trunc = projectIncremental(baseline, input(units, { truncated: true }))
+    expect(trunc.incrementalMode).toBe('full')
+    expect(trunc.incrementalReason).toBe('truncated')
+    const afterTrunc = projectIncremental(trunc.baseline, input(units))
+    expect(afterTrunc.incrementalMode).toBe('full')
+    expect(afterTrunc.incrementalReason).toBe('truncated')
+  })
 })

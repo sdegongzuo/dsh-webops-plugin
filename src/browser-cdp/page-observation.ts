@@ -522,6 +522,8 @@ export class PageObservation {
         ...projected.changedLines !== undefined ? { changedLines: projected.changedLines } : {},
         ...projected.droppedLines !== undefined ? { droppedLines: projected.droppedLines } : {},
         ...projected.droppedRefs !== undefined ? { droppedRefs: projected.droppedRefs } : {},
+        ...projected.updatedRefs !== undefined ? { updatedRefs: projected.updatedRefs } : {},
+        ...projected.addedRefs !== undefined ? { addedRefs: projected.addedRefs } : {},
       } : {},
       truncated: regional ? outline.truncated || liveRefs.length < observedRefs.size : publication.truncated,
       outlineLines: outline.lines.length,
