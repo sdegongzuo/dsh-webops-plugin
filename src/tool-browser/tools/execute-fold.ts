@@ -5,6 +5,45 @@ const PREVIEW_STR_CHARS = 160
 const PREVIEW_BUDGET_CHARS = 1800
 const PREVIEW_ITEM_MAX_CHARS = 420
 const PREVIEW_ARRAY_DEPTH = 2
+const PDF_BASE64_OMIT_THRESHOLD = 512
+
+/** 展示层折叠 PDF 响应的 base64 字段，避免整份二进制编码塞入模型上下文；不修改原对象。 */
+export function omitPdfBase64ForDisplay(value: unknown): unknown {
+  const visit = (node: unknown, depth: number): unknown => {
+    if (node === null || typeof node !== 'object' || depth > 24) return node
+    if (Array.isArray(node)) {
+      let changed = false
+      const out = node.map((item) => {
+        const next = visit(item, depth + 1)
+        if (next !== item) changed = true
+        return next
+      })
+      return changed ? out : node
+    }
+    const rec = node as Record<string, unknown>
+    const pdf = rec['pdf']
+    const base64 = rec['base64']
+    const pdfStatus = pdf !== null && typeof pdf === 'object' && !Array.isArray(pdf)
+      ? (pdf as Record<string, unknown>)['status']
+      : undefined
+    const shouldOmit = typeof pdfStatus === 'string'
+      && typeof base64 === 'string'
+      && base64.length > PDF_BASE64_OMIT_THRESHOLD
+    let changed = shouldOmit
+    const out: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(rec)) {
+      if (shouldOmit && key === 'base64') {
+        out[key] = `[omitted pdf base64: ${String(base64.length)} chars, status=${pdfStatus}]`
+      } else {
+        const next = visit(child, depth + 1)
+        if (next !== child) changed = true
+        out[key] = next
+      }
+    }
+    return changed ? out : node
+  }
+  return visit(value, 0)
+}
 
 function typeOf(value: unknown): 'string' | 'array' | 'object' | 'number' | 'boolean' | 'null' {
   if (value === null) return 'null'

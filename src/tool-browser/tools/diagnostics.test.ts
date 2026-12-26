@@ -518,3 +518,78 @@ it('mode=script 可经 ops.state.get({ result_id }) 读取上一轮折叠结果�
     )).rejects.toMatchObject({ code: 'BROWSER_EXECUTE_RESULT_EXPIRED' })
   } finally { fixture.release() }
 })
+
+it('webpage_execute 模型可见输出折叠 PDF base64 且保留其他字段与非 PDF 对象原样', async () => {
+  const fixture = mount()
+  try {
+    const pdfBase64 = 'A'.repeat(3500)
+    const nonPdfBase64 = 'B'.repeat(3500)
+    const plainBase64 = 'C'.repeat(3500)
+    const raw = {
+      pages: [
+        {
+          url: 'https://example.org/report.pdf',
+          contentType: 'application/pdf',
+          bytes: 2625,
+          truncated: false,
+          pdf: { status: 'ok', pageCount: 5 },
+          base64: pdfBase64,
+          text: '第4页 Relay 核定容量 78 MW',
+        },
+        {
+          url: 'https://example.org/image.png',
+          contentType: 'image/png',
+          base64: nonPdfBase64,
+        },
+      ],
+    }
+    fixture.setExecuteValue(raw)
+    const out = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return raw;' }, exec()) as unknown as ExecuteView
+    const text = renderOutputText(fixture.tool, out)
+    expect(text).not.toContain('A'.repeat(100))
+    expect(text).toContain('omitted pdf base64')
+    expect(text).toContain('3500 chars')
+    expect(text).toContain('status=ok')
+    expect(text).toContain('第4页 Relay 核定容量 78 MW')
+    expect(text).toContain('"pageCount":5')
+    expect(text).toContain('"bytes":2625')
+    expect(text).toContain('"truncated":false')
+    expect(text).toContain('"contentType":"application/pdf"')
+    expect(text).toContain(nonPdfBase64)
+    expect(raw.pages[0]!.base64).toBe(pdfBase64)
+
+    fixture.setExecuteValue({ base64: plainBase64 })
+    const plainOut = await fixture.tool.execute({ session_id: SESSION_ID, code: 'return plain;' }, exec()) as unknown as ExecuteView
+    expect(renderOutputText(fixture.tool, plainOut)).toContain(plainBase64)
+  } finally { fixture.release() }
+})
+
+it('mode=script 折叠路径下 PDF base64 不泄漏进预览，且 ops.state.get 仍可读取完整原文', async () => {
+  const fixture = mount()
+  try {
+    const mcpExec = { ...exec(), maxInlineChars: 6_000 } as unknown as ToolRunContext
+    const first = await fixture.tool.execute(
+      {
+        session_id: SESSION_ID,
+        mode: 'script',
+        code: "return { pages: [{ url: 'https://example.org/r.pdf', contentType: 'application/pdf', bytes: 2625, truncated: false, pdf: { status: 'ok', pageCount: 5 }, base64: 'A'.repeat(3500), text: 'x'.repeat(200) }], extra: Array.from({ length: 40 }, (_, i) => ({ id: i, text: 'y'.repeat(160) })) }",
+      },
+      mcpExec,
+    ) as unknown as ExecuteView & { result_id?: string }
+    expect(first.folded).toBe(true)
+    const text = renderOutputText(fixture.tool, first)
+    expect(text).not.toContain('A'.repeat(100))
+    expect(text).toContain('omitted pdf base64')
+    expect(text).toContain('status=ok')
+
+    const second = await fixture.tool.execute(
+      {
+        session_id: SESSION_ID,
+        mode: 'script',
+        code: `const data = await ops.state.get({ result_id: ${JSON.stringify(first.result_id)} }); return { len: data.pages[0].base64.length, status: data.pages[0].pdf.status }`,
+      },
+      mcpExec,
+    ) as unknown as ExecuteView
+    expect(second.value).toEqual({ len: 3500, status: 'ok' })
+  } finally { fixture.release() }
+})

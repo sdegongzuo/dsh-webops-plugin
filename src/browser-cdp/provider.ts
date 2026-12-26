@@ -1126,6 +1126,7 @@ export class CdpBrowserProvider implements BrowserProvider {
               kept.push(keptPart)
               retainedBytes += keptPart.length
             }
+            if (bytes > maxBytes) break
           }
           const body = Buffer.concat(kept)
           const textual = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)

@@ -33,7 +33,7 @@ import { ScriptSessions } from '../orchestrator/ops.ts'
 import { help, quickRef, SDK_VERSION } from '../orchestrator/help.ts'
 import { ExecuteArtifacts } from './execute-artifacts.ts'
 import { queryResult, tooLarge } from './execute-query.ts'
-import { cachedQueryHint, foldExecuteValue } from './execute-fold.ts'
+import { cachedQueryHint, foldExecuteValue, omitPdfBase64ForDisplay } from './execute-fold.ts'
 import { compactHomogeneousTables, safeBatchQueryHint } from './execute-compact.ts'
 import {
   ExecuteResultStore,
@@ -223,11 +223,12 @@ function storeCachedExecute<T extends ExecuteOutput>(
   queryBudget = EXECUTE_RESULT_INLINE_CHARS,
 ): T & { value?: SerializableJson; result_id: string; total_chars: number; folded: boolean; result_state: 'cached' } {
   const { result_id, total_chars } = results.put(scope, text, metadata)
+  const displayValue = omitPdfBase64ForDisplay(value)
   const envelopeOverhead = formatExecuteOutput({ ...base, has_value: false, folded: true, result_id, total_chars, result_state: 'cached' } as T).length
   let foldBudget = Math.max(1_200, Math.floor(inlineBudget - envelopeOverhead - EXECUTE_RECEIPT_MARGIN_CHARS - 400))
   const build = (fb: number) => {
-    const folded = foldExecuteValue(value, fb)
-    const safeHint = safeBatchQueryHint(value, queryBudget)?.hint ?? folded.query_hint
+    const folded = foldExecuteValue(displayValue, fb)
+    const safeHint = safeBatchQueryHint(displayValue, queryBudget)?.hint ?? folded.query_hint
     return {
       ...base,
       ...(folded.value !== undefined ? { value: folded.value as SerializableJson } : {}),
@@ -462,7 +463,7 @@ function formatSavedArtifacts(artifacts: SerializableJson[]): string[] {
 }
 
 export function formatExecuteOutput(value: ExecuteOutput): string {
-  const payload = value.has_value ? value.value : undefined
+  const payload = value.has_value ? omitPdfBase64ForDisplay(value.value) : undefined
   const rendered = typeof payload === 'string' ? payload : JSON.stringify(payload)
   const notes = [UNTRUSTED_PAGE_CONTENT_NOTICE]
   if (value.navigated) {
@@ -500,12 +501,12 @@ export function formatExecuteOutput(value: ExecuteOutput): string {
     value.schema_summary !== undefined && !value.has_value ? JSON.stringify(value.schema_summary) : value.chunk !== undefined ? value.chunk : value.has_value
       ? (value.folded === true
         ? JSON.stringify({
-          ...(value.value !== undefined ? { value: value.value } : {}),
-          ...(value.preview !== undefined ? { preview: value.preview } : {}),
+          ...(payload !== undefined ? { value: payload } : {}),
+          ...(value.preview !== undefined ? { preview: omitPdfBase64ForDisplay(value.preview) } : {}),
           ...(value.preview_total !== undefined ? { preview_total: value.preview_total } : {}),
           ...(value.preview_shown !== undefined ? { preview_shown: value.preview_shown } : {}),
           ...(value.preview_remaining !== undefined ? { preview_remaining: value.preview_remaining } : {}),
-          ...(value.folded_fields !== undefined ? { folded_fields: value.folded_fields } : {}),
+          ...(value.folded_fields !== undefined ? { folded_fields: omitPdfBase64ForDisplay(value.folded_fields) } : {}),
         })
         : (rendered ?? 'null'))
       : 'The function body returned undefined as its top-level value: either no return was executed at the top level '
@@ -1043,7 +1044,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec)
             const queryBudget = executeInlineBudget(exec, 250)
-            const displayValue = dedupeArtifactDisplay(value, run.artifacts) as SerializableJson
+            const displayValue = omitPdfBase64ForDisplay(dedupeArtifactDisplay(value, run.artifacts)) as SerializableJson
             const plainOut: ExecuteOutput = { ...base, value: displayValue, result_state: 'inline' }
             if (executeInlineFits(plainOut, inlineBudget)) return plainOut
             const compacted = compactHomogeneousTables(displayValue)
@@ -1077,7 +1078,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec, 250)
             const queryBudget = executeInlineBudget(exec, 250)
-            const displayValue = dedupeArtifactDisplay(value, base.artifacts) as SerializableJson
+            const displayValue = omitPdfBase64ForDisplay(dedupeArtifactDisplay(value, base.artifacts)) as SerializableJson
             const plainOut: ExecuteOutput = { ...base, value: displayValue, result_state: 'inline' }
             if (executeInlineFits(plainOut, inlineBudget)) return plainOut
             const compacted = compactHomogeneousTables(displayValue)
@@ -1231,8 +1232,9 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           throw tooLarge()
         }
         const inlineBudget = executeInlineBudget(exec)
-        if (serialized.length <= inlineBudget) {
-          return { ...output, value: envelope.value as SerializableJson, result_state: 'inline' }
+        const displayValue = omitPdfBase64ForDisplay(envelope.value) as SerializableJson
+        if (serialized.length <= inlineBudget || (displayValue !== envelope.value && JSON.stringify(displayValue).length <= inlineBudget)) {
+          return { ...output, value: displayValue, result_state: 'inline' }
         }
         if (caller === undefined || result.leaseGeneration === undefined) {
           throw new BrowserError('execute_state=result_unavailable. The execution result could not be stored under the current lease. Side effects are not rolled back.', 'BROWSER_EXECUTE_RESULT_UNSERIALIZABLE', { executeState: 'result_unavailable' })

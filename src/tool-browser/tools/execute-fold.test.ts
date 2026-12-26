@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { foldExecuteValue } from './execute-fold.ts'
+import { foldExecuteValue, omitPdfBase64ForDisplay } from './execute-fold.ts'
 
 describe('执行结果折叠稳定契约', () => {
   it('多字段大数组折叠把 preview 与 folded_fields 计入总预算，超预算降级为纯摘要', () => {
@@ -125,5 +125,35 @@ describe('执行结果折叠稳定契约', () => {
     expect(folded.preview_total).toBe(1000)
     expect(folded.preview_shown).toBe(400)
     expect(folded.preview_remaining).toBe(600)
+  })
+
+  it('omitPdfBase64ForDisplay 仅折叠含 pdf.status 且长度超过 512 的 base64，不改原对象', () => {
+    const shortPdf = { pdf: { status: 'ok' }, base64: 'A'.repeat(512), text: 'keep' }
+    expect(omitPdfBase64ForDisplay(shortPdf)).toBe(shortPdf)
+
+    const noStatus = { pdf: { pageCount: 2 }, base64: 'B'.repeat(1024) }
+    expect(omitPdfBase64ForDisplay(noStatus)).toBe(noStatus)
+
+    const plain = { base64: 'C'.repeat(1024) }
+    expect(omitPdfBase64ForDisplay(plain)).toBe(plain)
+
+    const longPdf = {
+      pages: [
+        { url: 'https://example.org/a.pdf', contentType: 'application/pdf', bytes: 800, truncated: false, pdf: { status: 'no_text', pageCount: 1 }, base64: 'D'.repeat(513), text: '' },
+        plain,
+      ],
+    }
+    const sanitized = omitPdfBase64ForDisplay(longPdf) as typeof longPdf
+    expect(sanitized.pages[0]).toEqual({
+      url: 'https://example.org/a.pdf',
+      contentType: 'application/pdf',
+      bytes: 800,
+      truncated: false,
+      pdf: { status: 'no_text', pageCount: 1 },
+      base64: '[omitted pdf base64: 513 chars, status=no_text]',
+      text: '',
+    })
+    expect(sanitized.pages[1]).toBe(plain)
+    expect(longPdf.pages[0]!.base64).toBe('D'.repeat(513))
   })
 })

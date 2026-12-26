@@ -62,6 +62,8 @@ class FakeChrome {
   scrollTopValue: number | undefined = undefined
   contentDistillResult: unknown = undefined
   domMutationDelta = 0
+  l0Chunks: { data?: string; base64Encoded?: boolean; eof?: boolean }[] | undefined
+  l0ContentType: string | undefined
   detachError: string | undefined
   responseBody = 'pong'
   elementRect = { x: 10, y: 20, width: 100, height: 40 }
@@ -374,9 +376,10 @@ class FakeChrome {
           }],
         }
       case 'Network.loadNetworkResource':
-        return { resource: { stream: 'l0', success: false, httpStatusCode: 403,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Set-Cookie': 'redacted' } } }
+        return { resource: { stream: 'l0', success: this.l0Chunks !== undefined, httpStatusCode: this.l0Chunks !== undefined ? 200 : 403,
+          headers: { 'Content-Type': this.l0ContentType ?? 'text/plain; charset=utf-8', 'Set-Cookie': 'redacted' } } }
       case 'IO.read':
+        if (this.l0Chunks !== undefined) return this.l0Chunks.shift() ?? { data: '', eof: true }
         return { data: '跨源中文🙂结束', eof: true }
       case 'IO.close':
         return {}
@@ -737,6 +740,26 @@ describe('CdpBrowserProvider', () => {
     expect(chrome.calls.find(c => c.method === 'Network.loadNetworkResource')?.params)
       .toMatchObject({ url, options: { includeCredentials: true } })
     expect(chrome.calls.filter(c => c.method === 'IO.close')).toHaveLength(1)
+  })
+
+  it('L0 流式读取在 bytes > maxBytes 后立即停止 IO.read 并关闭流，保留精确前 maxBytes 字节', async () => {
+    const chunk1 = Buffer.alloc(600, 0x41)
+    const chunk2 = Buffer.alloc(600, 0x42)
+    const chunk3 = Buffer.alloc(600, 0x43)
+    chrome.l0ContentType = 'application/pdf'
+    chrome.l0Chunks = [
+      { data: chunk1.toString('base64'), base64Encoded: true, eof: false },
+      { data: chunk2.toString('base64'), base64Encoded: true, eof: false },
+      { data: chunk3.toString('base64'), base64Encoded: true, eof: true },
+    ]
+    const session = await provider.open({})
+    const url = 'https://example.org/large.pdf'
+    const [page] = await provider.fetchL0({ sessionId: session.id, urls: [url], maxBytes: 1_000 })
+    expect(chrome.calls.filter(c => c.method === 'IO.read')).toHaveLength(2)
+    expect(chrome.calls.filter(c => c.method === 'IO.close')).toHaveLength(1)
+    expect(page?.truncated).toBe(true)
+    expect(page?.bytes).toBe(1_200)
+    expect(Buffer.from(page?.base64 ?? '', 'base64')).toEqual(Buffer.concat([chunk1, chunk2.subarray(0, 400)]))
   })
 
   it('opens a blank tab by default and enables the Page domain', async () => {
