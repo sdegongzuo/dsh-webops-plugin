@@ -4068,6 +4068,43 @@ describe('AC-28 view=content 契约与输出', () => {
     await check(['# 手册', '## 第一节'], true)
   })
 
+  it('section 未命中不覆盖已有全文缓存，也不把报错文本写入缓存导致 query 自命中', async () => {
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    const fullText = 'Orion 正式版仅限离线队列，其他环境禁止重试。第338节\n' + '填充段落 '.repeat(400)
+    harness.snapshotResponse = { ...fullContent, scope: 'content', outline: fullText, totalChars: fullText.length }
+    const first = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as { observation_id: number }
+
+    harness.snapshotResponse = {
+      ...fullContent,
+      scope: 'content:338',
+      section: '338',
+      sectionMatched: false,
+      outline: 'Section "338" did not match any heading or <dt> term.',
+      totalChars: 53,
+    }
+    const missed = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', section: '338' }, exec()) as { observation_id?: number; section_matched?: boolean }
+    expect(missed.section_matched).toBe(false)
+    expect(missed.observation_id).toBe(first.observation_id)
+    const missedText = renderText(harness, 'webpage_snapshot', { session_id: 's1', section: '338' }, missed)
+    expect(missedText).toContain('did NOT overwrite the preserved cached observation')
+
+    const reread = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', read: { observation_id: first.observation_id, offset: 0, limit: 120 } }, exec()) as { outline: string }
+    expect(reread.outline).toContain('Orion 正式版仅限离线队列')
+
+    const emptyHarness = mount()
+    emptyHarness.snapshotResponse = {
+      ...fullContent,
+      scope: 'content:338',
+      section: '338',
+      sectionMatched: false,
+      outline: 'Section "338" did not match any heading or <dt> term.',
+      totalChars: 53,
+    }
+    const uncachedMiss = await tool(emptyHarness, 'webpage_snapshot').execute({ session_id: 's1', section: '338' }, exec()) as { observation_id?: number }
+    expect(uncachedMiss.observation_id).toBeUndefined()
+  })
+
   it('首屏正文预览与大纲预览都提示可用的 read 续读入口', async () => {
     const harness = mount()
     const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT

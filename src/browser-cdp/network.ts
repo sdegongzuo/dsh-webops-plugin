@@ -320,6 +320,29 @@ export function redactHeaders(raw: unknown): Readonly<Record<string, string>> | 
   return count > 0 ? out : undefined
 }
 
+function mergeRedactedHeaders(
+  base: Readonly<Record<string, string>> | undefined,
+  extra: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> | undefined {
+  if (extra === undefined) return base
+  if (base === undefined) return extra
+  const merged: Record<string, string> = { ...base }
+  const lowerToKey = new Map<string, string>()
+  for (const key of Object.keys(merged)) lowerToKey.set(key.toLowerCase(), key)
+  for (const [key, value] of Object.entries(extra)) {
+    const lk = key.toLowerCase()
+    const prevKey = lowerToKey.get(lk)
+    if (prevKey !== undefined) {
+      merged[prevKey] = value
+      continue
+    }
+    if (Object.keys(merged).length >= NETWORK_MAX_HEADERS) break
+    merged[key] = value
+    lowerToKey.set(lk, key)
+  }
+  return merged
+}
+
 export function redactPostData(raw: string, contentType?: string): { text: string; truncated: boolean } {
   const redacted = redactStructuredBody(raw, contentType).text
   if (redacted.length <= NETWORK_MAX_POST_DATA_CHARS) {
@@ -421,6 +444,7 @@ export class NetworkCollector {
     this.connection = connection
     this.unsubscribes.push(connection.on('Network.requestWillBeSent', params => this.onRequest(params)))
     this.unsubscribes.push(connection.on('Network.responseReceived', params => this.onResponse(params)))
+    this.unsubscribes.push(connection.on('Network.responseReceivedExtraInfo', params => this.onResponseExtraInfo(params)))
     this.unsubscribes.push(connection.on('Network.loadingFinished', params => this.onFinished(params)))
     this.unsubscribes.push(connection.on('Network.loadingFailed', params => this.onFailed(params)))
   }
@@ -639,8 +663,8 @@ export class NetworkCollector {
     const status = typeof responseRecord['status'] === 'number' ? responseRecord['status'] : undefined
     const mimeType = readString(responseRecord, 'mimeType')
     const fromDiskCache = responseRecord['fromDiskCache'] === true
-    const responseHeaders = redactHeaders(responseRecord['headers'])
     const existing = this.requests.get(requestId)
+    const responseHeaders = mergeRedactedHeaders(existing?.responseHeaders, redactHeaders(responseRecord['headers']))
     if (existing === undefined) {
       // detach 期间发起的请求缺 requestWillBeSent；为孤儿响应保留 partial 记录，不静默丢弃。
       this.put({
@@ -665,6 +689,34 @@ export class NetworkCollector {
       ...mimeType !== undefined ? { mimeType } : {},
       ...fromDiskCache ? { fromDiskCache } : {},
       ...responseHeaders !== undefined ? { responseHeaders } : {},
+    })
+  }
+
+  private onResponseExtraInfo(params: unknown): void {
+    if (typeof params !== 'object' || params === null) return
+    const record = params as Record<string, unknown>
+    const requestId = readString(record, 'requestId')
+    if (requestId === undefined) return
+    // ExtraInfo 携带真实 Set-Cookie 等受限头；必须先经 redactHeaders 脱敏再合入，绝不落存原值。
+    const extraHeaders = redactHeaders(record['headers'])
+    if (extraHeaders === undefined) return
+    const existing = this.requests.get(requestId)
+    if (existing === undefined) {
+      this.put({
+        requestId,
+        url: '',
+        phase: 'headers',
+        responseHeaders: extraHeaders,
+        partial: true,
+        reason: 'request-headers-missing',
+      })
+      return
+    }
+    const merged = mergeRedactedHeaders(existing.responseHeaders, extraHeaders)
+    this.put({
+      ...existing,
+      requestId,
+      ...(merged !== undefined ? { responseHeaders: merged } : {}),
     })
   }
 

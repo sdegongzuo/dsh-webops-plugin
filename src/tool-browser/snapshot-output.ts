@@ -166,6 +166,13 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
             : 'Use webpage_execute mode="page" (DOM slices with top-level return JSON) or mode="script" ops.fetch for text beyond the cached prefix.'),
       )
     }
+    if (snapshot.section_matched === false) {
+      notes.unshift(
+        snapshot.observation_id !== undefined
+          ? `Section miss did NOT overwrite the preserved cached observation (observation_id=${String(snapshot.observation_id)}); webpage_snapshot(read=...) and webpage_snapshot(query=...) still operate on that cached page text.`
+          : 'Section miss was NOT cached, so subsequent query/read calls will not match this error message.',
+      )
+    }
     if (snapshot.takeover === true) {
       notes.unshift('NOTE: a human has DevTools open on this page; content may change at any moment.')
     }
@@ -499,11 +506,19 @@ export function rememberContentSnapshot(cache: SnapshotCache, observation: Brows
   if (observation.view !== 'content') return rememberBrowserSnapshot(cache, observation)
   const output = toSnapshotOutput(observation)
   const existing = cache.get(observation.sessionId)
+  // 只有整页正文视图才是全页缓存；section 正文视图仍带 region，不能冒充全页查找目标。
+  const scope = observation.scope ?? (observation.section === undefined ? 'content' : `content:${observation.section}`)
+  if (observation.sectionMatched === false) {
+    // section 未命中绝不能覆盖已有缓存，也不能把 miss 报错文本写入缓存以免 query 自命中。
+    const preserved = existing !== undefined && existing.contentView === true && existing.sectionMatched !== false
+      && existing.url === output.url
+    return preserved
+      ? { ...output, observation_id: existing.observationId, scope }
+      : { ...output, scope }
+  }
   if (existing !== undefined && existing.contentView !== true) return output
   const lines = observation.outline.length === 0 ? [] : observation.outline.split('\n')
   const fullTexts = lines.map((text, line) => ({ line, text }))
-  // 只有整页正文视图才是全页缓存；section 正文视图仍带 region，不能冒充全页查找目标。
-  const scope = observation.scope ?? (observation.section === undefined ? 'content' : `content:${observation.section}`)
   const region = observation.section === undefined && !scope.startsWith('content:') ? undefined : scope
   const cached = rememberSnapshot(cache, {
     session_id: observation.sessionId,

@@ -749,4 +749,54 @@ describe('NetworkCollector response.body redaction (Step 0.5 #16)', () => {
     expect(plainRes.body).toContain('status=ok')
     expect(plainRes.body).toContain('page_token=pg_next_7')
   })
+
+  it('merges Network.responseReceivedExtraInfo Set-Cookie strictly redacted regardless of event order', () => {
+    const marker = 'SYNTH_COOKIE_SECRET_99'
+    const socket = new EventSocket('{}')
+    const collector = new NetworkCollector(new CdpConnection(socket))
+    try {
+      // 顺序 1：ExtraInfo 先于 responseReceived 到达
+      socket.emit('Network.requestWillBeSent', {
+        requestId: 'r1',
+        request: { url: 'https://example.test/api', method: 'GET' },
+      })
+      socket.emit('Network.responseReceivedExtraInfo', {
+        requestId: 'r1',
+        headers: { 'Set-Cookie': `session=${marker}; HttpOnly`, 'X-Trace': 'ok-1' },
+      })
+      socket.emit('Network.responseReceived', {
+        requestId: 'r1',
+        response: { url: 'https://example.test/api', status: 200, mimeType: 'application/json', headers: { 'Content-Type': 'application/json' } },
+      })
+      const r1 = collector.get('r1')
+      expect(r1?.responseHeaders).toEqual({
+        'Set-Cookie': '[REDACTED]',
+        'X-Trace': 'ok-1',
+        'Content-Type': 'application/json',
+      })
+      expect(JSON.stringify(r1)).not.toContain(marker)
+
+      // 顺序 2：responseReceived 先于 ExtraInfo 到达
+      socket.emit('Network.requestWillBeSent', {
+        requestId: 'r2',
+        request: { url: 'https://example.test/api2', method: 'GET' },
+      })
+      socket.emit('Network.responseReceived', {
+        requestId: 'r2',
+        response: { url: 'https://example.test/api2', status: 200, mimeType: 'application/json', headers: { 'Content-Type': 'application/json' } },
+      })
+      socket.emit('Network.responseReceivedExtraInfo', {
+        requestId: 'r2',
+        headers: { 'set-cookie': `sid=${marker}` },
+      })
+      const r2 = collector.get('r2')
+      expect(r2?.responseHeaders).toMatchObject({
+        'Content-Type': 'application/json',
+        'set-cookie': '[REDACTED]',
+      })
+      expect(JSON.stringify(r2)).not.toContain(marker)
+    } finally {
+      collector.dispose()
+    }
+  })
 })

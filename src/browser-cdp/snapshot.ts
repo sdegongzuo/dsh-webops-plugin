@@ -78,6 +78,7 @@ const TRANSPARENT_ROLES = new Set([
 ])
 
 const STRUCTURAL_ROLES = new Set([
+  'alert',
   'article',
   'blockquote',
   'dialog',
@@ -88,6 +89,7 @@ const STRUCTURAL_ROLES = new Set([
   'iframe',
   'list',
   'listitem',
+  'log',
   'main',
   'menu',
   'navigation',
@@ -401,14 +403,17 @@ function renderLine(
   pageOrigin?: string,
 ): string | undefined {
   const rawValue = stringValue(node.value)
-  const clippedValue = rawValue !== undefined ? clip(rawValue, maxLength) : ''
+  const effectiveRole = implicitEditableKind !== undefined ? 'textbox' : role
+  // 密码框 AX 树会回传与真实密码等长的圆点串；统一换成定长占位符避免泄露长度。
+  const isMaskedPassword = effectiveRole === 'textbox' && rawValue !== undefined && rawValue.length > 0
+    && (propertyValue(node, 'protected') === true || /^\u2022+$/u.test(rawValue))
+  const clippedValue = isMaskedPassword ? '[REDACTED]' : (rawValue !== undefined ? clip(rawValue, maxLength) : '')
   const hasValue = implicitEditableKind !== undefined
     ? clippedValue.length > 0
     : rawValue !== undefined && rawValue.length > 0
   const isStaticText = role === 'statictext'
   if (!isStaticText && !actionable && !STRUCTURAL_ROLES.has(role) && name.length === 0 && !hasValue) return undefined
 
-  const effectiveRole = implicitEditableKind !== undefined ? 'textbox' : role
   const parts = [isStaticText ? 'text' : effectiveRole]
   if (name.length > 0) parts.push(`"${name}"`)
   if (!isStaticText && hasValue) parts.push(`value="${clippedValue}"`)

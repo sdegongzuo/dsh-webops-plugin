@@ -189,6 +189,17 @@ function registerMutationTool(
       const pageErrors = trackConsole && consoleBaseline !== undefined && canDiff
         ? await observeActionPageErrors(ctx, result.sessionId, exec, consoleBaseline)
         : undefined
+      const shouldExpandEmptyRegion = (request.kind === 'click' || request.kind === 'press')
+        && request.observe === true
+        && request.waitText === undefined
+        && request.observeRef === undefined
+        && request.observeRegion === undefined
+        && snapshot !== undefined
+        && result.observationError === undefined
+        && snapshot.scope !== undefined
+        && snapshot.scope.startsWith('ref:')
+        && snapshot.refs.length === 0
+        && (snapshot.outside_region ?? 0) > 0
       const shouldExpandSearchEnter = request.kind === 'press'
         && request.key === 'Enter'
         && request.observe === true
@@ -203,7 +214,7 @@ function registerMutationTool(
         && (snapshot.outside_region ?? 0) > 0
         && snapshot.refs.some(entry => entry.ref === request.ref && (entry.role === 'searchbox' || entry.role === 'combobox'))
         && (networkDiff.network_requests?.length ?? 0) > 0
-      if (shouldExpandSearchEnter) {
+      if (shouldExpandEmptyRegion || shouldExpandSearchEnter) {
         try {
           const fullObservation = await ctx.browser.observe(
             { kind: 'snapshot', sessionId: result.sessionId },

@@ -37,6 +37,19 @@ describe('buildOutline', () => {
     expect(outline.lines.every(line => line.depth === 0)).toBe(true)
   })
 
+  it('assigns fixed-length [REDACTED] placeholder to password textbox bullet masks and protected fields', () => {
+    const outline = buildOutline([
+      node({ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Login' }, childIds: ['2', '3'] }),
+      node({ nodeId: '2', role: { value: 'textbox' }, name: { value: '密码' }, value: { value: '•'.repeat(18) }, backendDOMNodeId: 2 }),
+      node({ nodeId: '3', role: { value: 'textbox' }, name: { value: 'Token' }, value: { value: 'abc' }, properties: [{ name: 'protected', value: { value: true } }], backendDOMNodeId: 3 }),
+    ])
+    const text = outline.lines.map(line => line.text).join('\n')
+    expect(text).toContain('textbox "密码" value="[REDACTED]"')
+    expect(text).toContain('textbox "Token" value="[REDACTED]"')
+    expect(text).not.toContain('•')
+    expect(text).not.toContain('abc')
+  })
+
   it('skips transparent and timestamp-like ancestors on the semanticKey path', () => {
     const outline = buildOutline([
       node({ nodeId: 'g', role: { value: 'generic' }, childIds: ['dyn'] }),
