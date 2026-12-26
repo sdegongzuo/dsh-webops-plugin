@@ -18,12 +18,53 @@ export interface AnnotationTarget {
   readonly x: number
   readonly y: number
 }
+export interface AnnotationFrame {
+  readonly tabId?: string
+  readonly documentId?: string
+  readonly captureId?: string
+  readonly url?: string
+  readonly scrollX?: number
+  readonly scrollY?: number
+  readonly dpr?: number
+  readonly box?: AnnotationBox
+}
+export interface AnnotationImageMark {
+  readonly n: number
+  readonly ref: string
+  readonly role?: string
+  readonly name?: string
+}
+export interface AnnotationImage {
+  readonly data: string | Uint8Array
+  readonly mediaType?: string
+  readonly mimeType?: string
+  readonly width?: number
+  readonly height?: number
+  readonly ref?: string
+  readonly marks?: readonly AnnotationImageMark[]
+  readonly frame?: AnnotationFrame
+}
+export type AnnotationEvidenceUnavailableReason =
+  | 'canvas'
+  | 'cross-origin-iframe'
+  | 'protected'
+  | 'capture-failed'
+  | 'unavailable'
+export type AnnotationEvidenceRejectReason = 'mismatch' | 'stale-navigation' | 'oversize'
+export type AnnotationEvidenceStatus =
+  | { readonly status: 'ok' }
+  | { readonly status: 'unavailable'; readonly reason: AnnotationEvidenceUnavailableReason | string; readonly message?: string }
+  | { readonly status: 'rejected'; readonly reason: AnnotationEvidenceRejectReason; readonly message?: string }
 export interface WebAnnotation {
   readonly id: string
   readonly url: string
   readonly title?: string
   readonly comment: string
   readonly target: AnnotationTarget
+  readonly frame?: AnnotationFrame
+  readonly image?: AnnotationImage
+  readonly ax?: string
+  readonly evidenceStatus?: AnnotationEvidenceStatus
   readonly createdAt: number
 }
 export interface AnnotationBatch {
@@ -44,10 +85,12 @@ export const MAX_NAME_CHARS: number
 export const MAX_EXCERPT_CHARS: number
 export const MAX_SELECTOR_CHARS: number
 export const MAX_TITLE_CHARS: number
+export const MAX_ANNOTATION_IMAGE_CHARS: number
+export const MAX_ANNOTATION_AX_CHARS: number
 export function clampSingleLine(value: unknown, limit: number): string
 export function redactUrl(rawUrl: unknown): string
 export function redactText(value: unknown, limit?: number): string
-export function sanitizeAnnotationItem(raw: unknown, fallbackUrl?: string, fallbackTitle?: string): WebAnnotation | undefined
+export function sanitizeAnnotationItem(raw: unknown, fallbackUrl?: string, fallbackTitle?: string, batchTabId?: string): WebAnnotation | undefined
 export function sanitizeAnnotationBatch(raw: unknown): AnnotationBatch | undefined
 export function sanitizeAnnotationBatchDetailed(raw: unknown): SanitizeBatchResult
 export function formatAnnotationBatchText(items: readonly WebAnnotation[], fallbackUrl?: string, fallbackTitle?: string): string

@@ -5,6 +5,7 @@ import {
   redactSensitiveUrl,
   sanitizeAnnotationBatch,
   sanitizeAnnotationBatchDetailed,
+  sanitizeAnnotationItem,
   type AnnotationBatch,
 } from './annotations.ts'
 
@@ -171,5 +172,249 @@ describe('annotations', () => {
     const atLimit = sanitizeAnnotationBatchDetailed({ ...raw, items: items.slice(0, 50) })
     expect(atLimit.ok).toBe(true)
     if (atLimit.ok) expect(atLimit.batch.items).toHaveLength(50)
+  })
+
+  it('preserves matching image, ax, and frame evidence including mediaType, mimeType, and Uint8Array data', () => {
+    const frame = {
+      tabId: 't1',
+      documentId: 'doc-1',
+      captureId: 'cap-1',
+      url: 'https://example.com/page?token=secret1',
+      scrollX: 0,
+      scrollY: 120,
+      dpr: 2,
+      box: { x: 10, y: 20, width: 120, height: 60 },
+    }
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    const batch = sanitizeAnnotationBatch({
+      id: 'b-ev',
+      tabId: 't1',
+      url: 'https://example.com/page?token=secret1',
+      items: [
+        {
+          id: 'a1',
+          url: 'https://example.com/page?token=secret1',
+          comment: '核对 Alpha',
+          target: { kind: 'element', tag: 'button', selector: '#alpha', x: 10, y: 20, box: frame.box },
+          frame,
+          image: {
+            data: bytes,
+            mediaType: 'image/png',
+            width: 240,
+            height: 120,
+            ref: 'e1',
+            marks: [{ n: 1, ref: 'e1', role: 'button', name: 'Alpha' }],
+            frame,
+          },
+          ax: '- button "Alpha" [ref=e1]',
+        },
+        {
+          id: 'a2',
+          url: 'https://example.com/page?token=secret1',
+          comment: 'mimeType 兼容',
+          target: { kind: 'element', tag: 'button', selector: '#beta', x: 10, y: 20, box: frame.box },
+          frame,
+          image: {
+            data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+            mimeType: 'image/png',
+            width: 1,
+            height: 1,
+            frame,
+          },
+          ax: '- button "Beta"',
+        },
+      ],
+    })
+    expect(batch).toBeDefined()
+    const first = batch!.items[0]!
+    expect(first.image?.data).toBeInstanceOf(Uint8Array)
+    expect(first.image?.mediaType).toBe('image/png')
+    expect(first.image?.ref).toBe('e1')
+    expect(first.image?.marks).toEqual([{ n: 1, ref: 'e1', role: 'button', name: 'Alpha' }])
+    expect(first.image?.frame?.url).not.toContain('secret1')
+    expect(first.frame?.documentId).toBe('doc-1')
+    expect(first.ax).toBe('- button "Alpha" [ref=e1]')
+
+    const second = batch!.items[1]!
+    expect(second.image?.data).toBe('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB')
+    expect(second.image?.mimeType).toBe('image/png')
+  })
+
+  it('rejects mismatched frame evidence across documentId, tabId, captureId, scrollX, dpr, and box', () => {
+    const baseFrame = {
+      tabId: 't1',
+      documentId: 'doc-1',
+      captureId: 'cap-1',
+      url: 'https://example.com/page',
+      scrollX: 0,
+      scrollY: 10,
+      dpr: 2,
+      box: { x: 1, y: 2, width: 100, height: 50 },
+    }
+    const cases = [
+      { label: 'documentId', imageFrame: { ...baseFrame, documentId: 'doc-2' }, reason: 'mismatch' },
+      { label: 'tabId', imageFrame: { ...baseFrame, tabId: 't2' }, reason: 'mismatch' },
+      { label: 'captureId', imageFrame: { ...baseFrame, captureId: 'cap-2' }, reason: 'mismatch' },
+      { label: 'scrollX', imageFrame: { ...baseFrame, scrollX: 12 }, reason: 'mismatch' },
+      { label: 'dpr', imageFrame: { ...baseFrame, dpr: 1 }, reason: 'mismatch' },
+      { label: 'box', imageFrame: { ...baseFrame, box: { x: 5, y: 2, width: 100, height: 50 } }, reason: 'mismatch' },
+    ]
+    for (const c of cases) {
+      const batch = sanitizeAnnotationBatch({
+        tabId: 't1',
+        url: 'https://example.com/page',
+        items: [{
+          id: `mismatch-${c.label}`,
+          comment: `case ${c.label}`,
+          target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 },
+          frame: baseFrame,
+          image: { data: 'QUJD', mediaType: 'image/png', frame: c.imageFrame },
+          ax: 'button "Alpha"',
+        }],
+      })
+      const item = batch?.items[0]
+      expect(item?.image, c.label).toBeUndefined()
+      expect(item?.evidenceStatus, c.label).toMatchObject({ status: 'rejected', reason: c.reason })
+    }
+
+    const staleTab = sanitizeAnnotationBatch({
+      tabId: 't1',
+      url: 'https://example.com/page',
+      items: [{
+        id: 'stale-tab',
+        comment: 'tab changed',
+        target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 },
+        frame: { ...baseFrame, tabId: 't-other' },
+        image: { data: 'QUJD', mediaType: 'image/png', frame: { ...baseFrame, tabId: 't-other' } },
+        ax: 'stale ax',
+      }],
+    })
+    expect(staleTab?.items[0]?.image).toBeUndefined()
+    expect(staleTab?.items[0]?.ax).toBeUndefined()
+    expect(staleTab?.items[0]?.evidenceStatus).toMatchObject({ status: 'rejected', reason: 'stale-navigation' })
+
+    const staleUrl = sanitizeAnnotationBatch({
+      tabId: 't1',
+      url: 'https://example.com/new',
+      items: [{
+        id: 'stale-url',
+        url: 'https://example.com/new',
+        comment: 'url changed',
+        target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 },
+        frame: { ...baseFrame, url: 'https://example.com/old' },
+        image: { data: 'QUJD', mediaType: 'image/png', frame: { ...baseFrame, url: 'https://example.com/old' } },
+        ax: 'stale ax',
+      }],
+    })
+    expect(staleUrl?.items[0]?.image).toBeUndefined()
+    expect(staleUrl?.items[0]?.ax).toBeUndefined()
+    expect(staleUrl?.items[0]?.evidenceStatus).toMatchObject({ status: 'rejected', reason: 'stale-navigation' })
+  })
+
+  it('rejects oversized or invalid image data and preserves existing unavailable status', () => {
+    const oversized = 'A'.repeat(2_000_001)
+    const batch = sanitizeAnnotationBatch({
+      tabId: 't1',
+      url: 'https://example.com/',
+      items: [
+        {
+          id: 'big',
+          comment: 'too big',
+          target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 },
+          image: { data: oversized, mediaType: 'image/png' },
+        },
+        {
+          id: 'bad',
+          comment: 'bad mime',
+          target: { kind: 'element', tag: 'div', selector: '#d', x: 1, y: 2 },
+          image: { data: 'QUJD', mediaType: 'text/html' },
+        },
+        {
+          id: 'keep-unavail',
+          comment: 'canvas',
+          target: { kind: 'canvas', tag: 'canvas', selector: '#c', x: 1, y: 2 },
+          image: { data: oversized, mediaType: 'image/png' },
+          evidenceStatus: { status: 'unavailable', reason: 'canvas' },
+        },
+      ],
+    })
+    expect(batch?.items[0]?.image).toBeUndefined()
+    expect(batch?.items[0]?.evidenceStatus).toMatchObject({ status: 'rejected', reason: 'oversize' })
+    expect(batch?.items[1]?.image).toBeUndefined()
+    expect(batch?.items[1]?.evidenceStatus).toMatchObject({ status: 'rejected', reason: 'oversize' })
+    expect(batch?.items[2]?.image).toBeUndefined()
+    expect(batch?.items[2]?.evidenceStatus).toMatchObject({ status: 'unavailable', reason: 'canvas' })
+  })
+
+  it('redacts sensitive text in ax and caps ax length', () => {
+    const rawAx = `button "Login" Authorization: Bearer superSecretAxToken api_key=sk-ax-99999 ${'x'.repeat(17_000)}`
+    const batch = sanitizeAnnotationBatch({
+      tabId: 't1',
+      url: 'https://example.com/',
+      items: [{
+        id: 'ax1',
+        comment: 'check ax',
+        target: { kind: 'element', tag: 'button', selector: '#login', x: 1, y: 2 },
+        ax: rawAx,
+      }],
+    })
+    const ax = batch?.items[0]?.ax ?? ''
+    expect(ax).toContain('Bearer [redacted]')
+    expect(ax).toContain('api_key=[redacted]')
+    expect(ax).not.toContain('superSecretAxToken')
+    expect(ax).not.toContain('sk-ax-99999')
+    expect(ax.length).toBeLessThanOrEqual(16_000)
+  })
+
+  it('preserves unavailable evidenceStatus and formats plain text without leaking base64 image data', () => {
+    const fakeBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJSECRETBASE64DATA'
+    const batch = sanitizeAnnotationBatch({
+      tabId: 't1',
+      url: 'https://example.com/',
+      items: [
+        {
+          id: 'ev1',
+          comment: '有图片但不可复制 base64',
+          target: { kind: 'element', tag: 'div', selector: '#card', x: 1, y: 2 },
+          image: { data: fakeBase64, mediaType: 'image/png', width: 1, height: 1 },
+          ax: 'region "Card"',
+        },
+        {
+          id: 'ev2',
+          comment: '画布',
+          target: { kind: 'canvas', tag: 'canvas', selector: '#cv', x: 1, y: 2 },
+          evidenceStatus: { status: 'unavailable', reason: 'canvas' },
+        },
+        {
+          id: 'ev3',
+          comment: '跨源 iframe',
+          target: { kind: 'iframe', tag: 'iframe', selector: '#ifr', x: 1, y: 2 },
+          evidenceStatus: { status: 'unavailable', reason: 'cross-origin-iframe' },
+        },
+      ],
+    })
+    expect(batch?.items[1]?.evidenceStatus).toEqual({ status: 'unavailable', reason: 'canvas' })
+    expect(batch?.items[2]?.evidenceStatus).toEqual({ status: 'unavailable', reason: 'cross-origin-iframe' })
+    const text = formatAnnotationBatch(batch!)
+    expect(text).not.toContain(fakeBase64)
+    expect(text).not.toContain('SECRETBASE64DATA')
+    expect(text).toContain('canvas')
+    expect(text).toContain('cross-origin-iframe')
+  })
+
+  it('forwards fallbackUrl and fallbackTitle in sanitizeAnnotationItem', () => {
+    const item = sanitizeAnnotationItem(
+      {
+        id: 'f1',
+        comment: 'check fallback',
+        target: { kind: 'element', tag: 'button', selector: '#ok', x: 1, y: 2 },
+      },
+      'https://example.com/fallback?token=fbSecret',
+      'Fallback Title token=fbTitleSecret',
+    )
+    expect(item?.url).toContain('https://example.com/fallback?token=%5Bredacted%5D')
+    expect(item?.url).not.toContain('fbSecret')
+    expect(item?.title).toContain('Fallback Title token=[redacted]')
+    expect(item?.title).not.toContain('fbTitleSecret')
   })
 })

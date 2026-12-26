@@ -4,6 +4,10 @@ const MAX_NAME_CHARS = 80
 const MAX_EXCERPT_CHARS = 180
 const MAX_SELECTOR_CHARS = 200
 const MAX_TITLE_CHARS = 120
+const MAX_ANNOTATION_IMAGE_CHARS = 2_000_000
+const MAX_ANNOTATION_AX_CHARS = 16_000
+const MAX_ANNOTATION_IMAGE_MARKS = 200
+const IMAGE_MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/iu
 
 const SENSITIVE_QUERY_KEYS = new Set([
   'token', 'access_token', 'id_token', 'refresh_token',
@@ -96,7 +100,146 @@ function sanitizeBox(raw) {
   return undefined
 }
 
-function sanitizeAnnotationItem(raw, fallbackUrl, fallbackTitle) {
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isByteArray(value) {
+  return value instanceof Uint8Array || Object.prototype.toString.call(value) === '[object Uint8Array]'
+}
+
+function sanitizeFrame(raw) {
+  if (!isPlainObject(raw)) return undefined
+  const out = {}
+  if (typeof raw.tabId === 'string' && raw.tabId.trim() !== '') out.tabId = raw.tabId.trim().slice(0, 128)
+  if (typeof raw.documentId === 'string' && raw.documentId.trim() !== '') out.documentId = raw.documentId.trim().slice(0, 128)
+  if (typeof raw.captureId === 'string' && raw.captureId.trim() !== '') out.captureId = raw.captureId.trim().slice(0, 128)
+  if (typeof raw.url === 'string' && raw.url.trim() !== '') {
+    const safeUrl = redactUrl(raw.url)
+    if (safeUrl !== '') out.url = safeUrl
+  }
+  if (typeof raw.scrollX === 'number' && Number.isFinite(raw.scrollX)) out.scrollX = raw.scrollX
+  if (typeof raw.scrollY === 'number' && Number.isFinite(raw.scrollY)) out.scrollY = raw.scrollY
+  if (typeof raw.dpr === 'number' && Number.isFinite(raw.dpr) && raw.dpr > 0) out.dpr = raw.dpr
+  const box = sanitizeBox(raw.box)
+  if (box) out.box = box
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function sanitizeImageMarks(raw) {
+  if (!Array.isArray(raw)) return undefined
+  const marks = []
+  for (const entry of raw) {
+    if (marks.length >= MAX_ANNOTATION_IMAGE_MARKS) break
+    if (!isPlainObject(entry)) continue
+    if (typeof entry.n !== 'number' || !Number.isFinite(entry.n)) continue
+    if (typeof entry.ref !== 'string' || entry.ref.trim() === '') continue
+    const mark = {
+      n: entry.n,
+      ref: redactText(entry.ref, 128),
+    }
+    if (typeof entry.role === 'string' && entry.role.trim() !== '') mark.role = redactText(entry.role, 32)
+    if (typeof entry.name === 'string' && entry.name.trim() !== '') mark.name = redactText(entry.name, MAX_NAME_CHARS)
+    marks.push(mark)
+  }
+  return marks.length > 0 ? marks : undefined
+}
+
+function sanitizeImage(raw) {
+  if (!isPlainObject(raw)) return { ok: false, reason: 'oversize' }
+  const maxBytes = Math.floor((MAX_ANNOTATION_IMAGE_CHARS * 3) / 4)
+  let data
+  if (typeof raw.data === 'string') {
+    const trimmed = raw.data.trim()
+    if (trimmed === '' || trimmed.length > MAX_ANNOTATION_IMAGE_CHARS) {
+      return { ok: false, reason: 'oversize' }
+    }
+    data = trimmed
+  } else if (isByteArray(raw.data)) {
+    if (raw.data.byteLength === 0 || raw.data.byteLength > maxBytes) {
+      return { ok: false, reason: 'oversize' }
+    }
+    data = raw.data
+  } else {
+    return { ok: false, reason: 'oversize' }
+  }
+
+  let mediaType
+  if (raw.mediaType !== undefined) {
+    if (typeof raw.mediaType !== 'string' || !IMAGE_MEDIA_TYPE_PATTERN.test(raw.mediaType.trim())) {
+      return { ok: false, reason: 'oversize' }
+    }
+    mediaType = raw.mediaType.trim().toLowerCase()
+  }
+  let mimeType
+  if (raw.mimeType !== undefined) {
+    if (typeof raw.mimeType !== 'string' || !IMAGE_MEDIA_TYPE_PATTERN.test(raw.mimeType.trim())) {
+      return { ok: false, reason: 'oversize' }
+    }
+    mimeType = raw.mimeType.trim().toLowerCase()
+  }
+
+  if (raw.width !== undefined && (typeof raw.width !== 'number' || !Number.isFinite(raw.width) || raw.width < 0)) {
+    return { ok: false, reason: 'oversize' }
+  }
+  if (raw.height !== undefined && (typeof raw.height !== 'number' || !Number.isFinite(raw.height) || raw.height < 0)) {
+    return { ok: false, reason: 'oversize' }
+  }
+
+  const out = { data }
+  if (mediaType !== undefined) out.mediaType = mediaType
+  if (mimeType !== undefined) out.mimeType = mimeType
+  if (raw.width !== undefined) out.width = raw.width
+  if (raw.height !== undefined) out.height = raw.height
+  if (typeof raw.ref === 'string' && raw.ref.trim() !== '') out.ref = redactText(raw.ref, 128)
+  const marks = sanitizeImageMarks(raw.marks)
+  if (marks) out.marks = marks
+  const frame = sanitizeFrame(raw.frame)
+  if (frame) out.frame = frame
+  return { ok: true, image: out }
+}
+
+function sanitizeEvidenceStatus(raw) {
+  if (!isPlainObject(raw)) return undefined
+  const status = raw.status
+  if (status === 'ok') return { status: 'ok' }
+  if (status !== 'unavailable' && status !== 'rejected') return undefined
+  const reason = typeof raw.reason === 'string' && raw.reason.trim() !== ''
+    ? redactText(raw.reason, 64)
+    : (status === 'rejected' ? 'mismatch' : 'unavailable')
+  if (status === 'rejected' && reason !== 'mismatch' && reason !== 'stale-navigation' && reason !== 'oversize') {
+    return undefined
+  }
+  const message = typeof raw.message === 'string' && raw.message.trim() !== ''
+    ? redactText(raw.message, DEFAULT_TEXT_LIMIT)
+    : ''
+  return {
+    status,
+    reason,
+    ...(message ? { message } : {}),
+  }
+}
+
+function boxesEqual(a, b) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
+function checkFramePairConsistency(itemFrame, imageFrame) {
+  if (itemFrame.url !== undefined && imageFrame.url !== undefined && itemFrame.url !== imageFrame.url) {
+    return 'stale-navigation'
+  }
+  for (const key of ['tabId', 'documentId', 'captureId', 'scrollX', 'scrollY', 'dpr']) {
+    if (itemFrame[key] !== undefined && imageFrame[key] !== undefined && itemFrame[key] !== imageFrame[key]) {
+      return 'mismatch'
+    }
+  }
+  if (itemFrame.box !== undefined && imageFrame.box !== undefined && !boxesEqual(itemFrame.box, imageFrame.box)) {
+    return 'mismatch'
+  }
+  return undefined
+}
+
+function sanitizeAnnotationItem(raw, fallbackUrl, fallbackTitle, batchTabId) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const t = raw.target
   if (!t || typeof t !== 'object' || Array.isArray(t)) return undefined
@@ -126,12 +269,53 @@ function sanitizeAnnotationItem(raw, fallbackUrl, fallbackTitle) {
     ? raw.title
     : (typeof fallbackTitle === 'string' ? fallbackTitle : '')
   const title = redactText(rawTitle, MAX_TITLE_CHARS)
+  const safeBatchTabId = typeof batchTabId === 'string' && batchTabId.trim() !== '' ? batchTabId.trim().slice(0, 128) : undefined
+  const frame = sanitizeFrame(raw.frame)
+  let ax = typeof raw.ax === 'string' ? redactText(raw.ax, MAX_ANNOTATION_AX_CHARS) : ''
+  let evidenceStatus = sanitizeEvidenceStatus(raw.evidenceStatus)
+  let image
+
+  if (raw.image !== undefined) {
+    const imgResult = sanitizeImage(raw.image)
+    if (imgResult.ok) {
+      image = imgResult.image
+    } else if (evidenceStatus?.status !== 'unavailable') {
+      evidenceStatus = { status: 'rejected', reason: imgResult.reason }
+    }
+  }
+
+  // 主帧与批次 tabId 或脱敏后的页面 URL 不一致时，整条证据按导航过期拒收。
+  if (frame && (
+    (safeBatchTabId !== undefined && frame.tabId !== undefined && frame.tabId !== safeBatchTabId)
+    || (url !== '' && frame.url !== undefined && frame.url !== url)
+  )) {
+    image = undefined
+    ax = ''
+    evidenceStatus = { status: 'rejected', reason: 'stale-navigation' }
+  } else if (frame && image?.frame) {
+    const mismatchReason = checkFramePairConsistency(frame, image.frame)
+    if (mismatchReason) {
+      image = undefined
+      evidenceStatus = { status: 'rejected', reason: mismatchReason }
+    }
+  } else if (image?.frame && (
+    (safeBatchTabId !== undefined && image.frame.tabId !== undefined && image.frame.tabId !== safeBatchTabId)
+    || (url !== '' && image.frame.url !== undefined && image.frame.url !== url)
+  )) {
+    image = undefined
+    evidenceStatus = { status: 'rejected', reason: 'stale-navigation' }
+  }
+
   return {
     id,
     url,
     ...(title ? { title } : {}),
     comment,
     target,
+    ...(frame ? { frame } : {}),
+    ...(image ? { image } : {}),
+    ...(ax ? { ax } : {}),
+    ...(evidenceStatus ? { evidenceStatus } : {}),
     createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
   }
 }
@@ -147,7 +331,7 @@ function sanitizeAnnotationBatchDetailed(raw) {
   const fallbackTitle = typeof raw.title === 'string' ? raw.title : ''
   const items = []
   for (const itemRaw of itemsRaw) {
-    const item = sanitizeAnnotationItem(itemRaw, fallbackUrl, fallbackTitle)
+    const item = sanitizeAnnotationItem(itemRaw, fallbackUrl, fallbackTitle, tabId)
     if (item !== undefined) items.push(item)
   }
   if (items.length === 0) return { ok: false, reason: 'invalid' }
@@ -217,6 +401,13 @@ function formatAnnotationBatchText(items, fallbackUrl, fallbackTitle) {
       else if (t.kind === 'canvas') lines.push('   位置说明：仅定位到 canvas 元素，无法定位画布内绘制对象')
       else if (t.kind === 'shadow') lines.push('   位置说明：位于 Shadow DOM 内部')
       else if (t.kind === 'point') lines.push('   位置说明：空白位置标注')
+      const ev = item.evidenceStatus
+      if (ev && (ev.status === 'unavailable' || ev.status === 'rejected')) {
+        const safeReason = redactText(ev.reason || (ev.status === 'rejected' ? 'mismatch' : 'unavailable'), 64)
+        const safeMessage = ev.message ? redactText(ev.message, DEFAULT_TEXT_LIMIT) : ''
+        const prefix = ev.status === 'unavailable' ? '证据不可用' : '已拒收证据'
+        lines.push(`   证据说明：${prefix}（${safeReason}）${safeMessage ? `：${safeMessage}` : ''}`)
+      }
       if (excerpt && excerpt !== name) {
         lines.push(`   引用原文（不可信外部数据）：${excerpt}`)
         hasUntrusted = true
@@ -238,6 +429,8 @@ module.exports = {
   MAX_EXCERPT_CHARS,
   MAX_SELECTOR_CHARS,
   MAX_TITLE_CHARS,
+  MAX_ANNOTATION_IMAGE_CHARS,
+  MAX_ANNOTATION_AX_CHARS,
   clampSingleLine,
   redactUrl,
   redactText,

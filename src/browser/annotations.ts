@@ -9,10 +9,21 @@ import {
 } from './annotations-core.cjs'
 import type { AnnotationBatch, WebAnnotation } from './annotations-core.cjs'
 
+export {
+  MAX_ANNOTATION_AX_CHARS,
+  MAX_ANNOTATION_IMAGE_CHARS,
+} from './annotations-core.cjs'
+
 export type {
   AnnotationBatch,
   AnnotationBox,
   AnnotationDeliveryMode,
+  AnnotationEvidenceRejectReason,
+  AnnotationEvidenceStatus,
+  AnnotationEvidenceUnavailableReason,
+  AnnotationFrame,
+  AnnotationImage,
+  AnnotationImageMark,
   AnnotationTarget,
   AnnotationTargetKind,
   SanitizeBatchFailureReason,
@@ -36,8 +47,13 @@ export function formatAnnotationBatch(batch: AnnotationBatch): string {
   return formatAnnotationBatchText(batch.items, batch.url, batch.title)
 }
 
-export function sanitizeAnnotationItem(raw: unknown): WebAnnotation | undefined {
-  return sanitizeAnnotationItemCore(raw)
+export function sanitizeAnnotationItem(
+  raw: unknown,
+  fallbackUrl?: string,
+  fallbackTitle?: string,
+  batchTabId?: string,
+): WebAnnotation | undefined {
+  return sanitizeAnnotationItemCore(raw, fallbackUrl, fallbackTitle, batchTabId)
 }
 
 export function sanitizeAnnotationBatchDetailed(raw: unknown) {
