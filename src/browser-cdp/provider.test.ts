@@ -3289,7 +3289,8 @@ describe('P3: locate', () => {
       inViewport: true,
     })
 
-    const trace = chrome.calls.slice(before).map(call => call.method === 'Runtime.callFunctionOn'
+    expect(chrome.calls.slice(before).some(call => call.method === 'Accessibility.getPartialAXTree')).toBe(true)
+    const trace = chrome.calls.slice(before).filter(call => call.method !== 'Accessibility.getPartialAXTree').map(call => call.method === 'Runtime.callFunctionOn'
       ? String(call.params['functionDeclaration'])
       : call.method)
     expect(trace[0]).toBe('DOM.resolveNode')

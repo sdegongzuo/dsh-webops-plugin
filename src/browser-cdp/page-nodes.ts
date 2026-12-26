@@ -94,6 +94,26 @@ export class PageNodes {
     }
   }
 
+  private async verifySnapshotIdentity(session: SessionState, target: RefTarget, signal?: AbortSignal, budget?: NodeCommandBudget): Promise<void> {
+    if (target.anchor === true || target.executeAnchor || target.name === '') return
+    const partial = await session.connection.send<AxTreeResult>(
+      'Accessibility.getPartialAXTree',
+      { backendNodeId: target.backendNodeId },
+      this.nodeOptionsWithBudget(signal, target.cdpSessionId, budget),
+    )
+    const nodes = partial.nodes ?? []
+    const live = nodes.some(node => node.backendDOMNodeId === target.backendNodeId)
+      ? axIdentity(nodes, target.backendNodeId) : undefined
+    if (live === undefined || live.role !== target.role || live.name !== target.name) {
+      this.metrics.noteStale(session.targetId, 'identity_mismatch')
+      throw new BrowserError(
+        `the role or name for ref "${target.ref}" changed since the snapshot; the action was NOT dispatched; run webpage_snapshot again`,
+        'BROWSER_STALE_REF',
+        { reason: 'identity_mismatch', dispatchState: 'not_dispatched' },
+      )
+    }
+  }
+
   async locateInMainViewport(session: SessionState, request: BrowserLocateRequest, signal?: AbortSignal): Promise<BrowserLocateResult> {
     const located = await this.locate(session, request, signal)
     const target = session.refs.resolve(request.ref)
@@ -130,6 +150,7 @@ export class PageNodes {
       )
     }
     try {
+      await this.verifySnapshotIdentity(session, target, signal)
       if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
       const connected = await session.connection.send<EvaluateResult>(
         'Runtime.callFunctionOn',
@@ -353,6 +374,7 @@ export class PageNodes {
     try {
       if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
       else await this.verifyRowContext(session, target, objectId, signal, options?.budget)
+      await this.verifySnapshotIdentity(session, target, signal, options?.budget)
       await this.assertPreActionGate(session, ref, objectId, signal, options?.allowDetached === true, target.cdpSessionId, options?.budget)
       return objectId
     } catch (error) {
@@ -397,6 +419,7 @@ export class PageNodes {
       }
       if (target.executeAnchor) await verifyAnchor(session, target, objectId, signal)
       else await this.verifyRowContext(session, target, objectId, signal, budget)
+      await this.verifySnapshotIdentity(session, target, signal, budget)
       await this.assertPreActionGate(session, ref, objectId, signal, false, target.cdpSessionId, budget)
       const checked = await session.connection.send<EvaluateResult>(
         'Runtime.callFunctionOn',

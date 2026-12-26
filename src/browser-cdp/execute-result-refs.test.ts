@@ -75,6 +75,9 @@ describe('execute toRef identity conversion', () => {
       expect(publication.refs[0]?.rowContextHash).toBe('a1b2c3d4')
       const send = vi.fn(async (method: string, params: Record<string, unknown>) => {
         if (method === 'DOM.resolveNode') return { object: { objectId: 'node-42' } }
+        if (method === 'Accessibility.getPartialAXTree') return {
+          nodes: [{ backendDOMNodeId: 42, role: { value: 'button' }, name: { value: '处理' } }],
+        }
         if (method === 'DOM.releaseObject') return {}
         if (method === 'Runtime.callFunctionOn') {
           const declaration = String(params['functionDeclaration'])
