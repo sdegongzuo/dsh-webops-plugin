@@ -11,6 +11,7 @@ import {
   redactHeaders,
   redactPostData,
 } from './network.ts'
+import { createRedactionFingerprintSalt } from './redaction-fingerprint.ts'
 import { CdpConnection } from './protocol.ts'
 import type { CdpSocket } from './protocol.ts'
 
@@ -795,6 +796,65 @@ describe('NetworkCollector response.body redaction (Step 0.5 #16)', () => {
         'set-cookie': '[REDACTED]',
       })
       expect(JSON.stringify(r2)).not.toContain(marker)
+    } finally {
+      collector.dispose()
+    }
+  })
+
+  it('supports opt-in per-session random-salt fingerprints without leaking raw values or lengths', async () => {
+    const secretA = 'SYNTH_FP_ALPHA_1234567890'
+    const secretB = 'SYNTH_FP_BETA_Z'
+    const salt1 = createRedactionFingerprintSalt()
+    const salt2 = createRedactionFingerprintSalt()
+    const socket = new EventSocket(JSON.stringify({ token: secretA, other_token: secretA, alt_token: secretB }))
+    const collector = new NetworkCollector(new CdpConnection(socket), { redactionSalt: salt1 })
+    try {
+      socket.emit('Network.requestWillBeSent', {
+        requestId: 'fp1',
+        request: {
+          url: 'https://example.test/api',
+          method: 'POST',
+          headers: { Authorization: secretA },
+          postData: JSON.stringify({ password: secretA }),
+        },
+      })
+      socket.emit('Network.responseReceivedExtraInfo', {
+        requestId: 'fp1',
+        headers: { 'Set-Cookie': secretA },
+      })
+      socket.emit('Network.responseReceived', {
+        requestId: 'fp1',
+        response: { url: 'https://example.test/api', status: 200, mimeType: 'application/json', headers: { 'Content-Type': 'application/json' } },
+      })
+
+      // 默认关闭：必须返回纯 [REDACTED]
+      const plainList = collector.list(10)
+      expect(plainList.requests[0]?.requestHeaders?.['Authorization']).toBe('[REDACTED]')
+      expect(plainList.requests[0]?.responseHeaders?.['Set-Cookie']).toBe('[REDACTED]')
+      const plainBody = await collector.body('fp1', { timeoutMs: 1000 })
+      expect(plainBody.requestHeaders?.['Authorization']).toBe('[REDACTED]')
+      expect(plainBody.responseHeaders?.['Set-Cookie']).toBe('[REDACTED]')
+      expect(plainBody.postData).toBe('{"password":"[REDACTED]"}')
+      expect(JSON.parse(plainBody.body)).toEqual({ token: '[REDACTED]', other_token: '[REDACTED]', alt_token: '[REDACTED]' })
+
+      // 显式开启：同值同指纹、异值异指纹、固定 6 位 hex 不暴露长度
+      const fpList = collector.list(10, undefined, false, true)
+      const authTag = fpList.requests[0]?.requestHeaders?.['Authorization'] ?? ''
+      const cookieTag = fpList.requests[0]?.responseHeaders?.['Set-Cookie'] ?? ''
+      expect(authTag).toMatch(/^\[REDACTED#[0-9a-f]{6}\]$/)
+      expect(cookieTag).toBe(authTag)
+      const fpBody = await collector.body('fp1', { timeoutMs: 1000 }, false, true)
+      const parsedBody = JSON.parse(fpBody.body) as Record<string, string>
+      expect(parsedBody['token']).toBe(authTag)
+      expect(parsedBody['other_token']).toBe(authTag)
+      expect(parsedBody['alt_token']).toMatch(/^\[REDACTED#[0-9a-f]{6}\]$/)
+      expect(parsedBody['alt_token']).not.toBe(authTag)
+      expect(fpBody.postData).toBe(`{"password":"${authTag}"}`)
+      expect(fpBody.body).not.toContain(secretA)
+      expect(fpBody.body).not.toContain(secretB)
+
+      // 跨会话不同随机盐 -> 指纹不同
+      expect(salt2.tag(secretA)).not.toBe(authTag)
     } finally {
       collector.dispose()
     }

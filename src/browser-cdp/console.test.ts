@@ -436,4 +436,21 @@ describe('ConsoleCollector redaction (Step 0.5 #16)', () => {
       'public-control',
     ])
   })
+
+  it('supports opt-in per-session random-salt fingerprints shared with network redaction', async () => {
+    const { createRedactionFingerprintSalt } = await import('./redaction-fingerprint.ts')
+    const secret = 'SYNTH_CONSOLE_SECRET_777'
+    const salt = createRedactionFingerprintSalt()
+    const socket = new EventSocket()
+    const collector = new ConsoleCollector(new CdpConnection(socket), { redactionSalt: salt })
+    try {
+      socket.emit('Runtime.consoleAPICalled', rtParams(1000, `token=${secret}`))
+      expect(collector.read({ limit: 5 }).entries[0]?.text).toBe('token=[REDACTED]')
+      const fpText = collector.read({ limit: 5, redactionFingerprint: true }).entries[0]?.text ?? ''
+      expect(fpText).toBe(`token=${salt.tag(secret)}`)
+      expect(fpText).not.toContain(secret)
+    } finally {
+      collector.dispose()
+    }
+  })
 })

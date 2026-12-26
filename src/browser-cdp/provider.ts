@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { captureDownload } from './script-download.ts'
 import { buildCausalEvidence } from './causal.ts'
+import { createRedactionFingerprintSalt } from './redaction-fingerprint.ts'
 import { clampFetchMaxBytes, clampFetchTimeoutMs } from '../browser/fetch-types.ts'
 
 import { type CdpNewTabOptions, type CdpTransport, HttpCdpTransport, type CdpConnection, type CdpTarget, type CdpWindowInputCapability, type CdpWindowTicket } from './protocol.ts'
@@ -271,6 +272,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       throw error
     }
 
+    const redactionSalt = createRedactionFingerprintSalt()
     const session: SessionState = {
       targetId: target.id,
       connection,
@@ -278,8 +280,8 @@ export class CdpBrowserProvider implements BrowserProvider {
         allocator: this.refAllocator,
         onStale: reason => { this.metrics.noteStale(target.id, reason) },
       }),
-      consoleCollector: new ConsoleCollector(connection),
-      networkCollector: new NetworkCollector(connection),
+      consoleCollector: new ConsoleCollector(connection, { redactionSalt }),
+      networkCollector: new NetworkCollector(connection, { redactionSalt }),
       navigationResponses: new NavigationResponseTracker(connection),
       dirty: new SessionDirtyTracker(connection, target.url, {
         onDocumentChanged: report => {
@@ -342,6 +344,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     initialHolder: BrowserHolder = 'agent',
   ): Promise<BrowserSession> {
     const connection = await this.transport.connect(target.webSocketDebuggerUrl, signal)
+    const redactionSalt = createRedactionFingerprintSalt()
     const session: SessionState = {
       targetId: target.id,
       connection,
@@ -349,8 +352,8 @@ export class CdpBrowserProvider implements BrowserProvider {
         allocator: this.refAllocator,
         onStale: reason => { this.metrics.noteStale(target.id, reason) },
       }),
-      consoleCollector: new ConsoleCollector(connection),
-      networkCollector: new NetworkCollector(connection),
+      consoleCollector: new ConsoleCollector(connection, { redactionSalt }),
+      networkCollector: new NetworkCollector(connection, { redactionSalt }),
       navigationResponses: new NavigationResponseTracker(connection),
       dirty: new SessionDirtyTracker(connection, target.url, {
         onDocumentChanged: report => {
@@ -860,6 +863,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       level: request.level,
       text: request.text,
       allDocuments: request.allDocuments === true,
+      redactionFingerprint: request.redactionFingerprint === true,
     })
     return {
       kind: 'console',
@@ -880,7 +884,12 @@ export class CdpBrowserProvider implements BrowserProvider {
     await session.networkCollector.refresh(options)
     if (request.kind === 'mark' || request.kind === 'wait') return this.networkWindow(session, request, signal)
     if (request.kind === 'body') {
-      const body = await session.networkCollector.body(request.requestId, options, request.scriptBody)
+      const body = await session.networkCollector.body(
+        request.requestId,
+        options,
+        request.scriptBody,
+        request.redactionFingerprint === true,
+      )
       return {
         kind: 'network',
         sessionId: session.targetId,
@@ -909,6 +918,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       normalizeLimit(request.limit),
       request.url,
       request.allDocuments === true,
+      request.redactionFingerprint === true,
     )
     return {
       kind: 'network',

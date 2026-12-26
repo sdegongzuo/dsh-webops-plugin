@@ -1,5 +1,6 @@
 import type { CdpConnection } from './protocol.ts'
 import { redactStructuredBody, redactTextSecrets as redactConsoleText } from './network.ts'
+import { stripRedactionFingerprints, type RedactionFingerprintSalt } from './redaction-fingerprint.ts'
 
 export const CONSOLE_RING_CAPACITY = 1000
 
@@ -21,6 +22,7 @@ export interface ConsoleReadOptions {
   readonly level?: string | undefined
   readonly text?: string | undefined
   readonly allDocuments?: boolean | undefined
+  readonly redactionFingerprint?: boolean | undefined
 }
 
 export interface ConsoleReadResult {
@@ -55,7 +57,7 @@ function stringify(value: unknown): string {
   }
 }
 
-function formatRemoteObject(arg: unknown): string {
+function formatRemoteObject(arg: unknown, salt?: RedactionFingerprintSalt): string {
   if (typeof arg !== 'object' || arg === null) return String(arg)
   const record = arg as Record<string, unknown>
   const value = record['value']
@@ -63,7 +65,7 @@ function formatRemoteObject(arg: unknown): string {
     if (typeof value === 'string') return value
     if (typeof value === 'object') {
       const encoded = stringify(value)
-      return value === null ? encoded : redactStructuredBody(encoded, 'application/json').text
+      return value === null ? encoded : redactStructuredBody(encoded, 'application/json', salt).text
     }
     return String(value)
   }
@@ -81,6 +83,7 @@ function clip(text: string): string {
 
 export class ConsoleCollector {
   private readonly connection: CdpConnection
+  private readonly redactionSalt: RedactionFingerprintSalt | undefined
   private readonly entries: ConsoleEntry[] = []
   private readonly watermarks = new Map<string, number>()
   private readonly notices = new Set<string>()
@@ -89,8 +92,9 @@ export class ConsoleCollector {
   private document = 0
   private nextSeq = 0
 
-  constructor(connection: CdpConnection) {
+  constructor(connection: CdpConnection, options?: { readonly redactionSalt?: RedactionFingerprintSalt }) {
     this.connection = connection
+    this.redactionSalt = options?.redactionSalt
     this.unsubscribes.push(connection.on('Runtime.consoleAPICalled', params => this.onConsoleApi(params)))
     this.unsubscribes.push(connection.on('Runtime.exceptionThrown', params => this.onExceptionThrown(params)))
     this.unsubscribes.push(connection.on('Log.entryAdded', params => this.onLogEntry(params)))
@@ -121,6 +125,7 @@ export class ConsoleCollector {
     const level = options.level?.toLowerCase()
     const text = options.text?.toLowerCase()
     const allDocuments = options.allDocuments === true
+    const keepFingerprint = options.redactionFingerprint === true
     const matched: ConsoleEntry[] = []
     let total = 0
     let earlierDocuments = 0
@@ -134,15 +139,16 @@ export class ConsoleCollector {
         continue
       }
       if (level !== undefined && entry.level.toLowerCase() !== level) continue
-      if (text !== undefined && !entry.text.toLowerCase().includes(text)) continue
+      const displayText = keepFingerprint ? entry.text : stripRedactionFingerprints(entry.text)
+      if (text !== undefined && !displayText.toLowerCase().includes(text)) continue
       total += 1
       if (matched.length >= options.limit) continue
       if (matched.length > 0 && chars >= CONSOLE_RESULT_MAX_CHARS) {
         truncatedByBudget = true
         continue
       }
-      matched.push(entry)
-      chars += entry.text.length
+      matched.push(displayText === entry.text ? entry : { ...entry, text: displayText })
+      chars += displayText.length
     }
     return {
       entries: matched,
@@ -194,7 +200,7 @@ export class ConsoleCollector {
       if (typeof excRecord['description'] === 'string' && excRecord['description'].length > 0) {
         exceptionText = excRecord['description']
       } else if (excRecord['value'] !== undefined) {
-        const formatted = formatRemoteObject(exception)
+        const formatted = formatRemoteObject(exception, this.redactionSalt)
         exceptionText = detailText !== undefined && !formatted.includes(detailText)
           ? `${detailText}: ${formatted}`
           : formatted
@@ -209,7 +215,7 @@ export class ConsoleCollector {
       ? ` (${url}${lineNumber !== undefined ? `:${String(lineNumber)}` : ''})`
       : ''
     // 必须在 clip() 之前脱敏，避免超长文本在截断边界泄露敏感值前缀。
-    this.accept({ level: 'error', text: clip(redactConsoleText(`${baseText}${location}`)), timestamp, source: 'runtime' }, `rt:${contextId}:exception`)
+    this.accept({ level: 'error', text: clip(redactConsoleText(`${baseText}${location}`, this.redactionSalt)), timestamp, source: 'runtime' }, `rt:${contextId}:exception`)
   }
 
   private onConsoleApi(params: unknown): void {
@@ -219,7 +225,7 @@ export class ConsoleCollector {
     const contextId = typeof record.executionContextId === 'number' ? record.executionContextId : -1
     const timestamp = typeof record.timestamp === 'number' ? normalizeTimestamp(record.timestamp) : Date.now()
     const args = Array.isArray(record.args) ? record.args : []
-    const text = clip(redactConsoleText(args.map(formatRemoteObject).join(' ')))
+    const text = clip(redactConsoleText(args.map(arg => formatRemoteObject(arg, this.redactionSalt)).join(' '), this.redactionSalt))
     this.accept({ level: type, text, timestamp, source: 'runtime' }, `rt:${contextId}:${type}`)
   }
 
@@ -232,6 +238,6 @@ export class ConsoleCollector {
     const level = typeof record['level'] === 'string' ? record['level'] : 'info'
     const rawText = typeof record['text'] === 'string' ? record['text'] : ''
     const timestamp = typeof record['timestamp'] === 'number' ? normalizeTimestamp(record['timestamp']) : Date.now()
-    this.accept({ level, text: clip(redactConsoleText(rawText)), timestamp, source: 'log' }, `log:${source}`)
+    this.accept({ level, text: clip(redactConsoleText(rawText, this.redactionSalt)), timestamp, source: 'log' }, `log:${source}`)
   }
 }

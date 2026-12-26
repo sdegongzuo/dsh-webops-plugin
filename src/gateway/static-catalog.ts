@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "5b72508a3d51d88b5a277960b7dddf12f8f3b78f80745f210eb064f40cbeec50",
+  "schemaHash": "cd8efcac7c6bd93430c1d1e0a7abdf8c69cd27615f8123bfe724bc18dab7bdf5",
   "warnings": [],
   "tools": [
     {
@@ -201,6 +201,10 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "prompt_text": {
             "type": "string"
+          },
+          "redaction_fingerprint": {
+            "type": "boolean",
+            "description": "脱敏调试开关（默认 false）：true 输出会话随机盐短指纹 [REDACTED#xxxxxx]，同值一致、跨会话失效；不暴露原值或长度。仅支持 console/network_list/network_body。"
           }
         },
         "required": [

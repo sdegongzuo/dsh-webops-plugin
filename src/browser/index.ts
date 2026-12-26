@@ -9,7 +9,17 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseFetchBody, parseSnapshotFetchBody } from './fetch-parse.ts'
 import { extractPdfText, formatPdfText, isPdfContentType } from './fetch-pdf.ts'
 import { validateFetchUrls, validateFetchHeaders, validateFetchCache, clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
-import { isChallengePage, isChallengeSnapshot } from './challenge.ts'
+import { MAX_CONTENT_MAX_CHARS } from '../browser-cdp/page-content.ts'
+import {
+  FetchSlotPool,
+  abortable,
+  failureDiagnostic,
+  failureFetchPage as failurePage,
+  fetchEscalationReason,
+  looksLikeUnreadySnapshot,
+  perPageSignal,
+  summarizeFetchFailures,
+} from './fetch-batch.ts'
 import { observeChallenge, OriginFetchGate } from './challenge-flow.ts'
 import { classifyNavigationStatus } from './navigation.ts'
 import { assertValidWaitRef } from './wait-ref.ts'
@@ -135,6 +145,7 @@ export type {
   BrowserErrorCode,
   BrowserExecuteRequest,
   BrowserExecuteResult,
+  BrowserFetchFailureSummary,
   BrowserFetchPage,
   BrowserFetchRequest,
   BrowserFetchResource,
@@ -219,81 +230,6 @@ export interface BrowserTabGone {
   readonly reason: 'crashed' | 'closed'
 }
 
-function fetchEscalationReason(page: BrowserFetchPage, request: BrowserFetchRequest): string | undefined {
-  if (page.error !== undefined) return undefined
-  if (isChallengePage({ title: page.title, text: page.text })) {
-    return page.status === undefined ? 'challenge' : `http_${page.status}_challenge`
-  }
-  // 无流时仅在调用方指定渲染就绪条件时核实一次，不能仅凭状态码认定有挑战。
-  if ((page.status === 403 || page.status === 503) && page.text === undefined && page.base64 === undefined &&
-      /^text\/html\b/i.test(page.contentType ?? '') && (request.readySelector || request.readyText) &&
-      request.method !== 'HEAD' && !Object.keys(request.headers ?? {}).length && request.transport !== 'fetch') {
-    return `http_${page.status}_body_unavailable`
-  }
-  if (page.status_unknown !== true && page.status !== undefined && (page.status < 200 || page.status >= 300)) return undefined
-  if (request.method !== 'HEAD' && page.json === undefined && page.base64 === undefined && page.content_len < 120) return 'empty_content'
-  return undefined
-}
-
-function failureDiagnostic(text: string | undefined, limit = 500): string | undefined {
-  if (typeof text !== 'string') return undefined
-  const normalized = text.replace(/\s+/gu, ' ').trim()
-  if (normalized.length === 0) return undefined
-  return normalized.length <= limit ? normalized : `${normalized.slice(0, limit - 1)}…`
-}
-
-function looksLikeUnreadySnapshot(snapshot: BrowserSnapshot): boolean {
-  const text = snapshot.outline ?? ''
-  if (text.trim().length === 0) return true
-  // 挑战页正文非空但尚未放行；误判为就绪会把验证文案当正文提前返回。
-  if (isChallengeSnapshot(snapshot)) return true
-  return /<script\b/iu.test(text) && text.replace(/<script[\s\S]*?<\/script>/giu, '').replace(/<[^>]+>/gu, '').trim().length < 80
-}
-
-function perPageSignal(parent: AbortSignal, timeoutMs: number): {
-  readonly signal: AbortSignal
-  start(): number
-  timedOut(): boolean
-  cleanup(): void
-} {
-  const controller = new AbortController()
-  let timedOut = false
-  const onParent = () => controller.abort(parent.reason)
-  if (parent.aborted) controller.abort(parent.reason)
-  else parent.addEventListener('abort', onParent, { once: true })
-  let timer: ReturnType<typeof setTimeout> | undefined
-  return {
-    signal: controller.signal,
-    // 同源探测期间仅受整批取消约束，单页计时从准入后开始。
-    start: () => {
-      controller.signal.throwIfAborted()
-      timer = setTimeout(() => {
-        timedOut = true
-        controller.abort(new BrowserError(`page timeout after ${timeoutMs}ms`, 'BROWSER_NAVIGATION_FAILED'))
-      }, timeoutMs)
-      timer.unref?.()
-      return Date.now()
-    },
-    timedOut: () => timedOut,
-    cleanup: () => {
-      clearTimeout(timer)
-      parent.removeEventListener('abort', onParent)
-    },
-  }
-}
-
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason ?? new BrowserError('aborted', 'BROWSER_TAB_NOT_HELD'))
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason ?? new BrowserError('aborted', 'BROWSER_TAB_NOT_HELD'))
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
-      error => { signal.removeEventListener('abort', onAbort); reject(error) },
-    )
-  })
-}
-
 export class BrowserRuntime extends Service {
   static Config: z<BrowserRuntimeConfig> = z.object({
     provider: z.string(),
@@ -328,6 +264,7 @@ export class BrowserRuntime extends Service {
   private readonly pendingOpens = new Map<string, number>()
   private readonly openingTabs = new Set<string>()
   private readonly tabEgress = new Map<string, string>()
+  private readonly fetchSlots = new FetchSlotPool()
 
   private tabEgressKey(providerId: string, sessionId: string): string {
     return `${providerId}\0${sessionId}`
@@ -999,6 +936,7 @@ export class BrowserRuntime extends Service {
             kind: 'snapshot',
             sessionId: request.sessionId,
             view: 'content',
+            maxChars: MAX_CONTENT_MAX_CHARS,
             ...(request.observeSection !== undefined ? { section: request.observeSection } : {}),
           }, signal, owner.executionBatch)
           if (snapshot.kind !== 'snapshot') {
@@ -1202,16 +1140,6 @@ export class BrowserRuntime extends Service {
       }
       publish()
       const zeroTimings = { queue: 0, fetch_or_nav: 0, wait: 0, parse: 0 }
-      const failurePage = (
-        url: string,
-        transportUsed: 'fetch' | 'tab' | 'tab_escalated',
-        message: string,
-        timings: BrowserFetchPage['timings_ms'],
-        extra: Partial<BrowserFetchPage> = {},
-      ): BrowserFetchPage => ({
-        url, ok: false, transport_used: transportUsed, error: message, retryable: true,
-        content_len: 0, timings_ms: timings, ...extra,
-      })
       try {
         const l0QueuedAt = Date.now()
         const l0Gate = new OriginFetchGate()
@@ -1406,25 +1334,45 @@ export class BrowserRuntime extends Service {
           upgrade.length = 0
         }
         if (upgrade.length > 0 && !effectiveSignal.aborted) {
-          const heldCount = this.lease.listHeld(provider.id, ownerId).length
-          const { reserved, capacity } = this.tabCapacity(provider.id, ownerId, heldCount)
-          const workerCount = Math.min(l1Concurrency, upgrade.length, capacity)
-          if (workerCount === 0) {
+          const reservationKey = this.openReservationKey(provider.id, ownerId)
+          const waitDeadline = Date.now() + timeoutMs
+          let heldCount = this.lease.listHeld(provider.id, ownerId).length
+          let { reserved, capacity } = this.tabCapacity(provider.id, ownerId, heldCount)
+          let waitOutcome: 'acquired' | 'limit' | 'timeout' | 'aborted' = capacity > 0 ? 'acquired' : 'limit'
+          // 仅在本对话自身有在途 L1 抓页槽位即将释放时排队复用，避免并发 ops.fetch 误报 BROWSER_TOO_MANY_TABS。
+          while (capacity === 0 && this.fetchSlots.activeCount(reservationKey) > 0) {
+            const remainingMs = waitDeadline - Date.now()
+            if (remainingMs <= 0) { waitOutcome = 'timeout'; break }
+            const waited = await this.fetchSlots.waitForChange(reservationKey, effectiveSignal, remainingMs)
+            if (waited === 'aborted') { waitOutcome = 'aborted'; break }
+            if (waited === 'timeout') { waitOutcome = 'timeout'; break }
+            heldCount = this.lease.listHeld(provider.id, ownerId).length
+            ;({ reserved, capacity } = this.tabCapacity(provider.id, ownerId, heldCount))
+            if (capacity > 0) { waitOutcome = 'acquired'; break }
+          }
+          const workerCount = waitOutcome === 'acquired' ? Math.min(l1Concurrency, upgrade.length, capacity) : 0
+          if (waitOutcome === 'aborted') {
+            // 取消期间未开始的升级页留在 remaining/not_started，与既有取消语义一致。
+          } else if (workerCount === 0) {
+            const isSlotTimeout = waitOutcome === 'timeout'
+            const message = isSlotTimeout
+              ? `timeout after ${timeoutMs}ms waiting for an L1 fetch tab slot (${heldCount + reserved}/${this.maxOwnedTabs} tabs busy)`
+              : this.tabLimitReason('an L1 fetch tab', heldCount + reserved)
             for (const task of upgrade) {
               const index = task.index
               pages[index] = failurePage(urls[index]!, task.escalated ? 'tab_escalated' : 'tab',
-                this.tabLimitReason('an L1 fetch tab', heldCount + reserved),
+                message,
                 { ...zeroTimings }, {
                   ...(task.reason !== undefined ? { escalation_reason: task.reason } : {}),
-                  errorCode: 'BROWSER_TOO_MANY_TABS',
+                  errorCode: isSlotTimeout ? 'FETCH_TIMEOUT' : 'BROWSER_TOO_MANY_TABS',
                 })
             }
           } else {
             const queuedAt = Date.now()
             const gate = new OriginFetchGate()
             // 派发 worker 前原子预占槽位，避免并发 ops.fetch 各自看到同一批剩余容量后同时超额开标签。
-            const reservationKey = this.openReservationKey(provider.id, ownerId)
             this.pendingOpens.set(reservationKey, (this.pendingOpens.get(reservationKey) ?? 0) + workerCount)
+            this.fetchSlots.acquire(reservationKey, workerCount)
             let cursor = 0
             await Promise.all(Array.from({ length: workerCount }, async () => {
               let tabId: string | undefined
@@ -1438,6 +1386,11 @@ export class BrowserRuntime extends Service {
                 const count = (this.pendingOpens.get(reservationKey) ?? 0) - 1
                 if (count > 0) this.pendingOpens.set(reservationKey, count)
                 else this.pendingOpens.delete(reservationKey)
+              }
+              const reclaimWorkerSlot = (): void => {
+                if (holdsPoolSlot) return
+                holdsPoolSlot = true
+                this.pendingOpens.set(reservationKey, (this.pendingOpens.get(reservationKey) ?? 0) + 1)
               }
               try {
                 for (;;) {
@@ -1470,6 +1423,8 @@ export class BrowserRuntime extends Service {
                       tabId = undefined
                       tabOrigin = undefined
                       tabEgress = undefined
+                      // 切源重开前先占回预占槽，防止等待队列在 close 与 createAndRegister 的空档抢走本 worker 槽位。
+                      reclaimWorkerSlot()
                       try {
                         await this.close(previous, owner)
                       } catch { /* 旧标签关闭失败不中断整批；引用已清空，后续开新标签继续 */
@@ -1532,6 +1487,7 @@ export class BrowserRuntime extends Service {
                   } catch { /* 标签已被外部关闭或接管时，收尾失败不得 reject Promise.all 丢弃整批结果 */
                   }
                 }
+                this.fetchSlots.release(reservationKey)
               }
             }))
           }
@@ -1566,6 +1522,7 @@ export class BrowserRuntime extends Service {
         const used = new Set(finalPages.map(page => page.transport_used))
         const usedFetch = used.has('fetch')
         const usedTab = used.has('tab') || used.has('tab_escalated')
+        const failureSummary = summarizeFetchFailures(finalPages)
         const result: BrowserFetchResult = {
           pages: finalPages,
           transport_used: usedFetch && usedTab ? 'mixed' : usedTab ? 'tab' : 'fetch',
@@ -1575,6 +1532,7 @@ export class BrowserRuntime extends Service {
           failed,
           not_started: notStarted,
           batchId,
+          ...(failureSummary !== undefined ? { failure_summary: failureSummary } : {}),
         }
         request.onProgress?.(result)
         return result

@@ -207,11 +207,12 @@ describe('AC-03/11 快照与导航链接护栏', () => {
 
 function mountInteract(overrides: { failAtCall?: number; modalAtCall?: number; navigatedAtCall?: number; assertThrowAt?: number; existingModal?: boolean; replaceModal?: boolean; outsideModal?: boolean } = {}) {
   const tools = new Map<string, ToolDefinition>()
-  const mutateCalls: { kind?: string; action?: string }[] = []
+  const mutateCalls: { kind?: string; action?: string; observe?: boolean }[] = []
   const assertCalls: string[] = []
+  const obsCalls: unknown[] = []
   const browser = {
     assertHeld: (sid: string) => { assertCalls.push(sid); if (overrides.assertThrowAt !== undefined && assertCalls.length === overrides.assertThrowAt) throw new BrowserError('human holding', 'BROWSER_HUMAN_HOLDING'); return 'gen' },
-    mutate: async (req: { kind?: string; action?: string }) => {
+    mutate: async (req: { kind?: string; action?: string; observe?: boolean }) => {
       mutateCalls.push(req)
       const n = mutateCalls.length
       if (overrides.failAtCall === n) throw new BrowserError('stale element', 'BROWSER_STALE_REF')
@@ -224,13 +225,30 @@ function mountInteract(overrides: { failAtCall?: number; modalAtCall?: number; n
       expect(req.params?.depth).toBe(0)
       return { result: { root: { nodeId: 1 } } }
     },
+    observe: async (req: Record<string, unknown>) => {
+      obsCalls.push(req)
+      const isFull = req['region'] === undefined
+      return {
+        kind: 'snapshot',
+        sessionId: 's1',
+        epoch: 3,
+        url: 'https://example.test/form',
+        title: 'Form',
+        scope: isFull ? 'full' : 'ref:e10',
+        outline: isFull ? '- button "提交 K42" [ref=e28]' : '- generic [ref=e10]',
+        refs: isFull ? [{ ref: 'e28', role: 'button', name: '提交 K42' }] : [],
+        outsideRegion: isFull ? 0 : 1,
+        truncated: false,
+        outlineLines: 1,
+      }
+    },
   }
   const ctx = {
     tools: { register: (d: ToolDefinition) => { tools.set(d.name, d); return () => tools.delete(d.name) }, get: (n: string) => tools.get(n) },
     browser,
   } as unknown as Context
   registerUnifiedInteract(ctx, new Map() as never, { click: true, hover: true, drag: true, hold: true, touch: true, fill: true, compose: true, press: true, scroll: true, wait: true })
-  return { tool: tools.get('webpage_interact')!, mutateCalls, assertCalls }
+  return { tool: tools.get('webpage_interact')!, mutateCalls, assertCalls, obsCalls }
 }
 
 describe('AC-12 interact steps 批处理与逐 step 安全护栏', () => {
@@ -294,6 +312,26 @@ describe('AC-12 interact steps 批处理与逐 step 安全护栏', () => {
     await expect(badM.tool.execute({ session_id: 's1', action: 'click', steps: [{ action: 'click', ref: 'e1' }] }, testExec())).rejects.toThrow(/互斥/)
     await expect(badM.tool.execute({ session_id: 's1', steps: [{ action: 'click' }, { action: 'click' }, { action: 'click' }, { action: 'click' }, { action: 'click' }, { action: 'click' }] }, testExec())).rejects.toThrow(/最多 5 步/)
     expect(badM.mutateCalls.length).toBe(0)
+  })
+
+  it('B1: steps 批处理传 observe=true 时在完成后附带一次观察快照，空局部区自动回扩全页', async () => {
+    const m = mountInteract()
+    const args = {
+      session_id: 's1',
+      observe: true,
+      steps: [{ action: 'fill', ref: 'e1', value: '张三' }, { action: 'click', ref: 'e2' }],
+    }
+    const res = await m.tool.execute(args, testExec()) as Record<string, unknown>
+    expect(res['ok']).toBe(true)
+    expect(res['completed_steps']).toBe(2)
+    expect(m.mutateCalls.every(c => c['observe'] === false)).toBe(true)
+    expect(m.obsCalls).toHaveLength(2)
+    const snap = res['snapshot'] as Record<string, unknown>
+    expect(snap['scope']).toBe('full')
+    expect(snap['outline']).toContain('提交 K42')
+    const text = m.tool.output.render?.(args as never, res as never).map(b => b.type === 'text' ? (b.text ?? '') : '').join('\n') ?? ''
+    expect(text).toContain('Observation after batch:')
+    expect(text).toContain('提交 K42')
   })
 })
 

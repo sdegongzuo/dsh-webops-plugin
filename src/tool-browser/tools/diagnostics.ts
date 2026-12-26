@@ -696,6 +696,7 @@ export function registerDebug(
       method: { type: 'string', description: 'network_wait method.' },
       timeout_ms: { type: 'integer', description: 'network_wait 1-30000ms.' },
       action_ref: { type: 'string', description: 'network_wait mark ref.' },
+      redaction_fingerprint: { type: 'boolean', description: '脱敏调试开关（默认 false）：true 输出会话随机盐短指纹 [REDACTED#xxxxxx]，同值一致、跨会话失效；不暴露原值或长度。仅支持 console/network_list/network_body。' },
     },
     output: {
       schema: DEBUG_OUTPUT_SCHEMA,
@@ -764,6 +765,7 @@ export function registerDebug(
           ...args.level !== undefined ? { level: args.level } : {},
           ...args.text !== undefined ? { text: args.text } : {},
           ...args.all_documents !== undefined ? { allDocuments: args.all_documents } : {},
+          ...args.redaction_fingerprint === true ? { redactionFingerprint: true } : {},
         }, callerOf(exec), exec.signal)
         return {
           session_id: result.sessionId,
@@ -812,9 +814,10 @@ export function registerDebug(
       if (action === 'network_body') {
         const caller = callerOf(exec)
         const requestId = args.request_id as string
+        const useFingerprint = args.redaction_fingerprint === true
         const cacheKey = networkBodyCacheKey(requestId)
         let leaseGeneration: string | undefined
-        if (results !== undefined && caller !== undefined && !exec.signal?.aborted) {
+        if (!useFingerprint && results !== undefined && caller !== undefined && !exec.signal?.aborted) {
           leaseGeneration = ctx.browser.assertHeld(args.session_id, caller)
           const cached = results.find(
             { sessionId: args.session_id, ownerId: caller.ownerId, leaseGeneration },
@@ -837,7 +840,12 @@ export function registerDebug(
           }
         }
         const result = await ctx.browser.network(
-          { kind: 'body', sessionId: args.session_id, requestId },
+          {
+            kind: 'body',
+            sessionId: args.session_id,
+            requestId,
+            ...(useFingerprint ? { redactionFingerprint: true } : {}),
+          },
           caller,
           exec.signal,
         )
@@ -860,7 +868,7 @@ export function registerDebug(
           ...result.truncated !== undefined ? { truncated: result.truncated } : {},
           ...meta,
         }
-        if (results !== undefined && caller !== undefined && !exec.signal?.aborted
+        if (!useFingerprint && results !== undefined && caller !== undefined && !exec.signal?.aborted
           && result.sessionId === args.session_id && result.requestId === requestId
           && typeof result.body === 'string' && result.body.length <= EXECUTE_RESULT_MAX_CHARS) {
           const parsed = parseCompleteJsonBody(result.body, result.base64Encoded, result.truncated)
@@ -904,6 +912,7 @@ export function registerDebug(
       const result = await ctx.browser.network({
         kind: 'list',
         sessionId: args.session_id,
+        ...args.redaction_fingerprint === true ? { redactionFingerprint: true } : {},
         ...filterRequestId !== undefined ? { limit: MAX_P2_LIMIT, allDocuments: true } : {
           ...args.limit !== undefined ? { limit: args.limit } : {},
           ...args.url !== undefined ? { url: args.url } : {},

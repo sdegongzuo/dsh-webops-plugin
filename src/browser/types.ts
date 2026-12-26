@@ -681,6 +681,7 @@ export interface BrowserConsoleRequest {
   readonly level?: string
   readonly text?: string
   readonly allDocuments?: boolean
+  readonly redactionFingerprint?: boolean
 }
 
 export interface BrowserConsoleEntry {
@@ -711,8 +712,9 @@ export type BrowserNetworkRequest =
     readonly limit?: number
     readonly url?: string
     readonly allDocuments?: boolean
+    readonly redactionFingerprint?: boolean
   }
-  | { readonly kind: 'body'; readonly sessionId: string; readonly requestId: string; readonly scriptBody?: boolean }
+  | { readonly kind: 'body'; readonly sessionId: string; readonly requestId: string; readonly scriptBody?: boolean; readonly redactionFingerprint?: boolean }
   | { readonly kind: 'mark'; readonly sessionId: string }
   | {
     readonly kind: 'wait'
@@ -880,6 +882,12 @@ export interface BrowserFetchResource {
   readonly headers?: Readonly<Record<string, string>>
 }
 
+export interface BrowserFetchFailureSummary {
+  readonly total: number
+  readonly by_reason: Readonly<Record<string, number>>
+  readonly short_escalated_content?: number
+}
+
 export interface BrowserFetchResult {
   readonly pages: readonly BrowserFetchPage[]
   readonly transport_used?: 'fetch' | 'tab' | 'mixed'
@@ -889,6 +897,7 @@ export interface BrowserFetchResult {
   readonly failed?: readonly string[]
   readonly not_started?: readonly string[]
   readonly batchId?: string
+  readonly failure_summary?: BrowserFetchFailureSummary
 }
 
 export interface BrowserLocateRequest {

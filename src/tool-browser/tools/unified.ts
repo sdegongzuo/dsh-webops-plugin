@@ -3,7 +3,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { BrowserError } from '../../browser/index.ts'
 import { callerOf, defineTool } from '../tool-runtime.ts'
 import { registerSnapshot, registerScreenshot, NAVIGATE_PREVIEW_OUTLINE_LINES, NAVIGATE_PREVIEW_OUTLINE_CHARS } from './observation.ts'
-import { previewSnapshotOutput, resolveOutlinePreviewMaxChars } from '../snapshot-output.ts'
+import { formatSnapshotOutput, previewSnapshotOutput, rememberBrowserSnapshot, resolveOutlinePreviewMaxChars, type SnapshotOutput } from '../snapshot-output.ts'
 import { registerFind, registerElement } from './discovery.ts'
 import { registerMutations } from './mutations.ts'
 import { registerFiles } from './files.ts'
@@ -361,6 +361,15 @@ export function registerUnifiedInteract(
               ? 'Next: inspect the page with webpage_snapshot and verify the active modal before issuing only unfinished steps.'
               : 'Next: inspect current page/modal or handle dialog via webpage_debug(action="dialog"), then issue only the remaining steps.'] : []),
           ]
+          const obsErr = v['observation_error'] as { code?: unknown; message?: unknown } | undefined
+          if (obsErr !== undefined && typeof obsErr.message === 'string') {
+            lines.push('observation_error: [' + String(obsErr.code ?? 'BROWSER_PROTOCOL_ERROR') + '] ' + obsErr.message)
+          }
+          const snap = v['snapshot'] as SnapshotOutput | undefined
+          if (snap !== undefined && typeof snap.outline === 'string') {
+            const full = snap.scope === undefined || snap.scope === 'full'
+            lines.push('', 'Observation after batch:', formatSnapshotOutput(snap, full))
+          }
           return [{ type: 'text', text: lines.join('\n') }] as unknown as RenderResult
         }
         let chosen = route(raw)
@@ -393,7 +402,7 @@ export function registerUnifiedInteract(
           const t = route({ ...s, session_id: sid })
           if (t === undefined) return invalidBatch('不支持的动作 ' + String(s['action']))
           const routed: AnyArgs = { ...t.routed, session_id: sid }
-          if (s['action'] !== 'scroll' && routed['observe'] === undefined) routed['observe'] = false
+          if (s['action'] !== 'scroll') routed['observe'] = raw['observe'] === true ? false : (routed['observe'] ?? false)
           return { def: t.def, routed, action: String(s['action']) }
         })
         const done: AnyArgs[] = []
@@ -452,7 +461,54 @@ export function registerUnifiedInteract(
             return makeReceipt(i, true, 'step ' + String(i + 1) + ' (' + t.action + ') failed: ' + msg.slice(0, 500), code) as never
           }
         }
-        return makeReceipt(total, false, 'all steps completed') as never
+        if (raw['observe'] !== true) return makeReceipt(total, false, 'all steps completed') as never
+        const caller = callerOf(exec)
+        const regionRef = typeof raw['region_ref'] === 'string' && raw['region_ref'].length > 0 ? raw['region_ref'] : undefined
+        const lastTarget = targets[targets.length - 1]
+        const lastRef = typeof lastTarget?.routed['ref'] === 'string' && lastTarget.routed['ref'].length > 0
+          ? lastTarget.routed['ref']
+          : undefined
+        let snapshot: SnapshotOutput | undefined
+        let observationError: { code: string; message: string } | undefined
+        try {
+          const region = regionRef !== undefined
+            ? { ref: regionRef }
+            : lastRef !== undefined
+              ? { enclosing: lastRef }
+              : undefined
+          const obs = await ctx.browser.observe({
+            kind: 'snapshot',
+            sessionId: sid,
+            ...(region !== undefined ? { region, guardGlobal: true } : {}),
+          }, caller, exec.signal)
+          if (obs.kind !== 'snapshot') throw new BrowserError(`batch observe received a "${obs.kind}" observation`, 'BROWSER_PROTOCOL_ERROR')
+          snapshot = rememberBrowserSnapshot(cache, obs)
+          if (regionRef === undefined && snapshot.scope !== undefined && snapshot.scope.startsWith('ref:')
+            && snapshot.refs.length === 0 && (snapshot.outside_region ?? 0) > 0) {
+            try {
+              const fullObs = await ctx.browser.observe({ kind: 'snapshot', sessionId: sid }, caller, exec.signal)
+              if (fullObs.kind === 'snapshot') snapshot = rememberBrowserSnapshot(cache, fullObs)
+            } catch (error) {
+              if (exec.signal?.aborted === true) throw error
+            }
+          }
+          lastState = {
+            session_id: snapshot.session_id,
+            url: snapshot.url,
+            epoch: snapshot.epoch,
+          }
+        } catch (error) {
+          if (exec.signal?.aborted === true) throw error
+          observationError = {
+            code: error instanceof BrowserError ? error.code : 'BROWSER_PROTOCOL_ERROR',
+            message: error instanceof Error ? error.message : String(error),
+          }
+        }
+        return {
+          ...makeReceipt(total, false, 'all steps completed'),
+          ...(snapshot !== undefined ? { snapshot } : {}),
+          ...(observationError !== undefined ? { observation_error: observationError } : {}),
+        } as never
       }
       const chosen = route(raw)
       if (chosen === undefined) {
@@ -517,7 +573,7 @@ export function registerUnifiedDebug(
     }
     return { def: debug, routed: {
       session_id: args['session_id'], action,
-      ...pick(args, ['limit', 'level', 'text', 'request_id', 'url', 'all_documents', 'method', 'timeout_ms', 'action_ref']),
+      ...pick(args, ['limit', 'level', 'text', 'request_id', 'url', 'all_documents', 'method', 'timeout_ms', 'action_ref', 'redaction_fingerprint']),
     } }
   }
 
@@ -548,6 +604,7 @@ export function registerUnifiedDebug(
       dialog_action: { type: 'string', enum: ['status', 'accept', 'dismiss'] },
       generation: { type: 'integer' },
       prompt_text: { type: 'string' },
+      redaction_fingerprint: { type: 'boolean', description: '脱敏调试开关（默认 false）：true 输出会话随机盐短指纹 [REDACTED#xxxxxx]，同值一致、跨会话失效；不暴露原值或长度。仅支持 console/network_list/network_body。' },
     },
     output: {
       schema: GENERIC_OUTPUT_SCHEMA,
