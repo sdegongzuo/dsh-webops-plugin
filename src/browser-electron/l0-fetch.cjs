@@ -36,7 +36,7 @@ function validateFetchHeaders(rawHeaders) {
 /** 流式读取并在累计字节超过 maxBytes 时立即取消流，避免主进程全量缓冲大响应。 */
 async function readBoundedBody(response, maxBytes) {
   const stream = response.body
-  if (stream === null || stream === undefined) return { buffer: Buffer.alloc(0), bytes: 0, truncated: false }
+  if (stream === null || stream === undefined) return { buffer: Buffer.alloc(0), bytes: 0, retained: 0, truncated: false }
   const chunks = []
   let retained = 0
   let bytes = 0
@@ -83,9 +83,11 @@ async function readBoundedBody(response, maxBytes) {
     const part = Buffer.from(await response.arrayBuffer())
     bytes = part.length
     truncated = bytes > maxBytes
-    chunks.push(part.subarray(0, maxBytes))
+    const kept = part.subarray(0, maxBytes)
+    retained = kept.length
+    chunks.push(kept)
   }
-  return { buffer: Buffer.concat(chunks), bytes, truncated }
+  return { buffer: Buffer.concat(chunks), bytes, retained, truncated }
 }
 
 function assertFetchableUrl(rawUrl, label) {
@@ -232,7 +234,13 @@ async function fetchElectronResource(options) {
         throw error
       }
       const contentType = response.headers.get('content-type') || ''
-      const { buffer, bytes, truncated } = await readBoundedBody(response, maxBytes)
+      const contentLengthRaw = response.headers.get('content-length')
+      const contentLength = contentLengthRaw !== null && /^\d+$/.test(contentLengthRaw.trim()) ? Number(contentLengthRaw.trim()) : undefined
+      const { buffer, bytes: readBytes, retained, truncated } = await readBoundedBody(response, maxBytes)
+      // 截断后 readBytes 受网络分块大小影响不稳定；优先返回 Content-Length，否则退回实际保留字节数 retained。
+      const bytes = truncated
+        ? (contentLength !== undefined && Number.isSafeInteger(contentLength) ? contentLength : retained)
+        : readBytes
       const textLike = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
       const selected = {}
       for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag', 'cache-control', 'vary', 'content-language']) {
@@ -241,7 +249,7 @@ async function fetchElectronResource(options) {
       }
       return {
         url, finalUrl: currentUrl, status: response.status, ok: response.ok, contentType,
-        bytes, truncated, headers: selected, egress: resolvedEgress,
+        bytes, truncated, ...(truncated ? { retained_bytes: retained } : {}), headers: selected, egress: resolvedEgress,
         ...(textLike ? { text: decodeFetchText(buffer, contentType) } : { base64: buffer.toString('base64') }),
       }
     }

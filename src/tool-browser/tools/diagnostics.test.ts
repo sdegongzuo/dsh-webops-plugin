@@ -594,6 +594,25 @@ it('mode=script 折叠路径下 PDF base64 不泄漏进预览，且 ops.state.ge
   } finally { fixture.release() }
 })
 
+it('mode=script 直接返回超大 PDF 响应时先折叠 base64 再判长度上限，不再误报 TOO_LARGE', async () => {
+  const fixture = mount()
+  try {
+    const mcpExec = { ...exec(), maxInlineChars: 6_000 } as unknown as ToolRunContext
+    const out = await fixture.tool.execute(
+      {
+        session_id: SESSION_ID,
+        mode: 'script',
+        code: "return { pages: [{ url: 'https://example.org/large.pdf', status: 200, ok: true, contentType: 'application/pdf', bytes: 2002580, retained_bytes: 500000, truncated: true, pdf: { status: 'truncated', pageCount: 0 }, base64: 'B'.repeat(400000), text: '' }] }",
+      },
+      mcpExec,
+    ) as unknown as ExecuteView
+    const text = renderOutputText(fixture.tool, out)
+    expect(text).toContain('omitted pdf base64')
+    expect(text).toContain('status=truncated')
+    expect(text).not.toContain('B'.repeat(100))
+  } finally { fixture.release() }
+})
+
 it('network_body 截断提示指引使用 webpage_execute(mode="script") 的 ops.network.getBody(request_id, { saveAs })（Step 0.5 #09）', () => {
   let debugTool!: ToolDefinition
   registerDebug(

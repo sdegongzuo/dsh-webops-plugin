@@ -841,6 +841,7 @@ export interface BrowserFetchPage {
   readonly main_text?: string
   readonly base64?: string
   readonly bytes?: number
+  readonly retained_bytes?: number
   readonly truncated?: boolean
   readonly pdf?: BrowserFetchPdfInfo
   readonly headings?: readonly { readonly level: number; readonly text: string }[]
@@ -872,6 +873,7 @@ export interface BrowserFetchResource {
   readonly text?: string
   readonly base64?: string
   readonly bytes?: number
+  readonly retained_bytes?: number
   readonly truncated?: boolean
   readonly error?: string
   readonly errorCode?: string

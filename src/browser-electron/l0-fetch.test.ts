@@ -49,15 +49,38 @@ describe('Electron L0 fetch（流式上限、header 黑名单与逐跳重定向�
     })
     const response = new Response(stream, { status: 200, headers: { 'content-type': 'text/plain' } })
     const { readBoundedBody } = createRequire(import.meta.url)('./l0-fetch.cjs') as {
-      readBoundedBody: (r: Response, max: number) => Promise<{ buffer: Buffer; bytes: number; truncated: boolean }>
+      readBoundedBody: (r: Response, max: number) => Promise<{ buffer: Buffer; bytes: number; retained: number; truncated: boolean }>
     }
     const out = await readBoundedBody(response, 100)
     expect(cancelled).toBe(true)
     expect(out.buffer.length).toBe(100)
+    expect(out.retained).toBe(100)
     expect(out.truncated).toBe(true)
     expect(out.bytes).toBeGreaterThan(100)
     expect(pullCount.mock.calls.length).toBeLessThan(5)
     void bigChunks
+  })
+
+  it('截断响应优先使用 Content-Length 作为稳定 bytes，并附 retained_bytes', async () => {
+    const chunks = [new Uint8Array(200).fill(65), new Uint8Array(200).fill(66), new Uint8Array(200).fill(67)]
+    const out = await fetchElectronResource({
+      url: 'https://pdf.test/large.pdf',
+      headers: {},
+      method: 'GET',
+      maxBytes: 100,
+      signal: new AbortController().signal,
+      egressConfig: {},
+      resolveEgressFn: () => ({ name: 'direct', mode: 'direct' }),
+      egressManager: {
+        ensureSession: async () => ({
+          fetch: async () => streamResponse(chunks, undefined, 200, {
+            'content-type': 'application/pdf',
+            'content-length': '2002580',
+          }),
+        }),
+      },
+    })
+    expect(out).toMatchObject({ ok: true, truncated: true, bytes: 2002580, retained_bytes: 100 })
   })
 
   it('redirect: manual 逐跳重做 resolveEgress 分流与协议检查，拒绝跳向非 http(s)', async () => {

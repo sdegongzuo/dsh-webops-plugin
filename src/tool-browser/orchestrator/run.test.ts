@@ -537,3 +537,27 @@ it('ops.fetch 并发不越过有状态屏障，且兄弟并发失败不互相覆
   }).catch(error => error)
   expect(failure).toMatchObject({ code: 'BROWSER_INVALID_PARAMS' })
 })
+
+it('未捕获的 STEP_TIMEOUT 抛出时保留 STEP_TIMEOUT 错误码，不降级为 BROWSER_EXECUTE_SCRIPT_ERROR', async () => {
+  await expect(runScript({
+    ...options,
+    timeout: 4000,
+    code: "await ops.fetch(['https://example.com/slow'], { timeoutMs: 20 })",
+    async call(op) {
+      if (op === 'fetch') throw new BrowserError('Step timeout: fetch', 'STEP_TIMEOUT' as BrowserError['code'])
+      return 'ok'
+    },
+  })).rejects.toMatchObject({ code: 'STEP_TIMEOUT', retry: 'retry' })
+})
+
+it('ops.withTab 误传 URL 与 Worker 内调用 atob 时返回清晰引导', async () => {
+  await expect(runScript({
+    ...options,
+    code: "await ops.withTab('http://127.0.0.1:8080/csr/0', async () => 1)",
+  })).rejects.toThrow(/expects a held session_id.*not a URL/i)
+
+  await expect(runScript({
+    ...options,
+    code: "return atob('aGVsbG8=')",
+  })).rejects.toThrow(/atob\/btoa are not available in script host/i)
+})

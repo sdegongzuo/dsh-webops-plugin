@@ -14,7 +14,7 @@ state.get(key|{result_id})/set(key,value)/delete(key)  // 64 keys / 4 MB，跟�
 saveArtifact(name,data,formatOrOptions?,{overwrite?}?)  // format: "json"|"csv"|"text"|"binary"(base64)；同名同内容复用，不同报错（{overwrite:true} 覆盖）；10 MB/文件, 50 MB/会话，勿本地 write
 network.recent(filter?,{limit?}?), network.waitForResponse(filter,{timeoutMs?}?), network.getBody(requestId,{parseJson?,saveAs?}?)
 console.recent({level?,sinceTs?,limit?}?), screenshot({ref?,saveAs?}?), waitForDownload(trigger,{saveAs?,timeoutMs?}?)
-waitForPopup(trigger,{timeoutMs?}?) => {sessionId,url}, withTab(sessionId,fn,{closeAfter?}?)
+waitForPopup(trigger,{timeoutMs?}?) => {sessionId,url}, withTab(sessionId,fn,{closeAfter?}?) // sessionId only (not URL); no atob/btoa in Worker
 // Pagination: for(i){if(i) click Next; r=await ops.network.waitForResponse({urlIncludes:'/api',sinceTs}); rows.push(...(await ops.network.getBody(r.requestId,{parseJson:true})).json); checkpoint({pages:i+1,count:rows.length})}
 // Multi-URL:
 const {pages}=await ops.fetch(urls,{transport:'auto',timeoutMs:15000})

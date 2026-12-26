@@ -1298,7 +1298,7 @@ export class BrowserRuntime extends Service {
                     ...(pdf !== undefined ? { pdf } : {}),
                     ...(parsed?.main_text !== undefined ? { main_text: parsed.main_text } : {}),
                     ...(resource.base64 !== undefined ? { base64: resource.base64 } : {}),
-                    ...(resource.bytes !== undefined ? { bytes: resource.bytes } : {}),
+                    ...(resource.bytes !== undefined ? { bytes: resource.bytes } : {}), ...(resource.retained_bytes !== undefined ? { retained_bytes: resource.retained_bytes } : {}),
                     ...(resource.truncated !== undefined ? { truncated: resource.truncated } : {}),
                     ...(parsed !== undefined ? { headings: parsed.headings, sections: parsed.sections, links: parsed.links } : {}),
                     ...(parsed?.json !== undefined ? { json: parsed.json } : {}),
@@ -1782,6 +1782,7 @@ export class BrowserRuntime extends Service {
       sections: parsed.sections,
       links: parsed.links,
       content_len: parsed.content_len,
+      ...(transportUsed === 'tab_escalated' && parsed.text.trim().length <= 40 ? { diagnostic: `Short escalated content (${JSON.stringify(parsed.text.trim().slice(0, 40))}); pass readySelector or readyText to wait for async rendering.` } : {}),
       timings_ms: { queue: queueMs, fetch_or_nav: navMs, wait: waitMs, parse: parseMs },
     }
   }

@@ -379,6 +379,9 @@ export function runScript(options: Options): Promise<Progress & { text?: string 
         const cause = (previousError && previousError.code === doneCode ? previousError : undefined)
           ?? (callbackError && callbackError.code === doneCode ? callbackError : undefined)
           ?? (doneCode ? recentErrorsByCode.get(doneCode) : undefined)
+        if (doneCode === 'STEP_TIMEOUT') {
+          throw new BrowserError(String(msg.done.error) || 'Step timeout', 'STEP_TIMEOUT' as BrowserError['code'], { retry: 'retry' })
+        }
         throw cause ?? new BrowserError(String(msg.done.error) || 'Script threw', 'BROWSER_EXECUTE_SCRIPT_ERROR')
       }
       const rawRequests: unknown[] = Array.isArray(msg.requests)

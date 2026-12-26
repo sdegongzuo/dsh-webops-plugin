@@ -65,6 +65,9 @@ const bootstrap = String.raw`
         return rpc('popup.await',token,opts)
       },
       async withTab(target, fn, opts) {
+        if (typeof target === 'string' && new RegExp('^https?://', 'i').test(target.trim())) {
+          throw Error('ops.withTab expects a held session_id (e.g. from ops.waitForPopup), not a URL (' + target + '); use ops.navigate(url) or ops.fetch(url) instead.')
+        }
         const close = opts?.closeAfter === true
         await rpc('tab.enter',target,close)
         try { return await fn(makeOps(target)) }
@@ -110,6 +113,8 @@ const bootstrap = String.raw`
     // 部分 Node/vm 版本会把全局只读 getter 抛出的异常折叠成 ReferenceError；仍统一给出 DOM 引导文案。
     if (message === 'ReferenceError: document is not defined' || message === 'ReferenceError: window is not defined')
       message = 'document/window is not available in script host; run DOM code inside await ops.query(() => ...)'
+    else if (message === 'ReferenceError: atob is not defined' || message === 'ReferenceError: btoa is not defined')
+      message += ' (atob/btoa are not available in script host; for PDFs use extracted p.text / p.pdf, for downloads use ops.saveArtifact, or run inside ops.query(() => ...))'
     try { code = e?.code } catch { code = undefined }
     done = {error:message, code}
     if (notify) { try { notify(progress) } catch {} }

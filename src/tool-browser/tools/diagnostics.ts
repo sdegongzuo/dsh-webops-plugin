@@ -1052,10 +1052,11 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             if (run.text === undefined) return { ...base, result_state: 'no_return_value' }
             const value = JSON.parse(run.text) as SerializableJson
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionless ? sessionlessArtifactId(caller.ownerId) : anchorSessionId, args.export_as, value) }
-            if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
+            const displayValue = omitPdfBase64ForDisplay(dedupeArtifactDisplay(value, run.artifacts)) as SerializableJson
+            const displayText = displayValue === value ? run.text : JSON.stringify(displayValue)
+            if (displayText.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec)
             const queryBudget = executeInlineBudget(exec, 250)
-            const displayValue = omitPdfBase64ForDisplay(dedupeArtifactDisplay(value, run.artifacts)) as SerializableJson
             const plainOut: ExecuteOutput = { ...base, value: displayValue, result_state: 'inline' }
             if (executeInlineFits(plainOut, inlineBudget)) return plainOut
             const compacted = compactHomogeneousTables(displayValue)
@@ -1086,10 +1087,11 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             const value = JSON.parse(text) as SerializableJson
             const base = entry.metadata
             if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(isSessionlessScope ? sessionlessArtifactId(caller.ownerId) : sessionId, args.export_as, value) }
-            if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
+            const displayValue = omitPdfBase64ForDisplay(dedupeArtifactDisplay(value, base.artifacts)) as SerializableJson
+            const displayText = displayValue === value ? text : JSON.stringify(displayValue)
+            if (displayText.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec, 250)
             const queryBudget = executeInlineBudget(exec, 250)
-            const displayValue = omitPdfBase64ForDisplay(dedupeArtifactDisplay(value, base.artifacts)) as SerializableJson
             const plainOut: ExecuteOutput = { ...base, value: displayValue, result_state: 'inline' }
             if (executeInlineFits(plainOut, inlineBudget)) return plainOut
             const compacted = compactHomogeneousTables(displayValue)
@@ -1239,12 +1241,13 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           return { ...output, has_value: false, artifact: artifacts.save(sessionId, args.export_as, envelope.value) }
         }
         const serialized = JSON.stringify(envelope.value)
-        if (serialized.length > EXECUTE_RESULT_MAX_CHARS) {
+        const displayValue = omitPdfBase64ForDisplay(envelope.value) as SerializableJson
+        const displaySerialized = displayValue === envelope.value ? serialized : JSON.stringify(displayValue)
+        if (displaySerialized.length > EXECUTE_RESULT_MAX_CHARS) {
           throw tooLarge()
         }
         const inlineBudget = executeInlineBudget(exec)
-        const displayValue = omitPdfBase64ForDisplay(envelope.value) as SerializableJson
-        if (serialized.length <= inlineBudget || (displayValue !== envelope.value && JSON.stringify(displayValue).length <= inlineBudget)) {
+        if (displaySerialized.length <= inlineBudget) {
           return { ...output, value: displayValue, result_state: 'inline' }
         }
         if (caller === undefined || result.leaseGeneration === undefined) {
