@@ -1076,6 +1076,7 @@ export class CdpBrowserProvider implements BrowserProvider {
         maxBytes,
         timeoutMs,
         ...(request.method !== undefined ? { method: request.method } : {}),
+        ...(request.cache !== undefined ? { cache: request.cache } : {}),
         ...(egress !== undefined ? { egress } : {}),
       }, signal)
     }
@@ -1096,11 +1097,11 @@ export class CdpBrowserProvider implements BrowserProvider {
         let handle: string | undefined
         try {
           const loaded = await session.connection.send<{ resource?: { success?: boolean; netError?: number; httpStatusCode?: number; stream?: string; headers?: Record<string,string> } }>(
-            'Network.loadNetworkResource', { frameId, url, options: { disableCache: false, includeCredentials: true } }, { signal, timeoutMs })
+            'Network.loadNetworkResource', { frameId, url, options: { disableCache: request.cache === 'no-store' || request.cache === 'reload', includeCredentials: true } }, { signal, timeoutMs })
           const resource = loaded.resource
           const status = typeof resource?.httpStatusCode === 'number' && resource.httpStatusCode >= 100 && resource.httpStatusCode < 600 ? resource.httpStatusCode : undefined
           const headers: Record<string, string> = {}
-          for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
+          for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag', 'cache-control', 'vary', 'content-language']) {
             const value = Object.entries(resource?.headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1]
             if (value !== undefined) headers[name] = value
           }

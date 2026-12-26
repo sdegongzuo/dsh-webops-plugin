@@ -666,4 +666,34 @@ describe('NetworkCollector response.body redaction (Step 0.5 #16)', () => {
       secret: '[REDACTED]',
     })
   })
+
+  it('redacts sensitive fields nested deeper than 16 levels (Step 0.5 #09)', async () => {
+    let payload: Record<string, unknown> = { token: marker, public: 'keep' }
+    for (let i = 0; i < 18; i += 1) {
+      payload = { [`level${i}`]: payload }
+    }
+    const result = await fetchBody(JSON.stringify(payload), { mimeType: 'application/json' })
+    expect(result.body).not.toContain(marker)
+    expect(result.body).toContain('"[REDACTED]"')
+    expect(result.body).toContain('"public":"keep"')
+    // Ensure valid JSON
+    expect(() => JSON.parse(result.body)).not.toThrow()
+  })
+
+  it('redacts sensitive fields without corrupting 64-bit integer literals when safe fallback suffices (Step 0.5 #09)', async () => {
+    const raw = `{"orderId":9007199254740993,"token":"${marker}","public":"keep"}`
+    const result = await fetchBody(raw, { mimeType: 'application/json' })
+    expect(result.body).not.toContain(marker)
+    expect(result.body).toContain('"orderId":9007199254740993')
+    expect(result.body).toContain('"token":"[REDACTED]"')
+    expect(result.body).toContain('"public":"keep"')
+
+    // Deeply nested (18 levels) + 64-bit integer ID
+    const deepRaw = '{"orderId":9007199254740993,' + Array.from({ length: 18 }, (_, i) => `"l${i}":{`).join('')
+      + `"token":"${marker}"` + '}'.repeat(19)
+    const deepResult = await fetchBody(deepRaw, { mimeType: 'application/json' })
+    expect(deepResult.body).not.toContain(marker)
+    expect(deepResult.body).toContain('"orderId":9007199254740993')
+    expect(deepResult.body).toContain('"token":"[REDACTED]"')
+  })
 })

@@ -125,6 +125,37 @@ describe('AC-05/06/07 展示去重、紧凑表可逆与预算安全批次', () =
     expect(mutateKinds).toEqual([])
     await expect(fixture.tool.execute({ mode: 'page', code: 'return document.title' }, testExec())).rejects.toThrow(/Missing session_id|需要 session_id/)
   })
+
+  it('AC-10 sessionless 落盘产物在单次返回后保留，在插件 effect 卸载时清理（Step 0.5 #09）', async () => {
+    let tool!: ToolDefinition
+    const disposers: (() => void)[] = []
+    const browser = {
+      assertHeld: () => 7,
+      onLeaseRelease: () => () => {},
+      onLeaseEnd: () => () => {},
+      tabs: async () => ({ tabs: [{ sessionId: 'held-1', url: 'https://example.org/' }] }),
+      open: async () => { throw new Error('不应打开新标签') },
+      close: async () => ({ ok: true }),
+    }
+    registerExecute(
+      {
+        browser,
+        tools: { register(definition: ToolDefinition) { tool = definition } },
+        effect(fn: () => Generator<() => void>) {
+          for (const d of fn()) disposers.push(d)
+        },
+      } as unknown as Context,
+      new Map(), { pluginDataDir: '' }, () => undefined,
+    )
+    const res = await tool.execute({
+      mode: 'script',
+      code: "const a = await ops.saveArtifact('cleanup.json', { ok: 1 }, 'json'); return { a }",
+    }, testExec('owner-clean')) as Record<string, unknown>
+    const art = (res['artifacts'] as { path: string }[])[0]!
+    expect(existsSync(art.path)).toBe(true)
+    for (const d of disposers) d()
+    expect(existsSync(art.path)).toBe(false)
+  })
 })
 
 describe('AC-03/11 快照与导航链接护栏', () => {

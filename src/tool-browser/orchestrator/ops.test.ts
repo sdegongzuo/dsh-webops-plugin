@@ -619,7 +619,28 @@ describe('ops.fetch 脚本入口', () => {
         .rejects.toMatchObject({ code: 'BROWSER_EXECUTE_SCRIPT_ERROR' })
       await expect(sessions.run('s1', CALLER, "await ops.fetch('https://example.com/a', { timeoutMs: -1 })", 5000, 20, new ExecuteAudit()))
         .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS', actionSent: 'false', dispatchState: 'not_dispatched' })
+      await expect(sessions.run('s1', CALLER, "await ops.fetch('https://example.com/a', { cache: 'force-cache' })", 5000, 20, new ExecuteAudit()))
+        .rejects.toMatchObject({ code: 'BROWSER_INVALID_PARAMS', actionSent: 'false', dispatchState: 'not_dispatched' })
       expect(calls).toBe(0)
+    } finally { files.release('s1') }
+  })
+
+  it('ops.fetch 透传合法 cache 参数（Step 0.5 #13）', async () => {
+    const received: Record<string, unknown>[] = []
+    const browser = {
+      assertHeld: () => 7,
+      fetch: async (request: Record<string, unknown>) => {
+        received.push(request)
+        return { batchId: 'b', pages: [{ url: 'https://example.com/a', ok: true, status: 200, transport_used: 'fetch', content_len: 1, timings_ms: { queue: 0, fetch_or_nav: 0, wait: 0, parse: 0 } }], completed: ['https://example.com/a'], remaining: [] }
+      },
+    }
+    const files = new ExecuteArtifacts()
+    const sessions = new ScriptSessions({ browser } as unknown as Context, new Map(), files, {})
+    try {
+      await sessions.run('s1', CALLER, "await ops.fetch('https://example.com/a', { cache: 'no-store' }); await ops.fetch('https://example.com/a', { cache: 'reload' }); await ops.fetch('https://example.com/a'); return 1", 5000, 20, new ExecuteAudit())
+      expect(received[0]?.['cache']).toBe('no-store')
+      expect(received[1]?.['cache']).toBe('reload')
+      expect(received[2]?.['cache']).toBeUndefined()
     } finally { files.release('s1') }
   })
 })

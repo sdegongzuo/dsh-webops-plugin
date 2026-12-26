@@ -324,6 +324,21 @@ export function normalizeFetchLinks(
   return out
 }
 
+function resolveDocumentBaseUrl(rawHtml: string, baseUrl: string): string {
+  const stripped = stripBaseNoise(rawHtml)
+  const baseMatch = /<base\b([^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*)>/iu.exec(stripped)
+  if (baseMatch === null) return baseUrl
+  const rawBaseHref = decodeEntities((baseMatch[2] ?? baseMatch[3] ?? baseMatch[4] ?? '').trim())
+  if (rawBaseHref.length === 0) return baseUrl
+  try {
+    const resolved = new URL(rawBaseHref, baseUrl)
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return baseUrl
+    return resolved.href
+  } catch {
+    return baseUrl
+  }
+}
+
 export function parseFetchBody(raw: string, contentType: string, baseUrl: string): ParsedFetchBody {
   const type = contentType.toLowerCase()
   const jsonType = type.includes('json')
@@ -341,6 +356,7 @@ export function parseFetchBody(raw: string, contentType: string, baseUrl: string
   }
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/iu.exec(raw)
   const title = titleMatch === null ? undefined : stripTags(titleMatch[1] ?? '')
+  const linkBaseUrl = resolveDocumentBaseUrl(raw, baseUrl)
   const rawLinks: FetchLink[] = []
   const linkPattern = /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))[^>]*>([\s\S]*?)<\/a>/giu
   for (const match of raw.matchAll(linkPattern)) {
@@ -348,7 +364,7 @@ export function parseFetchBody(raw: string, contentType: string, baseUrl: string
     const text = stripTags(match[4] ?? '')
     if (href && text.length > 0) rawLinks.push({ href, text })
   }
-  const links = normalizeFetchLinks(rawLinks, baseUrl, MAX_FETCH_LINKS)
+  const links = normalizeFetchLinks(rawLinks, linkBaseUrl, MAX_FETCH_LINKS)
   const cleaned = cleanHtml(raw)
   const headings: FetchHeading[] = []
   const headingPattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu

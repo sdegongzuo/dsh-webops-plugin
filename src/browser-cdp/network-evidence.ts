@@ -34,7 +34,7 @@ export function explainNetworkMatch(
   const candidates = entries.filter(entry => {
     if (entry.document !== query.document || entry.seq <= query.afterSeq) return false
     if (query.url !== undefined && !entry.url.toLowerCase().includes(query.url.toLowerCase())) return false
-    if (query.method !== undefined && entry.method !== query.method) return false
+    if (query.method !== undefined && entry.method?.toUpperCase() !== query.method.toUpperCase()) return false
     return true
   })
   const whole = candidates.filter(entry => entry.partial !== true)

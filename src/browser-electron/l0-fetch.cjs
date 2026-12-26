@@ -5,6 +5,17 @@ const MAX_FETCH_REDIRECTS = 20
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const FETCH_HEADER_NAME_RE = /^[\w-]+$/
 const FETCH_FORBIDDEN_HEADER_RE = /^(cookie|authorization|host|content-length|connection|proxy-.*|sec-.*)$/i
+const VALID_FETCH_CACHE_MODES = new Set(['default', 'no-store', 'reload'])
+
+function validateFetchCache(rawCache) {
+  if (rawCache === undefined) return undefined
+  if (typeof rawCache !== 'string' || !VALID_FETCH_CACHE_MODES.has(rawCache)) {
+    const error = new Error('ops.fetch cache 仅支持 default、no-store 或 reload。')
+    error.code = 'BROWSER_INVALID_PARAMS'
+    throw error
+  }
+  return rawCache
+}
 
 /** 与 src/browser/fetch-types.ts 的 validateFetchHeaders 保持同一黑白名单与字符规则。 */
 function validateFetchHeaders(rawHeaders) {
@@ -165,6 +176,7 @@ async function fetchElectronResource(options) {
   const methodName = method === 'HEAD' ? 'HEAD' : 'GET'
   let resolvedEgress
   try {
+    const cache = validateFetchCache(options.cache)
     let currentUrl = assertFetchableUrl(url, 'unsupported URL scheme')
     for (let hop = 0; hop <= MAX_FETCH_REDIRECTS; hop++) {
       const parsed = new URL(currentUrl)
@@ -180,6 +192,7 @@ async function fetchElectronResource(options) {
           headers,
           redirect: 'manual',
           signal,
+          ...(cache !== undefined ? { cache } : {}),
         })
         status = response.status
         location = response.headers.get('location')
@@ -222,7 +235,7 @@ async function fetchElectronResource(options) {
       const { buffer, bytes, truncated } = await readBoundedBody(response, maxBytes)
       const textLike = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
       const selected = {}
-      for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
+      for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag', 'cache-control', 'vary', 'content-language']) {
         const value = response.headers.get(name)
         if (value !== null) selected[name] = value
       }
@@ -252,5 +265,6 @@ module.exports = {
   fetchElectronResource,
   probeRedirectWithNetRequest,
   readBoundedBody,
+  validateFetchCache,
   validateFetchHeaders,
 }

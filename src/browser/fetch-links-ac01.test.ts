@@ -42,4 +42,27 @@ describe('AC-01 links 绝对 URL、实体解码与去重契约', () => {
     const noBase = parseSnapshotFetchBody('[rel](/rel/path) [abs](https://example.test/abs)', undefined, undefined)
     expect(noBase.links.map(l => l.href)).toEqual(['https://example.test/abs'])
   })
+
+  it('HTML <base href="..."> 解析相对链接基准；忽略注释/script 与非 http(s) base；保留 ?rev=2/?rev=1（Step 0.5 #11）', () => {
+    const html = '<html><head>'
+      + '<!-- <base href="https://evil.test/comment/"> -->'
+      + '<script>const fake = \'<base href="https://evil.test/script/">\'</script>'
+      + '<base target="_blank">'
+      + '<base href="https://example.test/docs/v2/">'
+      + '</head><body>'
+      + '<a href="guide">G</a>'
+      + '<a href="page?rev=2">R2</a>'
+      + '<a href="page?rev=1">R1</a>'
+      + '</body></html>'
+    const parsed = parseFetchBody(html, 'text/html', 'https://example.test/')
+    expect(parsed.links.map(l => l.href)).toEqual([
+      'https://example.test/docs/v2/guide',
+      'https://example.test/docs/v2/page?rev=2',
+      'https://example.test/docs/v2/page?rev=1',
+    ])
+
+    const jsBase = '<html><head><base href="javascript:alert(1)"></head><body><a href="guide">G</a></body></html>'
+    expect(parseFetchBody(jsBase, 'text/html', 'https://example.test/').links.map(l => l.href))
+      .toEqual(['https://example.test/guide'])
+  })
 })

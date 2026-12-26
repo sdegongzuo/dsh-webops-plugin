@@ -820,6 +820,7 @@ export interface BrowserFetchRequest {
   readonly batchId?: string
   readonly transport?: 'auto' | 'fetch' | 'tab'
   readonly method?: 'GET' | 'HEAD'
+  readonly cache?: 'default' | 'no-store' | 'reload'
   readonly egress?: string
   readonly readySelector?: string
   readonly readyText?: string

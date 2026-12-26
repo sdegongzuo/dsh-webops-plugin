@@ -41,6 +41,11 @@ const NON_SENSITIVE_TOKEN_KEYS = new Set([
 const MAYBE_SENSITIVE_KEY_HINT_RE = /password|passwd|pwd|secret|token|api[-_.[\]]*key|authorization|cookie|credential|private[-_.[\]]*key/i
 const MALFORMED_JSON_KV_RE = /"([^"\\]{1,128})"\s*:\s*("(?:\\.|[^"\\])*"|"(?:\\.|[^"\\])*$|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/g
 const FORM_URLENCODED_HEURISTIC_RE = /^[^=\s&]+=[^&]*(?:&[^=\s&]+=[^&]*)*$/
+const MAX_REDACT_JSON_NODES = 200_000
+const UNSAFE_INT_CANDIDATE_RE = /(?:^|[\s,{[:])(-?\d{16,})(?=$|[\s,}\]])/g
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER)
+const MIN_SAFE_BIG = BigInt(Number.MIN_SAFE_INTEGER)
+const ALREADY_REDACTED_RE = /^(?:(?:Bearer|Basic|Digest) )?\[REDACTED\]$/i
 
 function normalizeKeyForRedaction(key: string): string {
   return key
@@ -86,26 +91,51 @@ function readContentType(headers: unknown): string | undefined {
   return undefined
 }
 
-// 仅在 JSON.parse 产出的新对象上就地修改并返回是否发生替换，未命中时外层可直接原样返回 raw 保证逐字节不变。
-function redactJsonInPlace(value: unknown, depth = 0): boolean {
-  if (depth > 16 || value === null || typeof value !== 'object') return false
+function hasUnsafeJsonIntegerLiteral(raw: string): boolean {
+  UNSAFE_INT_CANDIDATE_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = UNSAFE_INT_CANDIDATE_RE.exec(raw)) !== null) {
+    const big = BigInt(match[1]!)
+    if (big > MAX_SAFE_BIG || big < MIN_SAFE_BIG) return true
+  }
+  return false
+}
+
+// 仅在 JSON.parse 产出的新对象上显式栈迭代修改（避免递归深度盲区与栈溢出），未命中时外层直接原样返回 raw 保证逐字节不变。
+function redactJsonInPlace(root: unknown): { changed: boolean; truncated: boolean } {
+  if (root === null || typeof root !== 'object') return { changed: false, truncated: false }
+  const stack: object[] = [root]
+  const seen = new Set<object>()
   let changed = false
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i += 1) {
-      if (redactJsonInPlace(value[i], depth + 1)) changed = true
+  let visited = 0
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    if (seen.has(current)) continue
+    seen.add(current)
+    if (++visited > MAX_REDACT_JSON_NODES) return { changed, truncated: true }
+    if (Array.isArray(current)) {
+      for (let i = current.length - 1; i >= 0; i -= 1) {
+        const item = current[i]
+        if (item !== null && typeof item === 'object') stack.push(item)
+      }
+      continue
     }
-    return changed
-  }
-  const record = value as Record<string, unknown>
-  for (const key of Object.keys(record)) {
-    if (isSensitiveFieldKey(key)) {
-      record[key] = '[REDACTED]'
-      changed = true
-    } else if (redactJsonInPlace(record[key], depth + 1)) {
-      changed = true
+    const record = current as Record<string, unknown>
+    const keys = Object.keys(record)
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const key = keys[i]!
+      const value = record[key]
+      if (isSensitiveFieldKey(key)) {
+        if (typeof value !== 'string' || !ALREADY_REDACTED_RE.test(value)) {
+          record[key] = '[REDACTED]'
+          changed = true
+        }
+      } else if (value !== null && typeof value === 'object') {
+        stack.push(value)
+      }
     }
   }
-  return changed
+  return { changed, truncated: false }
 }
 
 function redactFormUrlEncoded(raw: string): { text: string; changed: boolean } {
@@ -142,9 +172,22 @@ export function redactStructuredBody(raw: string, contentType?: string): { text:
   if (isJsonStart) {
     try {
       const parsed = JSON.parse(raw)
-      return redactJsonInPlace(parsed)
-        ? { text: JSON.stringify(parsed), changed: true }
-        : { text: raw, changed: false }
+      const result = redactJsonInPlace(parsed)
+      if (result.truncated) return redactMalformedJsonText(raw)
+      if (!result.changed) return { text: raw, changed: false }
+      // 含 > MAX_SAFE_INTEGER 整数字面量时优先走文本脱敏并复解析验净，避免 JSON.stringify 改坏 64 位 ID。
+      if (hasUnsafeJsonIntegerLiteral(raw)) {
+        const fallback = redactMalformedJsonText(raw)
+        if (fallback.changed) {
+          try {
+            const verify = JSON.parse(fallback.text)
+            const check = redactJsonInPlace(verify)
+            if (!check.truncated && !check.changed) return fallback
+          } catch {
+          }
+        }
+      }
+      return { text: JSON.stringify(parsed), changed: true }
     } catch {
       return redactMalformedJsonText(raw)
     }

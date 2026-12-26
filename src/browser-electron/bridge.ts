@@ -537,6 +537,7 @@ export class ElectronWindowBridge implements TabHostChannel {
         ...(request.maxBytes !== undefined ? { maxBytes: request.maxBytes } : {}),
         ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
         ...(request.method !== undefined ? { method: request.method } : {}),
+        ...(request.cache !== undefined ? { cache: request.cache } : {}),
         ...(request.egress !== undefined ? { egress: request.egress } : {}),
       })
     } catch (error) {

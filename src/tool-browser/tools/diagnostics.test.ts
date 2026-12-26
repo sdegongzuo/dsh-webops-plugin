@@ -5,7 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import { expect, it } from 'vitest'
-import { registerExecute } from './diagnostics.ts'
+import { registerDebug, registerExecute } from './diagnostics.ts'
 import { expandCompactTables } from './execute-compact.ts'
 
 const SESSION_ID = 's1'
@@ -592,4 +592,26 @@ it('mode=script 折叠路径下 PDF base64 不泄漏进预览，且 ops.state.ge
     ) as unknown as ExecuteView
     expect(second.value).toEqual({ len: 3500, status: 'ok' })
   } finally { fixture.release() }
+})
+
+it('network_body 截断提示指引使用 webpage_execute(mode="script") 的 ops.network.getBody(request_id, { saveAs })（Step 0.5 #09）', () => {
+  let debugTool!: ToolDefinition
+  registerDebug(
+    {
+      browser: {},
+      tools: { register(definition: ToolDefinition) { debugTool = definition } },
+    } as unknown as Context,
+    { network: true, console: true },
+  )
+  const text = renderOutputText(debugTool, {
+    session_id: SESSION_ID,
+    action: 'network_body',
+    requests: [],
+    request_id: 'req-big',
+    body: 'x'.repeat(100) + '\n…[truncated 5000 chars]',
+    base64_encoded: false,
+    truncated: true,
+  })
+  expect(text).toContain('webpage_execute(mode="script")')
+  expect(text).toContain('ops.network.getBody(request_id, { saveAs })')
 })

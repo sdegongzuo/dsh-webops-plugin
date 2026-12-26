@@ -401,7 +401,8 @@ function formatNetworkBody(value: NetworkOutput): string {
   if (value.truncated === true && value.base64_encoded !== true) {
     notes.push(
       `The body was truncated to fit the size budget (${String(NETWORK_MAX_BODY_CHARS)} chars); the rest is not retrievable through this `
-      + 'tool.',
+      + 'tool. To save the full text body (up to 14 MB), use webpage_execute(mode="script") with '
+      + 'ops.network.getBody(request_id, { saveAs }).',
     )
   }
   const detailLines: string[] = []
@@ -941,6 +942,12 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
     const entry = results.lookup({ sessionId, ownerId, leaseGeneration }, resultId)
     return { text: entry.text }
   })
+  const sessionlessArtifactIds = new Set<string>()
+  const sessionlessArtifactId = (ownerId: string) => {
+    const id = SESSIONLESS_SCOPE_ID + ':' + ownerId
+    sessionlessArtifactIds.add(id)
+    return id
+  }
   const release = (sessionId: string) => {
     results.deleteSession(sessionId)
     artifacts.release(sessionId)
@@ -949,6 +956,10 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
   const stopWatch = ctx.browser.onLeaseEnd?.(release) ?? ctx.browser.onLeaseRelease((_providerId, sessionId) => release(sessionId))
   ctx.effect(function* () {
     yield stopWatch
+    yield () => {
+      for (const id of sessionlessArtifactIds) artifacts.release(id)
+      sessionlessArtifactIds.clear()
+    }
   }, 'webpage-execute.result-lease-watch()')
   ctx.tools.register(defineTool({
     name: 'webpage_execute',
@@ -1021,7 +1032,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
           try {
             const run = await scripts.run(anchorSessionId, caller, args.code!, args.timeout_ms ?? 30000, maxOps, audit, exec.signal,
               (exec as typeof exec & { onProgress?: (progress: { checkpoint?: unknown }) => void }).onProgress,
-              sessionless ? { allowedOps: SESSIONLESS_SCRIPT_OPS, artifactSessionId: SESSIONLESS_SCOPE_ID + ':' + caller.ownerId } : undefined)
+              sessionless ? { allowedOps: SESSIONLESS_SCRIPT_OPS, artifactSessionId: sessionlessArtifactId(caller.ownerId) } : undefined)
               .catch(error => {
                 const card = teach(caller.ownerId, true)
                 if (card && error instanceof BrowserError) error.message += '\n' + card
@@ -1040,7 +1051,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             }
             if (run.text === undefined) return { ...base, result_state: 'no_return_value' }
             const value = JSON.parse(run.text) as SerializableJson
-            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionless ? SESSIONLESS_SCOPE_ID + ':' + caller.ownerId : anchorSessionId, args.export_as, value) }
+            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(sessionless ? sessionlessArtifactId(caller.ownerId) : anchorSessionId, args.export_as, value) }
             if (run.text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec)
             const queryBudget = executeInlineBudget(exec, 250)
@@ -1074,7 +1085,7 @@ export function registerExecute(ctx: Context, cache: SnapshotCache, config: Conf
             results.lookup({ ...scope, leaseGeneration: current }, args.result_id)
             const value = JSON.parse(text) as SerializableJson
             const base = entry.metadata
-            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(isSessionlessScope ? SESSIONLESS_SCOPE_ID + ':' + caller.ownerId : sessionId, args.export_as, value) }
+            if (args.export_as) return { ...base, has_value: false, artifact: artifacts.save(isSessionlessScope ? sessionlessArtifactId(caller.ownerId) : sessionId, args.export_as, value) }
             if (text.length > EXECUTE_RESULT_MAX_CHARS) throw tooLarge()
             const inlineBudget = executeInlineBudget(exec, 250)
             const queryBudget = executeInlineBudget(exec, 250)

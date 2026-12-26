@@ -1,7 +1,7 @@
 const { humanBlocksCommand, pickBlocksCommand } = require('./command-guard.cjs')
 const { describePick } = require('./diagnose-probe.cjs')
 const { resolveEgress } = require('./egress-proxy.cjs')
-const { fetchElectronResource, validateFetchHeaders } = require('./l0-fetch.cjs')
+const { fetchElectronResource, validateFetchHeaders, validateFetchCache } = require('./l0-fetch.cjs')
 const { WRITE_BG_READ } = require('./window-input-queue.cjs')
 
 function clampFetchLimit(value, fallback, max) {
@@ -341,8 +341,10 @@ function createHostCommandHandler(deps) {
         }
         const urls = Array.isArray(command.urls) ? command.urls.filter(url => typeof url === 'string') : []
         let headers
+        let cache
         try {
           headers = validateFetchHeaders(command.headers)
+          cache = validateFetchCache(command.cache)
         } catch (error) {
           send({
             type: 'fetched',
@@ -362,6 +364,7 @@ function createHostCommandHandler(deps) {
           url,
           headers,
           method: command.method,
+          ...(cache !== undefined ? { cache } : {}),
           maxBytes,
           signal: controller.signal,
           egressConfig,

@@ -10,7 +10,7 @@ import type { ExecuteArtifacts } from '../tools/execute-artifacts.ts'
 import { compileFailure, createExecuteMarker, unwrapExecuteEnvelope, wrapExecuteFunctionBody } from '../tools/execute-script.ts'
 import type { Config } from '../config.ts'
 import { validateTargetUrl } from '../../browser-cdp/url-policy.ts'
-import { validateFetchUrls } from '../../browser/fetch-types.ts'
+import { validateFetchCache, validateFetchUrls } from '../../browser/fetch-types.ts'
 import { EXECUTE_RESULT_MAX_CHARS } from '../../browser/execute-limits.ts'
 import type { BrowserFetchResult } from '../../browser/types.ts'
 import type { ExecuteAudit } from './audit.ts'
@@ -787,6 +787,7 @@ export class ScriptSessions {
           if (rawEgress !== undefined && (typeof rawEgress !== 'string' || rawEgress.trim() === ''))
             return invalid('ops.fetch egress must be a non-empty string')
           const egress = typeof rawEgress === 'string' ? rawEgress.trim() : undefined
+          const cache = validateFetchCache(opts['cache'])
           const positive = (name: string): number | undefined => {
             const value = opts[name]
             if (value === undefined) return undefined
@@ -814,6 +815,7 @@ export class ScriptSessions {
             ...(timeoutMs !== undefined ? { timeoutMs } : {}),
             ...(concurrency !== undefined ? { concurrency } : {}),
             ...(transport !== undefined ? { transport: transport as 'auto' | 'fetch' | 'tab' } : {}),
+            ...(cache !== undefined ? { cache } : {}),
             ...(egress !== undefined ? { egress } : {}),
             ...(readySelector !== undefined ? { readySelector } : {}),
             ...(readyText !== undefined ? { readyText } : {}),

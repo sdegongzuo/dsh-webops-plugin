@@ -44,4 +44,12 @@ describe('network evidence', () => {
     expect(parseActionRef(formatActionRef('t1', 2, 4))).toEqual({ sessionId: 't1', document: 2, seq: 4 })
     expect(parseActionRef('net:t1:nope')).toBeUndefined()
   })
+
+  it('method 匹配大小写不敏感（Step 0.5 #09）', () => {
+    const post = entry({ requestId: 'p1', url: 'http://lab/api/save', seq: 2, method: 'POST', status: 200 })
+    const match = explainNetworkMatch([post], { ...base, url: '/api/save', method: 'post' })
+    expect(match).toMatchObject({ status: 'finished', requestId: 'p1', httpStatus: 200 })
+    const miss = explainNetworkMatch([post], { ...base, url: '/api/save', method: 'GET' })
+    expect(miss.status).toBe('none')
+  })
 })

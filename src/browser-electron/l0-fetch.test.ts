@@ -1,8 +1,9 @@
 import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 
-const { fetchElectronResource, validateFetchHeaders } = createRequire(import.meta.url)('./l0-fetch.cjs') as {
+const { fetchElectronResource, validateFetchHeaders, validateFetchCache } = createRequire(import.meta.url)('./l0-fetch.cjs') as {
   validateFetchHeaders: (headers: unknown) => Record<string, string>
+  validateFetchCache?: (cache: unknown) => string | undefined
   fetchElectronResource: (options: Record<string, unknown>) => Promise<Record<string, unknown>>
 }
 
@@ -129,5 +130,53 @@ describe('Electron L0 fetch（流式上限、header 黑名单与逐跳重定向�
     })
     expect(out).toMatchObject({ ok: true, status: 200, finalUrl: 'https://a.test/final', text: '{"reached":"final"}' })
     expect(hops).toEqual(['manual:https://a.test/redirect/2', 'manual:https://a.test/redirect/1'])
+  })
+
+  it('仅显式传入合法 cache 时透传给 session.fetch，并保留 cache-control/vary/content-language（Step 0.5 #13）', async () => {
+    expect(validateFetchCache?.(undefined)).toBeUndefined()
+    expect(validateFetchCache?.('default')).toBe('default')
+    expect(validateFetchCache?.('no-store')).toBe('no-store')
+    expect(validateFetchCache?.('reload')).toBe('reload')
+    expect(() => validateFetchCache?.('force-cache')).toThrowError(expect.objectContaining({ code: 'BROWSER_INVALID_PARAMS' }))
+
+    const capturedInits: Record<string, unknown>[] = []
+    const ensureSession = vi.fn(async () => ({
+      fetch: async (_url: string, init: Record<string, unknown>) => {
+        capturedInits.push(init)
+        return new Response('hello', {
+          status: 200,
+          headers: {
+            'content-type': 'text/plain',
+            'cache-control': 'no-cache',
+            vary: 'Origin',
+            'content-language': 'en-US',
+            'set-cookie': 'sid=secret',
+          },
+        })
+      },
+    }))
+    const base = {
+      url: 'https://a.test/item', headers: {}, method: 'GET', maxBytes: 10000,
+      signal: new AbortController().signal, egressConfig: {},
+      resolveEgressFn: () => ({ name: 'direct', mode: 'direct' }),
+      egressManager: { ensureSession },
+    }
+    const rDefault = await fetchElectronResource(base)
+    const rNoStore = await fetchElectronResource({ ...base, cache: 'no-store' })
+    const rReload = await fetchElectronResource({ ...base, cache: 'reload' })
+    const rBad = await fetchElectronResource({ ...base, cache: 'invalid' })
+
+    expect('cache' in capturedInits[0]!).toBe(false)
+    expect(capturedInits[1]!['cache']).toBe('no-store')
+    expect(capturedInits[2]!['cache']).toBe('reload')
+    expect(rBad).toMatchObject({ ok: false, errorCode: 'BROWSER_INVALID_PARAMS' })
+    expect(rDefault.headers).toEqual({
+      'content-type': 'text/plain',
+      'cache-control': 'no-cache',
+      vary: 'Origin',
+      'content-language': 'en-US',
+    })
+    expect(rNoStore.ok).toBe(true)
+    expect(rReload.ok).toBe(true)
   })
 })

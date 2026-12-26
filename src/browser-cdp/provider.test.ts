@@ -738,8 +738,64 @@ describe('CdpBrowserProvider', () => {
     expect(page).toMatchObject({ url, ok: false, status: 403, text: '跨源中文🙂', bytes: 22, truncated: true })
     expect(page?.headers).toEqual({ 'content-type': 'text/plain; charset=utf-8' })
     expect(chrome.calls.find(c => c.method === 'Network.loadNetworkResource')?.params)
-      .toMatchObject({ url, options: { includeCredentials: true } })
+      .toMatchObject({ url, options: { disableCache: false, includeCredentials: true } })
     expect(chrome.calls.filter(c => c.method === 'IO.close')).toHaveLength(1)
+  })
+
+  it('L0 按 cache 参数设置 disableCache 并保留 cache-control/vary/content-language（Step 0.5 #13）', async () => {
+    const session = await provider.open({})
+    const url = 'https://example.org/cached'
+    await provider.fetchL0({ sessionId: session.id, urls: [url], maxBytes: 16, cache: 'no-store' })
+    const noStoreCall = chrome.calls.filter(c => c.method === 'Network.loadNetworkResource').at(-1)
+    expect(noStoreCall?.params).toMatchObject({ url, options: { disableCache: true, includeCredentials: true } })
+
+    await provider.fetchL0({ sessionId: session.id, urls: [url], maxBytes: 16, cache: 'reload' })
+    const reloadCall = chrome.calls.filter(c => c.method === 'Network.loadNetworkResource').at(-1)
+    expect(reloadCall?.params).toMatchObject({ url, options: { disableCache: true, includeCredentials: true } })
+
+    await provider.fetchL0({ sessionId: session.id, urls: [url], maxBytes: 16, cache: 'default' })
+    const defaultCall = chrome.calls.filter(c => c.method === 'Network.loadNetworkResource').at(-1)
+    expect(defaultCall?.params).toMatchObject({ url, options: { disableCache: false, includeCredentials: true } })
+
+    const transport = chrome.transport()
+    const origConnect = transport.connect.bind(transport)
+    const customProvider = new CdpBrowserProvider({ navigationTimeoutMs: 200 }, {
+      ...transport,
+      connect: async (wsUrl: string) => {
+        const conn = await origConnect(wsUrl)
+        const orig = conn.send.bind(conn)
+        conn.send = (async (method: string, params?: Record<string, unknown>, options?: unknown) => {
+          if (method === 'Network.loadNetworkResource') {
+            return {
+              resource: {
+                success: true,
+                httpStatusCode: 200,
+                headers: {
+                  'Content-Type': 'text/plain',
+                  'Cache-Control': 'max-age=60',
+                  Vary: 'Accept-Encoding',
+                  'Content-Language': 'zh-CN',
+                  'Set-Cookie': 'secret=1',
+                },
+                stream: 's-hdr',
+              },
+            }
+          }
+          if (method === 'IO.read') return { data: 'ok', base64Encoded: false, eof: true }
+          if (method === 'IO.close') return {}
+          return orig(method, params, options as never)
+        }) as typeof conn.send
+        return conn
+      },
+    })
+    const s2 = await customProvider.open({})
+    const [hdrPage] = await customProvider.fetchL0({ sessionId: s2.id, urls: [url], maxBytes: 64 })
+    expect(hdrPage?.headers).toEqual({
+      'content-type': 'text/plain',
+      'cache-control': 'max-age=60',
+      vary: 'Accept-Encoding',
+      'content-language': 'zh-CN',
+    })
   })
 
   it('L0 流式读取在 bytes > maxBytes 后立即停止 IO.read 并关闭流，保留精确前 maxBytes 字节', async () => {

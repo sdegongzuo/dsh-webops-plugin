@@ -8,7 +8,7 @@ import { TabCallQueue } from './tab-call-queue.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseFetchBody, parseSnapshotFetchBody } from './fetch-parse.ts'
 import { extractPdfText, formatPdfText, isPdfContentType } from './fetch-pdf.ts'
-import { validateFetchUrls, validateFetchHeaders, clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
+import { validateFetchUrls, validateFetchHeaders, validateFetchCache, clampFetchConcurrency, clampFetchMaxBytes, clampFetchTimeoutMs } from './fetch-types.ts'
 import { isChallengePage, isChallengeSnapshot } from './challenge.ts'
 import { observeChallenge, OriginFetchGate } from './challenge-flow.ts'
 import { classifyNavigationStatus } from './navigation.ts'
@@ -1169,7 +1169,7 @@ export class BrowserRuntime extends Service {
         ? { ...request, egress: effectiveEgress }
         : request
       const urls = validateFetchUrls(request.urls)
-      validateFetchHeaders(request.headers)
+      validateFetchHeaders(request.headers); validateFetchCache(request.cache)
       const requiresL0 = !!Object.keys(request.headers ?? {}).length || request.method === 'HEAD'
       const maxBytes = clampFetchMaxBytes(request.maxBytes)
       const timeoutMs = clampFetchTimeoutMs(request.timeoutMs)

@@ -37,12 +37,25 @@ export interface BrowserFetchPdfInfo {
   readonly reason?: string
 }
 
+export type FetchCacheMode = 'default' | 'no-store' | 'reload'
+const VALID_FETCH_CACHE_MODES = new Set<string>(['default', 'no-store', 'reload'])
+
+export function validateFetchCache(cache: unknown): FetchCacheMode | undefined {
+  if (cache === undefined) return undefined
+  if (typeof cache !== 'string' || !VALID_FETCH_CACHE_MODES.has(cache)) {
+    throw new BrowserError('ops.fetch cache 仅支持 default、no-store 或 reload。', 'BROWSER_INVALID_PARAMS',
+      { dispatchState: 'not_dispatched', actionSent: 'false', retry: 'never' })
+  }
+  return cache as FetchCacheMode
+}
+
 export interface FetchResourcesRequest {
   readonly urls: readonly string[]
   readonly headers?: Readonly<Record<string, string>>
   readonly maxBytes?: number
   readonly timeoutMs?: number
   readonly method?: 'GET' | 'HEAD'
+  readonly cache?: FetchCacheMode
   readonly egress?: string
 }
 
