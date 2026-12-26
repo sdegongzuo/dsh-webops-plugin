@@ -46,6 +46,80 @@ const UNSAFE_INT_CANDIDATE_RE = /(?:^|[\s,{[:])(-?\d{16,})(?=$|[\s,}\]])/g
 const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER)
 const MIN_SAFE_BIG = BigInt(Number.MIN_SAFE_INTEGER)
 const ALREADY_REDACTED_RE = /^(?:(?:Bearer|Basic|Digest) )?\[REDACTED\]$/i
+const TEXT_REDACT_HINT_RE = /password|passwd|pwd|secret|token|api[-_.[\]]*key|authorization|cookie|credential|private[-_.[\]]*key|bearer|basic|digest/i
+const AUTH_HEADER_SCHEME_RE = /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|digest)\s+)(?:(?:[A-Za-z0-9_.-]+\s*=\s*(?:"[^"]*"|[^\s,]+)(?:,\s*)?)+|[^\s"',;)}<>]+)/gi
+const DIGEST_CREDS_RE = /\b(Digest\s+)(?:[A-Za-z0-9_.-]+\s*=\s*(?:"[^"]*"|[^\s,]+)(?:,\s*)?)+/gi
+const STANDALONE_SCHEME_RE = /\b([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])(\s+)([^\s"',;)}<>]+)/g
+const KV_SECRET_RE = /(?<![A-Za-z0-9_"'])((?:'[^'\\]{1,128}'|[A-Za-z][A-Za-z0-9_.\[\]-]{0,63}))(\s*[=:]\s*)(?!(?:Bearer|Basic|Digest)\s+\[REDACTED\])(?!['"]\s*\+)('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s,;&)}'"<>]+)/gi
+const URL_PARAM_SECRET_RE = /([?&#]|&amp;)([A-Za-z][A-Za-z0-9_.-]{0,63})=([^\s"'&;#<>)}]+)/gi
+const JS_CONCAT_KV_RE = /([?&;'"\s]|^)([A-Za-z][A-Za-z0-9_.\[\]-]{0,63})(\s*=\s*)(['"])(\s*\+\s*)(['"])((?:\\.|(?!\6).)+)\6/gi
+const JS_CONCAT_SCHEME_RE = /(\b(?:Bearer|Basic)\s+)(['"])(\s*\+\s*)(['"])((?:\\.|(?!\4).)+)\4/gi
+const HTML_INPUT_TAG_RE = /<input\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi
+const HTML_TYPE_PASSWORD_RE = /(?:^|\s)type\s*=\s*(?:"password"|'password'|password(?=[\s/>]|$))/i
+const HTML_VALUE_ATTR_RE = /((?:^|\s)value\s*=\s*)("([^"]*)"|'([^']*)'|([^\s/>]+))/i
+
+// 供 console 与非 JSON/form 响应体复用：不误伤 "bad token format" / "Bearer format docs"，保留引号与非敏感业务键。
+export function redactTextSecrets(text: string): string {
+  if (text.length === 0 || !TEXT_REDACT_HINT_RE.test(text)) return text
+  const afterAuth = text
+    .replace(AUTH_HEADER_SCHEME_RE, '$1[REDACTED]')
+    .replace(DIGEST_CREDS_RE, '$1[REDACTED]')
+    .replace(JS_CONCAT_SCHEME_RE, (match, prefix: string, q1: string, plus: string, q2: string, value: string) => (
+      value === '[REDACTED]' ? match : `${prefix}${q1}${plus}${q2}[REDACTED]${q2}`
+    ))
+    .replace(STANDALONE_SCHEME_RE, (match, scheme: string, sep: string, value: string) => {
+      if (value === '[REDACTED]') return match
+      const isBasic = scheme.toLowerCase() === 'basic'
+      const looksLikeSecret = /[0-9._~+/=-]/.test(value)
+        || (isBasic ? value.length >= 8 && /[a-z].*[A-Z]/.test(value) : value.length >= 16)
+      return looksLikeSecret ? `${scheme}${sep}[REDACTED]` : match
+    })
+  const afterJson = redactMalformedJsonText(afterAuth).text
+  const afterConcat = afterJson.replace(
+    JS_CONCAT_KV_RE,
+    (match, lead: string, key: string, eq: string, q1: string, plus: string, q2: string, value: string) => {
+      if (!isSensitiveFieldKey(key) || value === '[REDACTED]') return match
+      return `${lead}${key}${eq}${q1}${plus}${q2}[REDACTED]${q2}`
+    },
+  )
+  // 先独立扫 URL query/hash 参数，避免外层属性（如 href="...?token=..."）被 KV_SECRET_RE 整体消费跳过。
+  const afterUrlParams = afterConcat.replace(
+    URL_PARAM_SECRET_RE,
+    (match, sep: string, key: string, value: string) => {
+      if (!isSensitiveFieldKey(key) || value === '[REDACTED]' || value === '%5Bredacted%5D') return match
+      return `${sep}${key}=[REDACTED]`
+    },
+  )
+  return afterUrlParams.replace(KV_SECRET_RE, (match, rawKey: string, sep: string, rawValue: string) => {
+    const key = rawKey.startsWith("'") && rawKey.endsWith("'") ? rawKey.slice(1, -1) : rawKey
+    if (!isSensitiveFieldKey(key)) return match
+    const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+    const inner = quote ? rawValue.slice(1, -1) : rawValue
+    if (ALREADY_REDACTED_RE.test(inner)) return match
+    return `${rawKey}${sep}${quote}[REDACTED]${quote}`
+  })
+}
+
+function redactHtmlPasswordInputs(raw: string): string {
+  return raw.replace(HTML_INPUT_TAG_RE, (tag, attrs: string) => {
+    if (!HTML_TYPE_PASSWORD_RE.test(attrs)) return tag
+    const replaced = attrs.replace(HTML_VALUE_ATTR_RE, (m, prefix: string, rawVal: string, dq?: string, sq?: string, bare?: string) => {
+      const inner = dq ?? sq ?? bare ?? ''
+      if (inner === '[REDACTED]') return m
+      const quote = rawVal[0] === '"' || rawVal[0] === "'" ? rawVal[0] : '"'
+      return `${prefix}${quote}[REDACTED]${quote}`
+    })
+    return replaced === attrs ? tag : `<input${replaced}>`
+  })
+}
+
+function redactTextOrHtmlBody(raw: string, ct: string): { text: string; changed: boolean } {
+  if (!TEXT_REDACT_HINT_RE.test(raw)) return { text: raw, changed: false }
+  const isHtmlLike = ct.includes('html') || ct.includes('xml') || /<input\b/i.test(raw)
+  const step1 = isHtmlLike ? redactHtmlPasswordInputs(raw) : raw
+  const step2 = redactTextSecrets(step1)
+  return step2 === raw ? { text: raw, changed: false } : { text: step2, changed: true }
+}
 
 function normalizeKeyForRedaction(key: string): string {
   return key
@@ -165,9 +239,11 @@ export function redactStructuredBody(raw: string, contentType?: string): { text:
   const isJsonContent = ct.includes('json')
   const isFormContent = ct.includes('application/x-www-form-urlencoded')
   const isFormCandidate = isFormContent || (ct.length === 0 && raw.includes('='))
-  if (!isJsonStart && !isJsonContent && !isFormCandidate) return { text: raw, changed: false }
+  if (!isJsonStart && !isJsonContent && !isFormCandidate) return redactTextOrHtmlBody(raw, ct)
   if (!MAYBE_SENSITIVE_KEY_HINT_RE.test(raw) && !((isJsonStart || isJsonContent) && raw.includes('\\u'))) {
-    return { text: raw, changed: false }
+    return TEXT_REDACT_HINT_RE.test(raw) && !isJsonStart && !isJsonContent
+      ? redactTextOrHtmlBody(raw, ct)
+      : { text: raw, changed: false }
   }
   if (isJsonStart) {
     try {
@@ -198,7 +274,7 @@ export function redactStructuredBody(raw: string, contentType?: string): { text:
   if (isFormContent || FORM_URLENCODED_HEURISTIC_RE.test(raw.trim())) {
     return redactFormUrlEncoded(raw)
   }
-  return { text: raw, changed: false }
+  return redactTextOrHtmlBody(raw, ct)
 }
 
 export function formatResponseHeadersSummary(headers: Readonly<Record<string, string>> | undefined, maxChars = 600): string {

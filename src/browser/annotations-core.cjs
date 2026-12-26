@@ -484,6 +484,7 @@ module.exports = {
   MAX_TITLE_CHARS,
   MAX_ANNOTATION_IMAGE_CHARS,
   MAX_ANNOTATION_AX_CHARS,
+  SENSITIVE_QUERY_KEYS,
   clampSingleLine,
   redactUrl,
   redactText,

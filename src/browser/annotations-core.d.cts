@@ -93,6 +93,7 @@ export const MAX_SELECTOR_CHARS: number
 export const MAX_TITLE_CHARS: number
 export const MAX_ANNOTATION_IMAGE_CHARS: number
 export const MAX_ANNOTATION_AX_CHARS: number
+export const SENSITIVE_QUERY_KEYS: ReadonlySet<string>
 export function clampSingleLine(value: unknown, limit: number): string
 export function redactUrl(rawUrl: unknown): string
 export function redactText(value: unknown, limit?: number): string

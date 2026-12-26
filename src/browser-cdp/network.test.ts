@@ -696,4 +696,57 @@ describe('NetworkCollector response.body redaction (Step 0.5 #16)', () => {
     expect(deepResult.body).toContain('"orderId":9007199254740993')
     expect(deepResult.body).toContain('"token":"[REDACTED]"')
   })
+
+  it('redacts HTML password inputs, query links, inline script secrets, and plain text while preserving quotes and non-sensitive values', async () => {
+    const html = [
+      '<!doctype html><meta charset="utf-8">',
+      '<p>公开字段：hello_public_ok</p>',
+      '<input type="text" value="hello_public_ok">',
+      `<input type="password" value="${marker}">`,
+      `<input value='${marker}' type='password'>`,
+      `<input type=password value=${marker}>`,
+      `<a href="/secret/api?token=${marker}&page_token=pg_next_7">接口链接</a>`,
+      `<a href="/secret/api?token=${marker}">末尾token</a>`,
+      `<a href="/secret/api?api_key=${marker}&amp;page_token=pg_next_7">实体分隔</a>`,
+      '<script>',
+      `  console.log('debug token=' + "${marker}");`,
+      `  console.error('Bearer ' + "${marker}");`,
+      `  const r = await fetch('/secret/api?token=' + "${marker}" + '&page_token=pg_next_7');`,
+      `  const auth = "Bearer ${marker}";`,
+      `  const apiToken = "${marker}";`,
+      `  console.log("bad token format", "Bearer format docs");`,
+      '</script>',
+    ].join('\n')
+
+    const res = await fetchBody(html, { mimeType: 'text/html;charset=utf-8' })
+    expect(res.body).not.toContain(marker)
+    expect(res.body).not.toContain(marker.slice(0, 8))
+    expect(res.body).toContain('hello_public_ok')
+    expect(res.body).toContain('<input type="text" value="hello_public_ok">')
+    expect(res.body).toContain('<input type="password" value="[REDACTED]">')
+    expect(res.body).toContain("<input value='[REDACTED]' type='password'>")
+    expect(res.body).toContain('<input type=password value="[REDACTED]">')
+    expect(res.body).toContain('<a href="/secret/api?token=[REDACTED]&page_token=pg_next_7">')
+    expect(res.body).toContain('<a href="/secret/api?token=[REDACTED]">')
+    expect(res.body).toContain('<a href="/secret/api?api_key=[REDACTED]&amp;page_token=pg_next_7">')
+    expect(res.body).toContain('bad token format')
+    expect(res.body).toContain('Bearer format docs')
+
+    const safeHtml = '<!doctype html><main><h1>Normal Page</h1><p>hello_public_ok</p></main>'
+    const safeRes = await fetchBody(safeHtml, { mimeType: 'text/html' })
+    expect(safeRes.body).toBe(safeHtml)
+
+    const boundaryPad = 'x'.repeat(NETWORK_MAX_BODY_CHARS - 8)
+    const longHtml = `<p>${boundaryPad}</p><input type="password" value="${marker}">`
+    const longRes = await fetchBody(longHtml, { mimeType: 'text/html' })
+    expect(longRes.truncated).toBe(true)
+    expect(longRes.body).not.toContain(marker)
+    expect(longRes.body).not.toContain(marker.slice(0, 6))
+
+    const plainText = `status=ok\ntoken=${marker}\npage_token=pg_next_7\nAuthorization: Bearer ${marker}`
+    const plainRes = await fetchBody(plainText, { mimeType: 'text/plain' })
+    expect(plainRes.body).not.toContain(marker)
+    expect(plainRes.body).toContain('status=ok')
+    expect(plainRes.body).toContain('page_token=pg_next_7')
+  })
 })

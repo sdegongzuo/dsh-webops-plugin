@@ -625,4 +625,44 @@ describe('page-content 通用只读正文提取', () => {
     expect(bodyRes.outsideMainNonNoiseChars).toBeUndefined()
     expect(bodyRes.outsideMainRegions).toBeUndefined()
   })
+
+  it('对 Markdown 链接中的敏感 query/hash/userinfo 脱敏，并保留 page_token 与普通链接原样', () => {
+    const marker = 'SYNTH_abc123def456'
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('p', {}, [
+          el('a', { href: `/secret/api?token=${marker}&page_token=pg_next_7` }, ['接口链接']),
+          ' ',
+          el('a', { href: `https://user:${marker}@other.example/cb?api_key=${marker}&rev=2#/auth?access_token=${marker}&tab=1` }, ['外站链接']),
+          ' ',
+          el('a', { href: '/docs/list?page=1&page_token=pg_next_7&sort=asc' }, ['普通链接']),
+          ' ',
+          el('a', { href: `https://other.example/item?session_id=${marker}#id_token=${marker}` }, ['会话链接']),
+        ]),
+        el('iframe', { src: `https://cross.example/embed?token=${marker}&page_token=pg_next_7` }),
+      ]),
+    ])
+
+    const res = runDistill(body)
+    expect(res.text).not.toContain(marker)
+    expect(res.text).toContain('[接口链接](/secret/api?token=%5Bredacted%5D&page_token=pg_next_7)')
+    expect(res.text).toContain('[外站链接](https://user:redacted@other.example/cb?api_key=%5Bredacted%5D&rev=2#/auth?access_token=%5Bredacted%5D&tab=1)')
+    expect(res.text).toContain('[普通链接](/docs/list?page=1&page_token=pg_next_7&sort=asc)')
+    expect(res.text).toContain('[会话链接](https://other.example/item?session_id=%5Bredacted%5D#id_token=%5Bredacted%5D)')
+    expect(res.text).toContain('cross.example/embed?token=%5Bredacted%5D&page_token=pg_next_7')
+  })
+
+  it('超长页面在截断边界前完成链接脱敏，避免泄露敏感值前缀', () => {
+    const marker = 'SYNTH_998877665544'
+    const body = el('body', {}, [
+      el('main', {}, [
+        el('p', {}, ['a'.repeat(190)]),
+        el('p', {}, [el('a', { href: `/api?token=${marker}` }, ['link'])]),
+      ]),
+    ])
+    const res = runDistill(body, { maxChars: 205 })
+    expect(res.truncated).toBe(true)
+    expect(res.text).not.toContain(marker)
+    expect(res.text).not.toContain(marker.slice(0, 8))
+  })
 })

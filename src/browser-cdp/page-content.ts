@@ -1,3 +1,4 @@
+import { SENSITIVE_QUERY_KEYS } from '../browser/annotations-core.cjs'
 import { BrowserError } from '../browser/types.ts'
 
 export const DEFAULT_CONTENT_MAX_CHARS = 16_000
@@ -34,6 +35,7 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     maxChars: resolveContentMaxChars(options?.maxChars),
     maxHeadings: MAX_CONTENT_HEADINGS,
     minTextareaChars: MIN_READONLY_TEXTAREA_CHARS,
+    sensitiveQueryKeys: [...SENSITIVE_QUERY_KEYS],
   }
   return `((opts) => {
   const SKIP_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, SVG: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, TITLE: 1 };
@@ -168,23 +170,123 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return false;
   };
 
+  const SENSITIVE_QUERY_KEY_SET = new Set(Array.isArray(opts.sensitiveQueryKeys) ? opts.sensitiveQueryKeys : []);
+
+  const redactParamsInPlace = (params) => {
+    let changed = false;
+    for (const key of Array.from(params.keys())) {
+      if (SENSITIVE_QUERY_KEY_SET.has(String(key).toLowerCase())) {
+        params.set(key, '[redacted]');
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  const redactQueryStringRaw = (qs) => {
+    if (!qs) return { text: qs, changed: false };
+    let changed = false;
+    const out = qs.split('&').map((part) => {
+      if (!part) return part;
+      const eq = part.indexOf('=');
+      const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+      let decodedKey = rawKey;
+      try { decodedKey = decodeURIComponent(rawKey.replace(/\\+/g, ' ')); } catch {}
+      if (!SENSITIVE_QUERY_KEY_SET.has(decodedKey.toLowerCase())) return part;
+      changed = true;
+      return rawKey + '=%5Bredacted%5D';
+    }).join('&');
+    return { text: out, changed };
+  };
+
+  const redactParsedUrl = (parsed, isRelative, fallback) => {
+    if (!SENSITIVE_QUERY_KEY_SET.size) return fallback;
+    let changed = false;
+    if (parsed.searchParams && typeof parsed.searchParams.keys === 'function') {
+      changed = redactParamsInPlace(parsed.searchParams);
+    } else if (parsed.search && parsed.search.length > 1) {
+      const rq = redactQueryStringRaw(parsed.search.slice(1));
+      if (rq.changed) {
+        parsed.search = '?' + rq.text;
+        changed = true;
+      }
+    }
+    if (!isRelative && parsed.password) {
+      parsed.password = 'redacted';
+      changed = true;
+    }
+    if (parsed.hash && parsed.hash.indexOf('=') >= 0) {
+      const hashBody = parsed.hash.slice(1);
+      const qIndex = hashBody.indexOf('?');
+      if (qIndex >= 0) {
+        const hashPath = hashBody.slice(0, qIndex);
+        const rawHashQuery = hashBody.slice(qIndex + 1);
+        if (typeof URLSearchParams === 'function') {
+          const hp = new URLSearchParams(rawHashQuery);
+          if (redactParamsInPlace(hp)) {
+            parsed.hash = '#' + hashPath + '?' + hp.toString();
+            changed = true;
+          }
+        } else {
+          const rq = redactQueryStringRaw(rawHashQuery);
+          if (rq.changed) {
+            parsed.hash = '#' + hashPath + '?' + rq.text;
+            changed = true;
+          }
+        }
+      } else if (typeof URLSearchParams === 'function') {
+        const hp = new URLSearchParams(hashBody);
+        if (redactParamsInPlace(hp)) {
+          parsed.hash = '#' + hp.toString();
+          changed = true;
+        }
+      } else {
+        const rq = redactQueryStringRaw(hashBody);
+        if (rq.changed) {
+          parsed.hash = '#' + rq.text;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) return fallback;
+    return isRelative ? parsed.pathname + parsed.search + parsed.hash : parsed.toString();
+  };
+
+  const redactRelativeHref = (relHref) => {
+    if (!SENSITIVE_QUERY_KEY_SET.size) return relHref;
+    if (relHref.indexOf('?') < 0 && relHref.indexOf('#') < 0) return relHref;
+    try {
+      const parsed = new URL(relHref, 'http://localhost.invalid');
+      return redactParsedUrl(parsed, true, relHref);
+    } catch {
+      return relHref;
+    }
+  };
+
   const resolveHref = (rawHref, ctxHref, ctxOrigin) => {
     if (!rawHref) return null;
     const trimmed = String(rawHref).trim();
     if (!trimmed || trimmed.startsWith('#') || /^javascript:/i.test(trimmed)) return null;
     if (trimmed.startsWith('/')) {
       const origin = ctxOrigin !== undefined ? ctxOrigin : baseOrigin;
-      if (origin && baseOrigin && origin !== baseOrigin) return origin + trimmed;
-      return trimmed;
+      if (origin && baseOrigin && origin !== baseOrigin) {
+        try {
+          const parsed = new URL(origin + trimmed);
+          return redactParsedUrl(parsed, false, origin + trimmed);
+        } catch {
+          return origin + redactRelativeHref(trimmed);
+        }
+      }
+      return redactRelativeHref(trimmed);
     }
     try {
       const refHref = ctxHref !== undefined ? ctxHref : baseHref;
       const parsed = refHref ? new URL(trimmed, refHref) : new URL(trimmed);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
       if (baseOrigin && parsed.origin === baseOrigin) {
-        return parsed.pathname + parsed.search + parsed.hash;
+        return redactParsedUrl(parsed, true, parsed.pathname + parsed.search + parsed.hash);
       }
-      return parsed.href;
+      return redactParsedUrl(parsed, false, parsed.href);
     } catch {
       return null;
     }
@@ -697,7 +799,8 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
         return;
       }
       if (nonBlankSrc && (/^https?:/i.test(nonBlankSrc) || nonBlankSrc.startsWith('/'))) {
-        pushLine('[cross-origin iframe: ' + nonBlankSrc + ']');
+        const safeSrc = resolveHref(nonBlankSrc, fctx.href, fctx.origin) || nonBlankSrc;
+        pushLine('[cross-origin iframe: ' + safeSrc + ']');
       }
       return;
     }
