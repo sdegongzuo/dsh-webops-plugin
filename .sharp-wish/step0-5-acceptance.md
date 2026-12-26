@@ -42,6 +42,7 @@
 ```powershell
 $env:WEBOPS_S0_EFFORT='medium'
 node --test scripts/step0.test.mjs scripts/step05.test.mjs
+node --import tsx scripts/step05-run.mjs --electron all
 node --import tsx scripts/step05-run.mjs all
 node scripts/step05-desktop.mjs $instance
 node scripts/step0-run.mjs fixed $instance all aa
@@ -53,6 +54,7 @@ node scripts/step05-review.mjs $aa $diff $route
 node scripts/check-upgrade-baseline.mjs $fixed $aa
 ```
 
+- `--electron` 直连 Electron，复用仓库 E2E 启动器，从 DSH_PORTABLE_TEST_DIR 取测试包程序，在同级 webops-e2e 下新建隔离数据目录。用当前 lib 构建及工具源码执行本地页面，不经 MCP、模型或聊天框，无需 DSH_CDP_ENDPOINT。01–09、11–16 逐项核对现有运行时行为。10 和 17 在 all 中明确标为另验，单独指定时返回非零。输出 s05-electron-*.jsonl，现有探针通过只证明该行实际观察到的行为。
 - all 可换成编号列表，例如 04 05。02 和 06 共用同一对照脚本。03 另查桌面 query 结果，不能拿最后用页面脚本找回答案证明 query 正常。10 以单列的 route 实验为准。上方各目录变量按实际输出填，分别指向模型 A/A、观测对照、路由对照和固定 A/A。失败、停测或证据不全允许以非零退出，保留原目录。
 - 07 使用同一真实页面的初帧和更新帧，每臂独立经济模型仅可调用两帧只读观察。要求准确返回旧号 13、新号 71、删除号 17 与新引用。传递内容只有实际 outline 和 ref/name，不能归入七工具端到端数据。10 只改变模型可见的脚本工具描述，比较实际调用和服务端命中，缺有效 A/A 时只作失效归因。
 - 09、11、13–17 的候选扩展用 `node scripts/step05-contracts.mjs 编号 观测.json` 独立判分。字段及反例见 [判分测试](../scripts/step05.test.mjs)。无文件返回未验，外部数据需另验来源和完整性。远程与密钥正例只在功能独立获准并接入后收集，不在测试中启用。

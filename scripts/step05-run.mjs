@@ -1,4 +1,4 @@
-// node --import tsx scripts/step05-run.mjs all|01..17；只跑本地探针，模型运行必须显式发起。
+// node --import tsx scripts/step05-run.mjs [--electron] all|01..17；模型运行必须显式发起。
 import {spawnSync} from 'node:child_process'
 import {appendFileSync,readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -7,17 +7,20 @@ import {createHash} from 'node:crypto'
 import {probes} from './step05-browser.mjs'
 import {fetchProbes} from './step05-fetch.mjs'
 import {contracts} from './step05-contracts.mjs'
+import {electron} from './step05-runtime.mjs'
 
 const build=JSON.parse(readFileSync('lib/build-manifest.json')).buildSha
-const files=['run','browser','fetch','diff','contracts','adapter'].map(x=>'scripts/step05-'+x+'.mjs')
+const files=['run','browser','fetch','diff','contracts','adapter','runtime','electron'].map(x=>'scripts/step05-'+x+'.mjs')
+files.push(...['ref-identity','batch-modal','upgrade-controls'].map(x=>'scripts/verify-'+x+'.mjs'))
 const hash=createHash('sha256')
 for(const file of files)hash.update(readFileSync(file))
 const suite=hash.digest('hex')
-const log=join(tmpdir(),'s05-fixed-'+Date.now()+'.jsonl')
+const log=join(tmpdir(),(electron?'s05-electron-':'s05-fixed-')+Date.now()+'.jsonl')
 const keys=Array.from({length:17},(_,i)=>String(i+1).padStart(2,'0'))
-const selected=process.argv.slice(2)
+const selected=process.argv.slice(2).filter(k=>k!=='--electron')
 if(!selected.length||selected.some(k=>!keys.includes(k)&&k!=='all'))throw Error('参数为 all 或 01 至 17')
-if(!process.env.DSH_CDP_ENDPOINT)throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
+if(!electron&&!process.env.DSH_CDP_ENDPOINT)throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
+const direct=electron?(await import('./step05-electron.mjs')).electronProbes:{}
 const commands={
   '01':['node_modules/vitest/vitest.mjs','run','src/browser/fetch-live.test.ts','src/browser/fetch-challenge.test.ts'],
   '02':['scripts/verify-upgrade-controls.mjs'],
@@ -31,9 +34,16 @@ const companion={'01':'C1','02':'A1','03':'A2','04':'B1','05':'B1','06':'B2','07
 console.log(log)
 const done=new Map()
 for(const id of selected.includes('all')?keys:selected){
-  const row={id,build,suite,modelCase:companion[id],candidateContract:contracts[id]?'须另验':undefined}
+  const row={id,build,suite,channel:electron?'electron':'local',modelCase:companion[id],candidateContract:contracts[id]?'须另验':undefined}
+  if(electron&&['10','17'].includes(id)){
+    row.status=id==='10'?'另跑模型路由对照':'另跑独立 Chrome 端点'
+    if(!selected.includes('all'))process.exitCode=1
+    appendFileSync(log,JSON.stringify(row)+'\n')
+    console.log(id,row.status)
+    continue
+  }
   try{
-    const args=commands[id]
+    const args=direct[id]?undefined:commands[id]?.concat(electron?['--electron']:[])
     if(args){
       const key=args.join(' ')
       if(!done.has(key)){
@@ -43,12 +53,16 @@ for(const id of selected.includes('all')?keys:selected){
       row.command=key
       row.details=done.get(key)
       if(row.details.status!==0)throw Error(row.details.error??'子命令失败，见原始日志')
-    }else row.details=await (probes[id]??fetchProbes[id])()
+    }else row.details=await (direct[id]??probes[id]??fetchProbes[id])()
     row.status='当前探针通过'
     if(id==='10')row.status='仅验证判分，路由须另跑'
-    if(id==='14'&&!row.details.deliveredTogether)row.status='未交付三元组'
+    if(id==='14'&&!row.details.deliveredTogether){
+      row.status='未交付三元组'
+      process.exitCode=1
+    }
   }catch(error){
     row.status='失败'
+    if(error.probeSummary)row.details=error.probeSummary
     row.reason=error.message
     process.exitCode=1
   }

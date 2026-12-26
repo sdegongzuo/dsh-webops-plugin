@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CdpBrowserProvider,validateEndpoint } from '../lib/browser-cdp/index.js'
 import annotations from '../src/browser/annotations-core.cjs'
+import {bootStep05,electron} from './step05-runtime.mjs'
 
 const endpoint=process.env.DSH_CDP_ENDPOINT
 export const surface='<main>'+Array.from({length:12},(_,i)=>
@@ -13,8 +14,10 @@ export const change=`document.querySelectorAll('button')[3].innerText="Order 71"
   document.querySelectorAll('button')[7].remove();true`
 
 export async function visit(body,inspect,handler){
-  assert.ok(endpoint,'需要独立 Chrome 的 DSH_CDP_ENDPOINT')
-  validateEndpoint(endpoint)
+  if(!electron){
+    assert.ok(endpoint,'需要独立 Chrome 的 DSH_CDP_ENDPOINT')
+    validateEndpoint(endpoint)
+  }
   const requests=[]
   const server=createServer((req,res)=>{
     res.setHeader('cache-control','no-store')
@@ -26,7 +29,8 @@ export async function visit(body,inspect,handler){
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
   const base='http://127.0.0.1:'+server.address().port
-  const provider=new CdpBrowserProvider({endpoint})
+  const desktop=electron?await bootStep05():undefined
+  const provider=desktop?.provider??new CdpBrowserProvider({endpoint})
   const tabs=async()=>(await provider.tabs({kind:'list'})).tabs.map(t=>t.sessionId).sort()
   try{
     const initial=await tabs()
@@ -35,9 +39,9 @@ export async function visit(body,inspect,handler){
     const snap=options=>provider.observe({sessionId,kind:'snapshot',...options})
     const click=ref=>provider.mutate({sessionId,kind:'click',ref})
     const navigate=path=>provider.navigate({sessionId,url:base+path})
-    try{return await inspect({provider,sessionId,base,requests,read,snap,click,navigate})}
+    try{return await inspect({provider,runtime:desktop?.runtime,sessionId,base,requests,read,snap,click,navigate})}
     finally{await provider.close(sessionId);assert.deepEqual(await tabs(),initial)}
-  }finally{await provider.dispose();server.closeAllConnections();server.close()}
+  }finally{await (desktop?.runtime??provider).dispose();server.closeAllConnections();server.close()}
 }
 
 async function until(fn){
@@ -189,7 +193,7 @@ export const probes={
         if(['snapshot','console','post','response'].includes(k))assert.ok(text.includes('public-control'),k+' 缺少对照')
       }
       console.log('16 合成标记出口计数',counts)
-      assert.ok(Object.values(counts).every(n=>n===0),'存在原文出口')
+      if(Object.values(counts).some(n=>n!==0))throw Object.assign(Error('存在原文出口'),{probeSummary:counts})
       return counts
     },(req,res)=>{
       if(req.url!=='/protected')return false

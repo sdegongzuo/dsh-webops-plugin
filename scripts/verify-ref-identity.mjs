@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { CdpBrowserProvider } from '../lib/browser-cdp/index.js'
+import { bootStep05, electron } from './step05-runtime.mjs'
 
 const endpoint = process.env.DSH_CDP_ENDPOINT
-if (!endpoint) throw Error('请指定独立 Chrome 的 DSH_CDP_ENDPOINT')
+if (!electron && !endpoint) throw Error('请指定独立 Chrome 的 DSH_CDP_ENDPOINT')
 const cases = [
   ['stable', ''],
   ['style', "b.className='primary'"],
@@ -26,7 +27,8 @@ const server = createServer((req, res) => {
 })
 server.listen(0, '127.0.0.1')
 await once(server, 'listening')
-const provider = new CdpBrowserProvider({ endpoint })
+const desktop = electron ? await bootStep05() : undefined
+const provider = desktop?.provider ?? new CdpBrowserProvider({ endpoint })
 const base = 'http://127.0.0.1:'+server.address().port
 const tabs = async () => (await provider.tabs({kind:'list'})).tabs.map(t=>t.sessionId).sort()
 const results = []
@@ -60,7 +62,7 @@ try {
   }
   assert.deepEqual(await tabs(),before)
 } finally {
-  await provider.dispose()
+  await (desktop?.runtime ?? provider).dispose()
   server.closeAllConnections()
   server.close()
 }

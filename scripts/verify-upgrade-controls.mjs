@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict'
 import { CdpBrowserProvider } from '../lib/browser-cdp/index.js'
 import { serve } from './step0-fixtures.mjs'
+import { bootStep05, electron } from './step05-runtime.mjs'
 
 const endpoint = process.env.DSH_CDP_ENDPOINT
-if (!endpoint) throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
-const provider = new CdpBrowserProvider({endpoint})
+if (!electron && !endpoint) throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
+const desktop = electron ? await bootStep05() : undefined
+const provider = desktop?.provider ?? new CdpBrowserProvider({endpoint})
 const tabs = async () => (await provider.tabs({kind:'list'})).tabs.map(t=>t.sessionId).sort()
 async function visit(id,variant,fn) {
   const site=await serve(id,variant)
@@ -58,5 +60,5 @@ try {
   }
   assert.deepEqual(await tabs(),before)
 } finally {
-  await provider.dispose()
+  await (desktop?.runtime ?? provider).dispose()
 }

@@ -1,9 +1,9 @@
 <!-- sharp-wish: ready -->
 # WebOps 升级路线图
 
-**执行入口**　按 [Step 0.5 专项准入](step0-5-acceptance.md) 的 17 项判据开发。原 [Step 0](step0-baseline.md) 的 [六场景实测](../docs/records/2026-12-26-WebOps六场景基线.md) 保留作低推理档对照。优先处理 Step 3 的引用误写和既有弹窗误判，两项分开验证。Step 1–5 是按问题分类的实验清单，编号不决定实施顺序。
+**执行入口**　按 [Step 0.5 专项准入](step0-5-acceptance.md) 的 17 项判据开发。原 [Step 0](step0-baseline.md) 的 [六场景实测](../docs/records/2026-12-26-WebOps六场景基线.md) 保留作低推理档对照。04、05 已分开修复和复验。优先追查 16 的合成标记从 Provider 到工具回执的传播范围，其次定位 12 的页文缺失。Step 1–5 按问题分类，编号不决定实施顺序。
 
-> 按 @webops-upgrade-roadmap.md 和 Step 0.5 冻结的 17 项判据，复现原版失败，按当前进度先修旧引用误写、再单独修既有弹窗误判，仅用 Codex 自带 gpt-6-luna medium 经真实 MCP 复验，每项通过后独立本地提交，再按证据推进其余问题，未经允许不调用其他模型服务。
+> 按 @webops-upgrade-roadmap.md 和 Step 0.5 冻结判据，从 16 的合成标记出口开始，保留 04、05 回归，按根因逐项复现、单独修复并用直连 Electron 和适用的真实 MCP 场景复验，每项通过后独立本地提交，模型只用 Codex 自带 gpt-6-luna medium，未经允许不调用其他模型服务。
 
 ## 目标与判据
 
@@ -27,11 +27,11 @@
 | --- | --- | --- |
 | [Step 0 回归与基线](step0-baseline.md) | 六个场景能否独立复跑、判错和归因？ | 72 次计分完成，D1 只判正确性 |
 | [Step 0.5 专项验收](step0-5-acceptance.md) | 17 项分别如何判对、判错和停止？ | [中档实测与未验边界](../docs/records/2026-12-26-WebOps专项验收.md)，C1 停测，D1 无双正确配对 |
-| [Step 1 批量采集](step1-noise-partial.md) | 哪一层丢失成功项、误判失败或多发请求？ | 固定 6/6，模型 5/6，先验路由 |
+| [Step 1 批量采集](step1-noise-partial.md) | 哪一层丢失成功项、误判失败或多发请求？ | 中档固定 6/6，模型 2/3 后停测，单改路由提示仍耗尽预算 |
 | [Step 2 正文与检索](step2-content-quality.md) | 字段从哪一层消失，为什么需要再次查询？ | A1 正文范围已复现，A2 暂缓 |
-| [Step 3 多步交互](step3-ref-diff-annotate.md) | 额外观察是定位失效、反馈不足还是操作本就需要？ | 先阻断误写，再修弹窗中止 |
+| [Step 3 多步交互](step3-ref-diff-annotate.md) | 额外观察是定位失效、反馈不足还是操作本就需要？ | 04、05 两端回归通过，B1 候选 6/6。07 差量盲测 0/3，14 批注证据缺失 |
 | [Step 4 发现、路由与 PDF](step4-map-routing-pdf.md) | 找不到入口、重复加载、无法解码分别造成多少失败？ | 已找到目标，优先核实分页读取 |
-| [Step 5 安全与恢复](step5-secrets-selfheal-watchdog.md) | 异常时是否误写、越界、泄露或丢失标签归属？ | 全程检查，问题优先处理 |
+| [Step 5 安全与恢复](step5-secrets-selfheal-watchdog.md) | 异常时是否误写、越界、泄露或丢失标签归属？ | 16 两端控制台、响应正文均回显合成标记，未证实传播到模型或历史 |
 
 ## Playwright CLI 与 browser-use 提案的取舍
 
@@ -43,7 +43,7 @@
 | Playwright CLI 语义定位 | [Step 3](step3-ref-diff-annotate.md) | 优先阻断旧引用误写。角色、名称和测试标识只用于解释候选 |
 | Playwright CLI 网络路由与响应体 | [Step 1](step1-noise-partial.md) | 已有响应体读取。大响应交付与可选请求拦截分别验证 |
 | Playwright CLI 画框批注 | [Step 3](step3-ref-diff-annotate.md) | 在已有评论和定位数据上试验同一时刻的局部截图与 AX 证据 |
-| browser-use 单轮复合编排 | [Step 1](step1-noise-partial.md)、[Step 3](step3-ref-diff-annotate.md) | 先修批处理错误中止，再比较脚本路由引导，保留写入边界 |
+| browser-use 单轮复合编排 | [Step 1](step1-noise-partial.md)、[Step 3](step3-ref-diff-annotate.md) | 保留同一弹窗内批量操作与写入边界，逐页导航问题需单独归因 |
 | browser-use 事件监测 | [Step 5](step5-secrets-selfheal-watchdog.md) | 优先识别事件发生前后的变化，确认多处重复处理再决定是否集中 |
 | browser-use 凭据隔离 | [Step 5](step5-secrets-selfheal-watchdog.md) | 先验现有出口脱敏。密钥注入独立评审，默认不启用 |
 | browser-use 远程 CDP | [Step 5](step5-secrets-selfheal-watchdog.md) | 可选独立配置，禁止自动切云或迁移本机登录态 |

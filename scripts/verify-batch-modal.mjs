@@ -6,9 +6,10 @@ import { Context } from '@deepseek-ai/cordis'
 import { BrowserRuntime } from '../src/browser/index.ts'
 import { CdpBrowserProvider } from '../src/browser-cdp/provider.ts'
 import { registerUnifiedInteract } from '../src/tool-browser/tools/unified.ts'
+import { bootStep05, electron } from './step05-runtime.mjs'
 
 const endpoint = process.env.DSH_CDP_ENDPOINT
-if (!endpoint) throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
+if (!electron && !endpoint) throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
 const server = createServer((req,res) => {
   const fields='<input aria-label="one"><input aria-label="two">'
   if(['/aria','/outside','/large','/nested'].includes(req.url)){
@@ -38,11 +39,14 @@ const server = createServer((req,res) => {
 })
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
-const ctx=new Context()
-await ctx.plugin(BrowserRuntime,{})
-const browser=ctx.browser
-const provider=new CdpBrowserProvider({endpoint})
-browser.registerProvider(provider)
+async function chrome(){
+  const ctx=new Context()
+  await ctx.plugin(BrowserRuntime,{})
+  const provider=new CdpBrowserProvider({endpoint})
+  ctx.browser.registerProvider(provider)
+  return {runtime:ctx.browser,provider}
+}
+const {runtime:browser,provider}=await (electron?bootStep05():chrome())
 let tool
 registerUnifiedInteract({browser,tools:{register(def){tool=def}},effect(){}},new Map(),{
   click:true,fill:true,hover:true,drag:true,press:true,wait:true,scroll:true,
@@ -78,7 +82,7 @@ try {
   assert.deepEqual(await tabs(),before)
 } finally {
   browser.releaseCaller(caller)
-  await provider.dispose()
+  await browser.dispose()
   server.closeAllConnections()
   server.close()
 }

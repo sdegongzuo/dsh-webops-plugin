@@ -7,12 +7,16 @@ import {visit} from './step05-browser.mjs'
 
 async function fixture(run){
   const pdf=makePdf(),state={version:1}
-  return visit('Control',async({base,requests:log})=>{
-    const ctx=new Context()
-    await ctx.plugin(BrowserRuntime,{})
-    const browser=ctx.browser,caller={ownerId:'step05-fetch'}
-    const provider=new CdpBrowserProvider({endpoint:process.env.DSH_CDP_ENDPOINT})
-    browser.registerProvider(provider)
+  return visit('Control',async({base,requests:log,runtime,provider:pageProvider})=>{
+    const caller={ownerId:'step05-fetch'}
+    let browser=runtime,provider=pageProvider
+    if(!runtime){
+      const ctx=new Context()
+      await ctx.plugin(BrowserRuntime,{})
+      browser=ctx.browser
+      provider=new CdpBrowserProvider({endpoint:process.env.DSH_CDP_ENDPOINT})
+      browser.registerProvider(provider)
+    }
     try{
       const {id:sessionId}=await browser.open({url:base+'/'},caller)
       const get=async(path,options={})=>{
@@ -30,7 +34,7 @@ async function fixture(run){
         if(state.cookie)await identify('; Max-Age=0')
         await browser.close(sessionId,caller)
       }
-    }finally{browser.releaseCaller(caller);await provider.dispose()}
+    }finally{browser.releaseCaller(caller);if(!runtime)await browser.dispose()}
   },(req,res,log)=>{
     const base='http://'+req.headers.host
     const send=(body,type='text/html;charset=utf-8')=>{res.setHeader('Content-Type',type);return res.end(body)}
@@ -96,7 +100,7 @@ export const fetchProbes={
       if(name==='large')assert.ok(!p.ok||p.truncated&&retained===2_000_000)
     }
     console.log('12',results)
-    assert.ok(results.good.quote,'固定读取未给出第4页原文')
+    if(!results.good.quote)throw Object.assign(Error('固定读取未给出第4页原文'),{probeSummary:results})
     return results
   }),
   '13':()=>fixture(async({get,state,identify,log})=>{
