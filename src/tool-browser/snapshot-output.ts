@@ -344,7 +344,10 @@ export function collapseSnapshotTailBoilerplate(text: string): string {
       const marker = 'to keep this receipt small.'
       const shortEnd = line.indexOf(marker)
       if (shortEnd > 0) {
-        outLines.push(line.slice(0, shortEnd + marker.length) + ' 完整大纲已缓存，续读用 read/query。')
+        const cachedLabel = line.includes(' chars to keep this receipt small.')
+          ? ' 完整正文已缓存，续读用 read/query。'
+          : ' 完整大纲已缓存，续读用 read/query。'
+        outLines.push(line.slice(0, shortEnd + marker.length) + cachedLabel)
         continue
       }
     }

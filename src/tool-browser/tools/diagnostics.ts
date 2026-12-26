@@ -490,7 +490,9 @@ export function formatExecuteOutput(value: ExecuteOutput): string {
   return [
     value.method === 'network_body'
       ? `${value.method} cached JSON on session_id=${value.session_id}`
-      : `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
+      : value.session_id === SESSIONLESS_SCOPE_ID
+        ? `${value.method} on session_id=${value.session_id} (sessionless)`
+        : `${value.method} on session_id=${value.session_id} (at ${value.url}${value.title !== undefined ? ` — ${value.title}` : ''}, ref epoch ${value.epoch})`,
     changed,
     ...(value.result_id !== undefined && (value.schema_summary !== undefined || value.folded === true)
       ? [
