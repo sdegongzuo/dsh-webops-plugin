@@ -240,6 +240,20 @@ describe('浮层取名（P0-a）', () => {
     expect(outcome.node?.hint).toBe('#closed-host')
   })
 
+  it('多层嵌套开放 Shadow 逐层穿透命中目标按钮', () => {
+    const outerHost = new FakeEl({ id: 'outer-host', tag: 'DIV' })
+    const innerHost = new FakeEl({ id: 'inner-host', tag: 'DIV' })
+    const button = new FakeEl({ tag: 'BUTTON', id: 'deep-btn' })
+    Object.assign(innerHost, {
+      shadowRoot: { elementFromPoint: () => button },
+    })
+    Object.assign(outerHost, {
+      shadowRoot: { elementFromPoint: () => innerHost },
+    })
+    const outcome = runHitTestScript(button, { body: new FakeEl().add(outerHost), topAtCenter: outerHost })
+    expect(outcome.hit).toBe('target')
+  })
+
   it('有 aria-label 时仍以它为准（不被整段文本盖过）', () => {
     const overlay = zhihuLikeOverlay({ attrs: { 'aria-label': '请登录后查看' } })
     const probe = runOverlayScript(pageWith(overlay, overlay.children[1]?.children[0] ?? null))

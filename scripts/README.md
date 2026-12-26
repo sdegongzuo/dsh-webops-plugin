@@ -14,8 +14,8 @@
 | 目录 | 内容 | 常用入口 |
 |---|---|---|
 | `scripts/build/` | 构建资产复制、构建哈希 manifest、插件 ZIP / tarball / 增量包打包、`zip-stage.py`、`plugin-registration.mjs`、`release-age-override.mjs` | `pnpm build`、`pnpm package:portable`、`pnpm package:plugin-update` |
-| `scripts/verify/` | 并发与窗口队列检查、升级基线核对、页面审计、Electron/CDP 冒烟、打包更新与公网回归验收 | `pnpm check:tab-lease`、`pnpm check:window-input`、`pnpm audit:webpage`、`pnpm smoke:*`、`pnpm verify:plugin-update`、`pnpm verify:public-regressions` |
-| `scripts/eval/` | 公网题集导出、会话提取与审计、离线反事实回放、本地靶场/评分/配对统计、MCP 会话桥 | `pnpm audit:summary`、`pnpm audit:webops-eval`、`pnpm extract:session-review`、`node scripts/eval/public-eval.mjs <suite>` |
+| `scripts/verify/` | 并发与窗口队列检查、升级基线核对、页面审计、Electron/CDP 冒烟、打包更新、标准化疑难靶场与公网回归验收 | `pnpm check:tab-lease`、`pnpm check:window-input`、`pnpm audit:webpage`、`pnpm smoke:*`、`pnpm verify:plugin-update`、`pnpm verify:public-regressions`、`pnpm verify:lab`、`pnpm lab:serve` |
+| `scripts/eval/` | 公网题集导出、会话提取与审计、失败轨迹转最小回归夹具、离线反事实回放、本地靶场/评分/配对统计、MCP 会话桥 | `pnpm audit:summary`、`pnpm audit:webops-eval`、`pnpm extract:session-review`、`pnpm extract:regression-fixture`、`node scripts/eval/public-eval.mjs <suite>` |
 | `scripts/eval/step0/` | `step0*` / `step05*` 专项升级验收套件（与 `.sharp-wish/` 活跃任务对应） | `node scripts/eval/step0/step0-run.mjs`、`node --import tsx scripts/eval/step0/step05-run.mjs` |
 | `scripts/probes/` | 仍维护的诊断探针（含 `input-swallow-probe/` Electron 小宿主） | `pnpm probe:input`、`pnpm probe:p4`、`pnpm probe:stale-node`、`pnpm probe:within-doc`、`pnpm probe:p2-dirty` |
 

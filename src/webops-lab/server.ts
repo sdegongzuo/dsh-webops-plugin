@@ -2,6 +2,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { handleCrossOriginRoute, handleScenarioRoute } from './scenarios/router.ts'
+import {
+  emptyScenariosState,
+  LAB_SCENARIO_LIST,
+  resetScenariosState,
+  type LabScenarioId,
+  type LabScenarioMeta,
+  type LabScenariosState,
+} from './scenarios/types.ts'
+
+export { LAB_SCENARIO_LIST, type LabScenarioId, type LabScenarioMeta, type LabScenariosState }
 
 export interface LabState {
   submit: number
@@ -19,7 +30,11 @@ export interface LabState {
 export interface LabServer {
   readonly port: number
   readonly origin: string
+  readonly crossOriginPort: number
+  readonly crossOrigin: string
+  readonly scenarios: readonly LabScenarioMeta[]
   state(): LabState
+  scenariosState(): LabScenariosState
   reset(caseName?: string): void
   close(): Promise<void>
 }
@@ -62,8 +77,26 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
 
 export async function startLab(host = '127.0.0.1'): Promise<LabServer> {
   let state = emptyState()
+  const scenariosState = emptyScenariosState()
+  const frameServer = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', `http://${host}`)
+    const handled = await handleCrossOriginRoute(request, response, url, scenariosState)
+    if (!handled) sendJson(response, 404, { ok: false })
+  })
+  await new Promise<void>(resolve => frameServer.listen(0, host, resolve))
+  const frameAddress = frameServer.address()
+  if (frameAddress === null || typeof frameAddress === 'string') {
+    await new Promise<void>(resolve => {
+      frameServer.closeAllConnections()
+      frameServer.close(() => resolve())
+    })
+    throw new Error('lab 跨源副服没有 TCP 端口')
+  }
+  const crossOrigin = `http://${host}:${frameAddress.port}`
+
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (await handleScenarioRoute(request, response, url, scenariosState, crossOrigin)) return
     if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/lab' || url.pathname.startsWith('/lab/'))) {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       response.end(PAGE)
@@ -75,7 +108,10 @@ export async function startLab(host = '127.0.0.1'): Promise<LabServer> {
     }
     if (request.method === 'POST' && url.pathname === '/api/reset') {
       const name = url.searchParams.get('case') ?? 'all'
-      if (name === 'all') state = emptyState()
+      if (name === 'all') {
+        state = emptyState()
+        resetScenariosState(scenariosState, 'all')
+      }
       else if (name === 'submit') state.submit = 0
       else if (name === 'slow') state.slow = 0
       else if (name === 'fast') state.fast = 0
@@ -172,14 +208,29 @@ export async function startLab(host = '127.0.0.1'): Promise<LabServer> {
   return {
     port: address.port,
     origin: `http://${host}:${address.port}`,
+    crossOriginPort: frameAddress.port,
+    crossOrigin,
+    scenarios: LAB_SCENARIO_LIST,
     state: () => state,
+    scenariosState: () => scenariosState,
     reset: (caseName) => {
-      if (caseName === undefined || caseName === 'all') state = emptyState()
+      if (caseName === undefined || caseName === 'all') {
+        state = emptyState()
+        resetScenariosState(scenariosState, 'all')
+      } else {
+        resetScenariosState(scenariosState, caseName)
+      }
     },
-    close: () => new Promise(resolve => {
-      server.closeAllConnections()
-      server.close(() => resolve())
-    }),
+    close: () => Promise.all([
+      new Promise<void>(resolve => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      }),
+      new Promise<void>(resolve => {
+        frameServer.closeAllConnections()
+        frameServer.close(() => resolve())
+      }),
+    ]).then(() => undefined),
   }
 }
 
