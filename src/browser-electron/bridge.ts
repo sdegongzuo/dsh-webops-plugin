@@ -151,6 +151,7 @@ export type TabOpenedListener = (
   url: string,
   title: string,
   openerTabId?: string,
+  holder?: ControlHolder,
 ) => void
 
 export type TabCreatedListener = (tabId: string, openerTabId: string) => boolean
@@ -799,8 +800,13 @@ export class ElectronWindowBridge implements TabHostChannel {
       const url = typeof message['url'] === 'string' ? message['url'] : ''
       const title = typeof message['title'] === 'string' ? message['title'] : ''
       const openerTabId = typeof message['openerTabId'] === 'string' ? message['openerTabId'] : undefined
-      noteLoaded('browser-electron', `bridge: opened announcement tabId=${tabId} url=${url}${openerTabId === undefined ? '' : ` opener=${openerTabId}`}`)
-      for (const listener of [...this.tabOpenedListeners]) listener(tabId, url, title, openerTabId)
+      const holder: ControlHolder | undefined = message['holder'] === 'human'
+        ? 'human'
+        : message['holder'] === 'agent'
+          ? 'agent'
+          : undefined
+      noteLoaded('browser-electron', `bridge: opened announcement tabId=${tabId} url=${url}${openerTabId === undefined ? '' : ` opener=${openerTabId}`}${holder === undefined ? '' : ` holder=${holder}`}`)
+      for (const listener of [...this.tabOpenedListeners]) listener(tabId, url, title, openerTabId, holder)
       return
     }
 

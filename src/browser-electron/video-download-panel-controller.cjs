@@ -256,7 +256,7 @@ function createVideoDownloadPanelController(deps) {
     const page = classifyVideoPage(rawUrl)
     const sourceUrl = page?.site === 'youtube' ? page.url : page?.site === 'x' && page.post ? page.post.url : undefined
     if (!sourceUrl) return
-    const entry = openTab(sourceUrl, undefined, { foreground: false, announce: true })
+    const entry = openTab(sourceUrl, undefined, { foreground: false, announce: true, holder: 'human', humanForeground: true })
     activateTab(entry.id)
   }
 

@@ -921,7 +921,7 @@ function handleNav(action, url) {
   if (isInternalTab(entry)) {
     if (action === 'navigate') {
       const target = normalizeAddress(url)
-      if (target !== '') openTab(target, undefined, { announce: true, humanForeground: true })
+      if (target !== '') openTab(target, undefined, { announce: true, holder: 'human', humanForeground: true })
     }
     return
   }
@@ -1207,12 +1207,7 @@ function attachTabView(entry, window) {
   view.webContents.setWindowOpenHandler(({ url }) => {
     if (!/^https?:/i.test(url ?? '')) return { action: 'deny' }
     try {
-      openTab(url, undefined, {
-        announce: true,
-        openerTabId: id,
-        ...(entry.egress ? { egress: entry.egress } : {}),
-        ...(entry.partition ? { partition: entry.partition } : {}),
-      })
+      openTab(url, undefined, resolveWindowOpenOptions(entry))
     } catch {
     }
     return { action: 'deny' }
@@ -1282,7 +1277,30 @@ function attachTabView(entry, window) {
   return view
 }
 
+function resolveOpenTabControl(options) {
+  const humanOpen = options?.humanForeground === true
+  const rawHolder = options?.holder
+  if (rawHolder !== undefined && rawHolder !== 'human' && rawHolder !== 'agent') {
+    throw new Error(`openTab invalid holder: ${String(rawHolder)}`)
+  }
+  const holder = rawHolder ?? (humanOpen ? 'human' : 'agent')
+  return { holder, humanOpen }
+}
+
+function resolveWindowOpenOptions(parentEntry) {
+  const holder = parentEntry?.holder === 'human' ? 'human' : 'agent'
+  return {
+    announce: true,
+    openerTabId: parentEntry.id,
+    holder,
+    humanForeground: holder === 'human',
+    ...(parentEntry.egress ? { egress: parentEntry.egress } : {}),
+    ...(parentEntry.partition ? { partition: parentEntry.partition } : {}),
+  }
+}
+
 function openTab(url, size, options) {
+  const { holder, humanOpen } = resolveOpenTabControl(options)
   const window = ensureShell(size)
   const id = `t${++sequence}`
   const entry = {
@@ -1293,7 +1311,7 @@ function openTab(url, size, options) {
     debuggerAttached: false,
     navigationSeq: 0,
     lettingGo: false,
-    holder: options?.humanForeground === true ? 'human' : 'agent',
+    holder,
     creationId: `${inputQueue.epoch}:${id}`,
     openerTabId: options?.openerTabId,
     openerControlEpoch: inputQueue.controlEpoch,
@@ -1319,7 +1337,6 @@ function openTab(url, size, options) {
 
   const capturedSelectEpoch = inputQueue.selectEpoch
   const ticket = options?.ticket
-  const humanOpen = options?.humanForeground === true
   if (humanOpen) inputQueue.noteHumanSelect()
   entry.foregrounded = false
   entry.foregroundReady = options?.foreground === false
@@ -1347,6 +1364,7 @@ function openTab(url, size, options) {
         tabId: id,
         url: view.webContents.getURL(),
         title: view.webContents.getTitle(),
+        holder: entry.holder,
         ...options.openerTabId === undefined ? {} : { openerTabId: options.openerTabId },
       })
       if (options.openerTabId !== undefined) void view.webContents.loadURL(requestedUrl).catch(() => undefined)
@@ -1760,7 +1778,7 @@ app.whenReady().then(() => {
     }, { kind: WRITE_HUMAN })
   })
   ipcMain.on('dsh-tab-close', (_event, id) => { idleController.noteActivity(); closeTab(id) })
-  ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true, humanForeground: true }) })
+  ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true, holder: 'human', humanForeground: true }) })
   ipcMain.on('dsh-nav', (_event, payload) => {
     idleController.noteActivity()
     const { action, url } = payload ?? {}
@@ -1901,4 +1919,4 @@ app.whenReady().then(() => {
   listenOnLoopback(0)
 })
 
-module.exports = { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction, watchRenderProcessGone }
+module.exports = { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction, watchRenderProcessGone, resolveOpenTabControl, resolveWindowOpenOptions }

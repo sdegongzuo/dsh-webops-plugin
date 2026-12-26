@@ -339,6 +339,7 @@ export class CdpBrowserProvider implements BrowserProvider {
     openerTargetId: string | undefined,
     signal?: AbortSignal,
     beforeAdopt?: () => void,
+    initialHolder: BrowserHolder = 'agent',
   ): Promise<BrowserSession> {
     const connection = await this.transport.connect(target.webSocketDebuggerUrl, signal)
     const session: SessionState = {
@@ -360,7 +361,7 @@ export class CdpBrowserProvider implements BrowserProvider {
       title: target.title,
       ...(target.egress !== undefined ? { egress: target.egress } : {}),
       takeover: false,
-      holder: 'agent',
+      holder: initialHolder,
       controlGeneration: 0,
       needsReobserve: false,
       highlightPainted: false,
@@ -374,6 +375,9 @@ export class CdpBrowserProvider implements BrowserProvider {
     }
     await this.readFrameIdentity(session, signal)
     this.sessions.set(session.targetId, session)
+    if (initialHolder === 'human') {
+      this.stateRegistry.markTakeover(target.id, true, 'human')
+    }
     connection.onClose(() => {
       if (this.sessions.get(session.targetId) !== session) return
       this.sessions.delete(session.targetId)

@@ -136,7 +136,7 @@ function createHostCommandHandler(deps) {
           window.show()
           window.focus()
           if (tabs.size === 0) {
-            const entry = openTab('about:blank', command.size, { announce: true })
+            const entry = openTab('about:blank', command.size, { announce: true, holder: 'human', humanForeground: true })
             await entry.ready
             await entry.foregroundReady
             if (window.isDestroyed() || !tabs.has(entry.id)) throw new Error('网页窗口已关闭')
@@ -166,6 +166,7 @@ function createHostCommandHandler(deps) {
           return
         }
         const entry = openTab(command.url, command.size, {
+          holder: 'agent',
           foreground: command.foreground !== false,
           egress: resolved.name,
           ...(resolved.partition ? { partition: resolved.partition } : {}),

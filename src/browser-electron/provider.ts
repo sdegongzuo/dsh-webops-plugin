@@ -106,11 +106,14 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     }).then(() => undefined, () => undefined)
     this.tabCreatedChannel ??= transport.onTabCreated((tabId, openerTabId) => this.registerCreatedSession(tabId, openerTabId)).then(() => undefined)
     this.tabWokenChannel ??= transport.onTabWoken((tabId) => this.invalidateSession(tabId)).then(() => undefined, () => undefined)
-    this.tabOpenedChannel ??= transport.onTabOpened((tabId, url, title, openerTabId) => {
-      noteLoaded('browser-electron', `provider: adopting opened tab ${tabId} url=${url}${openerTabId === undefined ? '' : ` opener=${openerTabId}`}`)
+    this.tabOpenedChannel ??= transport.onTabOpened((tabId, url, title, openerTabId, holder) => {
+      noteLoaded('browser-electron', `provider: adopting opened tab ${tabId} url=${url}${openerTabId === undefined ? '' : ` opener=${openerTabId}`}${holder === undefined ? '' : ` holder=${holder}`}`)
       void this.adoptSession(
         { id: tabId, type: 'page', url, title, webSocketDebuggerUrl: tabHandle(tabId) },
         openerTabId,
+        undefined,
+        undefined,
+        holder,
       ).then(
         (session) => noteLoaded('browser-electron', `provider: adopted ${session.id} url=${session.url}`),
         (error: unknown) => noteLoaded('browser-electron', `provider: adopt failed for ${tabId}: ${error instanceof Error ? error.message : String(error)}`),

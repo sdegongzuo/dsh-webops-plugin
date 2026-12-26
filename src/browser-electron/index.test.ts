@@ -49,9 +49,37 @@ const hostModule = nodeRequire('./host.cjs') as {
       onSymptom?: (symptom: string) => void
     },
   ) => void
+  resolveOpenTabControl: (options?: { holder?: string; humanForeground?: boolean }) => {
+    holder: 'agent' | 'human'
+    humanOpen: boolean
+  }
+  resolveWindowOpenOptions: (parentEntry: {
+    id: string
+    holder?: 'agent' | 'human'
+    egress?: string
+    partition?: string
+  }) => {
+    announce: boolean
+    openerTabId: string
+    holder: 'agent' | 'human'
+    humanForeground: boolean
+    egress?: string
+    partition?: string
+  }
 }
 moduleWithLoad._load = nativeLoad
-const { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction, watchRenderProcessGone } = hostModule
+const {
+  normalizeAddress,
+  handleNav,
+  shouldBlockPageInput,
+  shouldBlockEditAction,
+  watchRenderProcessGone,
+  resolveOpenTabControl,
+  resolveWindowOpenOptions,
+} = hostModule
+const { createHostCommandHandler } = nodeRequire('./host-commands.cjs') as {
+  createHostCommandHandler: (deps: Record<string, unknown>) => (command: Record<string, unknown>) => Promise<void>
+}
 const { WindowInputQueue } = nodeRequire('./window-input-queue.cjs') as {
   WindowInputQueue: new (options?: Record<string, unknown>) => {
     acquire: (request: { requestId: string; tabId: string; budgetMs: number }) => Promise<{ status: string; ticket?: { ticketId: string } }>
@@ -260,8 +288,8 @@ class FakeHost implements TabHostChannel {
     for (const listener of [...this.takeoverListeners]) listener(tabId, active)
   }
 
-  emitTabOpened(tabId: string, url: string, title = '', openerTabId?: string): void {
-    for (const listener of [...this.tabOpenedListeners]) listener(tabId, url, title, openerTabId)
+  emitTabOpened(tabId: string, url: string, title = '', openerTabId?: string, holder?: ControlHolder): void {
+    for (const listener of [...this.tabOpenedListeners]) listener(tabId, url, title, openerTabId, holder)
   }
 
   emitTabGone(tabId: string, reason: 'crashed' | 'closed'): void {
@@ -512,28 +540,32 @@ describe('ElectronWindowTransport', () => {
       await teardown(client, server)
     })
 
-    it('解析 opened 通报里的 openerTabId，缺字段的（标签条「+」）报 undefined', async () => {
+    it('解析 opened 通报里的 openerTabId 与 holder，缺字段的报 undefined', async () => {
       const { server, client } = await socketPair((socket) => {
         socket.setEncoding('utf8')
         socket.on('data', (chunk: string) => {
           for (const line of chunk.split('\n')) {
             if (line.trim() === '') continue
             const command = JSON.parse(line) as { id: number }
-            socket.write(`${JSON.stringify({ type: 'opened', tabId: 't9', url: 'https://example.com/pop', title: 'Pop', openerTabId: 't1' })}\n`)
+            socket.write(`${JSON.stringify({ type: 'opened', tabId: 't9', url: 'https://example.com/pop', title: 'Pop', openerTabId: 't1', holder: 'human' })}\n`)
             socket.write(`${JSON.stringify({ type: 'opened', tabId: 't10', url: 'https://example.com/new', title: 'New' })}\n`)
+            socket.write(`${JSON.stringify({ type: 'opened', tabId: 't11', url: 'https://example.com/agent', title: 'Agent', holder: 'agent' })}\n`)
             socket.write(`${JSON.stringify({ type: 'list', id: command.id, tabs: [] })}\n`)
           }
         })
       })
       const bridge = ElectronWindowBridge.forTesting(fakeChild(), client, { electronPath: 'x', hostScript: 'y' })
-      const seen: { tabId: string; opener: string | undefined }[] = []
-      bridge.onTabOpened((tabId, _url, _title, openerTabId) => { seen.push({ tabId, opener: openerTabId }) })
+      const seen: { tabId: string; opener: string | undefined; holder: ControlHolder | undefined }[] = []
+      bridge.onTabOpened((tabId, _url, _title, openerTabId, holder) => {
+        seen.push({ tabId, opener: openerTabId, holder })
+      })
 
       await expect(bridge.list()).resolves.toEqual([])
 
       expect(seen).toEqual([
-        { tabId: 't9', opener: 't1' },
-        { tabId: 't10', opener: undefined },
+        { tabId: 't9', opener: 't1', holder: 'human' },
+        { tabId: 't10', opener: undefined, holder: undefined },
+        { tabId: 't11', opener: undefined, holder: 'agent' },
       ])
       await teardown(client, server)
     })
@@ -1444,11 +1476,112 @@ describe('渲染进程崩溃恢复（render-process-gone / tab-crashed）', () =
     expect(readyEnd).toBeGreaterThan(readyStart)
     expect(source.slice(readyStart, readyEnd)).not.toContain('render-process-gone')
   })
+})
 
+describe('新建标签与弹窗控制权（holder）', () => {
   it('host.cjs 标签栏新建标签（dsh-tab-create）默认进入人工接管态', () => {
     const source = readFileSync(fileURLToPath(new URL('./host.cjs', import.meta.url)), 'utf8')
     expect(source).toContain(
-      "ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true, humanForeground: true }) })",
+      "ipcMain.on('dsh-tab-create', () => { idleController.noteActivity(); void openTab('about:blank', undefined, { announce: true, holder: 'human', humanForeground: true }) })",
     )
+  })
+
+  it('resolveOpenTabControl 解耦 holder 与 humanForeground，并拒绝非法 holder', () => {
+    expect(resolveOpenTabControl()).toEqual({ holder: 'agent', humanOpen: false })
+    expect(resolveOpenTabControl({ humanForeground: true })).toEqual({ holder: 'human', humanOpen: true })
+    expect(resolveOpenTabControl({ holder: 'human', humanForeground: false })).toEqual({ holder: 'human', humanOpen: false })
+    expect(resolveOpenTabControl({ holder: 'agent', humanForeground: true })).toEqual({ holder: 'agent', humanOpen: true })
+    expect(() => resolveOpenTabControl({ holder: 'invalid' })).toThrow(/openTab invalid holder/u)
+  })
+
+  it('resolveWindowOpenOptions 继承父标签的 holder 与出口隔离配置', () => {
+    expect(resolveWindowOpenOptions({ id: 't1', holder: 'human', egress: 'proxy', partition: 'persist:p1' })).toEqual({
+      announce: true,
+      openerTabId: 't1',
+      holder: 'human',
+      humanForeground: true,
+      egress: 'proxy',
+      partition: 'persist:p1',
+    })
+    expect(resolveWindowOpenOptions({ id: 't2', holder: 'agent' })).toEqual({
+      announce: true,
+      openerTabId: 't2',
+      holder: 'agent',
+      humanForeground: false,
+    })
+  })
+
+  it('show-window 首次创建空白标签时显式进入人工接管态，open 命令显式为 agent', async () => {
+    const openCalls: { url: string; size: unknown; options: Record<string, unknown> }[] = []
+    const sent: Record<string, unknown>[] = []
+    const tabs = new Map<string, { id: string; view: { webContents: { getURL: () => string; getTitle: () => string } }; foregrounded: boolean }>()
+    const fakeWindow = {
+      isMinimized: () => false,
+      isDestroyed: () => false,
+      restore: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+    }
+    const handle = createHostCommandHandler({
+      tabs,
+      idleController: { noteActivity: vi.fn() },
+      ensureShell: () => fakeWindow,
+      openTab: (url: string, size: unknown, options: Record<string, unknown>) => {
+        const id = `t${openCalls.length + 1}`
+        openCalls.push({ url, size, options })
+        const entry = {
+          id,
+          ready: Promise.resolve(),
+          foregroundReady: Promise.resolve(),
+          foregrounded: true,
+          view: { webContents: { getURL: () => url, getTitle: () => '' } },
+        }
+        tabs.set(id, entry)
+        return entry
+      },
+      egressManager: {
+        resolve: () => ({ name: 'direct' }),
+        ensureSession: async () => undefined,
+      },
+      send: (message: Record<string, unknown>) => { sent.push(message) },
+    })
+
+    await handle({ op: 'show-window', id: 1, size: { width: 800, height: 600 } })
+    expect(openCalls[0]).toEqual({
+      url: 'about:blank',
+      size: { width: 800, height: 600 },
+      options: { announce: true, holder: 'human', humanForeground: true },
+    })
+    expect(sent).toContainEqual({ type: 'window-shown', id: 1 })
+
+    await handle({ op: 'open', id: 2, url: 'https://example.com/' })
+    expect(openCalls[1]?.options).toMatchObject({ holder: 'agent', foreground: true })
+  })
+
+  it('opened 通报携带 holder: human 时 provider 侧直接进入人工持有态，交还后标记需重观察', async () => {
+    const host = new FakeHost()
+    wireFakePage(host, { t9: { url: 'about:blank', title: '' } })
+    const provider = new ElectronBrowserProvider({}, transportFor(host), true)
+    const adopted: string[] = []
+    provider.onSessionAdopted((targetId) => { adopted.push(targetId) })
+    await provider.open({})
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    host.emitTabOpened('t9', 'about:blank', '', undefined, 'human')
+    for (let i = 0; i < 50 && !adopted.includes('t9'); i++) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect(adopted).toContain('t9')
+
+    const listed = await provider.tabs({ kind: 'list' })
+    expect(listed.tabs.find(t => t.sessionId === 't9')?.holder).toBe('human')
+    await expect(provider.navigate({ sessionId: 't9', url: 'https://example.com/' }))
+      .rejects.toMatchObject({ code: 'BROWSER_HUMAN_HOLDING' })
+
+    host.emitControl('t9', 'agent')
+    const afterHandback = await provider.tabs({ kind: 'list' })
+    const handedTab = afterHandback.tabs.find(t => t.sessionId === 't9')
+    expect(handedTab?.holder).toBeUndefined()
+    expect(handedTab?.needsReobserve).toBe(true)
   })
 })
