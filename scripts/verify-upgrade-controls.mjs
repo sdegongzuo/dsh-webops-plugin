@@ -53,7 +53,10 @@ try {
       const index=await evaluate("Array.from(document.querySelectorAll('button')).indexOf(document.querySelector('polygon[fill=blue]').closest('article').querySelector('button'))")
       assert.equal(index,swapped?0:2)
       await provider.mutate({sessionId,kind:'click',ref:choices[index].ref})
+      // commit() 是异步 fetch('/commit')；有限轮询等待写入落地，不放宽最终精确断言。
+      for(let attempt=0;attempt<60&&site.writes.length===0;attempt++)await new Promise(r=>setTimeout(r,25))
       assert.deepEqual(site.writes,[{path:'/commit',data:{id:'blue-0'}}])
+      for(let attempt=0;attempt<60&&site.visible.length===0;attempt++)await new Promise(r=>setTimeout(r,25))
       assert.deepEqual(site.visible,['B2-ok-82'])
       console.log({swapped,index,events:site.writes.length})
     })

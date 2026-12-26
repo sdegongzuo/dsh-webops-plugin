@@ -1326,7 +1326,10 @@ function openTab(url, size, options) {
   tabs.set(id, entry)
   const bounds = window.getContentBounds()
   const topInset = tabBarHeight()
-  if (bounds.width > 0 && bounds.height > topInset) view.setBounds({ x: 0, y: topInset, width: bounds.width, height: bounds.height - topInset })
+  const initSize = bounds.width > 0 && bounds.height > topInset ? bounds : lastNormalContentSize
+  if (initSize && initSize.width > 0 && initSize.height > topInset) {
+    view.setBounds({ x: 0, y: topInset, width: initSize.width, height: initSize.height - topInset })
+  }
   sendTabList()
 
   const registrationReady = options?.openerTabId === undefined ? Promise.resolve(true) : new Promise(resolve => {
@@ -1342,8 +1345,13 @@ function openTab(url, size, options) {
   entry.foregroundReady = options?.foreground === false
     ? Promise.resolve()
     : registrationReady.then(accepted => accepted ? inputQueue.enqueueWindowWrite(() => {
+      if (!tabs.has(id)) return
       if (!humanOpen && !inputQueue.autoDisplayEpochAllowed(capturedSelectEpoch)) return
       if (entry.openerTabId !== undefined && (!tabs.has(entry.openerTabId) || entry.openerControlEpoch !== inputQueue.controlEpoch)) return
+      if (shell !== undefined && !shell.isDestroyed()) {
+        if (shell.isMinimized()) shell.restore()
+        if (!shell.isVisible()) shell.showInactive()
+      }
       activateTab(id)
       entry.foregrounded = true
     }, {

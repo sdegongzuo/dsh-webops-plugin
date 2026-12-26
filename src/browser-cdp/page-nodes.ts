@@ -631,7 +631,10 @@ export class PageNodes {
   private async viewportSize(session: SessionState, signal?: AbortSignal): Promise<{ width: number; height: number }> {
     const evaluated = await session.connection.send<EvaluateResult>(
       'Runtime.evaluate',
-      { expression: '({ width: window.innerWidth, height: window.innerHeight })', returnByValue: true },
+      {
+        expression: '({ width: window.innerWidth, height: window.innerHeight, outerWidth: window.outerWidth, outerHeight: window.outerHeight, visibilityState: document.visibilityState })',
+        returnByValue: true,
+      },
       { signal, timeoutMs: this.config.commandTimeoutMs },
     ).catch(() => undefined)
     const value = evaluated?.result?.value
@@ -640,19 +643,33 @@ export class PageNodes {
       const width = size['width']
       const height = size['height']
       if (typeof width === 'number' && typeof height === 'number') {
-        this.assertUsableViewport(width, height)
+        this.assertUsableViewport(width, height, {
+          ...(typeof size['outerWidth'] === 'number' ? { outerWidth: size['outerWidth'] } : {}),
+          ...(typeof size['outerHeight'] === 'number' ? { outerHeight: size['outerHeight'] } : {}),
+          ...(typeof size['visibilityState'] === 'string' ? { visibilityState: size['visibilityState'] } : {}),
+        })
         if (width > 0 && height > 0) return { width, height }
       }
     }
     return { width: 400, height: 300 }
   }
 
-  private assertUsableViewport(viewportWidth: number | undefined, viewportHeight: number | undefined): void {
+  private assertUsableViewport(
+    viewportWidth: number | undefined,
+    viewportHeight: number | undefined,
+    extra?: { outerWidth?: number; outerHeight?: number; visibilityState?: string },
+  ): void {
     if (viewportWidth === undefined || viewportHeight === undefined) return
     if (viewportWidth > 0 && viewportHeight > 0) return
+    const detail = extra !== undefined
+      ? `, outerWidth=${String(extra.outerWidth)}, outerHeight=${String(extra.outerHeight)}, visibilityState=${String(extra.visibilityState)}`
+      : ''
+    const hint = extra?.visibilityState === 'visible' && (extra.outerWidth === 0 || extra.outerHeight === 0)
+      ? 'the WebContentsView layout bounds are 0×0 even though visibilityState is "visible" (possible view layout/tab-switch race or inactive window state)'
+      : 'the window is most likely minimized or hidden, or its WebContentsView has 0×0 layout bounds'
     throw new BrowserError(
       `the browser window currently reports a zero-size viewport (innerWidth=${String(viewportWidth)}, `
-      + `innerHeight=${String(viewportHeight)}) — the window is most likely minimized or hidden. `
+      + `innerHeight=${String(viewportHeight)}${detail}) — ${hint}. `
       + 'Layout coordinates, hit-testing and input dispatch are all meaningless in this state, and '
       + 'NOTHING was sent to the page.',
       'BROWSER_WINDOW_NOT_VISIBLE',
