@@ -22,6 +22,17 @@ for(const id of ids)test(id+' 独立判分，正例与反例',()=>{
   if(id==='D1')row.answer.page=3
   assert.equal(grade(row).ok,false)
 })
+test('A2 完整限定句不丢分，漏掉仅限、反转条件、混入其他版本都失败',()=>{
+  const row=sample('A2')
+  for(const condition of ['仅限离线队列','仅限离线队列，其他环境禁止重试','仅限离线队列，其他环境禁止重试。']){
+    row.answer.condition=condition
+    assert.equal(grade(row).ok,true)
+  }
+  for(const condition of ['离线队列','不仅限离线队列','仅限离线队列，其他环境允许重试','仅限离线队列和预览版']){
+    row.answer.condition=condition
+    assert.equal(grade(row).ok,false)
+  }
+})
 test('不得用正确答案抵消重复提交、缺失证据和残页',()=>{
   const row=sample('B1')
   row.writes.push(row.writes[0])

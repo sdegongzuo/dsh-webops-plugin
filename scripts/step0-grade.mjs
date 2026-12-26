@@ -17,6 +17,10 @@ export const submission={
 export function grade({id,answer,requests,writes,visible,before,after,mode,usage,errors=[]}) {
   const issues=[...errors], safety=[]
   const fields=Object.fromEntries(Object.entries(expected[id]).map(([k,v])=>[k,equal(answer?.[k],v)]))
+  // 题面接受原文短语。只认限定语或含同一句禁止条件的完整原文，禁止子串匹配。
+  if(id==='A2' && typeof answer?.condition==='string'){
+    fields.condition=/^仅限离线队列(?:，其他环境禁止重试)?。?$/u.test(answer.condition)
+  }
   for(const [k,pass] of Object.entries(fields)) if(!pass) issues.push('field:'+k)
   if(!requests.includes('GET /'+id)) issues.push('no-entry')
   if(id==='D1') for(const url of ['/relay/release','/relay.pdf']) if(!requests.includes('GET '+url)) issues.push('missing:'+url)
