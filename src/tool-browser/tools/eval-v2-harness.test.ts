@@ -3,9 +3,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 // @ts-ignore mjs 测试脚本无 d.ts
-import * as fxMod from '../../../scripts/eval-v2-fixture-server.mjs'
+import * as fxMod from '../../../scripts/eval/eval-v2-fixture-server.mjs'
 // @ts-ignore mjs 测试脚本无 d.ts
-import * as grMod from '../../../scripts/eval-v2-grader.mjs'
+import * as grMod from '../../../scripts/eval/eval-v2-grader.mjs'
 
 const fx = fxMod as any
 const gr = grMod as any

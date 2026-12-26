@@ -269,7 +269,7 @@ export function structuredContentFor(response: GatewayInvokeResponse): Record<st
   }
 }
 
-/** 打包构建哈希（由 scripts/write-build-manifest.mjs 写入，随 peripheral/lib/mcp.js 同级分发）。 */
+/** 打包构建哈希（由 scripts/build/write-build-manifest.mjs 写入，随 peripheral/lib/mcp.js 同级分发）。 */
 const MCP_BUILD_SHA = (() => {
   try {
     const parsed = JSON.parse(readFileSync(new URL('./build-manifest.json', import.meta.url), 'utf8')) as { buildSha?: unknown }

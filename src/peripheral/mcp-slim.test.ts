@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
 import { responseResult, structuredContentFor, slimSnapshotStructuredRecord } from './mcp.ts'
 // @ts-ignore 纯 ESM .mjs 脚本无 d.ts，按声明形状断言类型
-import * as manifestModRaw from '../../scripts/write-build-manifest.mjs'
+import * as manifestModRaw from '../../scripts/build/write-build-manifest.mjs'
 const manifestMod = manifestModRaw as unknown as { computeBuildSha: (r?: string) => { buildSha: string }; writeBuildManifest: (r?: string) => { buildSha: string } }
 
 describe('AC-08 MCP structuredContent 双轨瘦身与无损保证', () => {

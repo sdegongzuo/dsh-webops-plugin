@@ -115,7 +115,7 @@ jobs:
         run: |
           pnpm exec tsdown --no-clean
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/copy-assets.mjs
+          node scripts/build/copy-assets.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 打独立插件包（保留安全模式）
@@ -125,7 +125,7 @@ jobs:
           $libDir = Join-Path $env:GITHUB_WORKSPACE 'lib'
           $stageRoot = Join-Path $env:RUNNER_TEMP 'webops-package-stage'
           $pluginZip = Join-Path dist "dsh-webops-plugin-v$version.zip"
-          node scripts/package-portable.mjs $version --lib-dir $libDir --stage-root $stageRoot --keep-stage --out $pluginZip
+          node scripts/build/package-portable.mjs $version --lib-dir $libDir --stage-root $stageRoot --keep-stage --out $pluginZip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path $pluginZip)) { throw "没打出预期的产物：$pluginZip" }
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_ZIP_NAME=$(Split-Path -Leaf $pluginZip)"
@@ -140,7 +140,7 @@ jobs:
           $libDir = Join-Path $env:GITHUB_WORKSPACE 'lib'
           $stageRoot = Join-Path $env:RUNNER_TEMP 'webops-tarball-stage'
           $pluginTgz = Join-Path dist "dsh-webops-plugin-$version.tgz"
-          node scripts/package-plugin-tarball.mjs --lib-dir $libDir --version $version --stage-root $stageRoot --out $pluginTgz
+          node scripts/build/package-plugin-tarball.mjs --lib-dir $libDir --version $version --stage-root $stageRoot --out $pluginTgz
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path $pluginTgz)) { throw "没打出预期的产物：$pluginTgz" }
           Add-Content -Path $env:GITHUB_ENV -Value "PLUGIN_TGZ_NAME=$(Split-Path -Leaf $pluginTgz)"

@@ -8,7 +8,7 @@
 
 ```powershell
 $suite = (Get-Content -Raw docs/public-eval/current.txt).Trim()
-$prompt = (node scripts/public-eval.mjs $suite) -join "`n"
+$prompt = (node scripts/eval/public-eval.mjs $suite) -join "`n"
 if ($LASTEXITCODE -ne 0 -or !$prompt) { throw '题集读取失败' }
 ```
 
@@ -31,7 +31,7 @@ pnpm audit:webops-eval -- --suite $suite --session <主会话ID> --turn 1 --out 
 | [scoring.md](public-eval/v2/scoring.md) | 参考真值、核验方式、业务门禁和允许波动项。明确哪些动作不可重复 | 评测者 |
 | [checks.json](public-eval/v2/checks.json) | 自动交付检查列表。每项用 label 命名、task 绑定任务 ID，artifact 精确匹配工件名，或用 downloadSuffix 和可选 contains 核验下载文件名。无交付检查时填空数组 | 审计脚本 |
 
-2. 运行 `node scripts/public-eval.mjs v3` 验证新题，核对输出不含独立答案。人工核实参考真值并按指定版本试跑。可调整任务顺序和数量。每个子任务须以空标签列表回执收尾，整套题须覆盖七个工具。新增证据类型时再扩展 [题集检查](../scripts/public-eval.mjs) 并补反例。
+2. 运行 `node scripts/eval/public-eval.mjs v3` 验证新题，核对输出不含独立答案。人工核实参考真值并按指定版本试跑。可调整任务顺序和数量。每个子任务须以空标签列表回执收尾，整套题须覆盖七个工具。新增证据类型时再扩展 [题集检查](../scripts/eval/public-eval.mjs) 并补反例。
 3. 确认新题可用后将 `current.txt` 改为新版本号。运行 `pnpm exec vitest run src/tool-browser/orchestrator/audit-webops-eval.test.ts`，复核新旧版本。相同题集哈希下再比较效率。
 
 ## 3. 通过门禁与审计口径
@@ -87,5 +87,5 @@ pnpm exec vitest run src/browser-cdp/challenge-probe.test.ts src/browser-cdp/pub
 pnpm verify:public-regressions
 ```
 
-4. 修前和修后使用同一份测试、[靶场](../scripts/eval-v2-public-regressions-fixture.mjs) 和 [验收脚本](../scripts/verify-public-regressions.mjs)。先确认修前失败原因匹配现场，不能用依赖缺失或启动失败代替。修后要求四项均为 `passed=true` 且退出码为 0。核对完整订单只有一次、两行链接中心命中 H4 后商品请求一次、重复锚点不重载且小于 3 秒。后台原始输入须被拒绝，正常点击则应自动激活并聚焦目标。脚本只轮询落地页，不重发点击。
+4. 修前和修后使用同一份测试、[靶场](../scripts/eval/eval-v2-public-regressions-fixture.mjs) 和 [验收脚本](../scripts/verify/verify-public-regressions.mjs)。先确认修前失败原因匹配现场，不能用依赖缺失或启动失败代替。修后要求四项均为 `passed=true` 且退出码为 0。核对完整订单只有一次、两行链接中心命中 H4 后商品请求一次、重复锚点不重载且小于 3 秒。后台原始输入须被拒绝，正常点击则应自动激活并聚焦目标。脚本只轮询落地页，不重发点击。
 5. 依照 [过程记录管理](agent-rules/过程记录.md) 登记基线、日志位置、失败差异和未验层级。需评估模型策略或公网表现时，再按第 1 节新开桌面对话。一次 [本地复验示例](records/2026-12-24-公网评测四项回归复验.md) 可供核对证据格式。

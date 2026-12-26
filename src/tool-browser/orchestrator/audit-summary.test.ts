@@ -7,7 +7,7 @@ import { expect, it } from 'vitest'
 it('离线审计汇总跨日、损坏行、空目录和 UTC 日期过滤',()=>{
   const dir = mkdtempSync(join(tmpdir(),'audit-summary-'))
   const summary = (...args:string[])=>JSON.parse(execFileSync(process.execPath,
-    ['scripts/audit-summary.mjs','--dir',dir,'--json',...args],{encoding:'utf8'}))
+    ['scripts/eval/audit-summary.mjs','--dir',dir,'--json',...args],{encoding:'utf8'}))
   try {
     expect(summary()).toMatchObject({total:0,malformed_lines:0,success_rate:0})
     writeFileSync(join(dir,'2026-01-01.jsonl'),'{"mode":"page","artifact_bytes":4}\n')
@@ -26,7 +26,7 @@ it('离线审计汇总跨日、损坏行、空目录和 UTC 日期过滤',()=>{
 it('离线审计汇总支持 --days/等号参数、失败码 Top 10 与非法参数退出码',()=>{
   const dir = mkdtempSync(join(tmpdir(),'audit-summary-'))
   const script = (...args:string[]) => spawnSync(process.execPath,
-    ['scripts/audit-summary.mjs','--dir',dir,...args],{encoding:'utf8'})
+    ['scripts/eval/audit-summary.mjs','--dir',dir,...args],{encoding:'utf8'})
   const day = (offset:number) => new Date(Date.now() - offset * 86400000).toISOString().slice(0,10)
   try {
     const today = day(0), yesterday = day(1), old = day(2)
@@ -62,7 +62,7 @@ it('单条记录内重复 audit_flags 去重，占比不超过 1',()=>{
       JSON.stringify({mode:'script',ops_total:3,duration_ms:10,audit_flags:['dup','other','other']}),
       JSON.stringify({mode:'page',audit_flags:['other']}),
     ].join('\n'))
-    const result = spawnSync(process.execPath,['scripts/audit-summary.mjs','--dir',dir,'--json'],{encoding:'utf8'})
+    const result = spawnSync(process.execPath,['scripts/eval/audit-summary.mjs','--dir',dir,'--json'],{encoding:'utf8'})
     expect(result.status).toBe(0)
     const summary = JSON.parse(result.stdout)
     expect(summary.total).toBe(3)
@@ -78,7 +78,7 @@ it('离线审计汇总忽略 pnpm 透传的 -- 参数',()=>{
   const dir = mkdtempSync(join(tmpdir(),'audit-summary-'))
   try {
     writeFileSync(join(dir,'2026-01-04.jsonl'),JSON.stringify({mode:'page',audit_flags:['x']})+'\n')
-    const result = spawnSync(process.execPath,['scripts/audit-summary.mjs','--','--dir',dir,'--json'],{encoding:'utf8'})
+    const result = spawnSync(process.execPath,['scripts/eval/audit-summary.mjs','--','--dir',dir,'--json'],{encoding:'utf8'})
     expect(result.status).toBe(0)
     expect(JSON.parse(result.stdout)).toMatchObject({total:1,malformed_lines:0,audit_flags:{x:{count:1,ratio:1}}})
   } finally { rmSync(dir,{recursive:true,force:true}) }

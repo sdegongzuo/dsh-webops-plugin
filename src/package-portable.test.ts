@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const script = fileURLToPath(new URL('../scripts/package-portable.mjs', import.meta.url))
-const tarballScript = fileURLToPath(new URL('../scripts/package-plugin-tarball.mjs', import.meta.url))
-const updateScript = fileURLToPath(new URL('../scripts/package-plugin-update.mjs', import.meta.url))
-const zipper = fileURLToPath(new URL('../scripts/zip-stage.py', import.meta.url))
+const script = fileURLToPath(new URL('../scripts/build/package-portable.mjs', import.meta.url))
+const tarballScript = fileURLToPath(new URL('../scripts/build/package-plugin-tarball.mjs', import.meta.url))
+const updateScript = fileURLToPath(new URL('../scripts/build/package-plugin-update.mjs', import.meta.url))
+const zipper = fileURLToPath(new URL('../scripts/build/zip-stage.py', import.meta.url))
 
 const localPaths = await import(new URL('../scripts/local-env.mjs', import.meta.url).href) as {
   buildRoot(): string

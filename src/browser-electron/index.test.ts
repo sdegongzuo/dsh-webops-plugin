@@ -1311,7 +1311,7 @@ describe('宿主启动失败的现场回执（2026-09-24 补：CI 上整 20s 超
 describe('打包资产清单（copy-assets 与 src 的一致性）', () => {
   it('browser-electron 下每个运行时 .cjs/.html 都在 copy-assets 清单里', () => {
     const raw = readFileSync(
-      fileURLToPath(new URL('../../scripts/copy-assets.mjs', import.meta.url)),
+      fileURLToPath(new URL('../../scripts/build/copy-assets.mjs', import.meta.url)),
       'utf8',
     )
     const script = raw.replace(/^\s*\/\/.*$/gm, '')

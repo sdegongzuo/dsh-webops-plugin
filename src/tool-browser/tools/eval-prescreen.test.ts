@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 // @ts-ignore 运行器是独立执行的 mjs 脚本
-import { makeV2Runner } from '../../../scripts/eval-v2-subagent-runner.mjs'
+import { makeV2Runner } from '../../../scripts/eval/eval-v2-subagent-runner.mjs'
 // @ts-ignore 评分器是独立执行的 mjs 脚本
-import { evaluatePrescreen, gradeV2Run, auditRunHygiene } from '../../../scripts/eval-v2-grader.mjs'
+import { evaluatePrescreen, gradeV2Run, auditRunHygiene } from '../../../scripts/eval/eval-v2-grader.mjs'
 
 function samples() {
   return ['T1', 'T2', 'T3', 'T6'].flatMap(task => [0, 1, 2].flatMap(pairIndex =>

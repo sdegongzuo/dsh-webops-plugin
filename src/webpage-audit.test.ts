@@ -14,7 +14,7 @@ import {
   type AuditCall,
   type AuditReport,
   type SessionAudit,
-} from '../scripts/webpage-audit.ts'
+} from '../scripts/verify/webpage-audit.ts'
 
 let root: string
 

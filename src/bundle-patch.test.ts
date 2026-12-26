@@ -164,9 +164,9 @@ describe('发版工作流的保留式打包（不删除、不覆盖）', () => {
 
   it('本作业上传插件 zip 与 tarball，不在这里创建 GitHub Release', () => {
     expect(workflow).toContain('dsh-webops-plugin-v$version.zip')
-    expect(workflow).toContain('node scripts/package-portable.mjs')
-    expect(workflow).not.toContain('node scripts/package-plugin-update.mjs')
-    expect(workflow).toContain('node scripts/package-plugin-tarball.mjs')
+    expect(workflow).toContain('node scripts/build/package-portable.mjs')
+    expect(workflow).not.toContain('node scripts/build/package-plugin-update.mjs')
+    expect(workflow).toContain('node scripts/build/package-plugin-tarball.mjs')
     expect(workflow).toContain('upload-artifact@v4')
     expect(workflow).toContain('name: plugin-packages')
     const desktop = workflow.match(/uses: sdegongzuo\/dsh-portable\/\.github\/workflows\/release\.yml@([a-f0-9]{40})/)
@@ -179,7 +179,7 @@ describe('发版工作流的保留式打包（不删除、不覆盖）', () => {
 })
 
 describe('package-portable 的保留安全模式', () => {
-  const script = readRepoFile('scripts/package-portable.mjs')
+  const script = readRepoFile('scripts/build/package-portable.mjs')
 
   it('提供 --lib-dir / --stage-root / --out / --keep-stage，任一传入即进安全模式', () => {
     for (const flag of ["'--lib-dir'", "'--stage-root'", "'--out'", "'--keep-stage'"]) {

@@ -17,7 +17,7 @@ description: "检查一个窗口的输入权：最多一张票能通过投递门
 ## 怎么跑
 
 ```
-node scripts/check-window-input-queue.mjs
+node scripts/verify/check-window-input-queue.mjs
 ```
 
 `pnpm check:window-input` 是同一条命令。exit 0 是通过。exit 1 时，stderr 里的步骤就是打破性质的调用顺序，按这个顺序在 `WindowInputQueue` 上重放。不要把性质改弱来让它通过。不要改产品代码，除非用户要求修。

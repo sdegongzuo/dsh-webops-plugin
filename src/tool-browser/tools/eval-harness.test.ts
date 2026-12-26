@@ -5,15 +5,15 @@ import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseFetchBody } from '../../browser/fetch-parse.ts'
 // @ts-ignore mjs 无 d.ts
-import { computeBuildSha } from '../../../scripts/write-build-manifest.mjs'
+import { computeBuildSha } from '../../../scripts/build/write-build-manifest.mjs'
 // @ts-ignore mjs 评测脚本无 d.ts，测试内通过具体断言使用
-import * as statsMod from '../../../scripts/eval-paired-stats.mjs'
+import * as statsMod from '../../../scripts/eval/eval-paired-stats.mjs'
 // @ts-ignore mjs 评测脚本无 d.ts
-import * as graderMod from '../../../scripts/eval-fixture-grader.mjs'
+import * as graderMod from '../../../scripts/eval/eval-fixture-grader.mjs'
 // @ts-ignore mjs 评测脚本无 d.ts
-import * as serverMod from '../../../scripts/eval-fixture-server.mjs'
+import * as serverMod from '../../../scripts/eval/eval-fixture-server.mjs'
 // @ts-ignore mjs 评测脚本无 d.ts
-import * as bridgeMod from '../../../scripts/mcp-session-bridge.mjs'
+import * as bridgeMod from '../../../scripts/eval/mcp-session-bridge.mjs'
 
 const stats = statsMod as any
 const grader = graderMod as any

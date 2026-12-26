@@ -2,7 +2,7 @@ import { deflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 // @ts-expect-error fixture 脚本为无类型声明的 mjs 模块
-import { makePdf as rawMakePdf } from '../../scripts/step0-fixtures.mjs'
+import { makePdf as rawMakePdf } from '../../scripts/eval/step0/step0-fixtures.mjs'
 const makePdf: (scan?: boolean) => Buffer = rawMakePdf
 import { BrowserRuntime } from './index.ts'
 import type { BrowserFetchResource, BrowserProvider } from './types.ts'

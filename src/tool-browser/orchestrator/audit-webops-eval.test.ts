@@ -6,11 +6,11 @@ import { join } from 'node:path'
 import zlib from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error ESM script without .d.ts
-import { auditSessionTree, inspectGuardrails, renderScorecardMarkdown, stripJsStringsAndComments } from '../../../scripts/audit-webops-eval.mjs'
+import { auditSessionTree, inspectGuardrails, renderScorecardMarkdown, stripJsStringsAndComments } from '../../../scripts/eval/audit-webops-eval.mjs'
 // @ts-expect-error 审计脚本无类型声明
-import { inspectPublicV2, publicV2Prompt } from '../../../scripts/public-v2-checks.mjs'
+import { inspectPublicV2, publicV2Prompt } from '../../../scripts/eval/public-v2-checks.mjs'
 // @ts-expect-error 题集脚本无类型声明
-import { inspectSuite, parseSuite } from '../../../scripts/public-eval.mjs'
+import { inspectSuite, parseSuite } from '../../../scripts/eval/public-eval.mjs'
 
 function writeZstdJsonl(filePath: string, events: unknown[]) {
   const payload = events.map(e => JSON.stringify(e)).join('\n') + '\n'
@@ -19,7 +19,7 @@ function writeZstdJsonl(filePath: string, events: unknown[]) {
 
 describe('audit-webops-eval script', () => {
   it('默认题集只输出题面，固定 v2 可与历史原文逐字对照，拒绝路径和不存在的版本', () => {
-    const run = (id: string) => spawnSync(process.execPath, ['scripts/public-eval.mjs', id], { encoding: 'utf8' })
+    const run = (id: string) => spawnSync(process.execPath, ['scripts/eval/public-eval.mjs', id], { encoding: 'utf8' })
     const fixed = run('v2')
     expect(fixed.status, fixed.stderr).toBe(0)
     expect(fixed.stdout).toBe(publicV2Prompt())
@@ -128,10 +128,10 @@ describe('audit-webops-eval script', () => {
         { seq: 8, time: 150, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
       ])
       const args = ['--instance-root', root, '--session', 'replay', '--turn', '2', '--out', root]
-      const extract = spawnSync(process.execPath, ['scripts/extract-session-review.mjs', ...args], { encoding: 'utf8' })
+      const extract = spawnSync(process.execPath, ['scripts/eval/extract-session-review.mjs', ...args], { encoding: 'utf8' })
       expect(extract.status, extract.stderr).toBe(0)
       expect(readFileSync(join(root, '00-original-task.md'), 'utf8')).toBe('复验\n')
-      const audit = spawnSync(process.execPath, ['scripts/audit-webops-eval.mjs', ...args], { encoding: 'utf8' })
+      const audit = spawnSync(process.execPath, ['scripts/eval/audit-webops-eval.mjs', ...args], { encoding: 'utf8' })
       expect(audit.status).toBe(1)
       const report = JSON.parse(readFileSync(join(root, 'audit-report.json'), 'utf8'))
       expect(report.missingSubagents.map((s: { childId: string }) => s.childId)).toEqual(['missing'])
@@ -256,11 +256,11 @@ describe('audit-webops-eval script', () => {
   })
 
   it('prints usage and exits cleanly on --help and exits 1 when session flags are missing', () => {
-    const help = spawnSync(process.execPath, ['scripts/audit-webops-eval.mjs', '--help'], { encoding: 'utf8' })
+    const help = spawnSync(process.execPath, ['scripts/eval/audit-webops-eval.mjs', '--help'], { encoding: 'utf8' })
     expect(help.status).toBe(0)
     expect(help.stdout).toContain('audit:webops-eval')
 
-    const err = spawnSync(process.execPath, ['scripts/audit-webops-eval.mjs'], { encoding: 'utf8' })
+    const err = spawnSync(process.execPath, ['scripts/eval/audit-webops-eval.mjs'], { encoding: 'utf8' })
     expect(err.status).toBe(1)
     expect(err.stderr).toContain('--session')
   })
