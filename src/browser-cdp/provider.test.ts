@@ -2722,6 +2722,18 @@ describe('归属通报与 ref 纪元作废（多会话防冲突 · A4）', () =>
     await expect(provider.mutate({ kind: 'click', sessionId: other.id, ref: keptRef }))
       .resolves.toMatchObject({ action: 'click' })
   })
+
+  it('invalidateSession(id, { requireReobserve: true }) 同时作废 ref 并要求重新全量快照', async () => {
+    const snapshot = await provider.observe({ kind: 'snapshot', sessionId: 'tab-1' })
+    if (snapshot.kind !== 'snapshot') throw new Error('expected a snapshot')
+    const ref = snapshot.refs.find(target => target.anchor !== true)?.ref as string
+
+    provider.invalidateSession('tab-1', { requireReobserve: true })
+
+    expect(provider.needsReobserve('tab-1')).toBe(true)
+    await expect(provider.mutate({ kind: 'click', sessionId: 'tab-1', ref }))
+      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
+  })
 })
 
 function emitCdp(socket: FakeSocket, method: string, params: unknown): void {

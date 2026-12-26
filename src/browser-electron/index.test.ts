@@ -39,9 +39,28 @@ const hostModule = nodeRequire('./host.cjs') as {
   handleNav: (action: string, url?: string) => void
   shouldBlockPageInput: (holder: 'agent' | 'human', input: { type?: string; control?: boolean; shift?: boolean; alt?: boolean; meta?: boolean }) => boolean
   shouldBlockEditAction: (holder: 'agent' | 'human' | undefined, action: string) => boolean
+  watchRenderProcessGone: (
+    webContents: EventEmitter,
+    id: string,
+    deps: {
+      inputQueue: { confirmEndpointDestroyed: (tabId?: string) => void }
+      browserDownloads: { markUnknown: (sessionId: string) => void }
+      send: (message: Record<string, unknown>) => void
+      onSymptom?: (symptom: string) => void
+    },
+  ) => void
 }
 moduleWithLoad._load = nativeLoad
-const { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction } = hostModule
+const { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction, watchRenderProcessGone } = hostModule
+const { WindowInputQueue } = nodeRequire('./window-input-queue.cjs') as {
+  WindowInputQueue: new (options?: Record<string, unknown>) => {
+    acquire: (request: { requestId: string; tabId: string; budgetMs: number }) => Promise<{ status: string; ticket?: { ticketId: string } }>
+    noteDispatched: (ticketId: string, method: string, params?: Record<string, unknown>) => boolean
+    release: (ticketId: string) => { ok: boolean; reason?: string; stage?: string }
+    confirmEndpointDestroyed: (tabId?: string) => void
+    status: () => { blocked: boolean; current: { tabId: string; stage: string } | null }
+  }
+}
 
 class FakeHost implements TabHostChannel {
   readonly commands: { tabId: string; method: string; params: Record<string, unknown>; ticket?: unknown }[] = []
@@ -55,6 +74,7 @@ class FakeHost implements TabHostChannel {
   private readonly eventListeners = new Map<string, Set<EventListener>>()
   private readonly takeoverListeners = new Set<TakeoverListener>()
   private readonly tabOpenedListeners = new Set<TabOpenedListener>()
+  private readonly tabGoneListeners = new Set<(tabId: string, reason: 'crashed' | 'closed') => void>()
   private readonly inputRevokedListeners = new Set<(revoked: InputRevoked) => void>()
   private readonly closeListeners = new Set<() => void>()
   inputTicket: InputTicket | undefined = {
@@ -195,6 +215,11 @@ class FakeHost implements TabHostChannel {
     return () => { this.tabOpenedListeners.delete(listener) }
   }
 
+  onTabGone(listener: (tabId: string, reason: 'crashed' | 'closed') => void): () => void {
+    this.tabGoneListeners.add(listener)
+    return () => { this.tabGoneListeners.delete(listener) }
+  }
+
   acquireInput(request: { tabId: string; requestId: string; budgetMs: number }): Promise<InputTicket | undefined> {
     if (this.inputTicket === undefined) return Promise.resolve(undefined)
     return Promise.resolve({ ...this.inputTicket, tabId: request.tabId, requestId: request.requestId })
@@ -237,6 +262,10 @@ class FakeHost implements TabHostChannel {
 
   emitTabOpened(tabId: string, url: string, title = '', openerTabId?: string): void {
     for (const listener of [...this.tabOpenedListeners]) listener(tabId, url, title, openerTabId)
+  }
+
+  emitTabGone(tabId: string, reason: 'crashed' | 'closed'): void {
+    for (const listener of [...this.tabGoneListeners]) listener(tabId, reason)
   }
 
   breakChannel(): void {
@@ -1260,5 +1289,159 @@ describe('打包资产清单（copy-assets 与 src 的一致性）', () => {
       .filter(name => (name.endsWith('.cjs') || name.endsWith('.html')) && !name.includes('.test.'))
     const missing = runtime.filter(name => !listed.includes(name))
     expect(missing).toEqual([])
+  })
+})
+
+describe('渲染进程崩溃恢复（render-process-gone / tab-crashed）', () => {
+  function wirePageWithButton(host: FakeHost): void {
+    host.respond = (tabId, method, params) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Test' }, childIds: ['2'], backendDOMNodeId: 10 },
+            { nodeId: '2', role: { value: 'button' }, name: { value: 'Submit' }, childIds: [], backendDOMNodeId: 20 },
+          ],
+        }
+      }
+      if (method === 'Runtime.evaluate') {
+        const expression = String(params['expression'] ?? '')
+        if (expression.includes('readyState') || expression.includes('requestAnimationFrame')) {
+          return { result: { value: true } }
+        }
+        if (expression.includes('elementFromPoint')) return { result: { value: null } }
+        return { result: { value: { url: `https://example.com/${tabId}`, title: 'Test' } } }
+      }
+      if (method === 'Accessibility.getPartialAXTree') {
+        const backend = Number(params['backendNodeId'])
+        const node = backend === 20
+          ? { nodeId: '2', role: { value: 'button' }, name: { value: 'Submit' }, childIds: [], backendDOMNodeId: 20 }
+          : undefined
+        return { nodes: node === undefined ? [] : [node] }
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const fn = String(params['functionDeclaration'] ?? '')
+        if (fn.includes('getBoundingClientRect')) {
+          return { result: { value: { x: 0, y: 0, width: 100, height: 40, viewportWidth: 1280, viewportHeight: 720 } } }
+        }
+        if (fn.includes('!this.isConnected')) return { result: { value: false } }
+        if (fn.includes('isConnected')) return { result: { value: true } }
+        if (fn.includes('aria-disabled')) return { result: { value: 'ok' } }
+        if (fn.includes('elementFromPoint')) return { result: { value: 'self' } }
+        return { result: { value: undefined } }
+      }
+      if (method === 'DOM.getContentQuads') {
+        return { quads: [[0, 0, 100, 0, 100, 40, 0, 40]] }
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'obj-20' } }
+      }
+      if (method === 'DOM.getBoxModel') {
+        return { model: { content: [0, 0, 100, 0, 100, 40, 0, 40] } }
+      }
+      return {}
+    }
+  }
+
+  it('onTabGone(crashed) 后写操作在重新全量快照前返回 BROWSER_SNAPSHOT_REQUIRED (not_dispatched)', async () => {
+    const host = new FakeHost()
+    wirePageWithButton(host)
+    const provider = new ElectronBrowserProvider({ navigationTimeoutMs: 200 }, transportFor(host), true)
+    const session = await provider.open({})
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const snap = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (snap.kind !== 'snapshot') throw new Error('expected snapshot')
+    const buttonRef = snap.refs.find(item => item.role === 'button')?.ref as string
+    expect(buttonRef).toBeTruthy()
+    expect(provider.needsReobserve(session.id)).toBe(false)
+
+    host.emitTabGone(session.id, 'crashed')
+
+    expect(provider.needsReobserve(session.id)).toBe(true)
+    await expect(provider.mutate({ kind: 'click', sessionId: session.id, ref: buttonRef }))
+      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
+    await expect(provider.navigate({ sessionId: session.id, url: 'https://example.com/after-crash' }))
+      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED', dispatchState: 'not_dispatched' })
+
+    const resnap = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (resnap.kind !== 'snapshot') throw new Error('expected snapshot')
+    expect(provider.needsReobserve(session.id)).toBe(false)
+    const nextRef = resnap.refs.find(item => item.role === 'button')?.ref as string
+    await expect(provider.mutate({ kind: 'click', sessionId: session.id, ref: nextRef }))
+      .resolves.toMatchObject({ action: 'click' })
+  })
+
+  it('onTabGone(closed) 维持原有清理语义：失效旧 ref 但不置 needsReobserve', async () => {
+    const host = new FakeHost()
+    wirePageWithButton(host)
+    const provider = new ElectronBrowserProvider({ navigationTimeoutMs: 200 }, transportFor(host), true)
+    const session = await provider.open({})
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    const snap = await provider.observe({ kind: 'snapshot', sessionId: session.id })
+    if (snap.kind !== 'snapshot') throw new Error('expected snapshot')
+    const buttonRef = snap.refs.find(item => item.role === 'button')?.ref as string
+
+    host.emitTabGone(session.id, 'closed')
+
+    expect(provider.needsReobserve(session.id)).toBe(false)
+    await expect(provider.mutate({ kind: 'click', sessionId: session.id, ref: buttonRef }))
+      .rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+  })
+
+  it('host.cjs render-process-gone 用 .on 持续上报，并解除输入队列 BLOCKED 与标记下载 unknown', async () => {
+    const webContents = new EventEmitter()
+    const inputQueue = new WindowInputQueue()
+    const acquired = await inputQueue.acquire({ requestId: 'r-crash', tabId: 't1', budgetMs: 1000 })
+    expect(acquired.status).toBe('acquired')
+    const ticketId = acquired.ticket?.ticketId as string
+    inputQueue.noteDispatched(ticketId, 'Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left' })
+    expect(inputQueue.release(ticketId)).toEqual({ ok: false, reason: 'blocked', stage: 'blocked' })
+    expect(inputQueue.status().blocked).toBe(true)
+
+    const confirmSpy = vi.spyOn(inputQueue, 'confirmEndpointDestroyed')
+    const markUnknown = vi.fn()
+    const sent: Record<string, unknown>[] = []
+    const symptoms: string[] = []
+
+    watchRenderProcessGone(webContents, 't1', {
+      inputQueue,
+      browserDownloads: { markUnknown },
+      send: message => { sent.push(message) },
+      onSymptom: symptom => { symptoms.push(symptom) },
+    })
+
+    // 第一次崩溃：应解除 BLOCKED、标记下载 unknown、上报 error + tab-crashed
+    webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(confirmSpy).toHaveBeenLastCalledWith('t1')
+    expect(markUnknown).toHaveBeenCalledTimes(1)
+    expect(markUnknown).toHaveBeenLastCalledWith('t1')
+    expect(inputQueue.status().blocked).toBe(false)
+    expect(inputQueue.status().current).toBeNull()
+    expect(symptoms).toEqual(['renderer gone'])
+    expect(sent).toEqual([
+      { type: 'error', tabId: 't1', message: 'renderer gone: {"reason":"crashed"}' },
+      { type: 'tab-crashed', tabId: 't1', reason: 'crashed' },
+    ])
+
+    // 重载后第二次崩溃：必须仍然触发
+    webContents.emit('render-process-gone', {}, { reason: 'oom' })
+    expect(confirmSpy).toHaveBeenCalledTimes(2)
+    expect(markUnknown).toHaveBeenCalledTimes(2)
+    expect(sent.slice(2)).toEqual([
+      { type: 'error', tabId: 't1', message: 'renderer gone: {"reason":"oom"}' },
+      { type: 'tab-crashed', tabId: 't1', reason: 'oom' },
+    ])
+  })
+
+  it('host.cjs attachTabView 在 entry.ready Promise 外挂 render-process-gone 且不使用 once', () => {
+    const source = readFileSync(fileURLToPath(new URL('./host.cjs', import.meta.url)), 'utf8')
+    expect(source).not.toContain("once('render-process-gone'")
+    const readyStart = source.indexOf('entry.ready = new Promise')
+    const readyEnd = source.indexOf('watchRenderProcessGone(view.webContents, id', readyStart)
+    expect(readyStart).toBeGreaterThan(-1)
+    expect(readyEnd).toBeGreaterThan(readyStart)
+    expect(source.slice(readyStart, readyEnd)).not.toContain('render-process-gone')
   })
 })

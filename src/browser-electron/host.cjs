@@ -1161,6 +1161,17 @@ async function fetchDownload(webContents, url, deps = {}) {
   return { body, mime, ...Number.isFinite(declared) ? { expectedSize: declared } : {}, name }
 }
 
+function watchRenderProcessGone(webContents, id, { inputQueue: queue, browserDownloads: downloads, send: emit, onSymptom }) {
+  // 渲染进程崩溃不会触发 webContents destroyed，且重载后可再次崩溃，必须用 .on 并在崩溃时立刻解除输入队列与标未知下载。
+  webContents.on('render-process-gone', (_event, details) => {
+    queue.confirmEndpointDestroyed(id)
+    downloads.markUnknown(id)
+    onSymptom?.('renderer gone')
+    emit({ type: 'error', tabId: id, message: `renderer gone: ${JSON.stringify(details)}` })
+    emit({ type: 'tab-crashed', tabId: id, reason: String(details?.reason ?? 'crashed') })
+  })
+}
+
 function attachTabView(entry, window) {
   const id = entry.id
   const view = new WebContentsView({
@@ -1213,11 +1224,12 @@ function attachTabView(entry, window) {
       attachDebugger(entry)
       resolveReady()
     })
-    view.webContents.once('render-process-gone', (_event, details) => {
-      lastSymptom = 'renderer gone'
-      send({ type: 'error', tabId: id, message: `renderer gone: ${JSON.stringify(details)}` })
-      send({ type: 'tab-crashed', tabId: id, reason: String(details?.reason ?? 'crashed') })
-    })
+  })
+  watchRenderProcessGone(view.webContents, id, {
+    inputQueue,
+    browserDownloads,
+    send,
+    onSymptom: (symptom) => { lastSymptom = symptom },
   })
   view.webContents.once('destroyed', () => {
     inputQueue.confirmEndpointDestroyed(id)
@@ -1867,4 +1879,4 @@ app.whenReady().then(() => {
   listenOnLoopback(0)
 })
 
-module.exports = { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction }
+module.exports = { normalizeAddress, handleNav, shouldBlockPageInput, shouldBlockEditAction, watchRenderProcessGone }

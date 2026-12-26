@@ -439,10 +439,14 @@ export class CdpBrowserProvider implements BrowserProvider {
     return [...this.createdListeners].some(listener => listener(targetId, openerTargetId))
   }
 
-  invalidateSession(sessionId: string): void {
+  invalidateSession(sessionId: string, options?: { readonly requireReobserve?: boolean }): void {
     const session = this.sessions.get(sessionId)
     if (session === undefined) return
     session.refs.invalidate()
+    if (options?.requireReobserve === true) {
+      session.needsReobserve = true
+      delete session.reobserveBarrierToken
+    }
   }
 
   invalidateObservedSessions(): string[] {

@@ -100,7 +100,8 @@ export class ElectronBrowserProvider extends CdpBrowserProvider {
     const transport = this.windowTransport
     if (transport === undefined) return
     this.tabGoneChannel ??= transport.onTabGone((tabId, reason) => {
-      if (reason === 'closed' || reason === 'crashed') this.invalidateSession?.(tabId)
+      if (reason === 'crashed') this.invalidateSession(tabId, { requireReobserve: true })
+      else if (reason === 'closed') this.invalidateSession(tabId)
       for (const listener of [...this.tabGoneListeners]) listener(tabId, reason)
     }).then(() => undefined, () => undefined)
     this.tabCreatedChannel ??= transport.onTabCreated((tabId, openerTabId) => this.registerCreatedSession(tabId, openerTabId)).then(() => undefined)
