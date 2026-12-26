@@ -62,4 +62,19 @@ describe('被动因果取证窗口', () => {
     expect(evidence).toHaveLength(1)
     expect(evidence[0]).toMatchObject({ type: 'console_error', summary: 'same' })
   })
+
+  it('脱敏异常网络 URL 中的敏感参数与凭据，保留非敏感参数', () => {
+    const evidence = buildCausalEvidence([], [
+      { ts: 2000, method: 'GET', url: 'https://api.example.com/fail?api_key=SECRET&rev=2', status: 500, phase: 'finished' },
+      { ts: 2010, method: 'GET', url: 'https://user:pass@api.example.com/net#token=SECRET', phase: 'failed', errorText: 'net::ERR_FAILED' },
+      { ts: 2020, method: 'GET', url: 'https://api.example.com/target?rev=2', status: 404, phase: 'finished' },
+    ], 1900)
+    expect(evidence.map(item => item.url)).toEqual([
+      'https://api.example.com/fail?api_key=%5Bredacted%5D&rev=2',
+      'https://user:redacted@api.example.com/net#token=%5Bredacted%5D',
+      'https://api.example.com/target?rev=2',
+    ])
+    expect(JSON.stringify(evidence)).not.toContain('SECRET')
+    expect(JSON.stringify(evidence)).not.toContain(':pass@')
+  })
 })

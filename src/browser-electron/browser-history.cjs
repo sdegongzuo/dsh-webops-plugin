@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto')
 const { mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs')
 const { dirname, join } = require('node:path')
+const { redactText, redactUrl } = require('../browser/annotations-core.cjs')
 
 const HISTORY_FILENAME = 'browser-history.json'
 const MAX_ENTRIES = 2000
@@ -26,13 +27,19 @@ function normalizeActor(actor) {
 
 function normalizeTitle(title, url) {
   const trimmed = typeof title === 'string' ? title.trim() : ''
-  return trimmed === '' ? url : trimmed
+  if (trimmed === '') return url
+  // 标题本身可能是 URL（带 user:pass@ 或 #access_token=...），优先走 redactUrl。
+  const redacted = isRecordableUrl(trimmed)
+    ? redactUrl(trimmed)
+    : redactText(trimmed, Math.max(trimmed.length * 2, 1024))
+  return redacted === '' ? url : redacted
 }
 
 function sanitizeEntry(raw) {
   if (!raw || typeof raw !== 'object') return undefined
   if (!isRecordableUrl(raw.url)) return undefined
-  const url = raw.url.trim()
+  const url = redactUrl(raw.url.trim())
+  if (!isRecordableUrl(url)) return undefined
   const visitedAt = typeof raw.visitedAt === 'number' && Number.isFinite(raw.visitedAt) && raw.visitedAt > 0
     ? raw.visitedAt
     : Date.now()
@@ -163,10 +170,13 @@ function createBrowserHistory(options = {}) {
 
   function recordVisit({ url, title, actor }) {
     if (!isRecordableUrl(url)) return undefined
-    const cleanUrl = url.trim()
+    const cleanUrl = redactUrl(url.trim())
+    if (!isRecordableUrl(cleanUrl)) return undefined
     const cleanActor = normalizeActor(actor)
     const timestamp = nowFn()
-    const cleanTitle = typeof title === 'string' && title.trim() !== '' ? title.trim() : undefined
+    const cleanTitle = typeof title === 'string' && title.trim() !== ''
+      ? normalizeTitle(title, cleanUrl)
+      : undefined
 
     const latest = entries[0]
     if (latest && latest.url === cleanUrl && Math.abs(timestamp - latest.visitedAt) <= DEDUPE_WINDOW_MS) {
@@ -196,9 +206,11 @@ function createBrowserHistory(options = {}) {
 
   function updateTitle(url, title) {
     if (!isRecordableUrl(url)) return false
-    const cleanUrl = url.trim()
-    const cleanTitle = typeof title === 'string' ? title.trim() : ''
-    if (cleanTitle === '') return false
+    const cleanUrl = redactUrl(url.trim())
+    if (!isRecordableUrl(cleanUrl)) return false
+    const rawTitle = typeof title === 'string' ? title.trim() : ''
+    if (rawTitle === '') return false
+    const cleanTitle = normalizeTitle(rawTitle, cleanUrl)
     const target = entries.find(item => item.url === cleanUrl)
     if (!target || target.title === cleanTitle) return false
     target.title = cleanTitle
@@ -277,7 +289,8 @@ function createBrowserHistory(options = {}) {
 
   function pushClosedTab({ url, title, actor }) {
     if (!isRecordableUrl(url)) return undefined
-    const cleanUrl = url.trim()
+    const cleanUrl = redactUrl(url.trim())
+    if (!isRecordableUrl(cleanUrl)) return undefined
     const record = {
       id: `closed-${randomUUID()}`,
       url: cleanUrl,

@@ -1,3 +1,4 @@
+import { redactUrl } from '../browser/annotations-core.cjs'
 import type { BrowserCausalEvidence } from '../browser/types.ts'
 
 export interface CausalConsoleEntry {
@@ -26,17 +27,18 @@ export function buildCausalEvidence(
   const items: BrowserCausalEvidence[] = []
   for (const entry of networkEntries) {
     if (entry.ts === undefined || !(entry.ts >= since)) continue
+    const safeUrl = redactUrl(entry.url)
     if (typeof entry.status === 'number' && entry.status >= 400) {
       items.push({
         type: 'http_error',
-        summary: `HTTP ${String(entry.status)} ${entry.method ?? 'GET'} ${entry.url}`.slice(0, 300),
-        ts: entry.ts, url: entry.url, status: entry.status,
+        summary: `HTTP ${String(entry.status)} ${entry.method ?? 'GET'} ${safeUrl}`.slice(0, 300),
+        ts: entry.ts, url: safeUrl, status: entry.status,
       })
     } else if (entry.phase === 'failed' || entry.errorText !== undefined) {
       items.push({
         type: 'network_failed',
-        summary: `${entry.errorText ?? 'request failed'} ${entry.method ?? 'GET'} ${entry.url}`.slice(0, 300),
-        ts: entry.ts, url: entry.url, ...(entry.errorText === undefined ? {} : { code: entry.errorText }),
+        summary: `${entry.errorText ?? 'request failed'} ${entry.method ?? 'GET'} ${safeUrl}`.slice(0, 300),
+        ts: entry.ts, url: safeUrl, ...(entry.errorText === undefined ? {} : { code: entry.errorText }),
       })
     }
   }

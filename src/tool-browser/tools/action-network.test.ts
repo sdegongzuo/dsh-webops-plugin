@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { registerMutations } from './mutations.ts'
-import { diffActionNetwork, diffNetworkRequests, diffPageErrors } from './observation.ts'
+import { diffActionNetwork, diffNetworkRequests, diffPageErrors, formatNetworkRequests, formatRuntimeErrors } from './observation.ts'
 
 const entry = (requestId: string) => ({ requestId, resourceType: 'Fetch', url: 'https://example.org/' + requestId })
 const baseline = { sessionId: 's', document: 2, requestIds: new Set(['old']), truncated: true }
@@ -251,5 +251,63 @@ it('AC-31: diffActionNetwork 同时提取新 API 与失败请求，健康页零�
   const resilient = await runScenario('consoleFail')
   expect(resilient.value).toMatchObject({ action_dispatched: true })
   expect(resilient.value).not.toHaveProperty('page_errors')
+})
+
+it('自动摘要 network_requests 与 failed_requests 脱敏 URL 敏感参数与凭据，保留 rev/page 等普通参数', () => {
+  const secretEntry = {
+    requestId: 'r-sec',
+    resourceType: 'Fetch',
+    method: 'POST',
+    status: 500,
+    url: 'https://user:pass@example.org/api/save?token=SECRET&rev=2',
+  }
+  const benignEntry = {
+    requestId: 'r-ok',
+    resourceType: 'XHR',
+    method: 'GET',
+    status: 200,
+    url: 'https://example.org/api/list?page=1&sort=asc',
+  }
+  const longQuerySecret = {
+    requestId: 'r-long',
+    resourceType: 'Fetch',
+    method: 'GET',
+    status: 403,
+    url: `https://example.org/api/q?pad=${'a'.repeat(55)}&api_key=LONGSECRETVALUE&rev=2`,
+  }
+  const diffed = diffActionNetwork(
+    { sessionId: 's', document: 1, requestIds: new Set(['old']), truncated: false },
+    { kind: 'network', action: 'list', sessionId: 's', document: 1, requests: [secretEntry, benignEntry, longQuerySecret, { requestId: 'old', url: 'https://example.org/old' }] },
+  )
+  expect(diffed.network_requests?.map(x => x.url)).toEqual([
+    'https://user:redacted@example.org/api/save?token=%5Bredacted%5D&rev=2',
+    'https://example.org/api/list?page=1&sort=asc',
+    `https://example.org/api/q?pad=${'a'.repeat(55)}&api_key=%5Bredacted%5D&rev=2`,
+  ])
+  expect(diffed.failed_requests?.map(x => x.url)).toEqual([
+    'https://user:redacted@example.org/api/save?token=%5Bredacted%5D&rev=2',
+    `https://example.org/api/q?pad=${'a'.repeat(55)}&api_key=%5Bredacted%5D&rev=2`,
+  ])
+  const renderedNet = formatNetworkRequests(diffed.network_requests, 'action')
+  const renderedErr = formatRuntimeErrors(undefined, diffed.failed_requests)
+  expect(renderedNet).not.toContain('SECRET')
+  expect(renderedNet).not.toContain(':pass@')
+  expect(renderedNet).not.toContain('LONG')
+  expect(renderedNet).toContain('rev=2')
+  expect(renderedNet).toContain('page=1&sort=asc')
+  expect(renderedErr).not.toContain('SECRET')
+  expect(renderedErr).not.toContain(':pass@')
+  expect(renderedErr).not.toContain('LONG')
+  expect(renderedErr).toContain('rev=2')
+
+  // 直接传入未脱敏摘要给 formatter 也不会在截断边界泄露敏感值前缀
+  const rawLong = formatNetworkRequests([{
+    request_id: 'raw-1',
+    method: 'GET',
+    status: 500,
+    url: `https://example.org/api/q?pad=${'a'.repeat(55)}&api_key=LONGSECRETVALUE&rev=2`,
+  }], 'navigation')
+  expect(rawLong).not.toContain('LONG')
+  expect(rawLong).not.toContain('SECRET')
 })
 

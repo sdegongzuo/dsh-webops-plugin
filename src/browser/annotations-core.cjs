@@ -10,10 +10,18 @@ const MAX_ANNOTATION_IMAGE_MARKS = 200
 const IMAGE_MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/iu
 
 const SENSITIVE_QUERY_KEYS = new Set([
-  'token', 'access_token', 'id_token', 'refresh_token',
-  'secret', 'client_secret', 'password', 'passwd', 'pwd',
-  'api_key', 'apikey', 'key', 'auth', 'authorization',
-  'session', 'sessionid', 'sid', 'sig', 'signature', 'code', 'jwt',
+  'token', 'access_token', 'access-token', 'accesstoken',
+  'id_token', 'id-token', 'idtoken',
+  'refresh_token', 'refresh-token', 'refreshtoken',
+  'csrf_token', 'csrf-token', 'csrftoken',
+  'xsrf_token', 'xsrf-token', 'xsrftoken',
+  'auth_token', 'auth-token', 'authtoken',
+  'secret', 'client_secret', 'client-secret', 'clientsecret',
+  'password', 'passwd', 'pwd', 'credential',
+  'api_key', 'api-key', 'apikey', 'private_key', 'private-key', 'privatekey', 'key',
+  'auth', 'authorization',
+  'session', 'session_id', 'session-id', 'sessionid', 'sid',
+  'sig', 'signature', 'code', 'jwt',
 ])
 
 const DIGEST_PATTERN = /\b(Digest\s+)(?:[A-Za-z0-9_.-]+\s*=\s*(?:"[^"]*"|[^\s,]+)(?:,\s*)?)+/giu
@@ -41,36 +49,48 @@ function redactSearchParams(params) {
 function redactUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || rawUrl.trim() === '') return ''
   const trimmed = rawUrl.trim()
+  let parsed
+  let isRelative = false
   try {
-    const parsed = new URL(trimmed)
-    let changed = redactSearchParams(parsed.searchParams)
-    if (parsed.password) {
-      parsed.password = 'redacted'
-      changed = true
+    parsed = new URL(trimmed)
+  } catch {
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      try {
+        parsed = new URL(trimmed, 'http://localhost.invalid')
+        isRelative = true
+      } catch {
+        return trimmed
+      }
+    } else {
+      return trimmed
     }
-    if (parsed.hash.includes('=')) {
-      const hashBody = parsed.hash.slice(1)
-      const qIndex = hashBody.indexOf('?')
-      if (qIndex >= 0) {
-        // SPA hash 路由形如 #/callback?access_token=xxx，需只对 ? 后的查询段做脱敏。
-        const hashPath = hashBody.slice(0, qIndex)
-        const params = new URLSearchParams(hashBody.slice(qIndex + 1))
-        if (redactSearchParams(params)) {
-          parsed.hash = `#${hashPath}?${params.toString()}`
-          changed = true
-        }
-      } else {
-        const params = new URLSearchParams(hashBody)
-        if (redactSearchParams(params)) {
-          parsed.hash = `#${params.toString()}`
-          changed = true
-        }
+  }
+  let changed = redactSearchParams(parsed.searchParams)
+  if (!isRelative && parsed.password) {
+    parsed.password = 'redacted'
+    changed = true
+  }
+  if (parsed.hash.includes('=')) {
+    const hashBody = parsed.hash.slice(1)
+    const qIndex = hashBody.indexOf('?')
+    if (qIndex >= 0) {
+      // SPA hash 路由形如 #/callback?access_token=xxx，需只对 ? 后的查询段做脱敏。
+      const hashPath = hashBody.slice(0, qIndex)
+      const params = new URLSearchParams(hashBody.slice(qIndex + 1))
+      if (redactSearchParams(params)) {
+        parsed.hash = `#${hashPath}?${params.toString()}`
+        changed = true
+      }
+    } else {
+      const params = new URLSearchParams(hashBody)
+      if (redactSearchParams(params)) {
+        parsed.hash = `#${params.toString()}`
+        changed = true
       }
     }
-    return changed ? parsed.toString() : trimmed
-  } catch {
-    return trimmed
   }
+  if (!changed) return trimmed
+  return isRelative ? `${parsed.pathname}${parsed.search}${parsed.hash}` : parsed.toString()
 }
 
 function redactText(value, limit = DEFAULT_TEXT_LIMIT) {

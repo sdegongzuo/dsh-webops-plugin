@@ -147,4 +147,59 @@ describe('browser-history', () => {
     expect(c1.actor).toBe('human')
     expect(c3.actor).toBe('human')
   })
+
+  it('持久化与内存记录脱敏 URL 敏感参数/hash/凭据与标题敏感串，保留非敏感参数', () => {
+    const dir = makeTempDir()
+    let now = 1_700_000_000_000
+    const history = createBrowserHistory({ storageDir: dir, now: () => now, saveDebounceMs: 0 })
+
+    history.recordVisit({
+      url: 'https://example.com/p?token=SECRET&page=2',
+      title: 'Auth token=SECRET page',
+      actor: 'agent',
+    })
+    now += 1000
+    history.recordVisit({
+      url: 'https://user:pass@example.com/p#access_token=SECRET',
+      title: 'https://user:pass@example.com/p#access_token=SECRET',
+      actor: 'human',
+    })
+    now += 1000
+    history.recordVisit({
+      url: 'https://example.com/items?rev=2&page=1&sort=asc',
+      title: 'Items list',
+      actor: 'agent',
+    })
+    history.flush()
+
+    const disk = readFileSync(history.filePath, 'utf8')
+    expect(disk).not.toContain('SECRET')
+    expect(disk).not.toContain(':pass@')
+    expect(disk).toContain('page=2')
+    expect(disk).toContain('https://example.com/items?rev=2&page=1&sort=asc')
+
+    const reloaded = createBrowserHistory({ storageDir: dir, now: () => now, saveDebounceMs: 0 })
+    const urls = reloaded.query().map((i: { url: string }) => i.url)
+    expect(urls).toEqual([
+      'https://example.com/items?rev=2&page=1&sort=asc',
+      'https://user:redacted@example.com/p#access_token=%5Bredacted%5D',
+      'https://example.com/p?token=%5Bredacted%5D&page=2',
+    ])
+    expect(reloaded.query()[2].title).toBe('Auth token=[redacted] page')
+
+    // 旧版未脱敏历史文件重新加载时也会脱敏
+    const legacyDir = makeTempDir()
+    writeFileSync(join(legacyDir, 'browser-history.json'), JSON.stringify([{
+      id: 'hist-legacy',
+      url: 'https://example.com/old?session_id=SECRET&rev=2',
+      title: 'Legacy password=SECRET',
+      visitedAt: now,
+      visitCount: 1,
+      actor: 'agent',
+    }]), 'utf8')
+    const legacy = createBrowserHistory({ storageDir: legacyDir, now: () => now, saveDebounceMs: 0 })
+    const legacyItem = legacy.query()[0]
+    expect(legacyItem.url).toBe('https://example.com/old?session_id=%5Bredacted%5D&rev=2')
+    expect(legacyItem.title).toBe('Legacy password=[redacted]')
+  })
 })

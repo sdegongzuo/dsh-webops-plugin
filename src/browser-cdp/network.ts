@@ -1,4 +1,5 @@
 import { BrowserError } from '../browser/types.ts'
+import { redactUrl } from '../browser/annotations-core.cjs'
 import type { CdpConnection } from './protocol.ts'
 
 export const NETWORK_TABLE_CAPACITY = 500
@@ -20,6 +21,22 @@ export const NETWORK_MAX_HEADER_VALUE_CHARS = 500
 
 const SENSITIVE_HEADER_RE = /(?:^|[-_])(auth|authorization|cookie|token|secret|api[-_]?key|session[-_]?id|credential|passwd|password)(?:$|[-_])/i
 const SENSITIVE_FIELD_RE = /(?:^|[-_])(password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|authorization|cookie|credential|client[-_]?secret|private[-_]?key)(?:$|[-_])/i
+// 仅豁免精确归一化的分页游标与计数业务键，避免误伤 pageToken/tokenCount 同时不放行任何鉴权 token 变体。
+const NON_SENSITIVE_TOKEN_KEYS = new Set([
+  'page_token',
+  'next_page_token',
+  'prev_page_token',
+  'previous_page_token',
+  'token_count',
+  'tokens_count',
+  'max_tokens',
+  'prompt_tokens',
+  'completion_tokens',
+  'total_tokens',
+  'cached_tokens',
+  'input_tokens',
+  'output_tokens',
+])
 // 粗筛覆盖 SENSITIVE_FIELD_RE 所有词根，避免对无敏感键的大 JSON / scriptBody 做无谓解析或拷贝。
 const MAYBE_SENSITIVE_KEY_HINT_RE = /password|passwd|pwd|secret|token|api[-_.[\]]*key|authorization|cookie|credential|private[-_.[\]]*key/i
 const MALFORMED_JSON_KV_RE = /"([^"\\]{1,128})"\s*:\s*("(?:\\.|[^"\\])*"|"(?:\\.|[^"\\])*$|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/g
@@ -33,7 +50,9 @@ function normalizeKeyForRedaction(key: string): string {
 }
 
 export function isSensitiveFieldKey(key: string): boolean {
-  return SENSITIVE_FIELD_RE.test(normalizeKeyForRedaction(key))
+  const normalized = normalizeKeyForRedaction(key)
+  if (NON_SENSITIVE_TOKEN_KEYS.has(normalized.toLowerCase().replace(/-/g, '_'))) return false
+  return SENSITIVE_FIELD_RE.test(normalized)
 }
 
 function firstNonWhitespaceChar(raw: string): string {
@@ -435,8 +454,10 @@ export class NetworkCollector {
     const previous = this.requests.get(entry.requestId)
     const seq = previous?.seq ?? entry.seq ?? ++this.seq
     const phase = entry.phase ?? previous?.phase ?? (entry.errorText !== undefined ? 'failed' : entry.status !== undefined ? 'headers' : 'started')
+    const url = entry.url.length > 0 ? redactUrl(entry.url) : ''
     const stored = {
       ...entry,
+      url,
       ts: previous?.ts ?? entry.ts ?? Date.now(),
       document: previous?.document ?? entry.document ?? this.document,
       seq,

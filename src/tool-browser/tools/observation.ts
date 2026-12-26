@@ -14,6 +14,7 @@ import {
   BROWSER_OBSERVE_TIMEOUT_MS,
 } from '../config.ts'
 import { BrowserError } from '../../browser/index.ts'
+import { redactUrl } from '../../browser/annotations-core.cjs'
 import type { BrowserConsoleEntry, BrowserConsoleResult, BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS, type FindMatch, normalizeFindLimit, normalizeWhitespace, searchOutline } from '../snapshot-cache.ts'
@@ -175,7 +176,7 @@ function toNetworkRequestSummaries(entries: readonly BrowserNetworkEntry[]): Net
   return api.slice(0, MAX_NETWORK_SUMMARY_ITEMS).map(entry => ({
     request_id: entry.requestId,
     ...entry.method !== undefined ? { method: entry.method } : {},
-    url: entry.url,
+    url: redactUrl(entry.url),
     ...entry.status !== undefined ? { status: entry.status } : {},
     ...entry.mimeType !== undefined ? { mime_type: entry.mimeType } : {},
   }))
@@ -189,7 +190,7 @@ function toFailedRequestSummaries(entries: readonly BrowserNetworkEntry[]): Fail
     ...entry.method !== undefined ? { method: entry.method } : {},
     ...entry.status !== undefined ? { status: entry.status } : {},
     ...entry.errorText !== undefined ? { error_text: entry.errorText } : {},
-    url: entry.url,
+    url: redactUrl(entry.url),
   }))
 }
 

@@ -1,4 +1,5 @@
 import { UNTRUSTED_PAGE_CONTENT_NOTICE } from './config.ts'
+import { redactUrl } from '../browser/annotations-core.cjs'
 import { CROSS_LAYER_RECEIPT_TAG } from './cross-layer.ts'
 import type { BrowserSession, BrowserPageChanged, BrowserTabInfo } from '../browser/index.ts'
 import type { BrowserCompositionOutcome } from '../browser/types.ts'
@@ -492,11 +493,13 @@ export const SESSION_ID_PARAMETER = {
 } as const
 
 export function compactNetworkUrl(raw: string): string {
-  const q = raw.indexOf('?')
-  if (q < 0) return raw.length > 180 ? `${raw.slice(0, 177)}…` : raw
-  const query = raw.slice(q + 1)
-  if (query.length <= 80) return raw
-  return `${raw.slice(0, q + 1)}${query.slice(0, 60)}…`
+  // 先脱敏再截断，避免超长 query 在 60 字符边界泄露敏感值前缀。
+  const redacted = redactUrl(raw)
+  const q = redacted.indexOf('?')
+  if (q < 0) return redacted.length > 180 ? `${redacted.slice(0, 177)}…` : redacted
+  const query = redacted.slice(q + 1)
+  if (query.length <= 80) return redacted
+  return `${redacted.slice(0, q + 1)}${query.slice(0, 60)}…`
 }
 
 export const REF_ITEM_SCHEMA = {

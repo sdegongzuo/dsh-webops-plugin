@@ -595,4 +595,75 @@ describe('NetworkCollector response.body redaction (Step 0.5 #16)', () => {
     expect(rB64.base64Encoded).toBe(true)
     expect(rB64.body).toBe(b64)
   })
+
+  it('redacts sensitive URL query/hash/credentials in list() and body() while preserving non-sensitive params', async () => {
+    const socket = new EventSocket('{"ok":true}')
+    const collector = new NetworkCollector(new CdpConnection(socket))
+
+    socket.emit('Network.requestWillBeSent', requestEvent('u1', 'GET', 'https://api.example.com/data?api_key=SECRET&rev=2'))
+    socket.emit('Network.responseReceived', responseEvent('u1', 'https://api.example.com/data?api_key=SECRET&rev=2', 200, 'application/json'))
+    socket.emit('Network.requestWillBeSent', requestEvent('u2', 'GET', 'https://user:pass@api.example.com/cb#access_token=SECRET'))
+    socket.emit('Network.requestWillBeSent', requestEvent('u3', 'GET', 'https://api.example.com/list?page=1&sort=asc'))
+    socket.emit('Network.requestWillBeSent', requestEvent('u4', 'GET', 'https://api.example.com/target?rev=2'))
+    socket.emit('Network.requestWillBeSent', requestEvent('u5', 'GET', 'https://api.example.com/s?session_id=SECRET&tab=info'))
+
+    const listed = collector.list(20)
+    const byId = new Map(listed.requests.map(r => [r.requestId, r.url]))
+    expect(byId.get('u1')).toBe('https://api.example.com/data?api_key=%5Bredacted%5D&rev=2')
+    expect(byId.get('u2')).toBe('https://user:redacted@api.example.com/cb#access_token=%5Bredacted%5D')
+    expect(byId.get('u3')).toBe('https://api.example.com/list?page=1&sort=asc')
+    expect(byId.get('u4')).toBe('https://api.example.com/target?rev=2')
+    expect(byId.get('u5')).toBe('https://api.example.com/s?session_id=%5Bredacted%5D&tab=info')
+    expect(JSON.stringify(listed)).not.toContain('SECRET')
+    expect(JSON.stringify(listed)).not.toContain(':pass@')
+
+    const b1 = await collector.body('u1', { timeoutMs: 100 })
+    expect(b1.url).toBe('https://api.example.com/data?api_key=%5Bredacted%5D&rev=2')
+    expect(JSON.stringify(b1)).not.toContain('SECRET')
+  })
+
+  it('preserves pagination/count business keys while still redacting auth token keys', async () => {
+    const payload = JSON.stringify({
+      pageToken: 'page-cursor-1',
+      nextPageToken: 'next-cursor-2',
+      prevPageToken: 'prev-cursor-0',
+      tokenCount: 128,
+      tokensCount: 129,
+      maxTokens: 4096,
+      promptTokens: 100,
+      completionTokens: 28,
+      totalTokens: 128,
+      token: 'SECRET-1',
+      access_token: 'SECRET-2',
+      refresh_token: 'SECRET-3',
+      id_token: 'SECRET-4',
+      csrfToken: 'SECRET-5',
+      auth_token: 'SECRET-6',
+      password: 'SECRET-7',
+      api_key: 'SECRET-8',
+      secret: 'SECRET-9',
+    })
+    const result = await fetchBody(payload, { mimeType: 'application/json' })
+    const parsed = JSON.parse(result.body) as Record<string, unknown>
+    expect(parsed).toEqual({
+      pageToken: 'page-cursor-1',
+      nextPageToken: 'next-cursor-2',
+      prevPageToken: 'prev-cursor-0',
+      tokenCount: 128,
+      tokensCount: 129,
+      maxTokens: 4096,
+      promptTokens: 100,
+      completionTokens: 28,
+      totalTokens: 128,
+      token: '[REDACTED]',
+      access_token: '[REDACTED]',
+      refresh_token: '[REDACTED]',
+      id_token: '[REDACTED]',
+      csrfToken: '[REDACTED]',
+      auth_token: '[REDACTED]',
+      password: '[REDACTED]',
+      api_key: '[REDACTED]',
+      secret: '[REDACTED]',
+    })
+  })
 })
