@@ -364,3 +364,76 @@ describe('normalizeTimestamp', () => {
     expect(gapMs).toBeLessThan(120_000)
   })
 })
+
+describe('ConsoleCollector redaction (Step 0.5 #16)', () => {
+  const marker = 'sec-marker-9f4e2a7b-1234-5678-9abc'
+  const basicB64 = 'dXNlcjpzZWNyZXQtdGVzdA=='
+
+  it('redacts sensitive key=value, dual-arg, object, auth headers, exceptions, log entries, and cross-clip secrets', () => {
+    const socket = new EventSocket()
+    const collector = new ConsoleCollector(new CdpConnection(socket))
+
+    socket.emit('Runtime.consoleAPICalled', rtParams(1000, `password=${marker} public-control`))
+    socket.emit('Runtime.consoleAPICalled', {
+      type: 'log',
+      timestamp: 2000,
+      executionContextId: 1,
+      args: [{ type: 'string', value: 'password=' }, { type: 'string', value: marker }],
+    })
+    socket.emit('Runtime.consoleAPICalled', {
+      type: 'log',
+      timestamp: 3000,
+      executionContextId: 1,
+      args: [{ type: 'object', value: { password: marker, nested: { api_key: marker }, public: 'public-control' } }],
+    })
+    socket.emit('Runtime.consoleAPICalled', rtParams(4000, `Authorization: Bearer ${marker}`))
+    socket.emit('Runtime.consoleAPICalled', rtParams(5000, `Authorization: Basic ${basicB64}`))
+    socket.emit('Runtime.exceptionThrown', {
+      timestamp: 6000,
+      exceptionDetails: {
+        executionContextId: 1,
+        text: 'Uncaught',
+        exception: { description: `Error: login failed password=${marker}` },
+      },
+    })
+    socket.emit('Log.entryAdded', logParams(7000, `Request failed with password=${marker}`, 'network', 'error'))
+    socket.emit('Runtime.consoleAPICalled', rtParams(8000, `${'a'.repeat(1995)}password=${marker}`))
+
+    const entries = collector.read({ limit: 50 }).entries
+    expect(entries).toHaveLength(8)
+    for (const entry of entries) {
+      expect(entry.text).not.toContain(marker)
+      expect(entry.text).not.toContain(marker.slice(0, 6))
+      expect(entry.text).not.toContain(basicB64)
+    }
+
+    const bySeq = new Map(entries.map(e => [e.seq, e.text]))
+    expect(bySeq.get(1)).toBe('password=[REDACTED] public-control')
+    expect(bySeq.get(2)).toBe('password= [REDACTED]')
+    const objParsed = JSON.parse(bySeq.get(3)!) as Record<string, unknown>
+    expect(objParsed).toEqual({ password: '[REDACTED]', nested: { api_key: '[REDACTED]' }, public: 'public-control' })
+    expect(bySeq.get(4)).toContain('Authorization: Bearer [REDACTED]')
+    expect(bySeq.get(5)).toContain('Authorization: Basic [REDACTED]')
+    expect(bySeq.get(6)).toBe('Error: login failed password=[REDACTED]')
+    expect(bySeq.get(7)).toBe('Request failed with password=[REDACTED]')
+    expect(bySeq.get(8)).toContain('…[truncated')
+  })
+
+  it('preserves non-sensitive prose, controls, and documented token error text verbatim', () => {
+    const socket = new EventSocket()
+    const collector = new ConsoleCollector(new CdpConnection(socket))
+
+    socket.emit('Runtime.consoleAPICalled', rtParams(1000, 'Uncaught (in promise): bad token format'))
+    socket.emit('Runtime.consoleAPICalled', rtParams(2000, 'token count is 42'))
+    socket.emit('Runtime.consoleAPICalled', rtParams(3000, 'Bearer format docs'))
+    socket.emit('Runtime.consoleAPICalled', rtParams(4000, 'public-control'))
+
+    const texts = collector.read({ limit: 50 }).entries.map(e => e.text).reverse()
+    expect(texts).toEqual([
+      'Uncaught (in promise): bad token format',
+      'token count is 42',
+      'Bearer format docs',
+      'public-control',
+    ])
+  })
+})

@@ -521,3 +521,78 @@ describe('NetworkCollector', () => {
     })
   })
 })
+
+describe('NetworkCollector response.body redaction (Step 0.5 #16)', () => {
+  const marker = 'resp-marker-7c3d9a1e-4321-8765-fedc'
+
+  async function fetchBody(body: string, opts?: { mimeType?: string; headers?: Record<string, string>; base64Encoded?: boolean }) {
+    const socket = new EventSocket(body, opts?.base64Encoded ?? false)
+    const collector = new NetworkCollector(new CdpConnection(socket))
+    socket.emit('Network.requestWillBeSent', requestEvent('r1', 'GET', 'https://api.example.com/item'))
+    socket.emit('Network.responseReceived', {
+      requestId: 'r1',
+      response: {
+        url: 'https://api.example.com/item',
+        status: 200,
+        mimeType: opts?.mimeType,
+        headers: opts?.headers,
+      },
+    })
+    return collector.body('r1', { timeoutMs: 100 })
+  }
+
+  it('redacts sensitive JSON fields, nested objects/arrays, and keeps valid JSON and public-control', async () => {
+    const simple = await fetchBody(JSON.stringify({ token: marker, id_token: marker, public: 'public-control' }), { mimeType: 'application/json' })
+    expect(simple.truncated).toBe(false)
+    expect(simple.body).not.toContain(marker)
+    expect(JSON.parse(simple.body)).toEqual({ token: '[REDACTED]', id_token: '[REDACTED]', public: 'public-control' })
+
+    const nested = await fetchBody(JSON.stringify({
+      user: { name: 'alice', credentials: { client_secret: marker, apiKey: marker } },
+      items: [{ accessToken: marker, label: 'public-control' }, { refresh_token: marker }],
+    }), { mimeType: 'application/json' })
+    expect(nested.body).not.toContain(marker)
+    expect(JSON.parse(nested.body)).toEqual({
+      user: { name: 'alice', credentials: { client_secret: '[REDACTED]', apiKey: '[REDACTED]' } },
+      items: [{ accessToken: '[REDACTED]', label: 'public-control' }, { refresh_token: '[REDACTED]' }],
+    })
+  })
+
+  it('redacts malformed JSON, form-urlencoded responses, and oversized JSON crossing truncation boundary', async () => {
+    const malformed = await fetchBody(`{"token":"${marker}","public":"public-control","broken":`, { mimeType: 'application/json' })
+    expect(malformed.body).not.toContain(marker)
+    expect(malformed.body).toBe('{"token":"[REDACTED]","public":"public-control","broken":')
+
+    const form = await fetchBody(`user=bob&password=${marker}&token=${marker}&public=public-control`, {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+    })
+    expect(form.body).not.toContain(marker)
+    expect(form.body).toBe('user=bob&password=[REDACTED]&token=[REDACTED]&public=public-control')
+
+    const pad = 'p'.repeat(NETWORK_MAX_BODY_CHARS - 12)
+    const boundary = await fetchBody(`{"a":"${pad}","token":"${marker}","public":"public-control"}`, { mimeType: 'application/json' })
+    expect(boundary.truncated).toBe(true)
+    expect(boundary.body).not.toContain(marker)
+    expect(boundary.body).not.toContain(marker.slice(0, 6))
+  })
+
+  it('leaves non-sensitive JSON, large non-sensitive JSON, error JSON, and base64 bodies byte-for-byte unchanged', async () => {
+    const pretty = '{\n  "id": 1\n}'
+    const rPretty = await fetchBody(pretty, { mimeType: 'application/json' })
+    expect(rPretty.body).toBe(pretty)
+
+    const large = JSON.stringify({ data: 'z'.repeat(260_000), tail: 'end' })
+    const rLarge = await fetchBody(large, { mimeType: 'application/json' })
+    expect(rLarge.truncated).toBe(true)
+    expect(rLarge.body).toBe(`${large.slice(0, NETWORK_MAX_BODY_CHARS)}\n…[truncated ${large.length - NETWORK_MAX_BODY_CHARS} chars]`)
+
+    const invalidAmount = '{"error":"invalid amount"}'
+    const rErr = await fetchBody(invalidAmount, { mimeType: 'application/json' })
+    expect(rErr.body).toBe(invalidAmount)
+
+    const b64 = Buffer.from(`{"token":"${marker}"}`).toString('base64')
+    const rB64 = await fetchBody(b64, { mimeType: 'application/octet-stream', base64Encoded: true })
+    expect(rB64.base64Encoded).toBe(true)
+    expect(rB64.body).toBe(b64)
+  })
+})

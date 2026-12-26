@@ -1,4 +1,5 @@
 import type { CdpConnection } from './protocol.ts'
+import { isSensitiveFieldKey, redactMalformedJsonText, redactStructuredBody } from './network.ts'
 
 export const CONSOLE_RING_CAPACITY = 1000
 
@@ -54,13 +55,45 @@ function stringify(value: unknown): string {
   }
 }
 
+const CONSOLE_REDACT_HINT_RE = /password|passwd|pwd|secret|token|api[-_.[\]]*key|authorization|cookie|credential|private[-_.[\]]*key|bearer|basic|digest/i
+const AUTH_HEADER_SCHEME_RE = /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:bearer|basic|digest)\s+)(?:(?:[A-Za-z0-9_.-]+\s*=\s*(?:"[^"]*"|[^\s,]+)(?:,\s*)?)+|[^\s"',;)}]+)/gi
+const DIGEST_CREDS_RE = /\b(Digest\s+)(?:[A-Za-z0-9_.-]+\s*=\s*(?:"[^"]*"|[^\s,]+)(?:,\s*)?)+/gi
+const STANDALONE_SCHEME_RE = /\b([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])(\s+)([^\s"',;)}]+)/g
+const CONSOLE_KV_RE = /(?<![A-Za-z0-9_"'])((?:'[^'\\]{1,128}'|[A-Za-z][A-Za-z0-9_.\[\]-]{0,63}))(\s*[=:]\s*)(?!(?:Bearer|Basic|Digest)\s+\[REDACTED\])('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s,;&)}]+)/gi
+
+// 独立于 annotations-core.cjs：不误伤 "bad token format" / "Bearer format docs"，并保留 JSON 引号结构。
+function redactConsoleText(text: string): string {
+  if (text.length === 0 || !CONSOLE_REDACT_HINT_RE.test(text)) return text
+  const afterAuth = text
+    .replace(AUTH_HEADER_SCHEME_RE, '$1[REDACTED]')
+    .replace(DIGEST_CREDS_RE, '$1[REDACTED]')
+    .replace(STANDALONE_SCHEME_RE, (match, scheme: string, sep: string, value: string) => {
+      if (value === '[REDACTED]') return match
+      const isBasic = scheme.toLowerCase() === 'basic'
+      const looksLikeSecret = /[0-9._~+/=-]/.test(value)
+        || (isBasic ? value.length >= 8 && /[a-z].*[A-Z]/.test(value) : value.length >= 16)
+      return looksLikeSecret ? `${scheme}${sep}[REDACTED]` : match
+    })
+  const afterJson = redactMalformedJsonText(afterAuth).text
+  return afterJson.replace(CONSOLE_KV_RE, (match, rawKey: string, sep: string, rawValue: string) => {
+    const key = rawKey.startsWith("'") && rawKey.endsWith("'") ? rawKey.slice(1, -1) : rawKey
+    if (!isSensitiveFieldKey(key)) return match
+    const quote = rawValue[0] === '"' || rawValue[0] === "'" ? rawValue[0] : ''
+    return `${rawKey}${sep}${quote}[REDACTED]${quote}`
+  })
+}
+
 function formatRemoteObject(arg: unknown): string {
   if (typeof arg !== 'object' || arg === null) return String(arg)
   const record = arg as Record<string, unknown>
   const value = record['value']
   if (value !== undefined) {
     if (typeof value === 'string') return value
-    return typeof value === 'object' ? stringify(value) : String(value)
+    if (typeof value === 'object') {
+      const encoded = stringify(value)
+      return value === null ? encoded : redactStructuredBody(encoded, 'application/json').text
+    }
+    return String(value)
   }
   const description = record['description']
   if (typeof description === 'string') return description
@@ -203,7 +236,8 @@ export class ConsoleCollector {
     const location = url !== undefined && !baseText.includes(url)
       ? ` (${url}${lineNumber !== undefined ? `:${String(lineNumber)}` : ''})`
       : ''
-    this.accept({ level: 'error', text: clip(`${baseText}${location}`), timestamp, source: 'runtime' }, `rt:${contextId}:exception`)
+    // 必须在 clip() 之前脱敏，避免超长文本在截断边界泄露敏感值前缀。
+    this.accept({ level: 'error', text: clip(redactConsoleText(`${baseText}${location}`)), timestamp, source: 'runtime' }, `rt:${contextId}:exception`)
   }
 
   private onConsoleApi(params: unknown): void {
@@ -213,7 +247,7 @@ export class ConsoleCollector {
     const contextId = typeof record.executionContextId === 'number' ? record.executionContextId : -1
     const timestamp = typeof record.timestamp === 'number' ? normalizeTimestamp(record.timestamp) : Date.now()
     const args = Array.isArray(record.args) ? record.args : []
-    const text = clip(args.map(formatRemoteObject).join(' '))
+    const text = clip(redactConsoleText(args.map(formatRemoteObject).join(' ')))
     this.accept({ level: type, text, timestamp, source: 'runtime' }, `rt:${contextId}:${type}`)
   }
 
@@ -226,6 +260,6 @@ export class ConsoleCollector {
     const level = typeof record['level'] === 'string' ? record['level'] : 'info'
     const rawText = typeof record['text'] === 'string' ? record['text'] : ''
     const timestamp = typeof record['timestamp'] === 'number' ? normalizeTimestamp(record['timestamp']) : Date.now()
-    this.accept({ level, text: clip(rawText), timestamp, source: 'log' }, `log:${source}`)
+    this.accept({ level, text: clip(redactConsoleText(rawText)), timestamp, source: 'log' }, `log:${source}`)
   }
 }

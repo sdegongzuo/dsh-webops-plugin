@@ -19,7 +19,11 @@ export const NETWORK_MAX_HEADERS = 40
 export const NETWORK_MAX_HEADER_VALUE_CHARS = 500
 
 const SENSITIVE_HEADER_RE = /(?:^|[-_])(auth|authorization|cookie|token|secret|api[-_]?key|session[-_]?id|credential|passwd|password)(?:$|[-_])/i
-const SENSITIVE_FIELD_RE = /(?:^|[-_])(password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|authorization|cookie|credential|client[-_]?secret|private[-_]?key)(?:$|[-_])/i
+const SENSITIVE_FIELD_RE = /(?:^|[-_])(password|passwd|pwd|secret|token|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|authorization|cookie|credential|client[-_]?secret|private[-_]?key)(?:$|[-_])/i
+// 粗筛覆盖 SENSITIVE_FIELD_RE 所有词根，避免对无敏感键的大 JSON / scriptBody 做无谓解析或拷贝。
+const MAYBE_SENSITIVE_KEY_HINT_RE = /password|passwd|pwd|secret|token|api[-_.[\]]*key|authorization|cookie|credential|private[-_.[\]]*key/i
+const MALFORMED_JSON_KV_RE = /"([^"\\]{1,128})"\s*:\s*("(?:\\.|[^"\\])*"|"(?:\\.|[^"\\])*$|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/g
+const FORM_URLENCODED_HEURISTIC_RE = /^[^=\s&]+=[^&]*(?:&[^=\s&]+=[^&]*)*$/
 
 function normalizeKeyForRedaction(key: string): string {
   return key
@@ -28,16 +32,31 @@ function normalizeKeyForRedaction(key: string): string {
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
 }
 
-function isSensitiveFieldKey(key: string): boolean {
+export function isSensitiveFieldKey(key: string): boolean {
   return SENSITIVE_FIELD_RE.test(normalizeKeyForRedaction(key))
 }
 
-// 畸形 JSON 无法解析时按敏感键名就地脱敏，避免回落成明文。
-function redactMalformedJsonText(raw: string): string {
-  return raw.replace(
-    /"([^"\\]{1,128})"\s*:\s*("(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/g,
-    (match, key: string) => (isSensitiveFieldKey(key) ? `"${key}":"[REDACTED]"` : match),
+function firstNonWhitespaceChar(raw: string): string {
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw.charCodeAt(i)
+    if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13 && ch !== 0xfeff) return raw[i]!
+  }
+  return ''
+}
+
+// 畸形 JSON 无法解析时按敏感键名就地脱敏，避免回落成明文；已脱敏占位符跳过以保持幂等与 changed 精确。
+export function redactMalformedJsonText(raw: string): { text: string; changed: boolean } {
+  let changed = false
+  const text = raw.replace(
+    MALFORMED_JSON_KV_RE,
+    (match, key: string, value: string) => {
+      if (!isSensitiveFieldKey(key)) return match
+      if (/^"(?:(?:Bearer|Basic|Digest) )?\[REDACTED\]"$/i.test(value)) return match
+      changed = true
+      return `"${key}":"[REDACTED]"`
+    },
   )
+  return { text, changed }
 }
 
 function readContentType(headers: unknown): string | undefined {
@@ -48,14 +67,76 @@ function readContentType(headers: unknown): string | undefined {
   return undefined
 }
 
-function redactJsonValue(value: unknown, depth = 0): unknown {
-  if (depth > 16 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) return value.map(item => redactJsonValue(item, depth + 1))
-  const out: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = isSensitiveFieldKey(key) ? '[REDACTED]' : redactJsonValue(item, depth + 1)
+// 仅在 JSON.parse 产出的新对象上就地修改并返回是否发生替换，未命中时外层可直接原样返回 raw 保证逐字节不变。
+function redactJsonInPlace(value: unknown, depth = 0): boolean {
+  if (depth > 16 || value === null || typeof value !== 'object') return false
+  let changed = false
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (redactJsonInPlace(value[i], depth + 1)) changed = true
+    }
+    return changed
   }
-  return out
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (isSensitiveFieldKey(key)) {
+      record[key] = '[REDACTED]'
+      changed = true
+    } else if (redactJsonInPlace(record[key], depth + 1)) {
+      changed = true
+    }
+  }
+  return changed
+}
+
+function redactFormUrlEncoded(raw: string): { text: string; changed: boolean } {
+  try {
+    const params = new URLSearchParams(raw)
+    const parts: string[] = []
+    let changed = false
+    for (const [key, value] of params.entries()) {
+      if (isSensitiveFieldKey(key)) {
+        changed = true
+        parts.push(`${encodeURIComponent(key)}=[REDACTED]`)
+      } else {
+        parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      }
+    }
+    return changed ? { text: parts.join('&'), changed: true } : { text: raw, changed: false }
+  } catch {
+    return { text: raw, changed: false }
+  }
+}
+
+export function redactStructuredBody(raw: string, contentType?: string): { text: string; changed: boolean } {
+  if (raw.length === 0) return { text: raw, changed: false }
+  const ct = (contentType ?? '').toLowerCase()
+  const first = firstNonWhitespaceChar(raw)
+  const isJsonStart = first === '{' || first === '['
+  const isJsonContent = ct.includes('json')
+  const isFormContent = ct.includes('application/x-www-form-urlencoded')
+  const isFormCandidate = isFormContent || (ct.length === 0 && raw.includes('='))
+  if (!isJsonStart && !isJsonContent && !isFormCandidate) return { text: raw, changed: false }
+  if (!MAYBE_SENSITIVE_KEY_HINT_RE.test(raw) && !((isJsonStart || isJsonContent) && raw.includes('\\u'))) {
+    return { text: raw, changed: false }
+  }
+  if (isJsonStart) {
+    try {
+      const parsed = JSON.parse(raw)
+      return redactJsonInPlace(parsed)
+        ? { text: JSON.stringify(parsed), changed: true }
+        : { text: raw, changed: false }
+    } catch {
+      return redactMalformedJsonText(raw)
+    }
+  }
+  if (isJsonContent) {
+    return redactMalformedJsonText(raw)
+  }
+  if (isFormContent || FORM_URLENCODED_HEURISTIC_RE.test(raw.trim())) {
+    return redactFormUrlEncoded(raw)
+  }
+  return { text: raw, changed: false }
 }
 
 export function formatResponseHeadersSummary(headers: Readonly<Record<string, string>> | undefined, maxChars = 600): string {
@@ -102,36 +183,7 @@ export function redactHeaders(raw: unknown): Readonly<Record<string, string>> | 
 }
 
 export function redactPostData(raw: string, contentType?: string): { text: string; truncated: boolean } {
-  let redacted = raw
-  const trimmed = raw.trim()
-  const ct = (contentType ?? '').toLowerCase()
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(trimmed)
-      redacted = JSON.stringify(redactJsonValue(parsed))
-    } catch {
-      redacted = redactMalformedJsonText(raw)
-    }
-  } else if (
-    ct.includes('application/x-www-form-urlencoded')
-    || (ct.length === 0 && /^[^=\s&]+=[^&]*(?:&[^=\s&]+=[^&]*)*$/.test(trimmed))
-  ) {
-    try {
-      const params = new URLSearchParams(raw)
-      const parts: string[] = []
-      let changed = false
-      for (const [key, value] of params.entries()) {
-        if (isSensitiveFieldKey(key)) {
-          changed = true
-          parts.push(`${encodeURIComponent(key)}=[REDACTED]`)
-        } else {
-          parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-        }
-      }
-      if (changed) redacted = parts.join('&')
-    } catch {
-    }
-  }
+  const redacted = redactStructuredBody(raw, contentType).text
   if (redacted.length <= NETWORK_MAX_POST_DATA_CHARS) {
     return { text: redacted, truncated: false }
   }
@@ -323,12 +375,16 @@ export class NetworkCollector {
       }
       throw error
     }
-    const body = typeof response.body === 'string' ? response.body : ''
+    const rawBody = typeof response.body === 'string' ? response.body : ''
     const base64Encoded = response.base64Encoded === true
+    const entry = this.requests.get(requestId)
+    // 先按完整响应体脱敏再按 cap 截断，避免长响应在截断边界泄露敏感值前缀。
+    const body = base64Encoded
+      ? rawBody
+      : redactStructuredBody(rawBody, readContentType(entry?.responseHeaders) ?? entry?.mimeType).text
     const cap = scriptBody ? 14_000_000 : base64Encoded ? NETWORK_MAX_BASE64_CHARS : NETWORK_MAX_BODY_CHARS
     const truncated = body.length > cap
     const outBody = truncated ? `${body.slice(0, cap)}\n…[truncated ${body.length - cap} chars]` : body
-    const entry = this.requests.get(requestId)
     let postData = entry?.postData
     let postDataTruncated = entry?.postDataTruncated
     if (entry?.hasPostData === true && postData === undefined) {
