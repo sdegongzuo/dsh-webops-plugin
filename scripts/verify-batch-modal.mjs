@@ -11,6 +11,13 @@ const endpoint = process.env.DSH_CDP_ENDPOINT
 if (!endpoint) throw Error('需要独立 Chrome 的 DSH_CDP_ENDPOINT')
 const server = createServer((req,res) => {
   const fields='<input aria-label="one"><input aria-label="two">'
+  if(['/aria','/outside','/large','/nested'].includes(req.url)){
+    const padding=req.url==='/large'?'<div hidden>'+'x'.repeat(200000)+'</div>':''
+    const outside=req.url==='/outside'
+    const nested=req.url==='/nested'?
+      `<script>document.querySelector('input').oninput=()=>document.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-modal="true">Confirm</div>')</script>`:''
+    return res.end(`<!doctype html>${padding}<section role="dialog" aria-modal="true">${outside?'Other':fields}</section>${outside?fields:''}${nested}`)
+  }
   const existing=req.url==='/existing'
   const appear=req.url==='/appear'
   const replace=req.url==='/replace'
@@ -45,7 +52,7 @@ const results=[]
 const tabs=async()=> (await provider.tabs({kind:'list'})).tabs.map(t=>t.sessionId).sort()
 try {
   const before=await tabs()
-  for (const mode of ['plain','existing','appear','replace']) {
+  for (const mode of ['plain','existing','appear','replace','aria','large','outside','nested']) {
     const url='http://127.0.0.1:'+server.address().port+'/'+mode
     const {id:sessionId}=await browser.open({url},caller)
     try {
@@ -80,4 +87,6 @@ assert.equal(results[2].error,'BATCH_MODAL_OPENED')
 assert.equal(results[3].error,'BATCH_MODAL_OPENED')
 assert.equal(results[3].completed,1)
 assert.equal(results[3].replacement,',')
-assert.deepEqual(results.map(r=>r.values),['one,two','one,two','one,','one,'])
+assert.deepEqual(results.map(r=>r.values),['one,two','one,two','one,','one,','one,two','one,two',',','one,'])
+assert.deepEqual(results.map(r=>r.completed),[2,2,1,1,2,2,0,1])
+for(const r of results)assert.equal(r.error,r.completed===2?undefined:'BATCH_MODAL_OPENED')

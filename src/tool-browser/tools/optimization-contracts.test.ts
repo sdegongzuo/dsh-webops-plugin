@@ -174,7 +174,7 @@ describe('AC-03/11 快照与导航链接护栏', () => {
   })
 })
 
-function mountInteract(overrides: { failAtCall?: number; modalAtCall?: number; navigatedAtCall?: number; assertThrowAt?: number } = {}) {
+function mountInteract(overrides: { failAtCall?: number; modalAtCall?: number; navigatedAtCall?: number; assertThrowAt?: number; existingModal?: boolean; replaceModal?: boolean; outsideModal?: boolean } = {}) {
   const tools = new Map<string, ToolDefinition>()
   const mutateCalls: { kind?: string; action?: string }[] = []
   const assertCalls: string[] = []
@@ -186,7 +186,13 @@ function mountInteract(overrides: { failAtCall?: number; modalAtCall?: number; n
       if (overrides.failAtCall === n) throw new BrowserError('stale element', 'BROWSER_STALE_REF')
       return { kind: 'mutation', sessionId: 's1', action: req.action ?? req.kind ?? 'fill', epoch: n, url: 'https://example.test/form', title: 'Form', navigated: overrides.navigatedAtCall === n, actionDispatched: true }
     },
-    execute: async () => ({ result: { value: overrides.modalAtCall !== undefined && mutateCalls.length >= overrides.modalAtCall } }),
+    execute: async (req: { method: string; params?: { depth?: number } }) => {
+      const modal = overrides.existingModal === true || (overrides.modalAtCall !== undefined && mutateCalls.length >= overrides.modalAtCall)
+      if (req.method === 'DOM.querySelector') return { result: { nodeId: modal ? (overrides.replaceModal && mutateCalls.length > 0 ? 3 : 2) : 0 } }
+      if (req.method === 'Runtime.evaluate') return { value: !overrides.outsideModal }
+      expect(req.params?.depth).toBe(0)
+      return { result: { root: { nodeId: 1 } } }
+    },
   }
   const ctx = {
     tools: { register: (d: ToolDefinition) => { tools.set(d.name, d); return () => tools.delete(d.name) }, get: (n: string) => tools.get(n) },
@@ -197,6 +203,19 @@ function mountInteract(overrides: { failAtCall?: number; modalAtCall?: number; n
 }
 
 describe('AC-12 interact steps 批处理与逐 step 安全护栏', () => {
+  it('已有弹窗允许内部步骤，同貌替换与外部目标立即停止', async () => {
+    const args = { session_id: 's1', steps: [{ action: 'fill', ref: 'e1', value: 'a' }, { action: 'fill', ref: 'e2', value: 'b' }] }
+    for (const [options, count] of [
+      [{ existingModal: true }, 2],
+      [{ existingModal: true, replaceModal: true }, 1],
+      [{ existingModal: true, outsideModal: true }, 0],
+    ] as const) {
+      const m = mountInteract(options)
+      const res = await m.tool.execute(args, testExec()) as Record<string, unknown>
+      expect(res['completed_steps']).toBe(count)
+      expect(m.mutateCalls).toHaveLength(count)
+    }
+  })
   it('fill→fill→click 顺序执行成功，逐步 assertHeld 且文本回执简洁', async () => {
     const m = mountInteract()
     const args = { session_id: 's1', steps: [{ action: 'fill', ref: 'e1', value: '张三' }, { action: 'fill', ref: 'e2', value: 'pw' }, { action: 'click', ref: 'e3' }] }

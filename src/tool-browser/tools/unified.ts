@@ -8,6 +8,7 @@ import { registerFind, registerElement } from './discovery.ts'
 import { registerMutations } from './mutations.ts'
 import { registerFiles } from './files.ts'
 import { registerDialog } from './dialog.ts'
+import { modalReader, targetInsideModal } from './modal-nodes.ts'
 import { registerDebug } from './diagnostics.ts'
 import type { SnapshotCache } from '../snapshot-cache.ts'
 import type { NoticeTracker } from '../common-output.ts'
@@ -356,7 +357,9 @@ export function registerUnifiedInteract(
               : 'interact batch OK on session_id=' + String(v['session_id'] ?? '') + ' (' + String(completed) + '/' + String(total) + ' steps completed)',
             'reason: ' + String(v['reason'] ?? (aborted ? 'aborted' : 'all steps completed')) + ', url=' + String(v['url'] ?? '') + ', epoch=' + String(v['epoch'] ?? 0),
             ...(Array.isArray(v['results']) ? (v['results'] as AnyArgs[]).map(r => String(r['step']) + '. ' + String(r['action']) + (r['ok'] === true ? ' ok' : ' failed')) : []),
-            ...(aborted ? ['Next: inspect current page/modal or handle dialog via webpage_debug(action="dialog"), then issue only the remaining steps.'] : []),
+            ...(aborted ? [v['error_code'] === 'BATCH_MODAL_OPENED'
+              ? 'Next: inspect the page with webpage_snapshot and verify the active modal before issuing only unfinished steps.'
+              : 'Next: inspect current page/modal or handle dialog via webpage_debug(action="dialog"), then issue only the remaining steps.'] : []),
           ]
           return [{ type: 'text', text: lines.join('\n') }] as unknown as RenderResult
         }
@@ -403,6 +406,8 @@ export function registerUnifiedInteract(
           ...(errorCode !== undefined ? { error_code: errorCode } : {}),
           ...lastState, results: done,
         })
+        const readModal = modalReader(ctx.browser, sid, callerOf(exec), exec.signal)
+        let initialModal: number | undefined
         for (let i = 0; i < targets.length; i++) {
           const t = targets[i]!
           const caller = callerOf(exec)
@@ -410,6 +415,17 @@ export function registerUnifiedInteract(
             if (exec.signal?.aborted === true) return makeReceipt(i, true, 'caller abort signal', 'ABORTED') as never
             if (typeof (ctx.browser as { assertHeld?: unknown } | undefined)?.assertHeld === 'function') {
               ctx.browser.assertHeld(sid, caller as never)
+            }
+            if (targets.length > 1) {
+              const current = await readModal()
+              if (current === undefined) return makeReceipt(i, true, 'modal state could not be verified; inspect before dispatch', 'BATCH_MODAL_OPENED') as never
+              initialModal ??= current
+              if (current !== initialModal) {
+                return makeReceipt(i, true, 'page modal changed after step ' + String(i) + '; inspect before remaining steps', 'BATCH_MODAL_OPENED') as never
+              }
+              if (current > 0 && !await targetInsideModal(ctx.browser, sid, t.routed['ref'], caller, exec.signal)) {
+                return makeReceipt(i, true, 'target is outside the existing modal or could not be verified', 'BATCH_MODAL_OPENED') as never
+              }
             }
             const res = await run(t.def, t.routed, exec, 'webpage_interact')
             const r = res !== null && typeof res === 'object' ? res as AnyArgs : {}
@@ -430,21 +446,6 @@ export function registerUnifiedInteract(
             if (Array.isArray(r['opened_tabs']) && r['opened_tabs'].length > 0) {
               return makeReceipt(i + 1, true, 'step opened a new tab; remaining steps aborted', 'BATCH_OPENED_TAB') as never
             }
-            // 弹窗/模态检测：页内 HTMLDialog/aria-modal 或浏览器 dialog 事件即中止剩余步，绝不盲点确认。
-            let modal = false
-            if (typeof (ctx.browser as { execute?: unknown } | undefined)?.execute === 'function') {
-              try {
-                const ev = await ctx.browser.execute({
-                  sessionId: sid, method: 'Runtime.evaluate',
-                  params: { expression: 'Boolean(document.querySelector(\'dialog[open],[aria-modal="true"]\'))', returnByValue: true },
-                  timeoutMs: 3000,
-                }, caller as never, exec.signal) as unknown as AnyArgs
-                modal = (ev['result'] as AnyArgs | undefined)?.['value'] === true
-                  || ev['value'] === true
-                  || (ev['value'] !== null && typeof ev['value'] === 'object' && (ev['value'] as AnyArgs)['value'] === true)
-              } catch { modal = false }
-            }
-            if (modal) return makeReceipt(i + 1, true, 'modal dialog appeared after step ' + String(i + 1) + '; handle dialog before remaining steps', 'BATCH_MODAL_OPENED') as never
           } catch (error) {
             const msg = error instanceof Error ? error.message : String(error)
             const code = error instanceof BrowserError ? error.code : 'BATCH_STEP_ERROR'
