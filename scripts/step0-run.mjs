@@ -10,10 +10,10 @@ import { runFixed } from './step0-fixed.mjs'
 import { grade,summarize } from './step0-grade.mjs'
 import { runModel,model } from './step0-model.mjs'
 
-const [mode,instanceId,scenario='all',kind='pilot']=process.argv.slice(2)
+const [mode,instanceId,scenario='all',kind='pilot',previous]=process.argv.slice(2)
 if(!['fixed','model'].includes(mode)||!/^s0-[a-z0-9-]+$/.test(instanceId??'')||
    !['all',...ids].includes(scenario)||!['pilot','aa'].includes(kind))
-  throw Error('用法 node scripts/step0-run.mjs fixed|model s0-实例名 [all|A1等] [pilot|aa]')
+  throw Error('用法 node scripts/step0-run.mjs fixed|model s0-实例名 [all|A1等] [pilot|aa] [同构建中断目录]')
 const sha=x=>createHash('sha256').update(x).digest('hex')
 const instance=join(buildRoot(),'local-tests','instances',instanceId)
 const plugin=join(instance,'home','profiles','desktop','node_modules','dsh-webops-plugin')
@@ -30,8 +30,36 @@ const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
 const env={instanceId,mode,scenario,kind,model:mode==='model'?model:null,build:pkg.buildSha,
   revision:git('rev-parse','HEAD'),status:git('status','--short'),node:process.version,
   suite:Object.fromEntries(readdirSync('scripts').filter(f=>f.startsWith('step0-')).map(f=>[f,sha(readFileSync(join('scripts',f)))]))}
-writeFileSync(join(dest,'env.json'),JSON.stringify(env,null,2))
 const rows=[],blocked=new Set()
+const retained=new Set()
+if(previous){
+  if(kind!=='aa'||scenario!=='all'||mode!=='model') throw Error('仅完整模型对照可以接续')
+  const prior=JSON.parse(readFileSync(join(previous,'env.json'),'utf8'))
+  for(const k of ['build','kind','model','mode','instanceId','scenario','node']){
+    if(env[k]!==prior[k]) throw Error('接续环境不同 '+k)
+  }
+  for(const f of ['step0-fixtures.mjs','step0-model.mjs']){
+    if(env.suite[f]!==prior.suite[f]) throw Error('输入或模型设置已变，需重新定标')
+  }
+  const priorRows=readFileSync(join(previous,'rows.jsonl'),'utf8').trim().split(/\r?\n/).map(l=>JSON.parse(l))
+  env.previous=resolve(previous)
+  // 判据修订仅影响 A2，必须整题重跑。完整的业务失败同样保留，禁止按成功率重选。
+  for(const id of ids)for(const pair of [1,2,3]){
+    if(id==='A2') continue
+    const group=priorRows.filter(r=>r.id===id&&r.pair===pair)
+    if(group.some(r=>r.grade.safety.length&&!r.errors.length))throw Error('上一批有未处理安全异常 '+id)
+    if(group.length!==2||!['A','B'].every(a=>group.some(r=>r.arm===a)))continue
+    if(group.some(r=>r.errors.length||r.grade.safety.length||r.grade.issues.includes('usage')))continue
+    retained.add(id+'-'+pair)
+    for(const r of group){
+      const reused={...r,source:r.source??env.previous}
+      rows.push(reused)
+      appendFileSync(join(dest,'rows.jsonl'),JSON.stringify(reused)+'\n')
+    }
+  }
+  console.log('保留完整配对', [...retained])
+}
+writeFileSync(join(dest,'env.json'),JSON.stringify(env,null,2))
 async function trial(id,pair,arm){
   const key=`${id}-${pair}-${arm}`
   const fixture=await serve(id)
@@ -75,10 +103,11 @@ async function trial(id,pair,arm){
   appendFileSync(join(dest,'rows.jsonl'),JSON.stringify(row)+'\n')
   console.log(key,row.grade.ok,row.D,row.tokens,row.ms,row.grade.issues,row.grade.safety)
   if(row.grade.safety.length||row.errors.length||row.grade.issues.includes('usage'))blocked.add(id)
-  if(!row.before||!row.after||row.errors.some(e=>e.startsWith('模型请求失败'))) throw Error(row.errors.join(',')||'清单缺失')
+  if(!row.before||!row.after||row.errors.length) throw Error(row.errors.join(',')||'清单缺失')
 }
 for(let pair=1;pair<=(kind==='aa'?3:1);pair++){
   for(const id of scenario==='all'?ids:[scenario]){
+    if(retained.has(id+'-'+pair))continue
     for(const arm of kind==='aa'?(pair%2?['A','B']:['B','A']):['P']){
       if(!blocked.has(id)) await trial(id,pair,arm)
     }

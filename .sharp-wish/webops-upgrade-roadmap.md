@@ -1,9 +1,9 @@
 <!-- sharp-wish: ready -->
 # WebOps 升级路线图
 
-**执行入口**　从 [Step 0](step0-baseline.md) 开始。`ready` 表示规格可执行，所有基线和收益均待本轮验证。Step 1–5 是按问题分类的实验清单，编号不决定实施顺序。
+**执行入口**　[Step 0](step0-baseline.md) 已完成，[六场景实测](../docs/records/2026-12-26-WebOps六场景基线.md) 为当前对照。优先处理 Step 3 的引用误写和既有弹窗误判，两项分开验证。Step 1–5 是按问题分类的实验清单，编号不决定实施顺序。
 
-> 按 @webops-upgrade-roadmap.md 从 Step 0 开始执行，先建回归并实测当前版本，再按影响逐项复现、定位和修复根因，每次只改一个因素，配对复验通过后本地提交并继续，未证实的方案跳过，最后汇报收益和未验项。
+> 按 @webops-upgrade-roadmap.md 接续已完成的 Step 0，核对构建并复现原版失败，先修旧引用误写，再单独修既有弹窗误判，用 Codex 自带经济模型经真实 MCP 配对复验，每项通过后独立本地提交，再按证据推进其余问题，未经允许不调用其他模型服务。
 
 ## 目标与判据
 
@@ -25,12 +25,29 @@
 
 | 入口 | 需要用本轮证据回答的问题 | 状态 |
 | --- | --- | --- |
-| [Step 0 回归与基线](step0-baseline.md) | 六个场景能否独立复跑、判错和归因？ | 先执行，尚未定标 |
-| [Step 1 批量采集](step1-noise-partial.md) | 哪一层丢失成功项、误判失败或多发请求？ | 待 S-C1 |
-| [Step 2 正文与检索](step2-content-quality.md) | 字段从哪一层消失，为什么需要再次查询？ | 待 S-A1、S-A2 |
-| [Step 3 多步交互](step3-ref-diff-annotate.md) | 额外观察是定位失效、反馈不足还是操作本就需要？ | 待 S-B1、S-B2 |
-| [Step 4 发现、路由与 PDF](step4-map-routing-pdf.md) | 找不到入口、重复加载、无法解码分别造成多少失败？ | 待 S-C1、S-D1 |
+| [Step 0 回归与基线](step0-baseline.md) | 六个场景能否独立复跑、判错和归因？ | 72 次计分完成，D1 只判正确性 |
+| [Step 1 批量采集](step1-noise-partial.md) | 哪一层丢失成功项、误判失败或多发请求？ | 固定 6/6，模型 5/6，先验路由 |
+| [Step 2 正文与检索](step2-content-quality.md) | 字段从哪一层消失，为什么需要再次查询？ | A1 正文范围已复现，A2 暂缓 |
+| [Step 3 多步交互](step3-ref-diff-annotate.md) | 额外观察是定位失效、反馈不足还是操作本就需要？ | 先阻断误写，再修弹窗中止 |
+| [Step 4 发现、路由与 PDF](step4-map-routing-pdf.md) | 找不到入口、重复加载、无法解码分别造成多少失败？ | 已找到目标，优先核实分页读取 |
 | [Step 5 安全与恢复](step5-secrets-selfheal-watchdog.md) | 异常时是否误写、越界、泄露或丢失标签归属？ | 全程检查，问题优先处理 |
+
+## Playwright CLI 与 browser-use 提案的取舍
+
+将提案中的能力分为两层。第一层在现有七个工具和共享运行时内验证，保持便携包轻量。第二层仅保留远程 CDP 的设计选项。下表是本仓的验收要求，外部项目的实现、性能和版本不作为本仓收益证据。
+
+| 来源思路 | 入口 | 处理顺序与限制 |
+| --- | --- | --- |
+| Playwright CLI 增量快照 | [Step 3](step3-ref-diff-annotate.md) | 先验证已有增量缓存是否被消费，再比较动作后返回差量与不附快照 |
+| Playwright CLI 语义定位 | [Step 3](step3-ref-diff-annotate.md) | 优先阻断旧引用误写。角色、名称和测试标识只用于解释候选 |
+| Playwright CLI 网络路由与响应体 | [Step 1](step1-noise-partial.md) | 已有响应体读取。大响应交付与可选请求拦截分别验证 |
+| Playwright CLI 画框批注 | [Step 3](step3-ref-diff-annotate.md) | 在已有评论和定位数据上试验同一时刻的局部截图与 AX 证据 |
+| browser-use 单轮复合编排 | [Step 1](step1-noise-partial.md)、[Step 3](step3-ref-diff-annotate.md) | 先修批处理错误中止，再比较脚本路由引导，保留写入边界 |
+| browser-use 事件监测 | [Step 5](step5-secrets-selfheal-watchdog.md) | 优先识别事件发生前后的变化，确认多处重复处理再决定是否集中 |
+| browser-use 凭据隔离 | [Step 5](step5-secrets-selfheal-watchdog.md) | 先验现有出口脱敏。密钥注入独立评审，默认不启用 |
+| browser-use 远程 CDP | [Step 5](step5-secrets-selfheal-watchdog.md) | 可选独立配置，禁止自动切云或迁移本机登录态 |
+
+**交接原则**　先交付 Step 0 的可复跑脚本、原版失败与对照、证据目录和未验边界。按根因拆分任务，禁止把同一项改动分给多个 Agent。每个 Agent 只接一个变量、一个明确文件范围和一套反例。由主 Agent 统一复核真实副作用、回归和阶段提交。模型实验仅用 Codex 自带经济模型，未经用户许可不调用其他模型服务。
 
 ## 约束与复审
 

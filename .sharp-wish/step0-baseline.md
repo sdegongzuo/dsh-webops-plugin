@@ -1,7 +1,7 @@
-<!-- sharp-wish: working -->
+<!-- sharp-wish: ready -->
 # Step 0　建立回归案例并重新测量
 
-[返回总纲](webops-upgrade-roadmap.md) · 本步交付可重复执行的案例、独立判分器、当前基线和按影响排序的问题表。尚未完成。历史结论、旧版本号和旧会话不参与判分。
+[返回总纲](webops-upgrade-roadmap.md) · [本轮基线已完成](../docs/records/2026-12-26-WebOps六场景基线.md)，保留本规格供候选对照和换构建后复测。固定和 Codex 经济模型各 36 次，均通过离线核验。D1 无双正确配对，只能评估正确性。不得凭单次回执或旧会话宣称提速。
 
 ## 0.1 先查现有入口
 
@@ -23,9 +23,14 @@ node scripts/step0-run.mjs fixed s0-a85a all pilot
 node scripts/step0-run.mjs model s0-a85a A1 pilot
 node scripts/step0-run.mjs fixed s0-a85a all aa
 node scripts/step0-run.mjs model s0-a85a all aa
+node scripts/verify-upgrade-controls.mjs
+# 将上面两次 aa 运行打印的目录分别赋给 $fixedDir 与 $modelDir
+node scripts/check-upgrade-baseline.mjs $fixedDir $modelDir
 ```
 
 - 模型仅用 Codex 自带 `gpt-6-luna` 低推理档，独立临时线程仅挂载 MCP 返回的七个工具，使用本轮实际回执。未经用户明确允许不使用其他 API。固定脚本也通过同一桌面 MCP，以独立 Chrome 组另验浏览器行为。用量事件按响应计，缓存读取是输入的子集。安全失败在回收前记录，停止该题，其余独立案例继续。
+- 运行目录分别保留环境和套件哈希、每次尝试、MCP 收发及逐轮用量。各目录使用命令首行打印的绝对路径。工具结果中的敏感字段与大文件不入库。离线核验逐条对照两次清单、业务调用、用量分项与最终判分，缺对不通过。
+- 如遇模型服务中断，先核实异常发生时的副作用、清场及同模型试跑。确认环境一致后，可在 `model s0-a85a all aa` 后追加上一轮目录。只保留完整且无测量故障的配对，包含任务失败。当前版本因限定语判据修正整题重测 A2，固定组单跑 `fixed s0-a85a A2 aa`，核验命令末尾追加该目录。新题面、构建或模型变更不能接续旧批次。
 - 每个判分器至少做一次反向验证，例如故意改错一个单元格、换成同名错误目标、漏掉一次提交记录，确认能判失败。测量工具只读观察，不代模型执行任务或清理。
 
 ## 0.2 固定六个场景

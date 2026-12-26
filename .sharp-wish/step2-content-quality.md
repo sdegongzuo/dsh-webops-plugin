@@ -7,6 +7,8 @@
 
 对同一输入分别固定 L0 与 L1。逐字段记录原始响应、渲染 DOM、[静态解析](../src/browser/fetch-parse.ts) 或 [渲染页内容](../src/browser-cdp/page-content.ts)、`ops.fetch` 原值、模型可见回执和最终答案。记录来源、截断点和首次偏差。
 
+用 `node scripts/verify-upgrade-controls.mjs` 复核 S-A1。已复现 [正文根节点选择](../src/browser-cdp/page-content.ts) 让 main 外的价格与作者在正文视图中不可见。先比较明确提示视图范围与最小无损补充，核对推荐卡同名误归属。正文投影的设计边界不直接定性为解析错误。
+
 | 观察 | 最小实验 | 通过条件 |
 | --- | --- | --- |
 | 原始响应无值，渲染后出现 | 同页只改变就绪时机 | 分清未就绪与真实缺失，不用默认值填充 |

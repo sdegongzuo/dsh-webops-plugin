@@ -20,3 +20,13 @@
 - C2　文档偏差单验。对照 [工具目录](../src/gateway/static-catalog.ts)、README 和 peripheral/SKILL.md 的实际调用示例，验证参数和路由。只修可复现的误导，避免重复维护手写哈希。
 
 若候选仅降低耗时，预先固定冷暖条件和请求预算，逐对报告耗时差与 A/A 波动。无显著可辨变化则不保留。涉及租约运行 `pnpm check:tab-lease`，涉及 Electron 必须验打包态。
+
+## AC1.5　网络观测和请求策略分开验证
+
+- 先用 [Network.getResponseBody](../src/browser-cdp/network.ts)、`webpage_debug(network_list / network_body)` 与 [ops.network.getBody](../src/tool-browser/orchestrator/help.ts) 的 `saveAs` 路径。固定同名请求、跨文档请求、敏感头和大 JSON，核对请求 ID、响应字节及文件读回。区分源截断、展示折叠和内容已回收。源已截断时落盘也不能宣称完整。
+- 若现有过滤无法唯一定位，再对比 URL 条件与正则。若现有保存方式仍需多轮，才试验返回有归属和有效期的文件引用。不得自动保存敏感响应或向其他会话开放。
+- Electron 的 `webRequest` 仅作独立后台只读页的候选。先核对已有监听器和请求归属，测开关前后的同源接口、重定向、取消、QA 请求及加载耗时。归属不清则不拦。禁止把推测的性能优势写成结论。
+
+## AC1.6　单轮编排与路由
+
+用相同目录页分别测试默认提示和仅调整路由提示，核对模型是否拿齐 URL 后在同一轮用 `ops.fetch`、数组 `map`、条件等待及结果校验完成。已知只读翻页和详情批次优先脚本，单页事实沿用最短可用路径。多字段写入另按 [Step 3](step3-ref-diff-annotate.md) 验证。未知 DOM、权限变化、写入状态不明时交回模型，禁止强推整段脚本。普通列表映射不占用提议中的站点发现 `ops.map` 名称。
