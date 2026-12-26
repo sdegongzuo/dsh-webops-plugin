@@ -1,4 +1,5 @@
 import { type BrowserMutationRequest, type BrowserMutationResult, type BrowserTextBaseline, type BrowserWaitEvidence, BrowserError } from '../browser/types.ts'
+import { assertValidWaitRef } from '../browser/wait-ref.ts'
 import type { KnownFrame, SessionState, EvaluateResult } from './provider-session.ts'
 import { MAX_WAIT_TIME_MS, STABLE_QUIET_WINDOWS, type ResolvedConfig } from './provider-config.ts'
 import { delay, pollUntil } from './polling.ts'
@@ -35,6 +36,7 @@ export class PageWait {
     if (request.refState !== undefined && !wantsRef) {
       throw new BrowserError('webpage_snapshot wait ref_state requires ref', 'BROWSER_PROTOCOL_ERROR')
     }
+    if (wantsRef) assertValidWaitRef(request.ref as string)
     const deadlineMs = wantsTime ? undefined : request.timeoutMs ?? this.config.waitTimeoutMs
     if (deadlineMs !== undefined && (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > MAX_WAIT_TIME_MS)) {
       throw new BrowserError(`webpage_snapshot wait timeout_ms must be between 1 and ${String(MAX_WAIT_TIME_MS)}`, 'BROWSER_PROTOCOL_ERROR')

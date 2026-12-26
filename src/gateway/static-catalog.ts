@@ -2,7 +2,7 @@
 import type { GatewayCatalogView } from "./types.ts"
 
 export const STATIC_CATALOG: GatewayCatalogView = {
-  "schemaHash": "8fceacdd93bed9972424826199fc02591d199e2863fd14c3384c5568f0a5ab6f",
+  "schemaHash": "5b72508a3d51d88b5a277960b7dddf12f8f3b78f80745f210eb064f40cbeec50",
   "warnings": [],
   "tools": [
     {
@@ -50,7 +50,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             ]
           },
           "result_id": {
-            "type": "string"
+            "type": "string",
+            "description": "折叠回执的缓存结果 ID；与 code 同传可按查询表达式续查，不必重抓。"
           },
           "intent": {
             "type": "string"
@@ -65,7 +66,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             "type": "string"
           },
           "timeout_ms": {
-            "type": "integer"
+            "type": "integer",
+            "description": "超时（毫秒）：mode=script 1–120000（默认 30000）；mode=page 1–60000（默认 5000，含多步等待/setTimeout 的脚本须显式传更大值）。"
           }
         },
         "additionalProperties": false
@@ -146,7 +148,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             ]
           },
           "limit": {
-            "type": "integer"
+            "type": "integer",
+            "description": "返回条数上限（1–150）。"
           },
           "level": {
             "type": "string"
@@ -167,7 +170,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
             "type": "string"
           },
           "timeout_ms": {
-            "type": "integer"
+            "type": "integer",
+            "description": "network_wait 等待上限（毫秒，1–60000）。"
           },
           "action_ref": {
             "type": "string"
@@ -329,7 +333,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
           },
           "steps": {
             "type": "array",
-            "description": "compose 时为字符串片段；批处理时为 1–5 个 {action,ref?,value?,...} 对象（与顶层 action 互斥）。",
+            "description": "compose 时为字符串片段；批处理时为 1–5 个 {action,ref?,value?,...} 对象（press 必传 ref；与顶层 action 互斥）。",
             "items": {
               "oneOf": [
                 {
@@ -494,7 +498,8 @@ export const STATIC_CATALOG: GatewayCatalogView = {
                 "type": "string"
               },
               "ref": {
-                "type": "string"
+                "type": "string",
+                "description": "仅接受快照 [ref=eN]（不接受 CSS 选择器）。"
               },
               "ref_state": {
                 "type": "string",
@@ -537,7 +542,7 @@ export const STATIC_CATALOG: GatewayCatalogView = {
     },
     {
       "name": "webpage_tabs",
-      "description": "Controlled tabs: list, claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.",
+      "description": "Controlled tabs: list ([foreground] = active tab in window, host window may be hidden; [human-taking-over] = human holds control; [needs-snapshot] = run full snapshot before writes), claim (kills every ref; re-snapshot), release, handoff (one-time code, ends your access), activate, close, records.",
       "parameters": {
         "type": "object",
         "properties": {

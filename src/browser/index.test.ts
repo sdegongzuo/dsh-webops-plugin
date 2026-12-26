@@ -646,6 +646,21 @@ describe('BrowserRuntime tab ownership', () => {
     await browser.dispose()
   })
 
+  it('browser.mutate wait.ref 拒绝 CSS 选择器且不派发到 provider', async () => {
+    const { browser, provider } = await mountWithProvider()
+    const session = await browser.open({}, ALICE)
+    const before = provider.calls.length
+    for (const ref of ['[data-ready="true"]', '#submit', '.card > button']) {
+      await expect(browser.mutate({ kind: 'wait', sessionId: session.id, ref }, ALICE))
+        .rejects.toMatchObject({
+          code: 'BROWSER_INVALID_PARAMS',
+          message: expect.stringMatching(/webpage_execute[\s\S]*readySelector/),
+        })
+    }
+    expect(provider.calls).toHaveLength(before)
+    await browser.dispose()
+  })
+
   it('click 附观察时默认落在被操作元素所在区块，显式区域仍然优先，首次观察仍全页', async () => {
     const { browser, provider } = await mountWithProvider()
     const session = await browser.open({}, ALICE)

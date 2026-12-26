@@ -221,7 +221,7 @@ export function registerUnifiedSnapshot(ctx: Context, cache: SnapshotCache, noti
         description: '前置等待：text/ref_state/url/until="stable"/time_ms/timeout_ms。',
         properties: {
           text: { type: 'string' }, frame_id: { type: 'string' },
-          ref: { type: 'string' }, ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
+          ref: { type: 'string', description: '仅接受快照 [ref=eN]（不接受 CSS 选择器）。' }, ref_state: { type: 'string', enum: ['removed', 'hidden', 'visible', 'enabled'] },
           url: { type: 'string' }, until: { type: 'string', enum: ['stable'] },
           time_ms: { type: 'integer' }, timeout_ms: { type: 'integer' },
           region_ref: { type: 'string' }, region_tail: { type: 'boolean' },

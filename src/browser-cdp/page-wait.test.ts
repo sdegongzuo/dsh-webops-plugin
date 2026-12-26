@@ -160,3 +160,80 @@ describe('PageWait OOPIF & frame support', () => {
     expect(res.frameHint).toContain('oopif-f1')
   })
 })
+
+describe('PageWait wait.ref selector validation', () => {
+  function createWaiter(observed: boolean) {
+    const refs = new RefRegistry()
+    if (observed) {
+      refs.publish([{ backendNodeId: 10, role: 'button', name: 'OK', anchor: false }], false, 'main-loader', 'http://127.0.0.1:9811/')
+    }
+    const send = vi.fn(async () => ({ result: { value: { length: 0, textPresent: false } } }))
+    const connection = { send, on: () => () => undefined } as never
+    const session: SessionState = {
+      targetId: 't1',
+      url: 'http://127.0.0.1:9811/',
+      title: 'Test',
+      holder: 'agent',
+      controlGeneration: 1,
+      needsReobserve: false,
+      takeover: false,
+      highlightPainted: false,
+      refs,
+      dirty: new SessionDirtyTracker(connection, 'http://127.0.0.1:9811/'),
+      connection,
+      consoleCollector: {} as never,
+      networkCollector: {} as never,
+      dialog: {} as never,
+    }
+    const resolveObjectId = vi.fn(async (s: SessionState, ref: string) => {
+      s.refs.resolve(ref)
+      return 'obj-1'
+    })
+    const waiter = new PageWait(
+      { commandTimeoutMs: 5_000, waitTimeoutMs: 50, stableQuietWindowMs: 20, stableNetworkGraceMs: 20 },
+      { resolveObjectId, releaseObject: vi.fn() } as never,
+      { settleMutation: vi.fn(async () => ({ kind: 'mutation', sessionId: 't1', action: 'wait', epoch: refs.currentEpoch, url: session.url, title: session.title, navigated: false })) } as never,
+    )
+    return { session, waiter, send, resolveObjectId }
+  }
+
+  it.each([
+    '[data-ready="true"]',
+    '#submit',
+    '.card > button',
+  ])('从未拍过快照时 wait.ref=%s 返回 BROWSER_INVALID_PARAMS 并指路', async (ref) => {
+    const { session, waiter, send, resolveObjectId } = createWaiter(false)
+    await expect(waiter.wait(session, { kind: 'wait', sessionId: 't1', ref, timeoutMs: 30 }))
+      .rejects.toMatchObject({
+        code: 'BROWSER_INVALID_PARAMS',
+        message: expect.stringMatching(/webpage_execute[\s\S]*readySelector/),
+      })
+    expect(resolveObjectId).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '[data-ready="true"]',
+    '#submit',
+    '.card > button',
+  ])('已拍过快照时 wait.ref=%s 返回 BROWSER_INVALID_PARAMS 并指路', async (ref) => {
+    const { session, waiter, send, resolveObjectId } = createWaiter(true)
+    await expect(waiter.wait(session, { kind: 'wait', sessionId: 't1', ref, timeoutMs: 30 }))
+      .rejects.toMatchObject({
+        code: 'BROWSER_INVALID_PARAMS',
+        message: expect.stringMatching(/webpage_execute[\s\S]*readySelector/),
+      })
+    expect(resolveObjectId).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('合法 ref 形态仍按原语义返回 BROWSER_SNAPSHOT_REQUIRED / BROWSER_STALE_REF', async () => {
+    const unobserved = createWaiter(false)
+    await expect(unobserved.waiter.wait(unobserved.session, { kind: 'wait', sessionId: 't1', ref: 'e1', timeoutMs: 30 }))
+      .rejects.toMatchObject({ code: 'BROWSER_SNAPSHOT_REQUIRED' })
+
+    const observed = createWaiter(true)
+    await expect(observed.waiter.wait(observed.session, { kind: 'wait', sessionId: 't1', ref: 'e999', timeoutMs: 30 }))
+      .rejects.toMatchObject({ code: 'BROWSER_STALE_REF' })
+  })
+})

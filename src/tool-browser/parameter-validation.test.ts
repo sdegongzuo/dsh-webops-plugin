@@ -345,3 +345,42 @@ describe('参数自纠正与缓存续读契约', () => {
     expect(h.dispatched).toHaveLength(1)
   })
 })
+
+describe('wait.ref 选择器误传拦截', () => {
+  it.each([
+    '[data-ready="true"]',
+    '#submit',
+    '.card > button',
+    'button:disabled',
+    'div span',
+  ])('webpage_snapshot wait.ref=%s 返回 BROWSER_INVALID_PARAMS 并含指路且不派发', async (ref) => {
+    const h = mount()
+    await expect(h.execute('webpage_snapshot', { session_id: 's1', wait: { ref } }))
+      .rejects.toMatchObject({
+        code: 'BROWSER_INVALID_PARAMS',
+        message: expect.stringMatching(/webpage_execute[\s\S]*readySelector/),
+      })
+    expect(h.dispatched).toEqual([])
+  })
+
+  it.each([
+    '[data-ready="true"]',
+    '#submit',
+    '.card > button',
+  ])('webpage_wait ref=%s 返回 BROWSER_INVALID_PARAMS 并含指路且不派发', async (ref) => {
+    const h = mount()
+    await expect(h.execute('webpage_wait', { session_id: 's1', ref }))
+      .rejects.toMatchObject({
+        code: 'BROWSER_INVALID_PARAMS',
+        message: expect.stringMatching(/webpage_execute[\s\S]*readySelector/),
+      })
+    expect(h.dispatched).toEqual([])
+  })
+
+  it.each(['e1', 'e999', 'f1_e3', 'ref-bad'])('非选择器 ref=%s 保持放行至服务层', async (ref) => {
+    const h = mount()
+    await expect(h.execute('webpage_snapshot', { session_id: 's1', wait: { ref } }))
+      .rejects.toBe(h.sentinel)
+    expect(h.dispatched).toHaveLength(1)
+  })
+})

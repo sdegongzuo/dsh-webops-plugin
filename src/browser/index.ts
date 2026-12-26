@@ -12,6 +12,7 @@ import { validateFetchUrls, validateFetchHeaders, clampFetchConcurrency, clampFe
 import { isChallengePage, isChallengeSnapshot } from './challenge.ts'
 import { observeChallenge, OriginFetchGate } from './challenge-flow.ts'
 import { classifyNavigationStatus } from './navigation.ts'
+import { assertValidWaitRef } from './wait-ref.ts'
 import type { TabLeaseReleaseListener } from './lease.ts'
 import type {
   BrowserCaller,
@@ -882,6 +883,9 @@ export class BrowserRuntime extends Service {
       if (request.observeRef.trim().length === 0 || (request.kind !== 'wait' && request.observe !== true && request.waitText === undefined)) {
         throw new BrowserError('observe_ref requires a non-empty ref and post-action observation', 'BROWSER_INVALID_PARAMS')
       }
+    }
+    if (request.kind === 'wait' && request.ref !== undefined) {
+      assertValidWaitRef(request.ref)
     }
     if (isPointerPost(request)) {
       if (request.waitText !== undefined && request.waitText.trim().length === 0) {

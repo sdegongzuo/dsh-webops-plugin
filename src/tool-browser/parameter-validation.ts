@@ -6,6 +6,7 @@ import { MAX_SNAPSHOT_LINES, MAX_TAIL_LINES } from '../browser-cdp/snapshot.ts'
 import { MAX_FIND_LIMIT, MAX_SNAPSHOT_READ_CHARS } from './snapshot-cache.ts'
 import { EXECUTE_RESULT_PAGE_MAX_CHARS, EXECUTE_RESULT_PAGE_MIN_CHARS, EXECUTE_RESULT_MAX_CHARS } from '../browser/execute-limits.ts'
 import { SNAPSHOT_WAIT_FIELDS } from './wait-fields.ts'
+import { isCssSelectorLikeWaitRef, WAIT_REF_SELECTOR_ERROR_MESSAGE } from '../browser/wait-ref.ts'
 
 const BOOLEAN_TEXT: ReadonlyMap<string, boolean> = new Map([['true', true], ['false', false]])
 
@@ -216,6 +217,12 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       if (args.view === 'outline' && args.section !== undefined) {
         errors.push('section 仅用于 view="content"，不能与 view="outline" 同用')
       }
+      if (args.wait !== null && typeof args.wait === 'object' && !Array.isArray(args.wait)) {
+        const waitRef = (args.wait as Record<string, unknown>)['ref']
+        if (typeof waitRef === 'string' && isCssSelectorLikeWaitRef(waitRef)) {
+          errors.push(WAIT_REF_SELECTOR_ERROR_MESSAGE)
+        }
+      }
       if ((args.view === 'content' || args.section !== undefined) && args.region !== undefined) {
         errors.push('view="content" / section 不能与 region 同用；请用 section="<标题>" 分节读取，或 read:{observation_id,offset,limit} 续读缓存')
       }
@@ -268,6 +275,9 @@ function semanticParameterErrors(toolName: string, args: Record<string, unknown>
       range('time_ms', 1, MAX_WAIT_TIME_MS)
       range('timeout_ms', 1, MAX_WAIT_TIME_MS)
       if (args.ref_state !== undefined && args.ref === undefined) errors.push('ref_state 必须与 ref 一起提供')
+      if (typeof args.ref === 'string' && isCssSelectorLikeWaitRef(args.ref)) {
+        errors.push(WAIT_REF_SELECTOR_ERROR_MESSAGE)
+      }
       break
     }
     case 'webpage_tabs':
