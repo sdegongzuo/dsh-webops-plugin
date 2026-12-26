@@ -15,6 +15,7 @@ import {
   type GatewayHealth,
   type GatewayInvokeResponse,
   type GatewaySessionInfo,
+  type GatewayTabsView,
   type GatewayTaskHandle,
   type GatewayTaskView,
 } from './types.ts'
@@ -438,6 +439,26 @@ export class GatewayClient {
       ...(signal === undefined ? {} : { signal }),
     })
     return validateTaskView(raw)
+  }
+
+  async listTabs(token: string, signal?: AbortSignal): Promise<GatewayTabsView> {
+    const raw = await httpJson<unknown>({
+      file: this.file,
+      method: 'GET',
+      path: '/v1/tabs',
+      token,
+      timeoutMs: CONTROL_TIMEOUT_MS,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new GatewayClientError('标签列表响应格式错误。', 'GATEWAY_PROTOCOL_ERROR')
+    }
+    const view = raw as Record<string, unknown>
+    if (typeof view['bootId'] !== 'string' || typeof view['sessionId'] !== 'string'
+      || typeof view['updatedAt'] !== 'number' || !Array.isArray(view['tabs'])) {
+      throw new GatewayClientError('标签列表响应字段无效。', 'GATEWAY_PROTOCOL_ERROR')
+    }
+    return view as unknown as GatewayTabsView
   }
 
   async cancelTask(token: string, taskId: string, signal?: AbortSignal): Promise<GatewayTaskView> {

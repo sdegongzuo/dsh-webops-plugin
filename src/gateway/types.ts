@@ -235,3 +235,23 @@ export interface GatewayHealth {
   readonly schemaHash: string
   readonly catalogDigest: string
 }
+
+export interface GatewayTabInfo {
+  readonly session_id: string
+  readonly url?: string
+  readonly title?: string
+  readonly active?: boolean
+  readonly holder?: 'agent' | 'human'
+  readonly needs_reobserve?: boolean
+  readonly lease?: {
+    readonly state: string
+    readonly remaining_ms?: number
+  }
+}
+
+export interface GatewayTabsView {
+  readonly bootId: string
+  readonly sessionId: string
+  readonly updatedAt: number
+  readonly tabs: readonly GatewayTabInfo[]
+}

@@ -21,6 +21,11 @@ import {
   type GatewayTaskHandle,
   type GatewayTaskView,
 } from '../gateway/types.ts'
+import {
+  createResourceManager,
+  RESOURCE_TABS_ACTIVE,
+  type ResourceTabsRefreshContext,
+} from './mcp-resources.ts'
 import { toolInputSchema, toolMcpDescription } from './schema.ts'
 
 const RETRY_OFFLINE_MS = 5000
@@ -50,6 +55,7 @@ interface ActiveSession {
   readonly bootId: string
   expiresAt: number
   lastTab?: string
+  heldTabCount?: number
 }
 
 interface OutgoingRequest {
@@ -682,24 +688,82 @@ export async function runMcp(): Promise<void> {
   const warnedMismatchBoots = new Set<string>()
   let eventAbort: AbortController | undefined
   let eventReconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let eventStreamSessionId: string | undefined
+  let eventStreamHydrated = false
+  let eventHydrationTimer: ReturnType<typeof setTimeout> | undefined
+  const eventHydrationWaiters = new Set<() => void>()
   let clientRequestSeq = 0
   const pending = new Map<string | number, PendingCall>()
   const outgoing = new Map<string | number, OutgoingRequest>()
   const tasks = new Map<string, TaskEntry>()
   const notifiedTasks = new Set<string>()
   const elicitationWaiters = new Map<string, () => void>()
+  const resources = createResourceManager({
+    emitUpdated: (uri) => {
+      try {
+        writeFrame({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } })
+      } catch { }
+    },
+  })
+
+  const resolveEventHydrationWaiters = (): void => {
+    if (eventHydrationTimer !== undefined) {
+      clearTimeout(eventHydrationTimer)
+      eventHydrationTimer = undefined
+    }
+    for (const resolve of [...eventHydrationWaiters]) {
+      eventHydrationWaiters.delete(resolve)
+      resolve()
+    }
+  }
+
+  const wantsEventStream = (): boolean => negotiatedCapabilities.events || resources.needsEventStream()
+
+  const makeTabsRefreshContext = (): ResourceTabsRefreshContext => {
+    const activeClient = client
+    const activeSession = session
+    return {
+      online: online && activeClient !== undefined && activeSession !== undefined,
+      ...(activeSession === undefined ? {} : { bootId: activeSession.bootId, sessionId: activeSession.sessionId }),
+      ...(activeSession?.lastTab === undefined ? {} : { lastTab: activeSession.lastTab }),
+      ...(activeSession?.heldTabCount === undefined ? {} : { heldTabCount: activeSession.heldTabCount }),
+      fetchTabs: () => {
+        if (activeClient === undefined || activeSession === undefined) {
+          return Promise.reject(new GatewayClientError('网关离线', 'GATEWAY_OFFLINE'))
+        }
+        return activeClient.listTabs(activeSession.token)
+      },
+      onOffline: () => {
+        online = false
+        client = undefined
+        clearSession()
+      },
+    }
+  }
+
+  const refreshTabsIfSubscribed = async (seedOnly = false): Promise<void> => {
+    await resources.refreshTabsIfSubscribed(makeTabsRefreshContext(), seedOnly ? { seedOnly: true } : undefined)
+  }
 
   // AC2.1：webops-mcp 整个生命周期对外保持静态 15 工具目录恒定，避免离线/在线切换导致 schemaHash 抖动。
   const currentCatalog = (): GatewayCatalogView => STATIC_CATALOG
 
-  const clearSession = (): void => {
-    session = undefined
+  const stopEventStream = (): void => {
     eventAbort?.abort()
     eventAbort = undefined
+    eventStreamSessionId = undefined
+    eventStreamHydrated = false
     if (eventReconnectTimer !== undefined) {
       clearTimeout(eventReconnectTimer)
       eventReconnectTimer = undefined
     }
+    resolveEventHydrationWaiters()
+  }
+
+  const clearSession = (): void => {
+    session = undefined
+    stopEventStream()
+    resources.markOffline()
   }
 
   const stopTimer = (timer: ReturnType<typeof setInterval> | undefined): void => {
@@ -772,6 +836,7 @@ export async function runMcp(): Promise<void> {
         for (const entry of [...tasks.values()]) finalizeTaskEntry(entry)
         tasks.clear()
         notifiedTasks.clear()
+        resources.resetSession(undefined, next.file.bootId)
       }
       lastBootId = next.file.bootId
       if (session !== undefined && session.bootId !== next.file.bootId) clearSession()
@@ -820,11 +885,13 @@ export async function runMcp(): Promise<void> {
           bootId: info.bootId,
           expiresAt: info.expiresAt,
         }
+        resources.resetSession(session.sessionId, session.bootId)
         if (heartbeatTimer === undefined) {
           heartbeatTimer = setInterval(() => { void heartbeat() }, HEARTBEAT_MS)
           heartbeatTimer.unref?.()
         }
         startEventStreamIfNeeded(activeClient, session)
+        if (resources.isSubscribed(RESOURCE_TABS_ACTIVE)) void refreshTabsIfSubscribed()
         return session
       } catch {
         clearSession()
@@ -849,6 +916,14 @@ export async function runMcp(): Promise<void> {
         return
       }
       if (typeof body.body['expiresAt'] === 'number') session.expiresAt = body.body['expiresAt']
+      if (typeof body.body['heldTabCount'] === 'number') {
+        const nextCount = body.body['heldTabCount']
+        const prevCount = session.heldTabCount
+        session.heldTabCount = nextCount
+        if (prevCount !== undefined && prevCount !== nextCount) {
+          void refreshTabsIfSubscribed()
+        }
+      }
       if (process.env['WEBOPS_MCP_DEV_RELOAD_IPC'] === '1'
         && typeof process.send === 'function'
         && typeof body.body['heldTabCount'] === 'number') {
@@ -895,9 +970,13 @@ export async function runMcp(): Promise<void> {
       }
       return
     }
-    try {
-      writeFrame({ jsonrpc: '2.0', method: 'notifications/events', params: event })
-    } catch { }
+    const { shouldRefreshTabs } = resources.recordEdgeEvent(event)
+    if (negotiatedCapabilities.events) {
+      try {
+        writeFrame({ jsonrpc: '2.0', method: 'notifications/events', params: event })
+      } catch { }
+    }
+    if (shouldRefreshTabs) void refreshTabsIfSubscribed()
     if (event.name === 'task.completed' || event.name === 'task.failed') {
       const taskId = event.data['taskId']
       if (typeof taskId === 'string') {
@@ -925,12 +1004,15 @@ export async function runMcp(): Promise<void> {
   }
 
   const startEventStreamIfNeeded = (activeClient: GatewayClient, activeSession: ActiveSession): void => {
-    if (!negotiatedCapabilities.events || shuttingDown || client === undefined) return
+    if (!wantsEventStream() || shuttingDown || client === undefined) return
+    if (eventAbort !== undefined && !eventAbort.signal.aborted && eventStreamSessionId === activeSession.sessionId) return
     eventAbort?.abort()
     const controller = new AbortController()
     eventAbort = controller
+    eventStreamSessionId = activeSession.sessionId
+    eventStreamHydrated = false
     const scheduleReconnect = (): void => {
-      if (shuttingDown || controller.signal.aborted || !negotiatedCapabilities.events) return
+      if (shuttingDown || controller.signal.aborted || !wantsEventStream()) return
       if (session === undefined || session.sessionId !== activeSession.sessionId) return
       if (eventReconnectTimer !== undefined) return
       eventReconnectTimer = setTimeout(() => {
@@ -946,16 +1028,62 @@ export async function runMcp(): Promise<void> {
       ...(lastCursor === undefined ? {} : { since: lastCursor }),
       sessionId: activeSession.sessionId,
       signal: controller.signal,
+      onOpen: () => {
+        if (controller.signal.aborted) return
+        // 服务端在 flushHeaders 后同步回放缓冲事件；稍等一个短窗口确保首读可见已有事件与批注。
+        if (eventHydrationTimer !== undefined) clearTimeout(eventHydrationTimer)
+        eventHydrationTimer = setTimeout(() => {
+          eventHydrationTimer = undefined
+          if (controller.signal.aborted) return
+          eventStreamHydrated = true
+          resolveEventHydrationWaiters()
+        }, 40)
+        eventHydrationTimer.unref?.()
+      },
       onEvent: (event) => {
         if (event.cursor > (lastCursor ?? 0)) lastCursor = event.cursor
         handleEdgeEvent(event)
       },
-    }).then(() => { scheduleReconnect() }, (error) => {
+    }).then(() => {
+      if (eventAbort === controller) {
+        eventAbort = undefined
+        eventStreamSessionId = undefined
+        eventStreamHydrated = false
+        resolveEventHydrationWaiters()
+      }
+      scheduleReconnect()
+    }, (error) => {
+      if (eventAbort === controller) {
+        eventAbort = undefined
+        eventStreamSessionId = undefined
+        eventStreamHydrated = false
+        resolveEventHydrationWaiters()
+      }
       if (error instanceof GatewayClientError && (error.code === 'GATEWAY_OFFLINE' || error.code === 'GATEWAY_TRANSPORT_ERROR')) {
         online = false
         client = undefined
       }
       scheduleReconnect()
+    })
+  }
+
+  const ensureEventStreamHydrated = async (): Promise<void> => {
+    if (!online || client === undefined || session === undefined) return
+    if (eventStreamHydrated && eventStreamSessionId === session.sessionId) return
+    startEventStreamIfNeeded(client, session)
+    if (eventStreamHydrated && eventStreamSessionId === session.sessionId) return
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(cap)
+        eventHydrationWaiters.delete(finish)
+        resolve()
+      }
+      const cap = setTimeout(finish, 300)
+      cap.unref?.()
+      eventHydrationWaiters.add(finish)
     })
   }
 
@@ -1240,6 +1368,7 @@ export async function runMcp(): Promise<void> {
     }
     const { content, isError, structuredContent } = responseResult(finalValue, maxInlineChars)
     writeFrame({ jsonrpc: '2.0', id, result: finalizeResult({ content, isError, structuredContent }) })
+    if (finalValue.ok) void refreshTabsIfSubscribed()
   }
 
   const handleCall = async (id: string | number | null | undefined, params: Record<string, unknown>): Promise<void> => {
@@ -1411,6 +1540,53 @@ export async function runMcp(): Promise<void> {
     }
   }
 
+  const handleResourceRead = async (id: string | number | null | undefined, params: Record<string, unknown>): Promise<void> => {
+    const uri = params['uri']
+    if (typeof uri !== 'string' || uri.length === 0) {
+      writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32602, 'resources/read uri 参数无效') })
+      return
+    }
+    const readOnce = async () => {
+      if (!online || client === undefined) await refreshOnline()
+      if (online && client !== undefined && session === undefined) await ensureSession(client)
+      const activeClient = client
+      const activeSession = session
+      let wentOffline = false
+      const outcome = await resources.read(uri, {
+        online: online && activeClient !== undefined && activeSession !== undefined,
+        ...(activeSession === undefined ? {} : { bootId: activeSession.bootId, sessionId: activeSession.sessionId }),
+        ...(activeSession?.lastTab === undefined ? {} : { lastTab: activeSession.lastTab }),
+        ...(activeSession?.heldTabCount === undefined ? {} : { heldTabCount: activeSession.heldTabCount }),
+        fetchTabs: () => {
+          if (activeClient === undefined || activeSession === undefined) {
+            return Promise.reject(new GatewayClientError('网关离线', 'GATEWAY_OFFLINE'))
+          }
+          return activeClient.listTabs(activeSession.token)
+        },
+        ensureEventStreamHydrated,
+        onOffline: () => {
+          wentOffline = true
+          online = false
+          client = undefined
+          clearSession()
+        },
+      })
+      return { outcome, wentOffline }
+    }
+    let attempt = await readOnce()
+    // 网关刚重启时旧连接可能尚未触发 offline，允许重发现并重读一次（不重试任何写操作）。
+    if (attempt.wentOffline) {
+      await refreshOnline()
+      if (online && client !== undefined) attempt = await readOnce()
+    }
+    const { outcome } = attempt
+    if (!outcome.ok) {
+      writeFrame({ jsonrpc: '2.0', id, error: noticeError(outcome.code, outcome.message) })
+      return
+    }
+    writeFrame({ jsonrpc: '2.0', id, result: outcome.result })
+  }
+
   const handleMessage = (line: string): void => {
     if (line.trim() === '') return
     let message: RpcRequest
@@ -1472,7 +1648,11 @@ export async function runMcp(): Promise<void> {
       negotiatedSignature = nextSignature
       const requested = message.params?.['protocolVersion']
       const protocolVersion = typeof requested === 'string' ? requested : '2024-11-05'
-      const capabilities: Record<string, unknown> = { tools: {} }
+      // 省略 listChanged（规范默认 false），保持与现有 capability 契约断言兼容。
+      const capabilities: Record<string, unknown> = {
+        tools: {},
+        resources: { subscribe: true },
+      }
       if (nextCaps.tasks) {
         capabilities['tasks'] = { list: {}, cancel: {} }
         capabilities['extensions'] = { 'io.modelcontextprotocol/tasks': {} }
@@ -1514,6 +1694,51 @@ export async function runMcp(): Promise<void> {
     if (method === 'tools/call') {
       const params = message.params !== null && typeof message.params === 'object' ? message.params : {}
       void handleCall(id, params)
+      return
+    }
+    if (method === 'resources/list') {
+      if (!online) void refreshOnline()
+      writeFrame({ jsonrpc: '2.0', id, result: resources.list() })
+      return
+    }
+    if (method === 'resources/read') {
+      const params = message.params !== null && typeof message.params === 'object' ? message.params : {}
+      void handleResourceRead(id, params)
+      return
+    }
+    if (method === 'resources/subscribe') {
+      const uri = message.params?.['uri']
+      if (typeof uri !== 'string' || uri.length === 0) {
+        writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32602, 'resources/subscribe uri 参数无效') })
+        return
+      }
+      const outcome = resources.subscribe(uri)
+      if (!outcome.ok) {
+        writeFrame({ jsonrpc: '2.0', id, error: noticeError(outcome.code, outcome.message) })
+        return
+      }
+      writeFrame({ jsonrpc: '2.0', id, result: outcome.result })
+      if (!online || client === undefined) {
+        void refreshOnline()
+      } else if (session !== undefined) {
+        startEventStreamIfNeeded(client, session)
+        if (uri === RESOURCE_TABS_ACTIVE) void refreshTabsIfSubscribed(true)
+      }
+      return
+    }
+    if (method === 'resources/unsubscribe') {
+      const uri = message.params?.['uri']
+      if (typeof uri !== 'string' || uri.length === 0) {
+        writeFrame({ jsonrpc: '2.0', id, error: noticeError(-32602, 'resources/unsubscribe uri 参数无效') })
+        return
+      }
+      const outcome = resources.unsubscribe(uri)
+      if (!outcome.ok) {
+        writeFrame({ jsonrpc: '2.0', id, error: noticeError(outcome.code, outcome.message) })
+        return
+      }
+      if (!wantsEventStream()) stopEventStream()
+      writeFrame({ jsonrpc: '2.0', id, result: outcome.result })
       return
     }
     if (method === 'tasks/get' || method === 'tasks/result' || method === 'tasks/cancel') {
@@ -1562,8 +1787,8 @@ export async function runMcp(): Promise<void> {
     shuttingDown = true
     stopTimer(refreshTimer)
     stopTimer(heartbeatTimer)
-    if (eventReconnectTimer !== undefined) clearTimeout(eventReconnectTimer)
-    eventAbort?.abort()
+    stopEventStream()
+    resources.dispose()
     for (const entry of tasks.values()) stopTaskWatcher(entry)
     elicitationWaiters.clear()
     for (const [requestId, entry] of outgoing) {

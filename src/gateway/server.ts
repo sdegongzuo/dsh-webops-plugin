@@ -19,6 +19,8 @@ import {
   type GatewayHealth,
   type GatewayInvokeResponse,
   type GatewaySessionInfo,
+  type GatewayTabInfo,
+  type GatewayTabsView,
 } from './types.ts'
 import { createCatalogCache, isExternallyAllowed, type CatalogCache } from './catalog.ts'
 import { GatewayArtifactStore } from './artifact-store.ts'
@@ -895,6 +897,10 @@ export class GatewayServer {
       return this.handleEventStream(req, res)
     }
 
+    if (path === '/v1/tabs' && method === 'GET') {
+      return this.handleListTabs(req, res)
+    }
+
     const taskMatch = /^\/v1\/tasks\/([A-Za-z0-9_-]+)(\/cancel)?$/u.exec(path)
     if (taskMatch !== null) {
       const taskId = taskMatch[1]!
@@ -1711,6 +1717,51 @@ export class GatewayServer {
     } finally {
       pending.resolving = false
       if (pending.status !== 'pending') this.emitElicitationUpdated(pending)
+    }
+  }
+
+  private async handleListTabs(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const session = this.findSessionByToken(req)
+    if (session === undefined) return this.sendError(res, 401, 'GATEWAY_UNAUTHORIZED', '会话凭据缺失或错误')
+    if (session.state === 'released') return this.sendError(res, 410, 'GATEWAY_SESSION_RELEASED', '会话已释放')
+    if (typeof this.options.browser.tabs !== 'function') {
+      return this.sendError(res, 501, 'GATEWAY_UNSUPPORTED', '当前宿主不支持只读标签查询')
+    }
+    const controller = new AbortController()
+    const onAbort = (): void => { controller.abort() }
+    req.on('aborted', onAbort)
+    res.on('close', onAbort)
+    try {
+      const listed = await this.options.browser.tabs({ kind: 'list' }, { ownerId: session.ownerId }, controller.signal)
+      const tabs: GatewayTabInfo[] = listed.tabs.map(tab => ({
+        session_id: tab.sessionId,
+        ...(tab.url === undefined ? {} : { url: tab.url }),
+        ...(tab.title === undefined ? {} : { title: tab.title }),
+        ...(tab.active === undefined ? {} : { active: tab.active }),
+        ...(tab.holder === undefined ? {} : { holder: tab.holder }),
+        ...(tab.needsReobserve === true ? { needs_reobserve: true } : {}),
+        ...(tab.lease === undefined ? {} : {
+          lease: {
+            state: tab.lease.state,
+            ...(tab.lease.remainingMs === undefined ? {} : { remaining_ms: tab.lease.remainingMs }),
+          },
+        }),
+      }))
+      const view: GatewayTabsView = {
+        bootId: this.bootId,
+        sessionId: session.sessionId,
+        updatedAt: Date.now(),
+        tabs,
+      }
+      this.sendJson(res, 200, view)
+    } catch (error) {
+      if (!res.headersSent) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.sendError(res, 500, 'GATEWAY_TABS_ERROR', message)
+      }
+    } finally {
+      req.off('aborted', onAbort)
+      res.off('close', onAbort)
     }
   }
 
