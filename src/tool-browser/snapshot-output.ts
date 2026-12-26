@@ -140,22 +140,30 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
         `Note: content extracted from <${snapshot.root_tag}>; ${String(snapshot.outside_main_non_noise_chars)} visible chars outside <${snapshot.root_tag}>${regionList} were excluded (nav/footer/aside ignored). Use outline view or webpage_execute to inspect page-level fields.`,
       )
     }
+    const isTruncated = snapshot.truncated || snapshot.preview?.source_truncated === true
+    const cachedChars = snapshot.preview !== undefined ? snapshot.preview.total_chars : snapshot.outline.length
+    const canNarrowBySection = snapshot.section === undefined && headings.length > 1
     if (snapshot.preview !== undefined) {
       notes.unshift(
-        `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars `
-        + 'to keep this receipt small. The full content view is cached for webpage_snapshot(query=...) and read continuation; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.'
+        `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} ${isTruncated ? 'cached ' : ''}chars `
+        + 'to keep this receipt small. '
+        + (isTruncated
+          ? 'Only the cached prefix is available for webpage_snapshot(query=...) and read continuation.'
+          : 'The full content view is cached for webpage_snapshot(query=...) and read continuation'
+            + (canNarrowBySection ? '; use section="<heading>" when calling webpage_navigate or webpage_snapshot for a narrower full section.' : '.'))
         + (snapshot.preview.total_lines > 300 && snapshot.observation_id !== undefined
           ? ` For a long document jump by line: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, start_line, end_line}}) (total_lines=${String(snapshot.preview.total_lines)}).`
-          : '')
-        + (snapshot.preview.source_truncated === true ? ' The underlying content view also reached its source limit.' : ''),
+          : ''),
       )
     }
-    if (snapshot.truncated && snapshot.preview === undefined) {
+    if (isTruncated) {
       notes.unshift(
-        `Content was truncated (cache holds ${String(snapshot.outline.length)} of ${String(totalChars)} source chars). `
+        `Content was truncated (cache holds ${String(cachedChars)} of ${String(totalChars)} source chars). `
         + (snapshot.section !== undefined
           ? 'The requested section itself exceeds the content cache limit; its tail is NOT in cache and cannot be paged with offset past cached_chars. Use webpage_execute mode="page" on DOM slices (top-level return JSON) or mode="script" ops.fetch section slicing to read the rest.'
-          : 'Pass section="<heading>" for a narrower section, or use webpage_execute mode="page" / mode="script" ops.fetch for text beyond the cached prefix.'),
+          : canNarrowBySection
+            ? 'Pass section="<heading>" for a narrower section, or use webpage_execute mode="page" / mode="script" ops.fetch for text beyond the cached prefix.'
+            : 'Use webpage_execute mode="page" (DOM slices with top-level return JSON) or mode="script" ops.fetch for text beyond the cached prefix.'),
       )
     }
     if (snapshot.takeover === true) {
@@ -166,9 +174,11 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
     const continuation = snapshot.observation_id === undefined
       ? ''
       : snapshot.preview !== undefined
-        ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:${String(snapshot.preview.shown_chars)}, limit:4000}}) reads the cached remainder (${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars shown) — no browser call; do not scrape the same text with webpage_execute.`
-        : snapshot.truncated
-          ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages ONLY the cached ${String(snapshot.outline.length)}-char prefix — no browser call.`
+        ? isTruncated
+          ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:${String(snapshot.preview.shown_chars)}, limit:4000}}) reads ONLY the cached prefix (${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} cached chars shown; uncached tail needs webpage_execute${canNarrowBySection ? ' or section' : ''}) — no browser call for this prefix.`
+          : `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:${String(snapshot.preview.shown_chars)}, limit:4000}}) reads the cached remainder (${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars shown) — no browser call; do not scrape the same text with webpage_execute.`
+        : isTruncated
+          ? `NEXT: webpage_snapshot({session_id:"${snapshot.session_id}", read:{observation_id:${String(snapshot.observation_id)}, offset:0, limit:4000}}) pages ONLY the cached ${String(snapshot.outline.length)}-char prefix (uncached tail needs webpage_execute${canNarrowBySection ? ' or section' : ''}) — no browser call for this prefix.`
           : ''
     return `${head}\n\n${continuation.length > 0 ? `${continuation}\n\n` : ''}${body}\n\n${notes.join('\n')}`
   }

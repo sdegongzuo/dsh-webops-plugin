@@ -27,6 +27,7 @@ interface FindOutput {
   full_cache_available?: boolean
   used_retained_full?: boolean
   content_view?: boolean
+  heading_count?: number
 }
 
 interface LocateOutput {
@@ -47,7 +48,9 @@ function formatFindOutput(value: FindOutput): string {
       ? [value.outline_truncated === true
       ? value.content_view === true
         ? '(no cached content matches) — the cached content view was TRUNCATED; this does not prove absence. '
-          + 'Use section="<heading>" when navigating/snapshotting that page to narrow the content view.'
+          + ((value.heading_count ?? 0) > 1
+            ? 'Use section="<heading>" when navigating/snapshotting that page to narrow the content view.'
+            : 'Use webpage_execute (mode="page" DOM slices with top-level return, or mode="script" ops.fetch) to inspect the source text directly.')
         : '(no cached text matches) — the cached outline was TRUNCATED; this does not prove absence. '
           + 'Read a known relevant region_ref, or increase max_lines if the required area was omitted.'
       : '(no cached text matches)']
@@ -262,6 +265,7 @@ export function registerFind(ctx: Context, cache: SnapshotCache, noticeTracker?:
         ...(target.region !== undefined && cached.fullSnapshot !== undefined) ? { full_cache_available: true } : {},
         ...(requestedScope === 'full' && cached.region !== undefined && target === cached.fullSnapshot) ? { used_retained_full: true } : {},
         ...target.contentView === true ? { content_view: true } : {},
+        ...(target.contentView === true && target.truncated && target.headings !== undefined ? { heading_count: target.headings.length } : {}),
       } as never
     },
     presentCall: args => observeCall(`Find "${args.query}" in ${args.session_id}`, 'read', args.query),

@@ -3655,7 +3655,7 @@ describe('AC-28 view=content 契约与输出', () => {
     }
     const contentValue = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec())
     const observeCall = [...harness.browserCalls].reverse().find(call => call.method === 'observe')
-    expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content' })
+    expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content', maxChars: 60_000 })
     expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, contentValue)).toEqual([])
 
     const text = renderText(harness, 'webpage_snapshot', { session_id: 's1', view: 'content' }, contentValue)
@@ -3676,7 +3676,7 @@ describe('AC-28 view=content 契约与输出', () => {
     harness.snapshotResponse = CONTENT_SNAPSHOT
     await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', section: '运行' }, exec())
     const observeCall = [...harness.browserCalls].reverse().find(call => call.method === 'observe')
-    expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content', section: '运行' })
+    expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content', section: '运行', maxChars: 60_000 })
   })
 
   it('webpage_snapshot(view="content") 仅在 <main>/<article> 外存在非噪声可见文本时输出范围提示（含 preview 模式）', async () => {
@@ -3939,6 +3939,133 @@ describe('AC-28 view=content 契约与输出', () => {
     expect(text).toContain('match(es) in the latest cached outline and text')
     expect(text).toContain('CACHED_TEXT_TRUNCATED')
     expect(text).toContain('non-matches do NOT prove absence')
+  })
+
+  it('A2 长文 view="content" 透传 maxChars=60000，保留首屏预览上限，且 regex 精准命中第19与338节', async () => {
+    const a2Body = '# 手册\n\n' + Array.from({ length: 360 }, (_, i) =>
+      `第${String(i + 1)}节 ${i === 18 ? 'Orion 正式版重试间隔为 37 秒，适用条件见第338节。' : i === 337 ? 'Orion 正式版仅限离线队列，其他环境禁止重试。' : 'Orion preview 预览版重试间隔 12 秒。' + 'Compatibility 通用说明，参数以正式文档为准。'.repeat(3)}`,
+    ).join('\n\n')
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    harness.snapshotResponse = {
+      ...fullContent,
+      url: 'https://example.com/A2',
+      scope: 'content',
+      headings: ['# 手册'],
+      outline: a2Body,
+      totalChars: a2Body.length,
+      truncated: false,
+      outlineLines: a2Body.split('\n').length,
+    }
+    const snapValue = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as {
+      outline: string
+      preview?: { shown_chars: number; total_chars: number }
+    }
+    const observeCall = [...harness.browserCalls].reverse().find(call => call.method === 'observe')
+    expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content', maxChars: 60_000 })
+    expect(snapValue.outline.length).toBeLessThanOrEqual(8_000)
+    expect(snapValue.preview?.shown_chars).toBeLessThanOrEqual(8_000)
+    expect(snapValue.preview?.total_chars).toBe(a2Body.length)
+
+    const hitsVal = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', query: '/Orion 正式版/i' }, exec()) as {
+      matches: { line: string }[]
+    }
+    const hitsText = renderText(harness, 'webpage_snapshot', { session_id: 's1', query: '/Orion 正式版/i' }, hitsVal)
+    expect(hitsVal.matches).toHaveLength(2)
+    expect(hitsText).toContain('37 秒')
+    expect(hitsText).toContain('仅限离线队列')
+    expect(hitsText).not.toContain('Orion preview')
+    expect(hitsText).not.toContain('CACHED_TEXT_TRUNCATED')
+
+    const missVal = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', query: 'NoSuchEntry-997' }, exec()) as {
+      matches: unknown[]
+    }
+    expect(missVal.matches).toHaveLength(0)
+
+    const navArgs = { url: 'https://example.com/A2', view: 'content' as const }
+    const navVal = await tool(harness, 'webpage_navigate').execute(navArgs, exec())
+    const navText = renderText(harness, 'webpage_navigate', navArgs, navVal)
+    expect(navText.length).toBeLessThanOrEqual(3_200)
+  })
+
+  it('超 60000 字 content 截断且带 preview 时仍标明源覆盖量，NEXT 不再自相矛盾', async () => {
+    const cachedBody = '第1节 正文\n' + 'x'.repeat(59_872)
+    const harness = mount()
+    const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+    harness.snapshotResponse = {
+      ...fullContent,
+      url: 'https://example.com/80k',
+      scope: 'content',
+      headings: ['# 手册', '## 第一节', '## 第二节'],
+      outline: cachedBody,
+      totalChars: 80_000,
+      truncated: true,
+      outlineLines: 2,
+    }
+    const snapValue = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec()) as {
+      observation_id: number
+      outline: string
+      preview?: { shown_chars: number; total_chars: number; source_truncated?: boolean }
+    }
+    expect(snapValue.outline.length).toBeLessThanOrEqual(8_000)
+    expect(snapValue.preview?.source_truncated).toBe(true)
+    const snapText = renderText(harness, 'webpage_snapshot', { session_id: 's1', view: 'content' }, snapValue)
+    expect(snapText).toContain(`cache holds ${String(cachedBody.length)} of 80000 source chars`)
+    expect(snapText).not.toContain('do not scrape the same text with webpage_execute')
+    expect(snapText).toContain('cached prefix')
+
+    const readTail = await tool(harness, 'webpage_snapshot').execute({
+      session_id: 's1',
+      read: { observation_id: snapValue.observation_id, offset: 59_800, limit: 4_000 },
+    }, exec())
+    const tailText = renderText(harness, 'webpage_snapshot', {
+      session_id: 's1',
+      read: { observation_id: snapValue.observation_id, offset: 59_800, limit: 4_000 },
+    }, readTail)
+    expect(tailText).toContain('SOURCE_TRUNCATED')
+
+    const missVal = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', query: 'NoSuchEntry-997' }, exec())
+    const missText = renderText(harness, 'webpage_snapshot', { session_id: 's1', query: 'NoSuchEntry-997' }, missVal)
+    expect(missText).toContain('CACHED_TEXT_TRUNCATED')
+
+    const navArgs = { url: 'https://example.com/80k', view: 'content' as const }
+    const navVal = await tool(harness, 'webpage_navigate').execute(navArgs, exec())
+    const navText = renderText(harness, 'webpage_navigate', navArgs, navVal)
+    expect(navText.length).toBeLessThanOrEqual(3_200)
+    expect(navText).toContain(`cache holds ${String(cachedBody.length)} of 80000 source chars`)
+    expect(navText).not.toContain('do not scrape the same text with webpage_execute')
+  })
+
+  it('截断 content 在标题 <= 1 时零命中不推荐 section="<heading>"，标题 > 1 时保留推荐', async () => {
+    const check = async (headings: string[], shouldRecommendSection: boolean) => {
+      const harness = mount()
+      const { section: _section, sectionMatched: _sectionMatched, ...fullContent } = CONTENT_SNAPSHOT
+      harness.snapshotResponse = {
+        ...fullContent,
+        scope: 'content',
+        headings,
+        outline: 'p'.repeat(59_880),
+        totalChars: 80_000,
+        truncated: true,
+      }
+      const snapVal = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec())
+      const snapText = renderText(harness, 'webpage_snapshot', { session_id: 's1', view: 'content' }, snapVal)
+      if (shouldRecommendSection) expect(snapText).toContain('section="<heading>"')
+      else expect(snapText).not.toContain('section="<heading>"')
+
+      const missVal = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', query: 'NoSuchEntry-997' }, exec())
+      const missText = renderText(harness, 'webpage_snapshot', { session_id: 's1', query: 'NoSuchEntry-997' }, missVal)
+      expect(missText).toContain('CACHED_TEXT_TRUNCATED')
+      if (shouldRecommendSection) {
+        expect(missText).toContain('section="<heading>"')
+      } else {
+        expect(missText).not.toContain('section="<heading>"')
+        expect(missText).toContain('webpage_execute')
+      }
+    }
+    await check(['# 手册'], false)
+    await check([], false)
+    await check(['# 手册', '## 第一节'], true)
   })
 
   it('首屏正文预览与大纲预览都提示可用的 read 续读入口', async () => {

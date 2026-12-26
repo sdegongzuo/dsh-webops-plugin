@@ -19,6 +19,7 @@ import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
 import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS, type FindMatch, normalizeFindLimit, normalizeWhitespace, searchOutline } from '../snapshot-cache.ts'
 import { parseSnapshotFetchBody } from '../../browser/fetch-parse.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
+import { MAX_CONTENT_MAX_CHARS } from '../../browser-cdp/page-content.ts'
 import {
   formatSnapshotOutput,
   SNAPSHOT_BRIEF_SCHEMA,
@@ -1041,6 +1042,7 @@ export function registerSnapshot(ctx: Context, cache: SnapshotCache, noticeTrack
           kind: 'snapshot',
           sessionId: args.session_id,
           view: 'content',
+          maxChars: MAX_CONTENT_MAX_CHARS,
           ...(section !== undefined ? { section } : {}),
         }, callerOf(exec), exec.signal)
         if (observation.kind !== 'snapshot') {
