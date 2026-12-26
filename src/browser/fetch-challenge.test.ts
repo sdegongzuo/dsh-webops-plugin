@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CALLER, PAGE, mount as mountBrowser } from './fetch-fixture.ts'
 import type { BrowserObserveRequest, BrowserNavigateRequest } from './index.ts'
 
@@ -12,6 +12,28 @@ async function mount() {
 }
 
 describe('批次边界', () => {
+  it.each(['fetch', 'tab'] as const)('%s 同源首探的排队时间不能占用下一页的单页预算', async transport => {
+    const { browser, provider, main } = await mountBrowser()
+    const urls = ['https://example.org/one', 'https://example.org/two']
+    const load = provider.l0
+    const navigate = provider.navigate
+    const delay = () => new Promise(resolve => setTimeout(resolve, 70))
+    provider.l0 = async req => { await delay(); return load(req) }
+    provider.navigate = async req => { await delay(); return navigate(req) }
+    vi.useFakeTimers()
+    try {
+      const pending = browser.fetch({ sessionId: main.id, urls, concurrency: 2, transport, timeoutMs: 100 }, CALLER)
+      await vi.advanceTimersByTimeAsync(300)
+      const batch = await pending
+      expect(batch.succeeded).toEqual(urls)
+      expect(batch.pages[1]?.timings_ms.queue).toBeGreaterThanOrEqual(70)
+      expect(batch.pages[1]?.timings_ms.fetch_or_nav).toBe(70)
+    } finally {
+      vi.useRealTimers()
+      await browser.dispose()
+    }
+  })
+
   it('强制 L0 不把挑战当正文，技术文章提及验证码不误判', async () => {
     const { browser, main, provider } = await mount()
     const request = { sessionId: main.id, urls: [PAGE.url] }

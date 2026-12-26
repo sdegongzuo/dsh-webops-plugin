@@ -13,8 +13,10 @@ const endpoint = process.env['DSH_CDP_ENDPOINT']
 const live = typeof endpoint === 'string' && endpoint.length > 0
 
 async function startFixture() {
+  const requests: string[] = []
   const server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+    requests.push(path)
     const parts = path.split('/')
     const kind = parts[1] ?? ''
     const id = parts[2] ?? '0'
@@ -39,6 +41,11 @@ async function startFixture() {
       res.end(`<!doctype html><html><head><title>CSR ${id}</title></head><body><div id="app">loading</div><div id="ready-host"></div><script>setTimeout(()=>{document.title='CSR ${id}';const h=document.getElementById('ready-host');h.innerHTML='<h1>CSR ${id}</h1><p>CSR-READY-${id} ${'动态'.repeat(80)}</p>';h.setAttribute('data-ready','true')},120)</script></body></html>`)
       return
     }
+    if (kind === 'denied') {
+      res.writeHead(403, { 'Content-Type': 'text/html', 'Set-Cookie': 'fixture=private' })
+      res.end('<title>Forbidden</title><p>Access denied</p>')
+      return
+    }
     if (kind === 'challenge') {
       res.statusCode = 403
       res.setHeader('Content-Type', 'text/html; charset=utf-8')
@@ -55,10 +62,81 @@ async function startFixture() {
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as AddressInfo).port
-  return { server, port }
+  return { server, port, requests }
 }
 
 describe('ops.fetch 真实 Chrome 双通道', () => {
+  it.runIf(live)('清场前区分持有、释放与关闭，空闲页仍然存在', async () => {
+    const ctx = new Context()
+    await ctx.plugin(BrowserRuntime, {})
+    const browser = ctx.browser
+    const provider = new CdpBrowserProvider({ endpoint: endpoint! })
+    browser.registerProvider(provider)
+    const caller = { ownerId: 'fetch-live-ownership' }
+    const held = async () => (await browser.tabs({ kind: 'list' }, caller)).tabs.map(t => t.sessionId)
+    const tabs = async () => (await provider.tabs({ kind: 'list' })).tabs.map(t => t.sessionId).sort()
+    try {
+      const before = await tabs()
+      const opened = await browser.open({}, caller)
+      expect(await held()).toEqual([opened.id])
+      expect(browser.releaseCaller(caller)).toBe(1)
+      expect(await held()).toEqual([])
+      expect(await tabs()).toEqual([...before, opened.id].sort())
+      await browser.tabs({ kind: 'claim', sessionId: opened.id }, caller)
+      await browser.close(opened.id, caller)
+      expect(await held()).toEqual([])
+      expect(await tabs()).toEqual(before)
+    } finally {
+      browser.releaseCaller(caller)
+      await provider.dispose()
+    }
+  })
+
+  it.runIf(live)('20 页含 5 个动态页和 2 个超时，保留顺序与成功项，普通拒绝不重试', async () => {
+    const { server, port, requests } = await startFixture()
+    const ctx = new Context()
+    await ctx.plugin(BrowserRuntime, {})
+    const browser = ctx.browser
+    const provider = new CdpBrowserProvider({ endpoint: endpoint! })
+    browser.registerProvider(provider)
+    const caller = { ownerId: 'fetch-live-timeout' }
+    const base = `http://127.0.0.1:${port}`
+    const urls = Array.from({ length: 20 }, (_, i) =>
+      `${base}/${i === 6 || i === 18 ? 'slow-csr' : i % 4 === 0 ? 'csr' : 'static'}/${i}`)
+    try {
+      const { id: sessionId } = await browser.open({ url: base + '/static/main' }, caller)
+      const tabs = async () => (await provider.tabs({ kind: 'list' })).tabs.map(t => t.sessionId).sort()
+      const before = await tabs()
+      const batch = await browser.fetch({ sessionId, urls, concurrency: 4, timeoutMs: 1800,
+        readySelector: '[data-ready="true"]' }, caller)
+      expect(batch.pages.map(p => p.url)).toEqual(urls)
+      expect(batch.succeeded, JSON.stringify(batch.pages.filter(p => !p.ok))).toHaveLength(18)
+      expect(batch.failed).toEqual([urls[6], urls[18]])
+      for (const [i, page] of batch.pages.entries()) {
+        const path = new URL(page.url).pathname
+        expect(requests.filter(p => p === path)).toHaveLength(path.startsWith('/static/') ? 1 : 2)
+        if (i === 6 || i === 18) expect(page.errorCode).toBe('FETCH_TIMEOUT')
+        else expect(page.text).toContain(i % 4 === 0 ? 'CSR-READY-' + i : 'STATIC-OK-' + i)
+      }
+      expect(await tabs()).toEqual(before)
+      const denied = await browser.fetch({ sessionId, urls: [base + '/denied/1'] }, caller)
+      expect(denied.pages[0]).toMatchObject({ status: 403, ok: false, errorCode: 'HTTP_ERROR' })
+      expect(requests.filter(p => p === '/denied/1')).toHaveLength(1)
+      const forced = await browser.fetch({ sessionId, urls: [base + '/denied/2'], transport: 'fetch',
+        readySelector: 'body' }, caller)
+      expect(forced.pages[0]).toMatchObject({ status: 403, ok: false, transport_used: 'fetch' })
+      expect(requests.filter(p => p === '/denied/2')).toHaveLength(1)
+      const checked = await browser.fetch({ sessionId, urls: [base + '/denied/3'], readySelector: 'body' }, caller)
+      expect(checked.pages[0]).toMatchObject({ status: 403, ok: false, errorCode: 'HTTP_ERROR' })
+      expect(await tabs()).toEqual(before)
+    } finally {
+      browser.releaseCaller(caller)
+      await provider.dispose()
+      server.closeAllConnections()
+      server.close()
+    }
+  }, 30000)
+
   it.runIf(live)('CDP L0 用 Network.loadNetworkResource 读取跨源 JSON，绕过页面 CORS 且保留原始字节', async () => {
     const { server: pageServer, port: pagePort } = await startFixture()
     const { server: resourceServer, port: resourcePort } = await startFixture()
@@ -70,12 +148,14 @@ describe('ops.fetch 真实 Chrome 双通道', () => {
       const jsonUrl = `http://localhost:${String(resourcePort)}/json/cross-origin`
       const unicodeUrl = `http://localhost:${String(resourcePort)}/unicode/1`
       const challengeUrl = `http://localhost:${String(resourcePort)}/challenge/denied`
-      const result = await provider.fetchL0({ sessionId, urls: [jsonUrl, challengeUrl], timeoutMs: 8_000 })
+      const result = await provider.fetchL0({ sessionId, urls: [jsonUrl, challengeUrl, base + '/denied/4'], timeoutMs: 8_000 })
       expect(result[0]).toMatchObject({ url: jsonUrl, ok: true, status: 200, contentType: expect.stringContaining('application/json') })
       expect(result[0]?.text).toContain('JSON-OK-cross-origin')
       expect(JSON.parse(result[0]?.text ?? '{}')).toMatchObject({ kind: 'json', id: 'cross-origin' })
       expect(result[0]?.bytes).toBe(Buffer.byteLength(result[0]?.text ?? '', 'utf8'))
       expect(result[1]).toMatchObject({ url: challengeUrl, ok: false, status: 403, headers: { 'content-type': expect.stringContaining('text/html') } })
+      expect(result[2]?.status).toBe(403)
+      expect(JSON.stringify(result[2])).not.toContain('fixture=private')
       const unicode = await provider.fetchL0({ sessionId, urls: [unicodeUrl], maxBytes: 16 })
       expect(unicode[0]).toMatchObject({ url: unicodeUrl, ok: true, status: 200, bytes: Buffer.byteLength('跨源中文🙂结束'), truncated: true })
       expect(unicode[0]?.text).toBe('跨源中文🙂')

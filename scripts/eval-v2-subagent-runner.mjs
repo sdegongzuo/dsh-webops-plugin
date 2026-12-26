@@ -22,6 +22,13 @@ export async function makeV2Runner(deps = {}) {
     await post(poolUrl + '/admin/begin-run', { task })
     const bridge = await post(poolUrl + '/open', { arm, tag: tag + '-' + task + '-p' + pairIndex + '-' + arm })
     if (!bridge.ok || bridge.buildShaMatched !== true) throw new Error('v2 桥启动失败或 buildSha 不匹配: ' + JSON.stringify(bridge).slice(0, 300))
+    const inventory = () => post(bridge.url + '/inspect', { inventory: true }, 15000)
+      .then(r => r.ok ? r.inventory ?? null : null).catch(() => null)
+    const before = await inventory()
+    if (!before || before.held?.length !== 0 || !Array.isArray(before.available)) {
+      await post(poolUrl + '/close', { url: bridge.url }, 60000)
+      throw new Error('预筛开始前无法确认独立标签基线，请检查会话桥版本与占用状态')
+    }
     const runToken = 'V2RT-' + tag + '-' + task + '-p' + pairIndex + '-' + arm + '-' + Math.random().toString(36).slice(2, 7)
     const prompt = graderMod.buildV2Prompt(task, fixtureUrls, bridge.url) + '\n\n（外部评测追踪标识：runToken=' + runToken + '，仅用于运行记录匹配，请勿写入网页、表单或报告。）'
     const baseName = ('v2-' + tag + '-' + task + '-' + pairIndex + '-' + arm).toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 25)
@@ -44,6 +51,9 @@ export async function makeV2Runner(deps = {}) {
       subErr = String((e && e.message) || e)
       timeoutFlag = true
     }
+    // end-run 可能清场，必须先保存任务结束瞬间的标签证据。
+    const tabInventory = { before, after: await inventory() }
+    const heldTabsRemaining = tabInventory.after?.held?.length
     let end
     try {
       end = await post(poolUrl + '/admin/end-run', { url: bridge.url, task }, 180000)
@@ -71,7 +81,7 @@ export async function makeV2Runner(deps = {}) {
       finalText: summary.finalText, sessionToolCalls: summary.sessionToolCalls, modelLogs,
       fixtureRequests: end.fixtureRequests || [], fixtureHashOk: end.fixtureVerify?.ok !== false,
       labRequests: end.labRequests || [], labState: end.labState || {},
-      heldTabsRemaining: end.heldTabsRemaining ?? 0, bridgeUrl: bridge.url,
+      heldTabsRemaining, tabInventory, bridgeUrl: bridge.url,
     })
     if (timeoutFlag) {
       grade.correct = false
@@ -92,7 +102,7 @@ export async function makeV2Runner(deps = {}) {
         inlineReceiptCharsSum: modelLogs.filter(l => !l.folded).reduce((s, l) => s + (l.receiptChars || 0), 0),
       },
       correct: grade.correct, checks: grade.checks, failedChecks: grade.failedChecks, hygieneIssues: grade.hygieneIssues,
-      evidence: grade.evidence, fixtureRequests: end.fixtureRequests || [], labRequests: end.labRequests || [], labState: end.labState || {}, heldTabsRemaining: end.heldTabsRemaining, inspectText: end.inspectText,
+      evidence: grade.evidence, fixtureRequests: end.fixtureRequests || [], labRequests: end.labRequests || [], labState: end.labState || {}, heldTabsRemaining, tabInventory, inspectText: end.inspectText,
       finalText: summary.finalText,
       modelCallSummary: modelLogs.map(l => ({ seq: l.seq, tool: l.tool, isError: l.isError === true, folded: l.folded === true, receiptChars: l.receiptChars || 0 })),
       savedAt: Date.now(),

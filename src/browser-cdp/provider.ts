@@ -1098,7 +1098,19 @@ export class CdpBrowserProvider implements BrowserProvider {
           const loaded = await session.connection.send<{ resource?: { success?: boolean; netError?: number; httpStatusCode?: number; stream?: string; headers?: Record<string,string> } }>(
             'Network.loadNetworkResource', { frameId, url, options: { disableCache: false, includeCredentials: true } }, { signal, timeoutMs })
           const resource = loaded.resource
-          if (resource?.stream === undefined) return { url, ok: false, status_unknown: true, error: `Network resource load failed (${resource?.netError ?? 'unknown'})`, errorCode: 'NETWORK_ERROR' }
+          const status = typeof resource?.httpStatusCode === 'number' && resource.httpStatusCode >= 100 && resource.httpStatusCode < 600 ? resource.httpStatusCode : undefined
+          const headers: Record<string, string> = {}
+          for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
+            const value = Object.entries(resource?.headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1]
+            if (value !== undefined) headers[name] = value
+          }
+          const contentType = headers['content-type'] ?? ''
+          // Chrome 在 HTTP 错误时可能只给状态和响应头，不提供可读流。
+          if (resource?.stream === undefined) {
+            if (status !== undefined && status >= 300) return { url, ok: false, status, headers, contentType }
+            return { url, ok: false, ...(status === undefined ? { status_unknown: true } : { status }),
+              error: `Network resource load failed (${resource?.netError ?? 'unknown'})`, errorCode: 'NETWORK_ERROR' }
+          }
           handle = resource.stream
           let bytes = 0
           let retainedBytes = 0
@@ -1115,15 +1127,8 @@ export class CdpBrowserProvider implements BrowserProvider {
               retainedBytes += keptPart.length
             }
           }
-          const headers: Record<string, string> = {}
-          for (const name of ['content-type', 'content-length', 'location', 'last-modified', 'etag']) {
-            const value = Object.entries(resource.headers ?? {}).find(([key]) => key.toLowerCase() === name)?.[1]
-            if (value !== undefined) headers[name] = value
-          }
-          const contentType = headers['content-type'] ?? ''
           const body = Buffer.concat(kept)
           const textual = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|xhtml\+xml)|image\/svg)/i.test(contentType)
-          const status = typeof resource.httpStatusCode === 'number' && Number.isFinite(resource.httpStatusCode) ? resource.httpStatusCode : undefined
           return {
             url,
             ...(status !== undefined ? { status } : { status_unknown: true }),

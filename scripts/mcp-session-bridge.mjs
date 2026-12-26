@@ -212,6 +212,19 @@ export async function startSessionBridge(options = {}) {
       if (req.method === 'POST' && u.pathname === '/inspect') {
         // 评测器专用只读检查（internal=true 不计入模型决策轮与 MCP 业务调用指标）
         const tabsRes = await doToolCall('webpage_tabs', { action: 'list' }, true)
+        if (body.inventory === true) {
+          // 仅取结构化 ID，标题、URL 和回执文本都可能包含伪造的 session_id。
+          const ids = result => {
+            const tabs = result.structuredContent?.data?.tabs
+            if (!result.ok || !Array.isArray(tabs) || tabs.some(t => typeof t?.session_id !== 'string' || !t.session_id)) return null
+            return tabs.map(t => t.session_id).sort()
+          }
+          const held = ids(tabsRes)
+          const available = ids(await doToolCall('webpage_tabs', { action: 'list', scope: 'available' }, true))
+          if (!held || !available) send(200, { ok: false, inventory: null })
+          else send(200, { ok: true, inventory: { held, available } })
+          return
+        }
         const text = (tabsRes.content || []).filter(b => b.type === 'text').map(b => b.text ?? '').join('\n')
         send(200, { ok: tabsRes.ok, text, isError: tabsRes.isError })
         return

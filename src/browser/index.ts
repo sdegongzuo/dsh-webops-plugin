@@ -217,13 +217,19 @@ export interface BrowserTabGone {
   readonly reason: 'crashed' | 'closed'
 }
 
-function fetchEscalationReason(page: BrowserFetchPage, method: BrowserFetchRequest['method']): string | undefined {
+function fetchEscalationReason(page: BrowserFetchPage, request: BrowserFetchRequest): string | undefined {
   if (page.error !== undefined) return undefined
   if (isChallengePage({ title: page.title, text: page.text })) {
     return page.status === undefined ? 'challenge' : `http_${page.status}_challenge`
   }
+  // 无流时仅在调用方指定渲染就绪条件时核实一次，不能仅凭状态码认定有挑战。
+  if ((page.status === 403 || page.status === 503) && page.text === undefined && page.base64 === undefined &&
+      /^text\/html\b/i.test(page.contentType ?? '') && (request.readySelector || request.readyText) &&
+      request.method !== 'HEAD' && !Object.keys(request.headers ?? {}).length && request.transport !== 'fetch') {
+    return `http_${page.status}_body_unavailable`
+  }
   if (page.status_unknown !== true && page.status !== undefined && (page.status < 200 || page.status >= 300)) return undefined
-  if (method !== 'HEAD' && page.json === undefined && page.base64 === undefined && page.content_len < 120) return 'empty_content'
+  if (request.method !== 'HEAD' && page.json === undefined && page.base64 === undefined && page.content_len < 120) return 'empty_content'
   return undefined
 }
 
@@ -244,6 +250,7 @@ function looksLikeUnreadySnapshot(snapshot: BrowserSnapshot): boolean {
 
 function perPageSignal(parent: AbortSignal, timeoutMs: number): {
   readonly signal: AbortSignal
+  start(): number
   timedOut(): boolean
   cleanup(): void
 } {
@@ -252,13 +259,19 @@ function perPageSignal(parent: AbortSignal, timeoutMs: number): {
   const onParent = () => controller.abort(parent.reason)
   if (parent.aborted) controller.abort(parent.reason)
   else parent.addEventListener('abort', onParent, { once: true })
-  const timer = setTimeout(() => {
-    timedOut = true
-    controller.abort(new BrowserError(`page timeout after ${timeoutMs}ms`, 'BROWSER_NAVIGATION_FAILED'))
-  }, timeoutMs)
-  timer.unref?.()
+  let timer: ReturnType<typeof setTimeout> | undefined
   return {
     signal: controller.signal,
+    // 同源探测期间仅受整批取消约束，单页计时从准入后开始。
+    start: () => {
+      controller.signal.throwIfAborted()
+      timer = setTimeout(() => {
+        timedOut = true
+        controller.abort(new BrowserError(`page timeout after ${timeoutMs}ms`, 'BROWSER_NAVIGATION_FAILED'))
+      }, timeoutMs)
+      timer.unref?.()
+      return Date.now()
+    },
     timedOut: () => timedOut,
     cleanup: () => {
       clearTimeout(timer)
@@ -1171,7 +1184,7 @@ export class BrowserRuntime extends Service {
       // 只在本批次内记住完整的短静态正文，进度发布与最终升级必须使用同一判定。
       const staticPages = new Set<number>()
       const escalation = (page: BrowserFetchPage, index: number) => {
-        const reason = fetchEscalationReason(page, request.method)
+        const reason = fetchEscalationReason(page, request)
         return reason === 'empty_content' && staticPages.has(index) ? undefined : reason
       }
       const publish = () => {
@@ -1212,8 +1225,8 @@ export class BrowserRuntime extends Service {
                 const index = l0Cursor++
                 if (index >= urls.length) break
                 const url = urls[index]!
-                const started = Date.now()
-                const queue = started - l0QueuedAt
+                let started = Date.now()
+                let queue = started - l0QueuedAt
                 const pageSig = perPageSignal(effectiveSignal, timeoutMs)
                 const origin = new URL(url).origin
                 let originGateHeld = false
@@ -1228,6 +1241,8 @@ export class BrowserRuntime extends Service {
                     continue
                   }
                   originGateHeld = gateResult === 'probe'
+                  started = pageSig.start()
+                  queue = started - l0QueuedAt
                   request.onDispatch?.()
                   const resources = await abortable(
                     provider.fetchL0!({ ...fetchRequest, urls: [url], maxBytes, timeoutMs }, pageSig.signal),
@@ -1285,8 +1300,10 @@ export class BrowserRuntime extends Service {
                   const statusOutcome = classifyNavigationStatus(resource.status)
                   const pageWithUnknown = resource.status === undefined && resource.status_unknown !== true
                     ? { ...base, status_unknown: true } : base
-                  const challengeReason = fetchEscalationReason(pageWithUnknown, request.method)
-                  if (challengeReason !== undefined && challengeReason.endsWith('challenge')) {
+                  const challengeReason = fetchEscalationReason(pageWithUnknown, request)
+                  if (challengeReason?.endsWith('_body_unavailable')) {
+                    pages[index] = pageWithUnknown
+                  } else if (challengeReason !== undefined && challengeReason.endsWith('challenge')) {
                     originHealthy = false
                     l0Gate.pause(origin)
                     pages[index] = transport === 'fetch'
@@ -1420,8 +1437,8 @@ export class BrowserRuntime extends Service {
                   const task = upgrade[slot]!
                   const index = task.index
                   const url = urls[index]!
-                  const started = Date.now()
-                  const queue = started - queuedAt
+                  let started = Date.now()
+                  let queue = started - queuedAt
                   const pageSig = perPageSignal(effectiveSignal, timeoutMs)
                   const origin = new URL(url).origin
                   let ownerProbe = false
@@ -1436,6 +1453,8 @@ export class BrowserRuntime extends Service {
                       continue
                     }
                     ownerProbe = gateResult === 'probe'
+                    started = pageSig.start()
+                    queue = started - queuedAt
                     if (tabId !== undefined && fetchRequest.egress === undefined && tabOrigin !== origin) {
                       const previous = tabId
                       tabId = undefined
@@ -1742,6 +1761,8 @@ export class BrowserRuntime extends Service {
       ok: true,
       transport_used: transportUsed,
       ...extra,
+      ...(challengeObserved && reason?.endsWith('_body_unavailable') && resolvedChallengeStatus
+        ? { escalation_reason: `http_${statusInfo.status}_challenge` } : {}),
       ...statusField,
       ...(snapshot?.title !== undefined ? { title: snapshot.title } : {}),
       contentType: 'text/html',

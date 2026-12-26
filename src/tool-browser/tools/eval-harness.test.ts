@@ -249,7 +249,7 @@ function fakeMcpScript(): string {
     "  else if (msg.method === 'tools/list') send({ jsonrpc: '2.0', id: msg.id, result: { tools } })",
     "  else if (msg.method === 'tools/call') {",
     "    const n = msg.params.name",
-    "    if (n === 'webpage_tabs') send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: '0 controlled tab(s) HELD BY THIS CONVERSATION:\\n(none)' }], isError: false, structuredContent: { data: { held: 0 } } } })",
+    "    if (n === 'webpage_tabs') send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: '0 controlled tab(s) HELD BY THIS CONVERSATION:\\n(none)' }], isError: false, structuredContent: { data: { tabs: msg.params.arguments.scope === 'available' ? [{session_id:'idle'}] : [] } } } })",
     "    else send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'result_id=abc, total_chars=6423\\nFolded: oversized' }], isError: false, structuredContent: { data: { folded: true, result_id: 'abc', total_chars: 6423 } } } })",
     "  } else if (msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, result: {} })",
     "})",
@@ -278,6 +278,8 @@ describe('AC-16 mcp-session-bridge 常驻会话、指标日志与 AC-04 buildSha
     const r = await (await fetch(b.url + '/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'webpage_execute', arguments: { mode: 'script', code: 'return 1' } }) })).json()
     expect(r.ok).toBe(true)
     await fetch(b.url + '/inspect', { method: 'POST' })
+    const inventory = await (await fetch(b.url + '/inspect', { method: 'POST', body: JSON.stringify({ inventory: true }) })).json()
+    expect(inventory.inventory).toEqual({ held: [], available: ['idle'] })
     const logsRes = await (await fetch(b.url + '/logs')).json()
     const modelCalls = logsRes.logs.filter((l: any) => l.internal === false && l.method === 'tools/call')
     expect(modelCalls.length).toBe(1)
