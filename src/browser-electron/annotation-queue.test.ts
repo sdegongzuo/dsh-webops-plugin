@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { AnnotationQueue, isExternalMcpOwner, resolveAnnotationDelivery } from './annotation-queue.ts'
+import {
+  AnnotationQueue,
+  MAX_BATCH_PREVIEW_CHARS,
+  buildQueuedAnnotationEvidence,
+  isExternalMcpOwner,
+  resolveAnnotationDelivery,
+} from './annotation-queue.ts'
 
 describe('AnnotationQueue', () => {
   it('routes external MCP owners to copy mode and refuses to enqueue them', () => {
@@ -131,5 +137,84 @@ describe('AnnotationQueue', () => {
     expect(queue.release('legacy', false)).toBe(2)
     expect(await legacy).toEqual([])
     expect(queue.hasConsumer('legacy')).toBe(false)
+  })
+
+  it('builds structured evidence previews safely, enforces the 4M cap, and keeps batch text free of base64', () => {
+    const plainOnly = buildQueuedAnnotationEvidence([{
+      id: 'p1',
+      url: 'https://a.test',
+      comment: 'no evidence',
+      createdAt: 1,
+      target: { kind: 'element', tag: 'button', selector: '#b', x: 1, y: 2 },
+    }])
+    expect(plainOnly).toBeUndefined()
+
+    const smallB64 = 'QUJD'
+    const bigB64 = 'A'.repeat(2_000_000)
+    const built = buildQueuedAnnotationEvidence([
+      {
+        id: 'e1',
+        url: 'https://a.test/?token=secret',
+        comment: 'ok',
+        createdAt: 1,
+        target: { kind: 'element', tag: 'button', selector: '#a', x: 1, y: 2 },
+        frame: { tabId: 't1', documentId: 'doc-1', url: 'https://a.test/?token=secret', scrollX: 0, scrollY: 10, dpr: 2, box: { x: 1, y: 2, width: 10, height: 20 } },
+        image: { data: smallB64, mediaType: 'image/png', width: 20, height: 40 },
+        ax: 'button "Save" api_key=sk-secret-123',
+        evidenceStatus: { status: 'ok' },
+      },
+      {
+        id: 'e2',
+        url: 'https://a.test',
+        comment: 'bad mime',
+        createdAt: 2,
+        target: { kind: 'element', tag: 'svg', selector: 'svg', x: 1, y: 2 },
+        image: { data: smallB64, mediaType: 'image/svg+xml', width: 10, height: 10 },
+      },
+      {
+        id: 'e3',
+        url: 'https://a.test',
+        comment: 'bytes only',
+        createdAt: 3,
+        target: { kind: 'element', tag: 'div', selector: '#bytes', x: 1, y: 2 },
+        image: { data: new Uint8Array([1, 2, 3]), mediaType: 'image/jpeg', width: 10, height: 10 },
+      },
+      {
+        id: 'e4',
+        url: 'https://a.test',
+        comment: 'canvas',
+        createdAt: 4,
+        target: { kind: 'canvas', tag: 'canvas', selector: '#cv', x: 1, y: 2 },
+        evidenceStatus: { status: 'unavailable', reason: 'canvas' },
+      },
+    ])
+    expect(built).toHaveLength(4)
+    expect(built?.[0]).toMatchObject({
+      index: 1,
+      id: 'e1',
+      status: 'ok',
+      hasImage: true,
+      mediaType: 'image/png',
+      width: 20,
+      height: 40,
+      previewDataUrl: `data:image/png;base64,${smallB64}`,
+    })
+    expect(built?.[0]?.ax).toContain('api_key=[redacted]')
+    expect(built?.[0]?.ax).not.toContain('sk-secret-123')
+    expect(built?.[0]?.frame?.url).not.toContain('secret')
+    expect(built?.[1]?.hasImage).toBe(true)
+    expect(built?.[1]?.previewDataUrl).toBeUndefined()
+    expect(built?.[2]?.hasImage).toBe(true)
+    expect(built?.[2]?.previewDataUrl).toBeUndefined()
+    expect(built?.[3]).toMatchObject({ index: 4, id: 'e4', status: 'unavailable', reason: 'canvas', hasImage: false })
+
+    const capped = buildQueuedAnnotationEvidence([
+      { id: 'c1', url: 'https://a.test', comment: '1', createdAt: 1, target: { kind: 'element', tag: 'div', selector: '#1', x: 0, y: 0 }, image: { data: bigB64, mediaType: 'image/png' } },
+      { id: 'c2', url: 'https://a.test', comment: '2', createdAt: 2, target: { kind: 'element', tag: 'div', selector: '#2', x: 0, y: 0 }, image: { data: bigB64, mediaType: 'image/png' } },
+    ])
+    expect(MAX_BATCH_PREVIEW_CHARS).toBe(4_000_000)
+    expect(capped?.[0]?.previewDataUrl).toBeDefined()
+    expect(capped?.[1]?.hasImage).toBe(true)
+    expect(capped?.[1]?.previewDataUrl).toBeUndefined()
   })
 })

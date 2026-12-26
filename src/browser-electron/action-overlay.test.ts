@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
 const { createActionOverlay } = createRequire(import.meta.url)('./action-overlay.cjs')
 
 describe('独立操作效果层', () => {
@@ -178,5 +180,256 @@ describe('独立操作效果层', () => {
     expect(f.state().visible).toBe(true)
     f.emitConsole('dsh-ann:{"type":"pick","x":7,"y":8}')
     expect(events).toEqual([{ type: 'pick', x: 7, y: 8 }])
+  })
+})
+
+describe('action-overlay.html 拖动框选与证据状态', () => {
+  function mountOverlayHtml() {
+    const html = readFileSync(new URL('./action-overlay.html', import.meta.url), 'utf8')
+    expect(html).toContain('id="ann-drag"')
+    const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html)
+    if (!scriptMatch) throw new Error('missing <script> in action-overlay.html')
+
+    class FakeClassList {
+      private set = new Set<string>()
+      add(...names: string[]) { for (const n of names) this.set.add(n) }
+      remove(...names: string[]) { for (const n of names) this.set.delete(n) }
+      contains(name: string) { return this.set.has(name) }
+    }
+
+    class FakeNode {
+      id = ''
+      className = ''
+      tagName = 'DIV'
+      type = ''
+      textContent = ''
+      title = ''
+      value = ''
+      hidden = false
+      disabled = false
+      offsetHeight = 180
+      style: Record<string, string> = {}
+      dataset: Record<string, string> = {}
+      classList = new FakeClassList()
+      children: FakeNode[] = []
+      parentNode: FakeNode | null = null
+      listeners = new Map<string, Array<(e: unknown) => void>>()
+      appendChild(child: FakeNode) {
+        child.parentNode = this
+        this.children.push(child)
+        return child
+      }
+      contains(target: unknown): boolean {
+        if (target === this) return true
+        return this.children.some(c => c.contains(target))
+      }
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = this.listeners.get(type) ?? []
+        list.push(fn)
+        this.listeners.set(type, list)
+      }
+      focus() {}
+      setSelectionRange() {}
+    }
+
+    const elements = new Map<string, FakeNode>()
+    const getEl = (id: string) => {
+      let el = elements.get(id)
+      if (!el) {
+        el = new FakeNode()
+        el.id = id
+        elements.set(id, el)
+      }
+      return el
+    }
+    const ids = [
+      'wash', 'cursor', 'ann-root', 'ann-hover', 'ann-hover-label', 'ann-drag', 'ann-drag-badge',
+      'ann-pins', 'ann-card', 'ann-card-target', 'ann-card-hint', 'ann-card-input',
+      'ann-card-delete', 'ann-card-cancel', 'ann-card-save',
+      'ann-bar', 'ann-status-text', 'ann-pause', 'ann-clear', 'ann-copy', 'ann-submit', 'ann-exit',
+    ]
+    for (const id of ids) getEl(id)
+    getEl('ann-drag').style.display = 'none'
+    getEl('ann-hover').style.display = 'none'
+
+    const winListeners = new Map<string, Array<(e: unknown) => void>>()
+    const emitted: Array<Record<string, unknown>> = []
+    const timers: Array<{ fn: () => void; cancelled: boolean }> = []
+    const winObj: Record<string, unknown> = {
+      innerWidth: 800,
+      innerHeight: 600,
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const list = winListeners.get(type) ?? []
+        list.push(fn)
+        winListeners.set(type, list)
+      },
+    }
+    const sandbox = {
+      window: winObj,
+      Node: FakeNode,
+      document: {
+        getElementById: (id: string) => getEl(id),
+        createElement: (tag: string) => {
+          const n = new FakeNode()
+          n.tagName = tag.toUpperCase()
+          return n
+        },
+      },
+      console: {
+        log: (msg: string) => {
+          if (typeof msg === 'string' && msg.startsWith('dsh-ann:')) {
+            emitted.push(JSON.parse(msg.slice('dsh-ann:'.length)))
+          }
+        },
+      },
+      setTimeout: (fn: () => void) => {
+        const t = { fn, cancelled: false }
+        timers.push(t)
+        return t
+      },
+      clearTimeout: (t: { cancelled: boolean } | undefined) => {
+        if (t) t.cancelled = true
+      },
+      Math,
+      JSON,
+      Array,
+      Date,
+      String,
+      Number,
+      Boolean,
+    }
+    runInNewContext(scriptMatch[1]!, sandbox)
+    const dispatch = (type: string, extra: Record<string, unknown> = {}) => {
+      const event = {
+        type,
+        button: 0,
+        clientX: 0,
+        clientY: 0,
+        target: getEl('ann-root'),
+        preventDefault() {},
+        stopImmediatePropagation() {},
+        stopPropagation() {},
+        ...extra,
+      }
+      for (const fn of winListeners.get(type) ?? []) fn(event)
+    }
+    const flushTimers = () => {
+      while (timers.length > 0) {
+        const t = timers.shift()!
+        if (!t.cancelled) t.fn()
+      }
+    }
+    return {
+      window: winObj as {
+        setAnnotateState: (s: unknown) => void
+        setAnnotateHover: (p: unknown) => void
+        openAnnotateCard: (p: unknown) => void
+        armPick: () => void
+      },
+      getEl,
+      emitted,
+      dispatch,
+      flushTimers,
+    }
+  }
+
+  it('拖动 >=6px 且宽高 >=8px 时打开框选评论卡，支持任意方向拖选且显示编号与尺寸', () => {
+    const h = mountOverlayHtml()
+    h.window.setAnnotateState({ delivery: 'composer', url: 'https://a.test', title: '测试页', items: [{ id: 'old', url: 'https://a.test', target: { kind: 'element', tag: 'div', x: 1, y: 1 } }] })
+    h.dispatch('pointerdown', { clientX: 220, clientY: 180 })
+    h.dispatch('pointermove', { clientX: 120, clientY: 100 })
+    h.flushTimers()
+    expect(h.emitted.filter(e => e['type'] === 'hover')).toEqual([])
+    expect(h.getEl('ann-drag').style.display).toBe('block')
+    expect(h.getEl('ann-drag').style.left).toBe('120px')
+    expect(h.getEl('ann-drag').style.top).toBe('100px')
+    expect(h.getEl('ann-drag').style.width).toBe('100px')
+    expect(h.getEl('ann-drag').style.height).toBe('80px')
+    expect(h.getEl('ann-drag-badge').textContent).toContain('2')
+    expect(h.getEl('ann-drag-badge').textContent).toContain('100×80')
+    expect(h.getEl('ann-hover').style.display).toBe('none')
+
+    h.dispatch('pointerup', { clientX: 120, clientY: 100 })
+    expect(h.getEl('ann-drag').style.display).toBe('none')
+    expect(h.getEl('ann-card').classList.contains('open')).toBe(true)
+    expect(h.getEl('ann-card-target').textContent).toContain('框选区域 100×80')
+    expect(h.emitted.filter(e => e['type'] === 'pick')).toEqual([])
+    h.getEl('ann-card-input').value = '这里间距不对'
+    const saveHandlers = h.getEl('ann-card-save').listeners.get('click') ?? []
+    for (const fn of saveHandlers) fn({})
+    const saved = h.emitted.find(e => e['type'] === 'save')
+    expect(saved?.['item']).toMatchObject({
+      comment: '这里间距不对',
+      target: {
+        kind: 'point',
+        tag: 'region',
+        selector: '',
+        name: '框选区域 100×80',
+        x: 170,
+        y: 140,
+        box: { x: 120, y: 100, width: 100, height: 80 },
+      },
+    })
+  })
+
+  it('拖动距离 <6px 仍走单击 pick；>=6px 但细条（宽或高 <8px）取消且不发 pick 不开卡', () => {
+    const h = mountOverlayHtml()
+    h.window.setAnnotateState({ delivery: 'composer', url: 'https://a.test', items: [] })
+    h.dispatch('pointerdown', { clientX: 50, clientY: 60 })
+    h.dispatch('pointermove', { clientX: 53, clientY: 62 })
+    h.dispatch('pointerup', { clientX: 53, clientY: 62 })
+    expect(h.emitted).toEqual([{ type: 'pick', x: 50, y: 60 }])
+    expect(h.getEl('ann-card').classList.contains('open')).toBe(false)
+
+    h.emitted.length = 0
+    h.dispatch('pointerdown', { clientX: 50, clientY: 60 })
+    h.dispatch('pointermove', { clientX: 90, clientY: 64 })
+    expect(h.getEl('ann-drag').style.display).toBe('block')
+    h.dispatch('pointerup', { clientX: 90, clientY: 64 })
+    expect(h.getEl('ann-drag').style.display).toBe('none')
+    expect(h.emitted).toEqual([])
+    expect(h.getEl('ann-card').classList.contains('open')).toBe(false)
+  })
+
+  it('框选态按 Escape 只取消本次框选而不退出批注模式；失焦和关闭批注也会清理框选', () => {
+    const h = mountOverlayHtml()
+    h.window.setAnnotateState({ delivery: 'composer', url: 'https://a.test', items: [] })
+    h.dispatch('pointerdown', { clientX: 20, clientY: 20 })
+    h.dispatch('pointermove', { clientX: 120, clientY: 120 })
+    expect(h.getEl('ann-drag').style.display).toBe('block')
+    h.dispatch('keydown', { key: 'Escape' })
+    expect(h.getEl('ann-drag').style.display).toBe('none')
+    expect(h.emitted.filter(e => e['type'] === 'exit')).toEqual([])
+    h.dispatch('pointerup', { clientX: 120, clientY: 120 })
+    expect(h.getEl('ann-card').classList.contains('open')).toBe(false)
+
+    h.dispatch('pointerdown', { clientX: 20, clientY: 20 })
+    h.dispatch('pointermove', { clientX: 120, clientY: 120 })
+    h.dispatch('blur')
+    expect(h.getEl('ann-drag').style.display).toBe('none')
+
+    h.dispatch('pointerdown', { clientX: 20, clientY: 20 })
+    h.dispatch('pointermove', { clientX: 120, clientY: 120 })
+    h.window.setAnnotateState(null)
+    expect(h.getEl('ann-drag').style.display).toBe('none')
+  })
+
+  it('renderPins 对不可用或已拒收证据标出 title 与 data-evidence-status 且不含 base64', () => {
+    const h = mountOverlayHtml()
+    h.window.setAnnotateState({
+      delivery: 'composer',
+      url: 'https://a.test',
+      items: [
+        { id: 'c1', url: 'https://a.test', comment: '画布问题', target: { kind: 'canvas', tag: 'canvas', x: 30, y: 40 }, evidenceStatus: { status: 'unavailable', reason: 'canvas' } },
+        { id: 'r1', url: 'https://a.test', comment: '滚动过期', target: { kind: 'element', tag: 'div', x: 80, y: 90 }, evidenceStatus: { status: 'rejected', reason: 'stale-scroll' } },
+      ],
+    })
+    const pins = h.getEl('ann-pins').children.filter(c => c.tagName === 'BUTTON')
+    expect(pins).toHaveLength(2)
+    expect(pins[0]!.dataset['evidenceStatus']).toBe('unavailable')
+    expect(pins[0]!.title).toContain('证据不可用：canvas')
+    expect(pins[1]!.dataset['evidenceStatus']).toBe('rejected')
+    expect(pins[1]!.title).toContain('已拒收证据：stale-scroll')
+    expect(JSON.stringify(pins.map(p => [p.title, p.textContent]))).not.toContain('data:image')
   })
 })

@@ -10,10 +10,14 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 #ann-root.active{display:block;cursor:crosshair}
 #ann-hover{position:absolute;display:none;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,0.10);border-radius:3px;box-sizing:border-box}
 #ann-hover-label{position:absolute;left:0;top:-24px;max-width:340px;padding:2px 7px;border-radius:4px;background:#1d4ed8;color:#fff;font-size:11px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 6px rgba(0,0,0,0.22)}
+#ann-drag{position:absolute;display:none;pointer-events:none;border:2px dashed #2563eb;background:rgba(37,99,235,0.14);border-radius:3px;box-sizing:border-box;z-index:20}
+#ann-drag-badge{position:absolute;left:0;top:-22px;padding:1px 6px;border-radius:4px;background:#1d4ed8;color:#fff;font-size:11px;font-weight:600;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px rgba(0,0,0,0.22)}
 #ann-pins{position:absolute;inset:0;pointer-events:none}
 .ann-pin-box{position:absolute;border:1.5px dashed #2563eb;background:rgba(37,99,235,0.06);border-radius:3px;box-sizing:border-box;pointer-events:none}
 .ann-pin{position:absolute;min-width:22px;height:22px;padding:0 6px;border-radius:999px;border:2px solid #fff;background:#2563eb;color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,0.30);cursor:pointer;pointer-events:auto;box-sizing:border-box;transform:translate(-50%,-50%)}
 .ann-pin[data-offscreen="1"]{opacity:0.72;border-style:dashed;background:#475569}
+.ann-pin[data-evidence-status="unavailable"]{background:#b45309}
+.ann-pin[data-evidence-status="rejected"]{background:#dc2626}
 .ann-pin:hover{background:#1d4ed8;transform:translate(-50%,-50%) scale(1.08)}
 
 #ann-card{position:fixed;display:none;width:300px;max-width:calc(100vw - 16px);padding:10px;border-radius:10px;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;box-shadow:0 12px 32px rgba(0,0,0,0.42);z-index:40;cursor:default;box-sizing:border-box}
@@ -40,6 +44,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 <div id="cursor" aria-hidden="true"></div>
 <div id="ann-root" aria-label="网页批注覆盖层">
   <div id="ann-hover"><div id="ann-hover-label"></div></div>
+  <div id="ann-drag" aria-hidden="true"><div id="ann-drag-badge"></div></div>
   <div id="ann-pins"></div>
   <div id="ann-card" role="dialog" aria-label="添加批注">
     <div id="ann-card-target"></div>
@@ -71,11 +76,15 @@ let annState={delivery:'composer',url:'',items:[]}
 let activeCard=null
 let hoverTimer=0
 let pendingHover=null
+let dragStart=null
+let dragging=false
 
 const emitAnn=(payload)=>console.log('dsh-ann:'+JSON.stringify(payload))
 const annRoot=document.getElementById('ann-root')
 const annHover=document.getElementById('ann-hover')
 const annHoverLabel=document.getElementById('ann-hover-label')
+const annDrag=document.getElementById('ann-drag')
+const annDragBadge=document.getElementById('ann-drag-badge')
 const annPins=document.getElementById('ann-pins')
 const annCard=document.getElementById('ann-card')
 const annCardTarget=document.getElementById('ann-card-target')
@@ -94,6 +103,42 @@ const annExit=document.getElementById('ann-exit')
 
 function inAnnotateUi(target){
   return target instanceof Node && (annCard.contains(target) || annBar.contains(target) || annPins.contains(target))
+}
+
+function clampPoint(x,y){
+  const vw=window.innerWidth||800
+  const vh=window.innerHeight||600
+  return {x:Math.max(0,Math.min(vw,x)),y:Math.max(0,Math.min(vh,y))}
+}
+
+function clearHover(){
+  if(hoverTimer){clearTimeout(hoverTimer);hoverTimer=0}
+  pendingHover=null
+  annHover.style.display='none'
+}
+
+function cancelDrag(){
+  dragStart=null
+  dragging=false
+  annDrag.style.display='none'
+  annDragBadge.textContent=''
+}
+
+function renderDragBox(start,end){
+  const left=Math.min(start.x,end.x)
+  const top=Math.min(start.y,end.y)
+  const w=Math.abs(end.x-start.x)
+  const h=Math.abs(end.y-start.y)
+  const rw=Math.round(w)
+  const rh=Math.round(h)
+  const nextIdx=(Array.isArray(annState.items)?annState.items.length:0)+1
+  annDrag.style.display='block'
+  annDrag.style.left=`${Math.round(left)}px`
+  annDrag.style.top=`${Math.round(top)}px`
+  annDrag.style.width=`${rw}px`
+  annDrag.style.height=`${rh}px`
+  annDragBadge.textContent=`#${nextIdx} · ${rw}×${rh}`
+  annDragBadge.style.top=top<24?'4px':'-22px'
 }
 
 function targetSummary(t){
@@ -181,7 +226,15 @@ function renderPins(){
     pin.className='ann-pin'
     pin.textContent=String(idx+1)
     const baseTitle=item.comment?item.comment:targetSummary(t)
-    pin.title=offscreen?`${baseTitle}（当前在视口外）`:baseTitle
+    let pinTitle=offscreen?`${baseTitle}（当前在视口外）`:baseTitle
+    const ev=item.evidenceStatus
+    if(ev&&(ev.status==='unavailable'||ev.status==='rejected')){
+      pin.dataset.evidenceStatus=ev.status
+      const evLabel=ev.status==='unavailable'?'证据不可用':'已拒收证据'
+      const evReason=ev.reason||(ev.status==='rejected'?'mismatch':'unavailable')
+      pinTitle+=`（${evLabel}：${evReason}）`
+    }
+    pin.title=pinTitle
     let px=Math.max(14,Math.min(vw-14,rawX))
     let py=Math.max(14,Math.min(vh-64,rawY))
     if(offscreen){
@@ -261,30 +314,78 @@ annCardInput.addEventListener('keydown',(e)=>{
   if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();saveCard()}
   else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeCard()}
 })
-annPause.addEventListener('click',()=>{closeCard();emitAnn({type:'pause'})})
-annClear.addEventListener('click',()=>{closeCard();emitAnn({type:'clear'})})
-annCopy.addEventListener('click',()=>submitFromBar('copy'))
-annSubmit.addEventListener('click',()=>submitFromBar('primary'))
-annExit.addEventListener('click',()=>{closeCard();emitAnn({type:'exit'})})
+annPause.addEventListener('click',()=>{cancelDrag();closeCard();emitAnn({type:'pause'})})
+annClear.addEventListener('click',()=>{cancelDrag();closeCard();emitAnn({type:'clear'})})
+annCopy.addEventListener('click',()=>{cancelDrag();submitFromBar('copy')})
+annSubmit.addEventListener('click',()=>{cancelDrag();submitFromBar('primary')})
+annExit.addEventListener('click',()=>{cancelDrag();closeCard();emitAnn({type:'exit'})})
 
 for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','auxclick','contextmenu','dragstart','drag','dragover','drop','touchstart','touchmove','touchend']){
   window.addEventListener(type,event=>{
     if(annotating){
-      if(inAnnotateUi(event.target))return
+      // 框选拖拽过程中若指针划过工具栏或图钉，仍需继续更新并完成收尾，避免卡在框选态。
+      const keepForDrag=(dragging&&(type==='pointermove'||type==='pointerup'))||(dragStart&&type==='pointerup')
+      if(inAnnotateUi(event.target)&&!keepForDrag)return
       if(type==='pointermove'&&!activeCard){
-        pendingHover={x:Math.round(event.clientX),y:Math.round(event.clientY)}
-        if(!hoverTimer){
-          hoverTimer=setTimeout(()=>{
-            hoverTimer=0
-            if(pendingHover&&annotating&&!activeCard)emitAnn({type:'hover',x:pendingHover.x,y:pendingHover.y})
-          },55)
+        if(dragStart){
+          const pt=clampPoint(event.clientX,event.clientY)
+          const dist=Math.hypot(pt.x-dragStart.x,pt.y-dragStart.y)
+          if(dragging||dist>=6){
+            dragging=true
+            clearHover()
+            renderDragBox(dragStart,pt)
+          }
+        }else{
+          pendingHover={x:Math.round(event.clientX),y:Math.round(event.clientY)}
+          if(!hoverTimer){
+            hoverTimer=setTimeout(()=>{
+              hoverTimer=0
+              if(pendingHover&&annotating&&!activeCard&&!dragging&&!dragStart)emitAnn({type:'hover',x:pendingHover.x,y:pendingHover.y})
+            },55)
+          }
         }
       }
       if(type==='pointerdown'){
         if(activeCard){
           if(!activeCard.editing&&annCardInput.value.trim()==='')closeCard()
         }else if(event.button===0){
-          emitAnn({type:'pick',x:Math.round(event.clientX),y:Math.round(event.clientY)})
+          clearHover()
+          cancelDrag()
+          dragStart=clampPoint(event.clientX,event.clientY)
+        }
+      }
+      if(type==='pointerup'&&dragStart&&event.button===0){
+        const start=dragStart
+        const end=clampPoint(event.clientX,event.clientY)
+        const wasDragging=dragging
+        const dist=Math.hypot(end.x-start.x,end.y-start.y)
+        cancelDrag()
+        if(wasDragging||dist>=6){
+          const left=Math.min(start.x,end.x)
+          const top=Math.min(start.y,end.y)
+          const w=Math.abs(end.x-start.x)
+          const h=Math.abs(end.y-start.y)
+          if(w>=8&&h>=8){
+            const rw=Math.round(w)
+            const rh=Math.round(h)
+            openCard({
+              url:annState.url||'',
+              title:annState.title||'',
+              target:{
+                kind:'point',
+                tag:'region',
+                selector:'',
+                name:`框选区域 ${rw}×${rh}`,
+                x:Math.round(left+w/2),
+                y:Math.round(top+h/2),
+                box:{x:Math.round(left),y:Math.round(top),width:rw,height:rh},
+              },
+              comment:'',
+              editing:false,
+            })
+          }
+        }else{
+          emitAnn({type:'pick',x:Math.round(start.x),y:Math.round(start.y)})
         }
       }
       event.preventDefault();event.stopImmediatePropagation()
@@ -294,6 +395,7 @@ for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','a
     event.preventDefault();event.stopImmediatePropagation()
   },{capture:true,passive:false})
 }
+window.addEventListener('blur',()=>{if(annotating)cancelDrag()})
 window.addEventListener('wheel',event=>{
   if(annotating&&inAnnotateUi(event.target))return
   event.preventDefault();event.stopImmediatePropagation()
@@ -304,7 +406,8 @@ window.addEventListener('keydown',event=>{
     if(event.target===annCardInput)return
     if(event.key==='Escape'){
       event.preventDefault()
-      if(activeCard)closeCard()
+      if(dragging||dragStart)cancelDrag()
+      else if(activeCard)closeCard()
       else emitAnn({type:'exit'})
     }
     return
@@ -332,8 +435,9 @@ window.setAnnotateState=(state)=>{
   if(!state){
     annotating=false
     annState={delivery:'composer',url:'',items:[]}
+    cancelDrag()
     closeCard()
-    annHover.style.display='none'
+    clearHover()
     annRoot.classList.remove('active')
     return
   }
@@ -347,7 +451,7 @@ window.setAnnotateState=(state)=>{
   renderPins()
 }
 window.setAnnotateHover=(payload)=>{
-  if(!annotating||activeCard||!payload||!payload.target||!payload.target.box){
+  if(!annotating||activeCard||dragging||!payload||!payload.target||!payload.target.box){
     annHover.style.display='none'
     return
   }

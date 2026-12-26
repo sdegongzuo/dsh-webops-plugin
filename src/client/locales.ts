@@ -96,6 +96,15 @@ export const zh = {
   annotationsPending: '有 {count} 条批注待写入',
   annotationsRetry: '重试写入',
   annotationsCopy: '复制批注',
+  annotationsEvidenceTitle: '批注证据（{count}）',
+  annotationsEvidenceExpand: '展开',
+  annotationsEvidenceCollapse: '收起',
+  annotationsEvidenceClear: '清除预览',
+  annotationsEvidenceStatusOk: '可用',
+  annotationsEvidenceStatusUnavailable: '不可用',
+  annotationsEvidenceStatusRejected: '已拒收',
+  annotationsEvidenceAxLabel: '局部 AX',
+  annotationsEvidenceImageAlt: '批注 #{index} 标注图预览',
 } as const
 
 export const en: Record<BrowserKey, string> = {
@@ -192,6 +201,15 @@ export const en: Record<BrowserKey, string> = {
   annotationsPending: '{count} annotation(s) pending insert',
   annotationsRetry: 'Retry insert',
   annotationsCopy: 'Copy',
+  annotationsEvidenceTitle: 'Annotation evidence ({count})',
+  annotationsEvidenceExpand: 'Expand',
+  annotationsEvidenceCollapse: 'Collapse',
+  annotationsEvidenceClear: 'Clear preview',
+  annotationsEvidenceStatusOk: 'ok',
+  annotationsEvidenceStatusUnavailable: 'unavailable',
+  annotationsEvidenceStatusRejected: 'rejected',
+  annotationsEvidenceAxLabel: 'Local AX',
+  annotationsEvidenceImageAlt: 'Annotation #{index} preview',
 }
 
 export type BrowserKey = keyof typeof zh

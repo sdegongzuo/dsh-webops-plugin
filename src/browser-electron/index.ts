@@ -11,7 +11,7 @@ import { noteLoaded } from '../debug.ts'
 import { BROWSER_WINDOW_CHANNEL, DIAGNOSE_BROWSER, PICK_ELEMENT, PULL_ANNOTATIONS, RELEASE_ANNOTATIONS, RECOVER_BROWSER, SHOW_BROWSER_WINDOW } from '../window-rpc.ts'
 import { dispatchGatewayElicitationAction, dispatchGatewayToggle, setGatewayWindowChannel } from './gateway-channel.ts'
 import { formatAnnotationBatch, sanitizeAnnotationBatchDetailed } from '../browser/annotations.ts'
-import { AnnotationQueue, isExternalMcpOwner } from './annotation-queue.ts'
+import { AnnotationQueue, buildQueuedAnnotationEvidence, isExternalMcpOwner } from './annotation-queue.ts'
 
 export { ELECTRON_PROVIDER_ID, ElectronBrowserProvider } from './provider.ts'
 export { APP_HOST_ENV, BridgeError, ElectronWindowBridge } from './bridge.ts'
@@ -104,6 +104,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         transport.ackAnnotationBatch(batch.id, false, 'empty')
         return
       }
+      const evidence = buildQueuedAnnotationEvidence(batch.items)
       const result = annotationQueue.tryEnqueue(ownerId, {
         id: batch.id,
         tabId: batch.tabId,
@@ -111,6 +112,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         count: batch.items.length,
         url: batch.url,
         createdAt: batch.createdAt,
+        ...(evidence === undefined ? {} : { evidence }),
       })
       if (result === 'ok') transport.ackAnnotationBatch(batch.id, true)
       else transport.ackAnnotationBatch(batch.id, false, result)

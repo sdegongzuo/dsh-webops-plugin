@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { draftDetectLength, insertAnnotationText, shouldIncludeUnowned } from './BrowserDock.tsx'
+import {
+  draftDetectLength,
+  extractBatchEvidence,
+  insertAnnotationText,
+  isSafePreviewDataUrl,
+  shouldIncludeUnowned,
+} from './BrowserDock.tsx'
 
 describe('insertAnnotationText', () => {
   it('prefers revision-guarded insertText over setDraft', () => {
@@ -69,5 +75,52 @@ describe('insertAnnotationText', () => {
     expect(shouldIncludeUnowned('session-main', null, false)).toBe(true)
     expect(shouldIncludeUnowned('subagent-1', { address: {} }, false)).toBe(false)
     expect(shouldIncludeUnowned('session-main', null, true)).toBe(false)
+  })
+
+  it('validates previewDataUrl strictly and keeps evidence separate from plain-text draft insertion', () => {
+    expect(isSafePreviewDataUrl('data:image/png;base64,iVBORw0KGgo=')).toBe(true)
+    expect(isSafePreviewDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true)
+    expect(isSafePreviewDataUrl('data:image/webp;base64,UklGR')).toBe(true)
+    expect(isSafePreviewDataUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false)
+    expect(isSafePreviewDataUrl('javascript:alert(1)')).toBe(false)
+    expect(isSafePreviewDataUrl('data:image/png;base64,abc def')).toBe(false)
+    expect(isSafePreviewDataUrl('https://evil.test/a.png')).toBe(false)
+
+    const evidence = extractBatchEvidence([
+      {
+        id: 'b1',
+        tabId: 't1',
+        text: '【网页批注 · 1 条】\n1. `#a`\n   批注：改色',
+        count: 1,
+        url: 'https://a.test',
+        createdAt: 1,
+        evidence: [{
+          index: 1,
+          id: 'a1',
+          status: 'ok',
+          hasImage: true,
+          mediaType: 'image/png',
+          previewDataUrl: 'data:image/png;base64,QUJD',
+          ax: 'button "A"',
+        }],
+      },
+      {
+        id: 'b2',
+        tabId: 't1',
+        text: '【网页批注 · 1 条】\n1. `#b`\n   批注：无证据',
+        count: 1,
+        url: 'https://a.test',
+        createdAt: 2,
+      },
+    ])
+    expect(evidence).toHaveLength(1)
+    expect(evidence[0]?.previewDataUrl).toBe('data:image/png;base64,QUJD')
+
+    const insertText = vi.fn(() => true)
+    const captureInsertion = vi.fn(() => ({ start: 0, end: 0, draftRev: 1 }))
+    expect(insertAnnotationText({ captureInsertion, insertText }, '', '【网页批注 · 1 条】\n1. `#a`')).toBe(true)
+    const insertedArg = (insertText.mock.calls[0] as unknown[])[0] as string
+    expect(insertedArg).not.toContain('data:image')
+    expect(insertedArg).not.toContain('QUJD')
   })
 })

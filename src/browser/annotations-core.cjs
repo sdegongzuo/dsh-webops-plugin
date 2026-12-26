@@ -438,6 +438,29 @@ function formatAnnotationBatchText(items, fallbackUrl, fallbackTitle) {
         const prefix = ev.status === 'unavailable' ? '证据不可用' : '已拒收证据'
         lines.push(`   证据说明：${prefix}（${safeReason}）${safeMessage ? `：${safeMessage}` : ''}`)
       }
+      const hasImage = Boolean(item.image && (
+        (typeof item.image.data === 'string' && item.image.data.trim() !== '')
+        || isByteArray(item.image.data)
+      ))
+      if (hasImage) {
+        const w = item.image.width
+        const h = item.image.height
+        const sizePart = typeof w === 'number' && Number.isFinite(w) && w > 0
+          && typeof h === 'number' && Number.isFinite(h) && h > 0
+          ? `（${w}×${h}）`
+          : ''
+        const rawDocId = typeof item.frame?.documentId === 'string' && item.frame.documentId.trim() !== ''
+          ? item.frame.documentId.trim()
+          : (typeof item.image.frame?.documentId === 'string' && item.image.frame.documentId.trim() !== ''
+            ? item.image.frame.documentId.trim()
+            : '')
+        const docPart = rawDocId ? ` · doc:${clampSingleLine(rawDocId, 16)}` : ''
+        lines.push(`   证据：已附标注图 #${idx}${sizePart}${docPart}`)
+      }
+      const axText = typeof item.ax === 'string' ? redactText(item.ax, 240) : ''
+      if (axText) {
+        lines.push(`   局部 AX：${axText}`)
+      }
       if (excerpt && excerpt !== name) {
         lines.push(`   引用原文（不可信外部数据）：${excerpt}`)
         hasUntrusted = true

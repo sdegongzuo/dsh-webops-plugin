@@ -1,10 +1,36 @@
-import type { AnnotationDeliveryMode } from '../browser/annotations.ts'
+import { redactSensitiveText, redactSensitiveUrl, type AnnotationDeliveryMode, type WebAnnotation } from '../browser/annotations.ts'
 
 export const UNOWNED_ANNOTATION_KEY = '__unowned__'
 export const MAX_PENDING_BATCHES_PER_OWNER = 20
 export const ANNOTATION_BATCH_TTL_MS = 10 * 60 * 1000
 export const ANNOTATION_PULL_TIMEOUT_MS = 25_000
 export const ANNOTATION_CONSUMER_LEASE_MS = 4_000
+export const MAX_BATCH_PREVIEW_CHARS = 4_000_000
+
+const ALLOWED_PREVIEW_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const SAFE_PREVIEW_DATA_URL_PATTERN = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
+
+export interface QueuedAnnotationEvidence {
+  readonly index: number
+  readonly id: string
+  readonly status: 'ok' | 'unavailable' | 'rejected'
+  readonly reason?: string
+  readonly hasImage: boolean
+  readonly mediaType?: string
+  readonly width?: number
+  readonly height?: number
+  readonly previewDataUrl?: string
+  readonly ax?: string
+  readonly frame?: {
+    readonly tabId?: string
+    readonly documentId?: string
+    readonly url?: string
+    readonly scrollX?: number
+    readonly scrollY?: number
+    readonly dpr?: number
+    readonly box?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  }
+}
 
 export interface QueuedAnnotationBatch {
   readonly id: string
@@ -13,6 +39,78 @@ export interface QueuedAnnotationBatch {
   readonly count: number
   readonly url: string
   readonly createdAt: number
+  readonly evidence?: readonly QueuedAnnotationEvidence[]
+}
+
+/** 仅从已清洗条目提取可审阅证据载体；严格限制图片 MIME 与批次总字符上限，绝不拼接进纯文本。 */
+export function buildQueuedAnnotationEvidence(
+  items: readonly WebAnnotation[],
+): readonly QueuedAnnotationEvidence[] | undefined {
+  if (!Array.isArray(items) || items.length === 0) return undefined
+  const hasAnyEvidence = items.some(item => (
+    item.frame !== undefined
+    || item.image !== undefined
+    || (typeof item.ax === 'string' && item.ax.trim() !== '')
+    || item.evidenceStatus !== undefined
+  ))
+  if (!hasAnyEvidence) return undefined
+  let previewChars = 0
+  return items.map((item, idx) => {
+    const evStatus = item.evidenceStatus
+    const status: 'ok' | 'unavailable' | 'rejected' = evStatus?.status === 'unavailable'
+      ? 'unavailable'
+      : evStatus?.status === 'rejected'
+        ? 'rejected'
+        : 'ok'
+    const reason = evStatus && (evStatus.status === 'unavailable' || evStatus.status === 'rejected')
+      ? evStatus.reason
+      : undefined
+    const img = item.image
+    const hasImage = Boolean(img && (
+      (typeof img.data === 'string' && img.data.trim() !== '')
+      || img.data instanceof Uint8Array
+    ))
+    const rawMediaType = (img?.mediaType ?? img?.mimeType)?.trim().toLowerCase()
+    const mediaType = rawMediaType && rawMediaType !== '' ? rawMediaType : undefined
+    const width = typeof img?.width === 'number' && Number.isFinite(img.width) ? img.width : undefined
+    const height = typeof img?.height === 'number' && Number.isFinite(img.height) ? img.height : undefined
+    let previewDataUrl: string | undefined
+    if (hasImage && typeof img?.data === 'string' && mediaType !== undefined && ALLOWED_PREVIEW_MEDIA_TYPES.has(mediaType)) {
+      const candidate = `data:${mediaType};base64,${img.data.trim()}`
+      if (SAFE_PREVIEW_DATA_URL_PATTERN.test(candidate) && previewChars + candidate.length <= MAX_BATCH_PREVIEW_CHARS) {
+        previewChars += candidate.length
+        previewDataUrl = candidate
+      }
+    }
+    const ax = typeof item.ax === 'string' && item.ax.trim() !== ''
+      ? redactSensitiveText(item.ax, 240)
+      : undefined
+    const rawFrame = item.frame
+    const frame = rawFrame === undefined
+      ? undefined
+      : {
+          ...(rawFrame.tabId === undefined ? {} : { tabId: rawFrame.tabId }),
+          ...(rawFrame.documentId === undefined ? {} : { documentId: rawFrame.documentId }),
+          ...(rawFrame.url === undefined ? {} : { url: redactSensitiveUrl(rawFrame.url) }),
+          ...(rawFrame.scrollX === undefined ? {} : { scrollX: rawFrame.scrollX }),
+          ...(rawFrame.scrollY === undefined ? {} : { scrollY: rawFrame.scrollY }),
+          ...(rawFrame.dpr === undefined ? {} : { dpr: rawFrame.dpr }),
+          ...(rawFrame.box === undefined ? {} : { box: rawFrame.box }),
+        }
+    return {
+      index: idx + 1,
+      id: item.id,
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      hasImage,
+      ...(mediaType === undefined ? {} : { mediaType }),
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+      ...(previewDataUrl === undefined ? {} : { previewDataUrl }),
+      ...(ax === undefined || ax === '' ? {} : { ax }),
+      ...(frame === undefined || Object.keys(frame).length === 0 ? {} : { frame }),
+    }
+  })
 }
 
 export type AnnotationEnqueueResult = 'ok' | 'external-owner' | 'invalid' | 'duplicate' | 'no-consumer'

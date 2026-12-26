@@ -417,4 +417,50 @@ describe('annotations', () => {
     expect(item?.title).toContain('Fallback Title token=[redacted]')
     expect(item?.title).not.toContain('fbTitleSecret')
   })
+
+  it('formats image and redacted AX metadata without base64 and keeps plain items unchanged', () => {
+    const fakeBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJSECRETBASE64'
+    const batchWithEvidence: AnnotationBatch = {
+      id: 'b-meta',
+      tabId: 't1',
+      url: 'https://example.com/',
+      createdAt: 1,
+      items: [{
+        id: 'ev-meta',
+        url: 'https://example.com/',
+        comment: '对齐按钮',
+        createdAt: 1,
+        target: { kind: 'element', tag: 'button', selector: '#ok', x: 10, y: 20 },
+        frame: { documentId: 'doc-1234567890abcdef' },
+        image: { data: fakeBase64, mediaType: 'image/png', width: 240, height: 120 },
+        ax: `button "OK" Authorization: Bearer secretAxTok ${'x'.repeat(260)}`,
+      }],
+    }
+    const text = formatAnnotationBatch(batchWithEvidence)
+    expect(text).toContain('   证据：已附标注图 #1（240×120）')
+    expect(text).toContain('doc-1234567890')
+    expect(text).toContain('   局部 AX：button "OK" Authorization: Bearer [redacted]')
+    expect(text).not.toContain('secretAxTok')
+    expect(text).not.toContain(fakeBase64)
+
+    const plainBatch: AnnotationBatch = {
+      id: 'b-plain',
+      tabId: 't1',
+      url: 'https://example.com/',
+      createdAt: 1,
+      items: [{
+        id: 'p1',
+        url: 'https://example.com/',
+        comment: '纯文本批注',
+        createdAt: 1,
+        target: { kind: 'element', tag: 'button', selector: '#plain', x: 1, y: 2 },
+      }],
+    }
+    expect(formatAnnotationBatch(plainBatch)).toBe([
+      '【网页批注 · 1 条】',
+      '页面：https://example.com/',
+      '1. `#plain`（button）',
+      '   批注：纯文本批注',
+    ].join('\n'))
+  })
 })

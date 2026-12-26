@@ -17,7 +17,7 @@ import { CopyButton } from './CopyButton.tsx'
 import { formatRuntimeCheck } from '../browser/runtime-check.ts'
 import type { PickResolution } from '../browser/pick-target.ts'
 import type { RuntimeCheckReport } from '../window-rpc.ts'
-import type { QueuedAnnotationBatch } from '../browser-electron/annotation-queue.ts'
+import type { QueuedAnnotationBatch, QueuedAnnotationEvidence } from '../browser-electron/annotation-queue.ts'
 
 export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<typeof BROWSER_NS> & {
   readonly showWindow: (() => Promise<void>) | undefined
@@ -29,7 +29,32 @@ export type BrowserDockProps = PropsRuntime<'conversation.input.dock'> & PropsLo
   readonly useTrajectory?: unknown
 }
 
+const SAFE_PREVIEW_DATA_URL_PATTERN = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
 const pendingAnnotationsBySession = new Map<string, QueuedAnnotationBatch[]>()
+const recentEvidenceBySession = new Map<string, QueuedAnnotationEvidence[]>()
+
+export function isSafePreviewDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_PREVIEW_DATA_URL_PATTERN.test(value)
+}
+
+export function extractBatchEvidence(batches: readonly QueuedAnnotationBatch[]): QueuedAnnotationEvidence[] {
+  for (let i = batches.length - 1; i >= 0; i -= 1) {
+    const ev = batches[i]?.evidence
+    if (Array.isArray(ev) && ev.length > 0) return [...ev]
+  }
+  return []
+}
+
+function storeRecentEvidence(sessionId: string | undefined, batches: readonly QueuedAnnotationBatch[]): QueuedAnnotationEvidence[] | undefined {
+  const extracted = extractBatchEvidence(batches)
+  if (extracted.length === 0) return undefined
+  recentEvidenceBySession.set(pendingBucketKey(sessionId), extracted)
+  return extracted
+}
+
+function clearRecentEvidence(sessionId: string | undefined): void {
+  recentEvidenceBySession.delete(pendingBucketKey(sessionId))
+}
 
 function pendingBucketKey(sessionId: string | undefined): string {
   return typeof sessionId === 'string' && sessionId.trim() !== '' ? sessionId.trim() : '__default__'
@@ -199,6 +224,8 @@ export function BrowserDock(props: BrowserDockProps) {
   const [pickNote, setPickNote] = useState<string | undefined>(undefined)
   const [annotationNote, setAnnotationNote] = useState<string | undefined>(undefined)
   const [pendingAnnotations, setPendingAnnotations] = useState<readonly QueuedAnnotationBatch[]>([])
+  const [recentEvidence, setRecentEvidence] = useState<readonly QueuedAnnotationEvidence[]>([])
+  const [evidenceOpen, setEvidenceOpen] = useState(false)
   const dockRootRef = useRef<HTMLDivElement | null>(null)
   const noteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [recoverRequest, setRecoverRequest] = useState<'idle' | 'running' | 'failed'>('idle')
@@ -250,6 +277,8 @@ export function BrowserDock(props: BrowserDockProps) {
   useEffect(() => {
     const cached = pendingAnnotationsBySession.get(pendingBucketKey(sessionId)) ?? []
     setPendingAnnotations(cached)
+    setRecentEvidence(recentEvidenceBySession.get(pendingBucketKey(sessionId)) ?? [])
+    setEvidenceOpen(false)
     if (pullAnnotations === undefined) return
     let active = true
     let inflight = false
@@ -290,11 +319,13 @@ export function BrowserDock(props: BrowserDockProps) {
       try {
         const fetched = await pullAnnotations(sessionId, canIncludeUnowned(), undefined, consumerId)
         if (fetched.length === 0) return
+        const latestEvidence = storeRecentEvidence(sessionId, fetched)
         if (!active) {
           // 卸载或切会话时服务端已完成 drain，必须缓存到模块队列，避免永久丢失。
           storePendingAnnotations(sessionId, fetched)
           return
         }
+        if (latestEvidence !== undefined) setRecentEvidence(latestEvidence)
         const merged = storePendingAnnotations(sessionId, fetched)
         tryApplyAnnotations(merged, () => active)
       } catch {} finally {
@@ -739,6 +770,108 @@ export function BrowserDock(props: BrowserDockProps) {
           })}
         </div>
       </div>
+      {recentEvidence.length === 0 ? null : (
+        <div
+          data-dsh-browser-evidence-preview=""
+          style={{
+            ...PANEL,
+            minWidth: 0,
+            padding: '4px 10px',
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>
+              {t('annotationsEvidenceTitle').replace('{count}', String(recentEvidence.length))}
+            </span>
+            <button
+              type="button"
+              data-dsh-browser-evidence-toggle=""
+              aria-expanded={evidenceOpen}
+              onClick={() => setEvidenceOpen(open => !open)}
+              style={{
+                flexShrink: 0, whiteSpace: 'nowrap', padding: '0 6px',
+                border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6,
+                cursor: 'pointer', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12,
+              }}
+            >
+              {evidenceOpen ? t('annotationsEvidenceCollapse') : t('annotationsEvidenceExpand')}
+            </button>
+            <button
+              type="button"
+              data-dsh-browser-evidence-clear=""
+              onClick={() => {
+                clearRecentEvidence(sessionId)
+                setRecentEvidence([])
+                setEvidenceOpen(false)
+              }}
+              style={{
+                marginLeft: 'auto', flexShrink: 0, whiteSpace: 'nowrap', padding: '0 6px',
+                border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.25))', borderRadius: 6,
+                cursor: 'pointer', background: 'transparent', color: 'inherit', font: 'inherit', fontSize: 12,
+              }}
+            >
+              {t('annotationsEvidenceClear')}
+            </button>
+          </div>
+          {!evidenceOpen ? null : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, maxHeight: 220, overflowY: 'auto' }}>
+              {recentEvidence.map((item) => {
+                const statusLabel = item.status === 'unavailable'
+                  ? t('annotationsEvidenceStatusUnavailable')
+                  : item.status === 'rejected'
+                    ? t('annotationsEvidenceStatusRejected')
+                    : t('annotationsEvidenceStatusOk')
+                const statusColor = item.status === 'rejected'
+                  ? 'var(--dsw-alias-status-error, #d04444)'
+                  : item.status === 'unavailable'
+                    ? '#b45309'
+                    : 'inherit'
+                const safePreview = isSafePreviewDataUrl(item.previewDataUrl) ? item.previewDataUrl : undefined
+                return (
+                  <div
+                    key={`${item.id}:${String(item.index)}`}
+                    data-dsh-browser-evidence-item={item.status}
+                    style={{
+                      display: 'flex', alignItems: 'flex-start', gap: 8, paddingTop: 6,
+                      borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.2))',
+                      minWidth: 0,
+                    }}
+                  >
+                    {safePreview === undefined ? null : (
+                      <img
+                        src={safePreview}
+                        alt={t('annotationsEvidenceImageAlt').replace('{index}', String(item.index))}
+                        style={{
+                          width: 64, height: 48, objectFit: 'contain', flexShrink: 0,
+                          borderRadius: 4, border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.25))',
+                          background: 'rgba(127,127,127,0.08)',
+                        }}
+                      />
+                    )}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                        <strong>{`#${String(item.index)}`}</strong>
+                        <span style={{ color: statusColor }}>
+                          {item.reason ? `${statusLabel}（${item.reason}）` : statusLabel}
+                        </span>
+                        {item.width !== undefined && item.height !== undefined ? (
+                          <span style={{ opacity: 0.7 }}>{`${String(item.width)}×${String(item.height)}`}</span>
+                        ) : null}
+                      </div>
+                      {item.ax ? (
+                        <div style={{ opacity: 0.85, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
+                          {`${t('annotationsEvidenceAxLabel')}：${item.ax}`}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
