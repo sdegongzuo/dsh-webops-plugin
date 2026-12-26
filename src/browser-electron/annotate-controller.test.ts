@@ -26,6 +26,8 @@ function makeController(opts: {
   hasConnection?: boolean
   writeClipboard?: (text: string) => unknown
   onBeforeStart?: () => void
+  captureEvidence?: (args: Record<string, unknown>) => Promise<Record<string, unknown>>
+  readFrameState?: (tabId: string) => Promise<Record<string, unknown> | null>
 } = {}) {
   const overlayEvents: ((event: Record<string, unknown>) => void)[] = []
   const copied: string[] = []
@@ -59,6 +61,8 @@ function makeController(opts: {
     writeClipboard: opts.writeClipboard ?? ((text: string) => { copied.push(text); return true }),
     noteActivity: () => {},
     onBeforeStart: opts.onBeforeStart,
+    ...(opts.captureEvidence ? { captureEvidence: opts.captureEvidence } : {}),
+    ...(opts.readFrameState ? { readFrameState: opts.readFrameState } : {}),
   })
   return { ctrl, overlay, overlayEvents, copied, sent, tabBarStates, sendCommand }
 }
@@ -298,5 +302,93 @@ describe('annotate-controller', () => {
     const openCard = f.overlay.openAnnotateCard as unknown as { mock: { calls: [ { target: { x: number } } ][] } }
     expect(openCard.mock.calls).toHaveLength(1)
     expect(openCard.mock.calls[0]?.[0].target.x).toBe(20)
+  })
+
+  it('attaches captured evidence without leaking image base64 to overlay or clipboard, and reconciles stale items before submit', async () => {
+    const baseFrame = { tabId: 't1', documentId: 'doc-1', url: 'https://example.com/a?token=%5Bredacted%5D', scrollX: 0, scrollY: 0, dpr: 1 }
+    const captureEvidence = vi.fn(async () => ({
+      frame: baseFrame,
+      image: { data: 'SECRET_BASE64_PNG_DATA', mediaType: 'image/png', width: 80, height: 40, marks: [{ id: 'ev1', index: 1, box: { x: 1, y: 2, width: 80, height: 40 } }], frame: baseFrame },
+      ax: '- button "Save"',
+      evidenceStatus: { status: 'ok' },
+    }))
+    let currentFrame: Record<string, unknown> = { ...baseFrame, scrollY: 300 }
+    const readFrameState = vi.fn(async () => currentFrame)
+    const f = makeController({
+      attribution: { source: 'DSH', sessionShort: 'AAA' },
+      captureEvidence,
+      readFrameState,
+    })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    deliver({ type: 'save', item: { id: 'ev1', url: 'https://example.com/a?token=abc', comment: '看这个按钮', target: { kind: 'element', tag: 'button', selector: '#save', box: { x: 1, y: 2, width: 80, height: 40 }, x: 10, y: 20 } } })
+    await flush()
+    await flush()
+    // Overlay never receives image base64 data
+    const overlayUpdates = (f.overlay.updateAnnotate as unknown as { mock: { calls: unknown[][] } }).mock.calls
+    for (const call of overlayUpdates) {
+      expect(JSON.stringify(call[0])).not.toContain('SECRET_BASE64_PNG_DATA')
+    }
+    // Copy mode never leaks image base64
+    deliver({ type: 'submit', mode: 'copy' })
+    expect(f.copied).toHaveLength(1)
+    expect(f.copied[0]).not.toContain('SECRET_BASE64_PNG_DATA')
+
+    // Now test stale-scroll rejection on composer submit
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver2 = f.overlayEvents[1]!
+    deliver2({ type: 'save', item: { id: 'ev1', url: 'https://example.com/a?token=abc', comment: '滚走了', target: { kind: 'element', tag: 'button', selector: '#save', box: { x: 1, y: 2, width: 80, height: 40 }, x: 10, y: 20 } } })
+    await flush()
+    await flush()
+    currentFrame = { ...baseFrame, scrollY: 300 }
+    deliver2({ type: 'submit', mode: 'primary' })
+    await flush()
+    await flush()
+    expect(f.sent).toHaveLength(1)
+    const sentItem = (f.sent[0] as { batch: { items: Record<string, unknown>[] } }).batch.items[0]!
+    expect(sentItem['image']).toBeUndefined()
+    expect(sentItem['ax']).toBeUndefined()
+    expect(sentItem['evidenceStatus']).toEqual({ status: 'rejected', reason: 'stale-scroll' })
+
+    // Fresh frame keeps image and ax
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver3 = f.overlayEvents[2]!
+    deliver3({ type: 'save', item: { id: 'ev1', url: 'https://example.com/a?token=abc', comment: '没滚走', target: { kind: 'element', tag: 'button', selector: '#save', box: { x: 1, y: 2, width: 80, height: 40 }, x: 10, y: 20 } } })
+    await flush()
+    await flush()
+    currentFrame = { ...baseFrame }
+    deliver3({ type: 'submit', mode: 'primary' })
+    await flush()
+    await flush()
+    expect(f.sent).toHaveLength(2)
+    const freshItem = (f.sent[1] as { batch: { items: Record<string, unknown>[] } }).batch.items[0]!
+    expect(freshItem['image']).toBeDefined()
+    expect(freshItem['ax']).toBe('- button "Save"')
+    expect(freshItem['evidenceStatus']).toEqual({ status: 'ok' })
+  })
+
+  it('ignores late captureEvidence result after reset or delete so no ghost items are written', async () => {
+    let resolveCap: ((value: Record<string, unknown>) => void) | undefined
+    const captureEvidence = vi.fn(() => new Promise<Record<string, unknown>>(resolve => { resolveCap = resolve }))
+    const f = makeController({
+      attribution: { source: 'DSH', sessionShort: 'AAA' },
+      captureEvidence,
+    })
+    f.ctrl.toggle('t1')
+    await flush()
+    const deliver = f.overlayEvents[0]!
+    deliver({ type: 'save', item: { id: 'g1', url: 'https://example.com/a', comment: 'ghost', target: { kind: 'element', tag: 'button', selector: '#g', x: 1, y: 2 } } })
+    f.ctrl.reset()
+    resolveCap?.({
+      frame: { tabId: 't1', documentId: 'doc-1' },
+      image: { data: 'LATE', mediaType: 'image/png' },
+      evidenceStatus: { status: 'ok' },
+    })
+    await flush()
+    await flush()
+    expect(f.ctrl.getTabBarState('t1')['count']).toBe(0)
   })
 })

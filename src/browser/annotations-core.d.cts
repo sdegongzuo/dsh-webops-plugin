@@ -28,12 +28,18 @@ export interface AnnotationFrame {
   readonly dpr?: number
   readonly box?: AnnotationBox
 }
-export interface AnnotationImageMark {
-  readonly n: number
-  readonly ref: string
-  readonly role?: string
-  readonly name?: string
-}
+export type AnnotationImageMark =
+  | {
+    readonly n: number
+    readonly ref: string
+    readonly role?: string
+    readonly name?: string
+  }
+  | {
+    readonly id: string
+    readonly index: number
+    readonly box?: AnnotationBox
+  }
 export interface AnnotationImage {
   readonly data: string | Uint8Array
   readonly mediaType?: string
@@ -50,7 +56,7 @@ export type AnnotationEvidenceUnavailableReason =
   | 'protected'
   | 'capture-failed'
   | 'unavailable'
-export type AnnotationEvidenceRejectReason = 'mismatch' | 'stale-navigation' | 'oversize'
+export type AnnotationEvidenceRejectReason = 'mismatch' | 'stale-navigation' | 'stale-scroll' | 'stale-zoom' | 'oversize'
 export type AnnotationEvidenceStatus =
   | { readonly status: 'ok' }
   | { readonly status: 'unavailable'; readonly reason: AnnotationEvidenceUnavailableReason | string; readonly message?: string }

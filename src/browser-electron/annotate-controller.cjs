@@ -1,4 +1,5 @@
 const { describeAnnotateTarget, refreshAnnotateBoxes } = require('./annotate-probe.cjs')
+const { reconcileBatchEvidence } = require('./annotate-evidence.cjs')
 const {
   formatAnnotationBatchText,
   redactText,
@@ -30,10 +31,15 @@ function createAnnotateController(deps) {
     writeClipboard,
     noteActivity,
     onBeforeStart,
+    captureEvidence,
+    readFrameState,
   } = deps
 
   const tabItems = new Map()
   const pendingBatches = new Map()
+  const itemVersions = new Map()
+  const submittingTabs = new Set()
+  let resetGen = 0
   let activeTabId
   let mode = 'idle' // 'idle' | 'active' | 'paused'
   let startSeq = 0
@@ -102,11 +108,17 @@ function createAnnotateController(deps) {
 
   function overlayPayload(entry) {
     const meta = currentPageMeta(entry)
+    // 严禁把截图 base64 发往 overlay 渲染进程，仅保留轻量元数据。
+    const items = itemsFor(entry.id).map((it) => {
+      if (!it || it.image === undefined) return it
+      const { image: _img, ...rest } = it
+      return rest
+    })
     return {
       delivery: deliveryFor(entry.id),
       url: meta.url,
       title: meta.title,
-      items: itemsFor(entry.id),
+      items,
     }
   }
 
@@ -236,9 +248,19 @@ function createAnnotateController(deps) {
     sendTabBarState()
   }
 
+  function bumpItemVersion(tabId, itemId) {
+    const key = `${tabId}:${itemId}`
+    const next = (itemVersions.get(key) ?? 0) + 1
+    itemVersions.set(key, next)
+    return next
+  }
+
   function reset() {
+    resetGen += 1
     for (const pending of pendingBatches.values()) clearTimeout(pending.timer)
     pendingBatches.clear()
+    itemVersions.clear()
+    submittingTabs.clear()
     tabItems.clear()
     stop()
   }
@@ -302,12 +324,43 @@ function createAnnotateController(deps) {
         items.push(sanitized)
       }
       tabItems.set(tabId, items)
+      const saveVer = bumpItemVersion(tabId, sanitized.id)
+      const saveGen = resetGen
+      const itemIndex = (idx >= 0 ? idx : items.length - 1) + 1
       overlay.updateAnnotate?.(overlayPayload(entry))
       sendTabBarState()
+      if (typeof captureEvidence === 'function') {
+        void Promise.resolve()
+          .then(() => captureEvidence({ tabId, item: sanitized, index: itemIndex }))
+          .then(evidence => {
+            if (!evidence || typeof evidence !== 'object') return
+            if (saveGen !== resetGen || !tabs.has(tabId)) return
+            if (itemVersions.get(`${tabId}:${sanitized.id}`) !== saveVer) return
+            const current = itemsFor(tabId)
+            const curIdx = current.findIndex(it => it.id === sanitized.id)
+            if (curIdx < 0) return
+            const nextItem = {
+              ...current[curIdx],
+              ...(evidence.frame ? { frame: evidence.frame } : {}),
+              ...(evidence.image ? { image: evidence.image } : {}),
+              ...(evidence.ax ? { ax: evidence.ax } : {}),
+              ...(evidence.evidenceStatus ? { evidenceStatus: evidence.evidenceStatus } : {}),
+            }
+            const nextItems = [...current]
+            nextItems[curIdx] = nextItem
+            tabItems.set(tabId, nextItems)
+            if (activeTabId === tabId && mode === 'active') {
+              const curEntry = tabs.get(tabId)
+              if (curEntry) getActionOverlay?.()?.updateAnnotate?.(overlayPayload(curEntry))
+            }
+          })
+          .catch(() => {})
+      }
       return
     }
 
     if (event.type === 'delete' && typeof event.id === 'string') {
+      bumpItemVersion(tabId, event.id)
       const items = itemsFor(tabId).filter(it => it.id !== event.id)
       if (items.length === 0) tabItems.delete(tabId)
       else tabItems.set(tabId, items)
@@ -317,6 +370,7 @@ function createAnnotateController(deps) {
     }
 
     if (event.type === 'clear') {
+      for (const it of itemsFor(tabId)) bumpItemVersion(tabId, it.id)
       tabItems.delete(tabId)
       overlay.updateAnnotate?.(overlayPayload(entry))
       sendTabBarState()
@@ -366,26 +420,45 @@ function createAnnotateController(deps) {
         showToast(`单页最多发送 ${MAX_ANNOTATIONS_PER_TAB} 条批注，请先删除 ${items.length - MAX_ANNOTATIONS_PER_TAB} 条`)
         return
       }
-      const batch = {
-        id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        tabId,
-        url: meta.url,
-        title: meta.title,
-        items: [...items],
-        createdAt: Date.now(),
+      const dispatchBatch = (batchItems) => {
+        const batch = {
+          id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          tabId,
+          url: meta.url,
+          title: meta.title,
+          items: [...batchItems],
+          createdAt: Date.now(),
+        }
+        tabItems.delete(tabId)
+        stop()
+        const timer = setTimeout(() => {
+          const pending = pendingBatches.get(batch.id)
+          if (!pending) return
+          pendingBatches.delete(batch.id)
+          restoreItems(pending.tabId, pending.items)
+          showToast('未确认写入草稿，批注已保留')
+        }, BATCH_ACK_TIMEOUT_MS)
+        timer.unref?.()
+        pendingBatches.set(batch.id, { tabId, items: batch.items, count, timer })
+        sendBridge({ type: 'annotation-batch', batch })
       }
-      tabItems.delete(tabId)
-      stop()
-      const timer = setTimeout(() => {
-        const pending = pendingBatches.get(batch.id)
-        if (!pending) return
-        pendingBatches.delete(batch.id)
-        restoreItems(pending.tabId, pending.items)
-        showToast('未确认写入草稿，批注已保留')
-      }, BATCH_ACK_TIMEOUT_MS)
-      timer.unref?.()
-      pendingBatches.set(batch.id, { tabId, items: batch.items, count, timer })
-      sendBridge({ type: 'annotation-batch', batch })
+      if (typeof readFrameState === 'function' && items.some(it => it.frame || it.image || it.ax)) {
+        if (submittingTabs.has(tabId)) return
+        submittingTabs.add(tabId)
+        const submitGen = resetGen
+        const snapshotItems = [...items]
+        void Promise.resolve()
+          .then(() => readFrameState(tabId))
+          .catch(() => null)
+          .then(currentFrame => {
+            submittingTabs.delete(tabId)
+            if (submitGen !== resetGen || !tabs.has(tabId)) return
+            const reconciled = currentFrame ? reconcileBatchEvidence(snapshotItems, currentFrame) : { items: snapshotItems }
+            dispatchBatch(reconciled.items)
+          })
+        return
+      }
+      dispatchBatch(items)
     }
   }
 
@@ -474,6 +547,8 @@ function createAnnotateController(deps) {
     },
     onTabClosed(tabId) {
       clearPendingForTab(tabId)
+      submittingTabs.delete(tabId)
+      for (const it of itemsFor(tabId)) bumpItemVersion(tabId, it.id)
       tabItems.delete(tabId)
       if (activeTabId === tabId) stop()
       else sendTabBarState()

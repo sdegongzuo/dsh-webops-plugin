@@ -1,6 +1,7 @@
 const { app, BaseWindow, BrowserWindow, clipboard, WebContentsView, dialog, ipcMain, Menu, nativeImage, net: electronNet, session, shell: systemShell } = require('electron')
 const { createActionOverlay } = require('./action-overlay.cjs')
 const { createAnnotateController } = require('./annotate-controller.cjs')
+const { captureAnnotationEvidence, computeClipCropRect, readPageFrameState } = require('./annotate-evidence.cjs')
 const { configureVideoDownloadTools, getVideoDownloadConfig, readToolSetup, rememberVideoDownloadDirectory } = require('./video-download-config.cjs')
 const { createVideoDownloadManager, DRAFT_ID } = require('./video-download-manager.cjs')
 const { createVideoDownloadPanelController } = require('./video-download-panel-controller.cjs')
@@ -102,22 +103,21 @@ async function captureBackgroundBody(entry, params, timeout) {
   const runCapture = async () => {
     if (params.clip === undefined) return await Promise.race([entry.debugger.sendCommand('Page.captureScreenshot', params), timeout])
     const zoom = await Promise.race([entry.debugger.sendCommand('Runtime.evaluate', {
-      expression: 'window.devicePixelRatio', returnByValue: true,
+      expression: '({ dpr: window.devicePixelRatio, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 })', returnByValue: true,
     }), timeout])
-    const ratio = zoom.result?.value
+    const meta = zoom.result?.value
+    const ratio = typeof meta === 'number' ? meta : meta?.dpr
+    const scrollX = typeof meta?.scrollX === 'number' ? meta.scrollX : 0
+    const scrollY = typeof meta?.scrollY === 'number' ? meta.scrollY : 0
     if (!(typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0)) throw Error('元素截图无法确认设备缩放')
     const { clip, ...fullParams } = params
     const captured = await Promise.race([entry.debugger.sendCommand('Page.captureScreenshot', {
       ...fullParams, captureBeyondViewport: true,
     }), timeout])
     const image = nativeImage.createFromBuffer(Buffer.from(captured.data, 'base64'), { scaleFactor: 1 })
-    const size = image.getSize()
-    const x = Math.max(0, Math.floor(clip.x * ratio))
-    const y = Math.max(0, Math.floor(clip.y * ratio))
-    const right = Math.min(size.width, Math.ceil((clip.x + clip.width) * ratio))
-    const bottom = Math.min(size.height, Math.ceil((clip.y + clip.height) * ratio))
-    if (!(right > x && bottom > y)) throw Error('元素截图范围在页面图像之外')
-    return { data: image.crop({ x, y, width: right - x, height: bottom - y }).toPNG().toString('base64') }
+    const crop = computeClipCropRect(clip, scrollX, scrollY, ratio, image.getSize())
+    if (!crop.ok) throw Error(crop.reason)
+    return { data: image.crop(crop.rect).toPNG().toString('base64'), width: crop.rect.width, height: crop.rect.height }
   }
   try {
     return await runCapture()
@@ -554,6 +554,7 @@ function openHistoryTab() {
     view,
     debugger: view.webContents.debugger,
     debuggerAttached: false,
+    navigationSeq: 0,
     lettingGo: false,
     holder: 'human',
     isHistoryTab: true,
@@ -626,6 +627,7 @@ function openGatewayTab() {
     view,
     debugger: view.webContents.debugger,
     debuggerAttached: false,
+    navigationSeq: 0,
     lettingGo: false,
     holder: 'human',
     isGatewayTab: true,
@@ -1260,6 +1262,7 @@ function attachTabView(entry, window) {
     if (id === activeTabId) sendNavState()
   })
   view.webContents.on('did-navigate', (_event, url) => {
+    entry.navigationSeq = (entry.navigationSeq ?? 0) + 1
     entry.pendingUrl = undefined
     sendTabBar()
     annotateController?.onTabNavigated(entry.id)
@@ -1288,6 +1291,7 @@ function openTab(url, size, options) {
     debugger: undefined,
     ready: undefined,
     debuggerAttached: false,
+    navigationSeq: 0,
     lettingGo: false,
     holder: options?.humanForeground === true ? 'human' : 'agent',
     creationId: `${inputQueue.epoch}:${id}`,
@@ -1630,6 +1634,24 @@ const annotateController = createAnnotateController({
   },
   noteActivity: () => idleController.noteActivity(),
   onBeforeStart: () => { if (pickArmed) cancelPick('annotate-started') },
+  readFrameState: async (tabId) => {
+    const entry = tabs.get(tabId)
+    if (!entry || entry.sleeping || !entry.debuggerAttached) return null
+    return readPageFrameState(entry.debugger, { tabId, navigationSeq: entry.navigationSeq ?? 0 })
+  },
+  captureEvidence: async ({ tabId, item, index }) => {
+    const entry = tabs.get(tabId)
+    if (!entry || entry.sleeping || !entry.debuggerAttached) return { evidenceStatus: { status: 'unavailable', reason: 'capture-failed' } }
+    let capTimer
+    const capTimeout = new Promise((_, reject) => {
+      capTimer = setTimeout(() => reject(Error('EVIDENCE_TIMEOUT')), 4000)
+      capTimer.unref?.()
+    })
+    return captureAnnotationEvidence({
+      tabId, item, index, debugger: entry.debugger, nativeImage, navigationSeq: entry.navigationSeq ?? 0,
+      captureScreenshot: (params) => captureScreenshot(entry, params, capTimeout).finally(() => clearTimeout(capTimer)),
+    })
+  },
 })
 
 const handle = createHostCommandHandler({

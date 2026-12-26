@@ -1,5 +1,9 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
+
+const nodeRequire = createRequire(import.meta.url)
+const { computeClipCropRect } = nodeRequire('./annotate-evidence.cjs') as { computeClipCropRect: unknown }
 
 const source = readFileSync(new URL('./host.cjs', import.meta.url), 'utf8')
 const functionSource = source.match(
@@ -13,6 +17,7 @@ const makeCapture = new Function(
   'inputQueue',
   'tabs',
   'WRITE_BG_READ',
+  'computeClipCropRect',
   `let activeTabId = state.activeTabId; ${functionSource}; return { capture: captureScreenshot, select: id => { activeTabId = id } }`,
 ) as (
   shell: unknown,
@@ -21,6 +26,7 @@ const makeCapture = new Function(
   inputQueue: unknown,
   tabs: Map<string, unknown>,
   WRITE_BG_READ: string,
+  computeClipCropRect?: unknown,
 ) => { capture: (entry: unknown, params: unknown, timeout: Promise<never>) => Promise<unknown>; select: (id: string) => void }
 const noTimeout = () => new Promise<never>(() => {})
 
@@ -31,7 +37,7 @@ describe('隐藏页面截图出帧', () => {
     const addChildView = vi.fn()
     const view = { setVisible, webContents: { isDestroyed: () => false, capturePage: vi.fn(async () => ({})) } }
     const sendCommand = vi.fn((method: string) => method === 'Runtime.evaluate'
-      ? Promise.resolve({ result: { value: 2 } }) : new Promise(resolve => { finish = resolve }))
+      ? Promise.resolve({ result: { value: { dpr: 2, scrollX: 120, scrollY: 400 } } }) : new Promise(resolve => { finish = resolve }))
     const crop = vi.fn(() => ({ toPNG: () => Buffer.from('正确裁剪') }))
     const nativeImage = { createFromBuffer: vi.fn(() => ({ getSize: () => ({ width: 2000, height: 4000 }), crop })) }
     const tabs = new Map<string, unknown>()
@@ -42,6 +48,7 @@ describe('隐藏页面截图出帧', () => {
       { enqueueWindowWrite: (task: () => unknown) => task() },
       tabs,
       'read',
+      computeClipCropRect,
     )
     const entry = { id: '后台', view, debugger: { sendCommand } }
     tabs.set('后台', entry)
@@ -52,8 +59,8 @@ describe('隐藏页面截图出帧', () => {
     expect(sendCommand).toHaveBeenCalledWith('Page.captureScreenshot', { fromSurface: true, captureBeyondViewport: true })
     select('后台')
     finish({ data: Buffer.from('整页图片').toString('base64') })
-    await expect(pending).resolves.toEqual({ data: Buffer.from('正确裁剪').toString('base64') })
-    expect(crop).toHaveBeenCalledWith({ x: 20, y: 40, width: 40, height: 20 })
+    await expect(pending).resolves.toEqual({ data: Buffer.from('正确裁剪').toString('base64'), width: 40, height: 20 })
+    expect(crop).toHaveBeenCalledWith({ x: 260, y: 840, width: 40, height: 20 })
     expect(setVisible).toHaveBeenLastCalledWith(true)
   })
 

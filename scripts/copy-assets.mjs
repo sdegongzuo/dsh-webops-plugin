@@ -43,6 +43,7 @@ const ASSETS = [
   ['src/browser-electron/diagnose-probe.cjs', 'lib/browser-electron/diagnose-probe.cjs'],
   ['src/browser-electron/annotate-probe.cjs', 'lib/browser-electron/annotate-probe.cjs'],
   ['src/browser-electron/annotate-controller.cjs', 'lib/browser-electron/annotate-controller.cjs'],
+  ['src/browser-electron/annotate-evidence.cjs', 'lib/browser-electron/annotate-evidence.cjs'],
   ['src/browser-electron/gateway-host.cjs', 'lib/browser-electron/gateway-host.cjs'],
   ['src/browser-electron/gateway-panel.html', 'lib/browser-electron/gateway-panel.html'],
 ]

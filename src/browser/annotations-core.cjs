@@ -152,6 +152,16 @@ function sanitizeImageMarks(raw) {
   for (const entry of raw) {
     if (marks.length >= MAX_ANNOTATION_IMAGE_MARKS) break
     if (!isPlainObject(entry)) continue
+    if (typeof entry.id === 'string' && entry.id.trim() !== '' && typeof entry.index === 'number' && Number.isFinite(entry.index)) {
+      const mark = {
+        id: redactText(entry.id, 128),
+        index: entry.index,
+      }
+      const box = sanitizeBox(entry.box)
+      if (box) mark.box = box
+      marks.push(mark)
+      continue
+    }
     if (typeof entry.n !== 'number' || !Number.isFinite(entry.n)) continue
     if (typeof entry.ref !== 'string' || entry.ref.trim() === '') continue
     const mark = {
@@ -227,7 +237,7 @@ function sanitizeEvidenceStatus(raw) {
   const reason = typeof raw.reason === 'string' && raw.reason.trim() !== ''
     ? redactText(raw.reason, 64)
     : (status === 'rejected' ? 'mismatch' : 'unavailable')
-  if (status === 'rejected' && reason !== 'mismatch' && reason !== 'stale-navigation' && reason !== 'oversize') {
+  if (status === 'rejected' && reason !== 'mismatch' && reason !== 'stale-navigation' && reason !== 'stale-scroll' && reason !== 'stale-zoom' && reason !== 'oversize') {
     return undefined
   }
   const message = typeof raw.message === 'string' && raw.message.trim() !== ''
