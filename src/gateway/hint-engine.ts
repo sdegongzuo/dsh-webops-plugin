@@ -1,4 +1,5 @@
 import type { GatewayInvokeResponse } from './types.ts'
+import { SequentialNavTracker } from '../tool-browser/batch-nav-guard.ts'
 
 export const GATEWAY_HINT_COOLDOWN_STEPS = 3
 export const GATEWAY_HINT_COOLDOWN_MS = 60_000
@@ -61,6 +62,7 @@ export class HintEngine {
   private readonly seen = new Map<string, { lastStep: number; lastAt: number }>()
   private readonly cooldownSteps: number
   private readonly cooldownMs: number
+  private readonly sequentialNav = new SequentialNavTracker()
 
   constructor(options: HintEngineOptions = {}) {
     this.cooldownSteps = options.cooldownSteps ?? GATEWAY_HINT_COOLDOWN_STEPS
@@ -143,6 +145,17 @@ export class HintEngine {
           text: `页面仍有未处理 JavaScript 弹窗${typeof generation === 'number' || typeof generation === 'string' ? `（generation=${String(generation)}）` : ''}：请明确 accept 或 dismiss。`,
         })
       }
+    }
+
+    const navUrl = data !== undefined && typeof data['url'] === 'string' ? data['url'] : undefined
+    const batchNav = this.sequentialNav.observe({
+      tool: input.tool,
+      args: input.args,
+      ...(navUrl === undefined ? {} : { url: navUrl }),
+      ok: input.response.ok,
+    })
+    if (batchNav !== undefined) {
+      candidates.push({ code: `batch_nav:${batchNav.origin}`, text: batchNav.hint })
     }
 
     if (input.expiresAt !== undefined) {

@@ -4,6 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HintEngine, formatGatewayHintBlock, neutralizeGatewayHintTags, sessionExpiryWarningMs } from './hint-engine.ts'
 import {
+  clearBatchNavStateForOwner,
+  noteDesktopBatchNavTool,
+  observeDesktopSequentialNav,
+  originOfHttpUrl,
+} from '../tool-browser/batch-nav-guard.ts'
+import {
   GatewayRecordStore,
   sanitizeIntent,
   sanitizeRecordTitle,
@@ -363,6 +369,52 @@ describe('可信提示轨与冷却', () => {
       },
     })
     expect(missingInBody).toEqual(['恢复建议：先查看页面和调用记录，不要自动重放写操作。'])
+  })
+
+  it('连续同源只读 navigate 触发防逐页退化提示，不泄漏路径查询串且交互/脚本清零', () => {
+    expect(originOfHttpUrl('https://a.example/item/1?token=SECRET#frag')).toBe('https://a.example')
+    expect(originOfHttpUrl('file:///etc/passwd')).toBeUndefined()
+
+    const engine = new HintEngine({ cooldownSteps: 3, cooldownMs: 60_000 })
+    const nav = (url: string, extra: Record<string, unknown> = {}) => {
+      engine.nextStep()
+      return engine.collect({
+        tool: 'webpage_navigate',
+        args: { url, ...extra },
+        response: okResponse({ session_id: 'tab-1', url }),
+        now: 1000,
+      })
+    }
+    expect(nav('https://shop.example/p/1?secret=AAA')).toEqual([])
+    expect(nav('https://shop.example/p/2?secret=BBB')).toEqual([])
+    // 中间穿插只读 snapshot 不清零
+    engine.nextStep()
+    expect(engine.collect({ tool: 'webpage_snapshot', args: { session_id: 'tab-1' }, response: okResponse({}), now: 1100 })).toEqual([])
+    const third = nav('https://shop.example/p/3?secret=CCC')
+    expect(third).toHaveLength(1)
+    expect(third[0]).toContain('https://shop.example')
+    expect(third[0]).toContain('ops.fetch')
+    expect(third[0]).not.toContain('secret=')
+    expect(third[0]).not.toContain('/p/3')
+    // 冷却期内不再重复刷屏
+    expect(nav('https://shop.example/p/4')).toEqual([])
+    // 发生交互后清零，再连续 2 次不误报
+    engine.nextStep()
+    expect(engine.collect({ tool: 'webpage_interact', args: { session_id: 'tab-1', action: 'click' }, response: okResponse({}), now: 1200 })).toEqual([])
+    expect(nav('https://shop.example/p/5')).toEqual([])
+    expect(nav('https://shop.example/p/6')).toEqual([])
+    // 桌面端辅助：跳过 ext: 网关会话，正常内部会话第 3 次命中
+    const owner = 'desktop-agent-1'
+    clearBatchNavStateForOwner(owner)
+    expect(observeDesktopSequentialNav('ext:s1', { url: 'https://d.example/1' }, 'https://d.example/1', 100)).toBeUndefined()
+    expect(observeDesktopSequentialNav('ext:s1', { url: 'https://d.example/2' }, 'https://d.example/2', 200)).toBeUndefined()
+    expect(observeDesktopSequentialNav('ext:s1', { url: 'https://d.example/3' }, 'https://d.example/3', 300)).toBeUndefined()
+    expect(observeDesktopSequentialNav(owner, { url: 'https://d.example/1' }, 'https://d.example/1', 100)).toBeUndefined()
+    expect(observeDesktopSequentialNav(owner, { url: 'https://d.example/2' }, 'https://d.example/2', 200)).toBeUndefined()
+    expect(observeDesktopSequentialNav(owner, { url: 'https://d.example/3' }, 'https://d.example/3', 300)).toContain('ops.fetch')
+    noteDesktopBatchNavTool(owner, 'webpage_execute')
+    expect(observeDesktopSequentialNav(owner, { url: 'https://d.example/4' }, 'https://d.example/4', 400)).toBeUndefined()
+    clearBatchNavStateForOwner(owner)
   })
 })
 

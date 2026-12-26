@@ -1138,20 +1138,26 @@ export async function runMcp(): Promise<void> {
     }
     const modes = negotiatedCapabilities.elicitationModes
     const gatewayModes = request.modes
-    const useUrl = modes.url && (gatewayModes === undefined || gatewayModes.includes('url'))
-    const params: Record<string, unknown> = useUrl
-      ? {
-        mode: 'url',
-        message: request.message,
-        url: request.url ?? `dsh://webops/elicitation/${request.id}`,
-        elicitationId: request.id,
+    const supportsForm = modes.form && (gatewayModes === undefined || gatewayModes.includes('form'))
+    if (!supportsForm) {
+      // 当前桌面端未实现 dsh://webops/elicitation/* URL 处理器，不向客户端发送不可打开的 url 模式死链。
+      const status = await activeClient.respondElicitation(activeSession.token, request.id, { action: 'cancel' }, signal)
+      if (status.request !== undefined) return status.request
+      const message = '当前网关仅支持 form 模式交互审批，但 MCP 客户端未声明 form 能力；未派发任何页面操作。'
+      return {
+        ok: false,
+        requestId: '',
+        dispatchState: 'not_dispatched',
+        content: [{ type: 'text', text: message }],
+        error: { code: 'GATEWAY_TOOL_FORBIDDEN', message, dispatchState: 'not_dispatched' },
       }
-      : {
-        mode: 'form',
-        message: request.message,
-        requestedSchema: request.requestedSchema ?? { type: 'object', properties: {} },
-        elicitationId: request.id,
-      }
+    }
+    const params: Record<string, unknown> = {
+      mode: 'form',
+      message: request.message,
+      requestedSchema: request.requestedSchema ?? { type: 'object', properties: {} },
+      elicitationId: request.id,
+    }
     const outgoingRequest = requestElicitation(params, signal)
     const gatewayPollAbort = new AbortController()
     const forwardAbort = (): void => { gatewayPollAbort.abort() }

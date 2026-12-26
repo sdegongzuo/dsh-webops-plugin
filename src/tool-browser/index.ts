@@ -7,6 +7,7 @@ import type { SnapshotCache } from './snapshot-cache.ts'
 import { registerNavigate } from './tools/observation.ts'
 import { registerTabs } from './tools/tabs.ts'
 import { clearStallCountsForOwner } from './tools/mutations.ts'
+import { clearBatchNavStateForOwner, noteDesktopBatchNavTool } from './batch-nav-guard.ts'
 import { registerExecute, type ExecuteOutput } from './tools/diagnostics.ts'
 import { ExecuteResultStore } from './tools/execute-result-store.ts'
 import { registerUnifiedSnapshot, registerUnifiedInteract, registerUnifiedDebug, registerUnifiedFile } from './tools/unified.ts'
@@ -65,7 +66,16 @@ export function apply(ctx: Context, config: Config = {}): void {
     get(target, property, receiver) {
       if (property === 'register') {
         return (definition: ToolDefinition) => {
-          const wrapped = wrapToolExecuteForRecords(definition)
+          const inner: ToolDefinition = {
+            ...definition,
+            execute: async (args, exec) => {
+              const value = await definition.execute(args as never, exec)
+              const owner = callerOf(exec)?.ownerId
+              if (owner) noteDesktopBatchNavTool(owner, definition.name)
+              return value
+            },
+          }
+          const wrapped = wrapToolExecuteForRecords(inner)
           sharedDefinitions.set(wrapped.name, wrapped)
           return (target as { register: (def: ToolDefinition) => unknown }).register(wrapped)
         }
@@ -110,6 +120,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       taught.delete(owner)
       noticeTracker.delete(owner)
       clearStallCountsForOwner(owner)
+      clearBatchNavStateForOwner(owner)
     }
     ctx.browser.releaseCaller?.(callerOf({ agent: payload.agent }))
     return undefined

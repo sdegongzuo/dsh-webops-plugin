@@ -541,6 +541,29 @@ describe('MCP 外围 v2 协议', () => {
       try { await ctx.server.dispose() } catch {}
     }
   })
+
+  it('仅声明 url elicitation 的 MCP 客户端不会收到 dsh:// 死链，直接取消且不派发操作', async () => {
+    const ctx = await startServer('navigate,snapshot,interact,tabs')
+    try {
+      const proc = new McpProc(ctx.env)
+      const init = await proc.request('initialize', {
+        protocolVersion: '2025-06-18',
+        clientInfo: { name: 'url-only-client', version: '1.0' },
+        capabilities: { elicitation: { url: {} } },
+      })
+      expect(init.error).toBeUndefined()
+      proc.send({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+      const uploadResponse = await proc.request('tools/call', { name: 'webpage_file', arguments: { action: 'upload' } })
+      expect(uploadResponse.result?.['isError']).toBe(true)
+      expect(textOf(uploadResponse.result)).toContain('取消')
+      expect(proc.messages.some(m => m.method === 'elicitation/create')).toBe(false)
+      expect(JSON.stringify(proc.messages)).not.toContain('dsh://webops/elicitation/')
+      expect(ctx.state.uploadCalls).toBe(0)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
 })
 
 describe('CLI 帮助与目录一致性', () => {

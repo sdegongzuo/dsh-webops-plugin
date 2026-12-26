@@ -360,7 +360,8 @@ describe('网关 v2 原生协议集成', () => {
       expect(first.body['ok']).toBe(false)
       const req = first.body['elicitation'] as { id: string; kind: string; modes: string[]; message: string }
       expect(req.kind).toBe('tool_approval')
-      expect(req.modes).toContain('form')
+      expect(req.modes).toEqual(['form'])
+      expect(req).not.toHaveProperty('url')
       expect(req.message).toContain('webpage_upload')
       const pending = await httpCall(ctx.port, 'GET', `/v1/elicitations/${req.id}`, { token })
       expect(pending.body['status']).toBe('pending')
@@ -601,5 +602,87 @@ describe('网关 v2 原生协议集成', () => {
     store.dispose()
     expect(store.get(started.taskId)?.status).toBe('cancelled')
     expect(terminal).toContain('cancelled')
+  })
+
+  it('HTTP 提交中途断连会触发 abort、记录 unknown 且不重放，后续调用保持可用', async () => {
+    const ctx = await startServer({ taskFastWindowMs: 5000 })
+    try {
+      const token = await createSession(ctx.port, ctx.token, {}, 'cli')
+      await new Promise<void>((resolve) => {
+        const payload = JSON.stringify({
+          requestId: 'drop-mid-flight',
+          tool: 'webpage_wait',
+          args: { session_id: 'tab-1' },
+        })
+        const req = request({
+          host: '127.0.0.1',
+          port: ctx.port,
+          path: '/v1/invoke',
+          method: 'POST',
+          agent: false,
+          headers: {
+            Host: `127.0.0.1:${String(ctx.port)}`,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'Content-Length': String(Buffer.byteLength(payload)),
+          },
+        })
+        req.on('error', () => { resolve() })
+        req.write(payload)
+        req.end()
+        setTimeout(() => { req.destroy(); resolve() }, 50)
+      })
+      await waitFor(() => ctx.state.slowAborts === 1)
+      await waitFor(() => {
+        const events = (ctx.server as unknown as { events: { view(): { events: { requestId: string; status: string; dispatchState?: string; errorCode?: string }[] } } }).events.view().events
+        return events.some(e => e.requestId === 'drop-mid-flight' && e.status === 'unknown')
+      })
+      const events = (ctx.server as unknown as { events: { view(): { events: { requestId: string; status: string; dispatchState?: string; errorCode?: string }[] } } }).events.view().events
+      const dropped = events.find(e => e.requestId === 'drop-mid-flight')!
+      expect(dropped.dispatchState).toBe('unknown')
+      expect(['GATEWAY_ABORTED', 'GATEWAY_TOOL_ERROR']).toContain(dropped.errorCode)
+      // 同一会话后续调用正常成功，且未触发重放
+      const next = await httpCall(ctx.port, 'POST', '/v1/invoke', {
+        token,
+        body: { requestId: 'after-drop', tool: 'webpage_navigate', args: { session_id: 'tab-1', url: 'https://example.com/' } },
+      })
+      expect(next.status).toBe(200)
+      expect(next.body['ok']).toBe(true)
+      expect(ctx.state.slowAborts).toBe(1)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
+  })
+
+  it('releaseCallerDetailed 抛错不阻断 periodic 回收，故障恢复后收敛为 released 且不强关标签', async () => {
+    const ctx = await startServer({ cliIdleMs: 1000 })
+    try {
+      const token = await createSession(ctx.port, ctx.token, {}, 'cli')
+      const opened = await httpCall(ctx.port, 'POST', '/v1/invoke', {
+        token,
+        body: { requestId: 'own-tab', tool: 'webpage_navigate', args: { session_id: 'tab-r', url: 'https://example.com/' } },
+      })
+      expect(opened.body['ok']).toBe(true)
+      expect(ctx.browser.owned.has('tab-r')).toBe(true)
+      const originalRelease = ctx.browser.releaseCallerDetailed.bind(ctx.browser)
+      let failOnce = true
+      ctx.browser.releaseCallerDetailed = (caller) => {
+        if (failOnce) {
+          failOnce = false
+          throw new Error('transient provider error')
+        }
+        return originalRelease(caller)
+      }
+      await waitFor(() => !ctx.browser.owned.has('tab-r'), 5000)
+      const after = await httpCall(ctx.port, 'POST', '/v1/invoke', {
+        token,
+        body: { requestId: 'after-expire', tool: 'webpage_navigate', args: { session_id: 'tab-r', url: 'https://example.com/' } },
+      })
+      expect(after.status).toBe(410)
+    } finally {
+      ctx.restoreEnv()
+      await ctx.server.dispose()
+    }
   })
 })

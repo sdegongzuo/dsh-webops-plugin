@@ -20,19 +20,19 @@
 
 ## 工具与权限
 
+当前对外暴露收拢后的 7 个工具（与 `src/gateway/static-catalog.ts` 一致，变更后运行 `node --import tsx scripts/generate-gateway-catalog.ts` 同步）：
+
 | 工具 | 用途 |
 |---|---|
-| webpage_navigate / webpage_tabs | 新开/复用受控标签、导航或历史前进后退；查看持有/空闲标签、激活、关闭、领取、释放与移交 |
-| webpage_snapshot / webpage_find / webpage_element | 读取页面大纲和检索缓存、可选 geometry=true 视口坐标框；区域参数 region_ref、region_viewport、region_box 互斥；实时检查单个 ref 坐标/状态 |
-| webpage_mouse | click / hover / drag / hold / scroll；hold 一次完成按下-保持-抬起，可附 observe/wait_text |
-| webpage_touch | tap / long_press / swipe，经真实触摸输入产生 pointerType=touch 可信事件，可附观察 |
-| webpage_input | fill / select / press / compose；compose 支持 steps 逐段候选（总候选 ≤32）、cancel 取消保留原文（可省 value），并注明 compositionend isTrusted=false 与无候选窗边界 |
-| webpage_wait | 等文本、元素消失、页面稳定或指定时间；生成回复优先等待当前回复的完成标记 |
-| webpage_screenshot / webpage_debug | 截图（10 秒独立超时，超时改用 snapshot）与 console/network 调试采集 |
-| webpage_dialog / webpage_upload / webpage_download | 弹框 status→accept(prompt_text)/dismiss、文件上传与下载管理 |
-| webpage_execute | 页面 async 函数体；mode=script 使用 SDK 2.3 原子交互 ops（hover/drag/hold/tap/longPress/swipe/compose）与 snapshot geometry；页面合成事件 isTrusted=false 不能替代真实输入 |
+| webpage_navigate | 省略 `session_id` 新开/复用受控标签（`new_tab=true` 保留原标签），或传 `session_id` + `url` / `history` 导航；支持 `observe`、`view="content"`、`section`、`query` 同调用取首屏或检索缓存 |
+| webpage_snapshot | 只读观察与检索：默认首屏大纲预览、区域快照（`region`）、正文视图（`view="content"`）、缓存续读（`read`）、缓存检索（`query`）、元素检查（`inspect_ref`）与等待条件（`wait`） |
+| webpage_interact | 统一页面交互：鼠标（click/hover/drag/hold/scroll）、输入/键盘（fill/select/press/compose）、触摸（tap/long_press/swipe）；支持 `steps` 顺序批处理（1–5 步）及按需附带观察（`observe`/`wait_text`/`region_ref`） |
+| webpage_execute | `mode="script"` 在 Worker 中用 `ops.fetch`（`Promise.all` 并发）批量跨 URL 采集并返回精简 JSON；`mode="page"` 在页面内执行 async 函数体；折叠结果用 `result_id` + `code`/`offset` 续查 |
+| webpage_tabs | 受控标签管理：`list`（含 `[foreground]`、`[human-taking-over]`、`[needs-snapshot]`）、`claim`、`release`、`handoff`（一次性移交码）、`activate`、`close`、`records` |
+| webpage_debug | 调试与取证：`console`、`network_list`、`network_body`、`network_mark`、`network_wait`、`screenshot`、`dialog`（`status`/`accept`/`dismiss`）、`highlight`；调试输出支持随机盐脱敏指纹 `redaction_fingerprint` |
+| webpage_file | 文件操作：`upload` 上传本机绝对路径文件（选择文件不提交表单）；`listen` / `status` / `cancel` / `reveal` / `save_link` 管理下载 |
 
-0.2.18 提供 click/press 的操作后观察和内置 Electron 窗口输入队列：同一窗口的前台输入按序执行，页面加载与后台读取可以并行。人工持有前台时，其他标签的自动切换与输入暂缓；外部 Chrome 不提供同等窗口级保护。实际验证范围与附件身份见 [验收记录](docs/验收记录.md)。
+内置 Electron 窗口使用输入队列：同一窗口的前台输入按序执行，页面加载与后台读取可以并行。人工持有前台时，其他标签的自动切换与输入暂缓；外部 Chrome 不提供同等窗口级保护。`compose` 支持 `steps` 逐段候选（总候选 ≤32）与 `cancel` 取消保留原文（受 CDP 限制，`compositionend` 为 `isTrusted=false` 且无系统候选窗）。实际验证范围与附件身份见 [验收记录](docs/验收记录.md)。
 
 每个受控标签同时最多由一个对话占用；弹窗继承家族归属。释放保留页面，移交使用一次性码。人工接管期间 agent 不能操作，交还后重新取得有效 ref。重启不会恢复旧对话权限。页面内容按不可信数据处理。
 

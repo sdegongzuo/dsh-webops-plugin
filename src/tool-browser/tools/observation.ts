@@ -17,6 +17,7 @@ import { BrowserError } from '../../browser/index.ts'
 import { redactUrl } from '../../browser/annotations-core.cjs'
 import type { BrowserConsoleEntry, BrowserConsoleResult, BrowserNetworkEntry, BrowserNetworkResult } from '../../browser/types.ts'
 import { defineTool, callerOf, observeCall } from '../tool-runtime.ts'
+import { observeDesktopSequentialNav } from '../batch-nav-guard.ts'
 import { type SnapshotCache, DEFAULT_SNAPSHOT_READ_CHARS, MAX_SNAPSHOT_READ_CHARS, type FindMatch, normalizeFindLimit, normalizeWhitespace, searchOutline } from '../snapshot-cache.ts'
 import { parseSnapshotFetchBody } from '../../browser/fetch-parse.ts'
 import { MAX_SNAPSHOT_LINES, DEFAULT_SNAPSHOT_LIMITS } from '../../browser-cdp/snapshot.ts'
@@ -137,6 +138,7 @@ interface NavigateObservation {
   query_matches?: readonly FindMatch[]
   query_truncated?: boolean
   query_observation_id?: number
+  stall_hint?: string
 }
 
 interface NavigateExecContext {
@@ -154,6 +156,7 @@ const NAVIGATE_OUTPUT_SCHEMA = {
     network_requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
     page_errors: { type: 'array', items: { type: 'object', additionalProperties: true } },
     failed_requests: { type: 'array', items: { type: 'object', additionalProperties: true } },
+    stall_hint: { type: 'string' },
   },
 } as const
 
@@ -445,6 +448,9 @@ function formatNavigateExtraBlocks(value: NavigateObservation): string {
     const matches = value.query_matches
     const body = matches.length === 0 ? '(no cached line matched query)' : matches.map(m => `${m.ref ? `[ref=${m.ref}] ` : ''}${(m.excerpt ?? m.line).slice(0, 240)}`).join('\n')
     blocks.push(`Cached query matches (${matches.length}${value.query_truncated ? '+' : ''}, observation_id=${String(value.query_observation_id ?? '')}):\n${body}`)
+  }
+  if (typeof value.stall_hint === 'string' && value.stall_hint.length > 0) {
+    blocks.push(value.stall_hint)
   }
   return blocks.join('\n\n')
 }
@@ -775,6 +781,15 @@ export function registerNavigate(
           matcher = line => normalizeWhitespace(line).toLowerCase().includes(needle)
         }
       }
+      const withBatchHint = <T extends { url?: string }>(base: T): T & { stall_hint?: string } => {
+        const ownerId = callerOf(exec)?.ownerId ?? ''
+        const batchHint = observeDesktopSequentialNav(
+          ownerId,
+          args as Record<string, unknown>,
+          typeof base.url === 'string' ? base.url : undefined,
+        )
+        return batchHint === undefined ? base : { ...base, stall_hint: batchHint }
+      }
       const finish = <T extends object>(result: T, sid: string): never => {
         if (matcher === undefined) return result as never
         const cached = cache.get(sid)
@@ -803,7 +818,7 @@ export function registerNavigate(
         )
         cache.delete(session.id)
         const card = teach?.(callerOf(exec)?.ownerId, false, 'navigate')
-        const base = { ...toSessionOutput(session), ...(card ? { quick_ref: card } : {}) }
+        const base = withBatchHint({ ...toSessionOutput(session), ...(card ? { quick_ref: card } : {}) })
         if (!observe) return finish(base, session.id)
         return finish(withObservedSession(base, await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)), session.id)
       }
@@ -827,7 +842,7 @@ export function registerNavigate(
         ...history !== undefined ? { history: history as 'back' | 'forward' | 'reload' } : {},
       }, callerOf(exec), exec.signal)
       cache.delete(session.id)
-      const base = toSessionOutput(session)
+      const base = withBatchHint(toSessionOutput(session))
       if (!observe) return finish(base, session.id)
       const observed = await observeFirstScreen(ctx, cache, session.id, exec, enabled.networkSummary === true, enabled.consoleSummary === true, base, effectiveView, section)
       return finish(withObservedSession(base, observed), session.id)
