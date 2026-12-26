@@ -321,6 +321,9 @@ export interface BrowserSnapshot {
   readonly totalChars?: number
   readonly section?: string
   readonly sectionMatched?: boolean
+  readonly rootTag?: 'main' | 'article' | 'body'
+  readonly outsideMainNonNoiseChars?: number
+  readonly outsideMainRegions?: readonly string[]
   readonly incrementalMode?: 'diff' | 'full'
   readonly incrementalReason?: string
   readonly unchangedLines?: number

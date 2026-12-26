@@ -3679,6 +3679,63 @@ describe('AC-28 view=content 契约与输出', () => {
     expect(observeCall?.args).toEqual({ kind: 'snapshot', sessionId: 's1', view: 'content', section: '运行' })
   })
 
+  it('webpage_snapshot(view="content") 仅在 <main>/<article> 外存在非噪声可见文本时输出范围提示（含 preview 模式）', async () => {
+    const harness = mount()
+    harness.snapshotResponse = {
+      kind: 'snapshot',
+      view: 'content',
+      scope: 'content',
+      sessionId: 's1',
+      epoch: 4,
+      url: 'https://example.com/a1',
+      title: 'A1',
+      outline: '# Z9 技术文章\n\n北区 2026: 71',
+      refs: [],
+      truncated: false,
+      outlineLines: 3,
+      headings: ['# Z9 技术文章'],
+      totalChars: 24,
+      rootTag: 'main',
+      outsideMainNonNoiseChars: 19,
+      outsideMainRegions: ['header'],
+    }
+    const outsideValue = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec())
+    expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, outsideValue)).toEqual([])
+    const outsideText = renderText(harness, 'webpage_snapshot', { session_id: 's1', view: 'content' }, outsideValue)
+    expect(outsideText).toContain('Note: content extracted from <main>; 19 visible chars outside <main> (header) were excluded (nav/footer/aside ignored). Use outline view or webpage_execute to inspect page-level fields.')
+    expect(outsideText).not.toContain('419 CNY')
+    expect(outsideText).not.toContain('9 USD')
+
+    // inside / absent：outsideMainNonNoiseChars === 0 不输出范围提示
+    harness.snapshotResponse = {
+      ...harness.snapshotResponse,
+      outsideMainNonNoiseChars: 0,
+      outsideMainRegions: [],
+    }
+    const cleanValue = await tool(harness, 'webpage_snapshot').execute({ session_id: 's1', view: 'content' }, exec())
+    expect(validateJsonSchemaValue(tool(harness, 'webpage_snapshot').output.schema, cleanValue)).toEqual([])
+    const cleanText = renderText(harness, 'webpage_snapshot', { session_id: 's1', view: 'content' }, cleanValue)
+    expect(cleanText).not.toContain('visible chars outside <main>')
+
+    // preview 模式下仍保留范围提示，且 navigate(view="content") 整份回执不超 3200 字符上限
+    const longBody = Array.from({ length: 120 }, (_, i) => `第${String(i)}段正文：${'中'.repeat(30)}`).join('\n')
+    harness.snapshotResponse = {
+      ...harness.snapshotResponse,
+      outline: longBody,
+      totalChars: longBody.length,
+      outlineLines: 120,
+      rootTag: 'main',
+      outsideMainNonNoiseChars: 19,
+      outsideMainRegions: ['header'],
+    }
+    const navArgs = { url: 'https://example.com/a1', view: 'content' as const }
+    const navValue = await tool(harness, 'webpage_navigate').execute(navArgs, exec())
+    const navText = renderText(harness, 'webpage_navigate', navArgs, navValue)
+    expect(navText).toContain('First-screen preview: showing')
+    expect(navText).toContain('Note: content extracted from <main>; 19 visible chars outside <main> (header) were excluded (nav/footer/aside ignored). Use outline view or webpage_execute to inspect page-level fields.')
+    expect(navText.length).toBeLessThanOrEqual(3200)
+  })
+
   it('webpage_snapshot(view="content") 拒绝已移除的 max_lines 字段', async () => {
     const harness = mount()
     const args = { session_id: 's1', view: 'content', max_lines: 1200 }

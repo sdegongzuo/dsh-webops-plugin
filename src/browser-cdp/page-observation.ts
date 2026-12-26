@@ -587,6 +587,9 @@ export class PageObservation {
       outlineLines,
       headings: distilled.headings,
       totalChars: distilled.totalChars,
+      ...(distilled.rootTag !== undefined ? { rootTag: distilled.rootTag } : {}),
+      ...(distilled.outsideMainNonNoiseChars !== undefined ? { outsideMainNonNoiseChars: distilled.outsideMainNonNoiseChars } : {}),
+      ...(distilled.outsideMainRegions !== undefined && distilled.outsideMainRegions.length > 0 ? { outsideMainRegions: distilled.outsideMainRegions } : {}),
       ...(section !== undefined ? { section, sectionMatched: distilled.sectionMatched ?? false } : {}),
       ...(session.takeover ? { takeover: true } : {}),
       ...(challenge.state === 'absent' ? {} : {

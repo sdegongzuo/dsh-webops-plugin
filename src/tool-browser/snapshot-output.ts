@@ -32,6 +32,9 @@ export interface SnapshotOutput extends SessionOutput {
   total_chars?: number
   section?: string
   section_matched?: boolean
+  root_tag?: 'main' | 'article' | 'body'
+  outside_main_non_noise_chars?: number
+  outside_main_regions?: string[]
   incremental_mode?: string
   incremental_reason?: string
   unchanged_lines?: number
@@ -129,6 +132,14 @@ export function formatSnapshotOutput(snapshot: SnapshotOutput, currentFullSnapsh
       'Read-only content view (view="content"): existing refs were NOT modified or invalidated. Use default view="outline" when you need [ref=eN] controls to click or fill.',
       UNTRUSTED_PAGE_CONTENT_NOTICE,
     ]
+    if ((snapshot.root_tag === 'main' || snapshot.root_tag === 'article') && (snapshot.outside_main_non_noise_chars ?? 0) > 0) {
+      const regionList = snapshot.outside_main_regions !== undefined && snapshot.outside_main_regions.length > 0
+        ? ` (${snapshot.outside_main_regions.join(', ')})`
+        : ''
+      notes.unshift(
+        `Note: content extracted from <${snapshot.root_tag}>; ${String(snapshot.outside_main_non_noise_chars)} visible chars outside <${snapshot.root_tag}>${regionList} were excluded (nav/footer/aside ignored). Use outline view or webpage_execute to inspect page-level fields.`,
+      )
+    }
     if (snapshot.preview !== undefined) {
       notes.unshift(
         `First-screen preview: showing ${String(snapshot.preview.shown_chars)} of ${String(snapshot.preview.total_chars)} chars `
@@ -373,6 +384,9 @@ export const SNAPSHOT_OUTPUT_SCHEMA = {
     total_chars: { type: 'integer' },
     section: { type: 'string' },
     section_matched: { type: 'boolean' },
+    root_tag: { type: 'string', enum: ['main', 'article', 'body'] },
+    outside_main_non_noise_chars: { type: 'integer' },
+    outside_main_regions: { type: 'array', items: { type: 'string' } },
     geometry: {
       type: 'array',
       items: {
@@ -422,6 +436,9 @@ export function toSnapshotOutput(observation: BrowserSnapshot): SnapshotOutput {
     ...observation.totalChars !== undefined ? { total_chars: observation.totalChars } : {},
     ...observation.section !== undefined ? { section: observation.section } : {},
     ...observation.sectionMatched !== undefined ? { section_matched: observation.sectionMatched } : {},
+    ...observation.rootTag !== undefined ? { root_tag: observation.rootTag } : {},
+    ...observation.outsideMainNonNoiseChars !== undefined ? { outside_main_non_noise_chars: observation.outsideMainNonNoiseChars } : {},
+    ...observation.outsideMainRegions !== undefined && observation.outsideMainRegions.length > 0 ? { outside_main_regions: [...observation.outsideMainRegions] } : {},
     ...observation.droppedElements !== undefined ? { dropped_elements: observation.droppedElements } : {},
     ...observation.foldedRepeats !== undefined ? { folded_repeats: observation.foldedRepeats } : {},
     ...observation.dedupedLines !== undefined ? { deduped_lines: observation.dedupedLines } : {},

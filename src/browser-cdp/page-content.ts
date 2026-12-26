@@ -18,6 +18,9 @@ export interface ContentDistillResult {
   readonly truncated: boolean
   readonly section?: string
   readonly sectionMatched?: boolean
+  readonly rootTag?: 'main' | 'article' | 'body'
+  readonly outsideMainNonNoiseChars?: number
+  readonly outsideMainRegions?: readonly string[]
 }
 
 export function resolveContentMaxChars(maxChars?: number): number {
@@ -323,10 +326,66 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     return body;
   };
 
+  const bodyEl = doc.body || doc.documentElement;
   const root = pickRootIn(doc);
   if (!root) {
     return { text: '', headings: [], totalChars: 0, truncated: false, sectionMatched: opts.section ? false : undefined };
   }
+  const rootTag = root === bodyEl
+    ? 'body'
+    : (tagOf(root) === 'MAIN' || roleOf(root) === 'main')
+      ? 'main'
+      : (tagOf(root) === 'ARTICLE' || roleOf(root) === 'article')
+        ? 'article'
+        : 'body';
+  const countOutsideRoot = (container, selectedRoot) => {
+    const SEMANTIC_REGION_TAGS = { HEADER: 1, SECTION: 1, ARTICLE: 1, MAIN: 1, FORM: 1, DIALOG: 1 };
+    const seenOutside = new WeakSet();
+    const chunks = [];
+    const regions = [];
+    const seenRegions = new Set();
+    const walkOutside = (node, semanticRegion, fallbackRegion) => {
+      if (!node || node === selectedRoot) return;
+      if (node.nodeType === 3) {
+        const t = normWs(node.nodeValue || '');
+        if (!t) return;
+        chunks.push(t);
+        const label = semanticRegion || fallbackRegion || 'body';
+        if (regions.length < 6 && !seenRegions.has(label)) {
+          seenRegions.add(label);
+          regions.push(label);
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (seenOutside.has(node)) return;
+      seenOutside.add(node);
+      const tag = tagOf(node);
+      if (SKIP_TAGS[tag] || NOISE_TAGS[tag]) return;
+      if (isHiddenElement(node, false)) return;
+      let nextSemantic = semanticRegion;
+      let nextFallback = fallbackRegion;
+      if (node !== container) {
+        const role = roleOf(node);
+        if (SEMANTIC_REGION_TAGS[tag]) {
+          nextSemantic = tag.toLowerCase();
+        } else if (role === 'banner') {
+          nextSemantic = 'header';
+        } else if (role === 'region' && !nextSemantic) {
+          nextSemantic = 'section';
+        } else if (!nextFallback) {
+          nextFallback = tag.toLowerCase();
+        }
+      }
+      for (const child of effectiveChildNodes(node)) {
+        walkOutside(child, nextSemantic, nextFallback);
+      }
+    };
+    walkOutside(container, '', '');
+    const chars = normWs(chunks.join(' ')).length;
+    return { chars, regions: chars > 0 ? regions : [] };
+  };
+  const outsideInfo = (rootTag !== 'body' && bodyEl) ? countOutsideRoot(bodyEl, root) : null;
 
   // 分段收集，保留标题层级供 section 筛选。
   const rootSegments = [{ level: 0, headingLine: null, headingText: null, lines: [] }];
@@ -853,7 +912,14 @@ export function buildContentDistillExpression(options?: ContentDistillOptions): 
     headings,
     totalChars,
     truncated,
+    rootTag,
   };
+  if (outsideInfo !== null) {
+    res.outsideMainNonNoiseChars = outsideInfo.chars;
+    if (outsideInfo.regions.length > 0) {
+      res.outsideMainRegions = outsideInfo.regions;
+    }
+  }
   if (opts.section) {
     res.sectionMatched = sectionMatched;
   }
@@ -878,11 +944,25 @@ export function parseContentDistillResult(value: unknown, section?: string): Con
   if (text === undefined || totalChars === undefined || truncated === undefined) {
     throw new BrowserError('page content extractor payload is missing required fields', 'BROWSER_PROTOCOL_ERROR')
   }
+  const rawRootTag = record['rootTag']
+  const rootTag = rawRootTag === 'main' || rawRootTag === 'article' || rawRootTag === 'body'
+    ? rawRootTag
+    : undefined
+  const outsideMainNonNoiseChars = typeof record['outsideMainNonNoiseChars'] === 'number' && Number.isFinite(record['outsideMainNonNoiseChars'])
+    ? Math.max(0, Math.floor(record['outsideMainNonNoiseChars']))
+    : undefined
+  const rawOutsideRegions = record['outsideMainRegions']
+  const outsideMainRegions = Array.isArray(rawOutsideRegions)
+    ? rawOutsideRegions.filter((item): item is string => typeof item === 'string' && item.length > 0).slice(0, 6)
+    : undefined
   return {
     text,
     headings,
     totalChars,
     truncated,
     ...(section !== undefined ? { section, sectionMatched: record['sectionMatched'] === true } : {}),
+    ...(rootTag !== undefined ? { rootTag } : {}),
+    ...(outsideMainNonNoiseChars !== undefined ? { outsideMainNonNoiseChars } : {}),
+    ...(outsideMainRegions !== undefined && outsideMainRegions.length > 0 ? { outsideMainRegions } : {}),
   }
 }

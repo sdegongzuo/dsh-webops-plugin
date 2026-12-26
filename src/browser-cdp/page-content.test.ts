@@ -542,4 +542,87 @@ describe('page-content 通用只读正文提取', () => {
     expect(result.text).toContain('```http\nCache-Control: no-store\n```')
     expect(result.text).not.toMatch(/^Copy$/m)
   })
+
+  it('报告正文根节点与 <main> 外可见非噪声区域元数据，不污染正文且排除 nav/footer/aside/隐藏节点', () => {
+    const outside = el('body', {}, [
+      el('header', {}, ['商品 Z9 ', el('b', {}, ['419 CNY']), ' 作者 林琪']),
+      el('main', {}, [
+        el('h1', {}, ['Z9 技术文章']),
+        el('p', {}, ['北区 2026: 71']),
+      ]),
+      el('aside', {}, ['推荐商品 Z9 9 USD 作者 张平 审稿人 李林']),
+    ])
+    const outsideRes = runDistill(outside)
+    expect(outsideRes.rootTag).toBe('main')
+    expect(outsideRes.outsideMainNonNoiseChars).toBe('商品 Z9 419 CNY 作者 林琪'.length)
+    expect(outsideRes.outsideMainRegions).toContain('header')
+    expect(outsideRes.text).toContain('北区 2026: 71')
+    expect(outsideRes.text).not.toContain('419 CNY')
+    expect(outsideRes.text).not.toContain('9 USD')
+
+    const inside = el('body', {}, [
+      el('main', {}, [
+        el('header', {}, ['商品 Z9 ', el('b', {}, ['419 CNY']), ' 作者 林琪']),
+        el('h1', {}, ['Z9 技术文章']),
+        el('p', {}, ['北区 2026: 71']),
+      ]),
+      el('aside', {}, ['推荐商品 Z9 9 USD 作者 张平 审稿人 李林']),
+    ])
+    const insideRes = runDistill(inside)
+    expect(insideRes.rootTag).toBe('main')
+    expect(insideRes.outsideMainNonNoiseChars).toBe(0)
+    expect(insideRes.outsideMainRegions).toBeUndefined()
+    expect(insideRes.text).toContain('419 CNY')
+    expect(insideRes.text).not.toContain('9 USD')
+
+    const absent = el('body', {}, [
+      el('nav', {}, ['全局导航']),
+      el('main', {}, [
+        el('h1', {}, ['Z9 技术文章']),
+        el('p', {}, ['北区 2026: 71']),
+      ]),
+      el('aside', {}, ['推荐商品 Z9 9 USD 作者 张平 审稿人 李林']),
+      el('footer', {}, ['全局页脚']),
+    ])
+    const absentRes = runDistill(absent)
+    expect(absentRes.rootTag).toBe('main')
+    expect(absentRes.outsideMainNonNoiseChars).toBe(0)
+    expect(absentRes.outsideMainRegions).toBeUndefined()
+    expect(absentRes.text).not.toContain('9 USD')
+    expect(absentRes.text).not.toContain('419 CNY')
+
+    const noiseOnlyHeader = el('body', {}, [
+      el('header', {}, [
+        el('nav', {}, ['顶部导航']),
+        el('span', { hidden: '' }, ['隐藏促销']),
+        el('span', { 'aria-hidden': 'true' }, ['装饰文字']),
+        el('span', {}, ['不可见文字'], { style: { display: 'none' } }),
+      ]),
+      el('main', {}, [el('p', {}, ['主区内容'])]),
+    ])
+    const noiseOnlyRes = runDistill(noiseOnlyHeader)
+    expect(noiseOnlyRes.rootTag).toBe('main')
+    expect(noiseOnlyRes.outsideMainNonNoiseChars).toBe(0)
+    expect(noiseOnlyRes.outsideMainRegions).toBeUndefined()
+
+    const mixedHeader = el('body', {}, [
+      el('header', {}, [
+        el('span', {}, ['顶部价格 419']),
+        el('aside', {}, ['推荐栏 9 USD 张平 李林']),
+      ]),
+      el('main', {}, [el('p', {}, ['主区内容'])]),
+    ])
+    const mixedRes = runDistill(mixedHeader)
+    expect(mixedRes.rootTag).toBe('main')
+    expect(mixedRes.outsideMainNonNoiseChars).toBe('顶部价格 419'.length)
+    expect(mixedRes.outsideMainRegions).toEqual(['header'])
+    expect(mixedRes.text).not.toContain('9 USD')
+    expect(mixedRes.text).not.toContain('张平')
+
+    const fallbackBody = el('body', {}, [el('p', {}, ['无 main/article 回落 body'])])
+    const bodyRes = runDistill(fallbackBody)
+    expect(bodyRes.rootTag).toBe('body')
+    expect(bodyRes.outsideMainNonNoiseChars).toBeUndefined()
+    expect(bodyRes.outsideMainRegions).toBeUndefined()
+  })
 })
